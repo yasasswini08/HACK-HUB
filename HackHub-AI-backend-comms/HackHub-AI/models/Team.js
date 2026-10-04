@@ -1,0 +1,234 @@
+// =============================================
+//      HackHub AI — Team Model
+// =============================================
+// This file defines the schema for a Team.
+//
+// A Team is created automatically by the AI team
+// formation service (services/teamFormationService.js)
+// after the Organizer triggers team formation.
+//
+// Teams are NEVER created manually by users.
+// The system forms them by grouping registered
+// students based on their skills, interests,
+// preferred domain, and experience level.
+//
+// Relationships:
+//   hackathon  → one Hackathon (parent container)
+//   members[]  → multiple Users (all must have role "student")
+//
+// Lifecycle:
+//   Formation → active → eliminated (if judge eliminates)
+//                      → winner     (if judge selects as winner)
+//
+// One hackathon has many teams.
+// One student belongs to exactly ONE team per hackathon.
+// =============================================
+
+const mongoose = require("mongoose");
+
+const teamSchema = new mongoose.Schema(
+  {
+    // ------------------------------------------
+    // hackathon: The hackathon this team belongs to.
+    //
+    // Every team is scoped to exactly one hackathon.
+    // This is the primary link used to:
+    //   - List all teams for a hackathon
+    //   - Scope submissions, review rounds, and
+    //     AI reports to the correct context
+    //   - Prevent cross-hackathon data mixing
+    // ------------------------------------------
+    hackathon: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Hackathon",
+      required: [true, "Hackathon is required"],
+    },
+
+    // ------------------------------------------
+    // teamNumber: A sequential integer identifier
+    // for the team within its hackathon.
+    //
+    // Example: Team 1, Team 2, Team 3...
+    //
+    // Used to:
+    //   - Generate default team names ("Team 1")
+    //   - Display teams in a consistent order
+    //   - Identify teams in the AI report and judgments
+    //
+    // Set by the team formation service based on
+    // the order teams are created.
+    // ------------------------------------------
+    teamNumber: {
+      type: Number,
+      required: [true, "Team number is required"],
+    },
+
+    // ------------------------------------------
+    // teamName: The display name for this team.
+    //
+    // Default: "Team {teamNumber}" (e.g., "Team 1")
+    // Can be updated by the Organizer if needed.
+    //
+    // Stored as a trimmed string to avoid
+    // whitespace inconsistencies.
+    // ------------------------------------------
+    teamName: {
+      type: String,
+      required: [true, "Team name is required"],
+      trim: true,
+    },
+
+    // ------------------------------------------
+    // members: Array of students in this team.
+    //
+    // Each element is an ObjectId referencing a
+    // User document (with role "student").
+    //
+    // Rules:
+    //   - Size must be between hackathon.minTeamSize
+    //     and hackathon.maxTeamSize
+    //   - A student can only appear in ONE team
+    //     per hackathon (enforced in the service)
+    //   - Members are finalized during team formation
+    //     and locked after that
+    //
+    // Use .populate("members", "name email skills")
+    // to expand ObjectIds into full student profiles.
+    // ------------------------------------------
+    members: [
+      {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: "User",
+      },
+    ],
+
+    // ------------------------------------------
+    // formedByAI: Boolean flag indicating whether
+    // this team was created by the AI formation
+    // algorithm (true) or manually by a student
+    // (false) via Mode A — Existing Team (spec
+    // section 6).
+    //
+    // Superseded in meaning by `formationMode` below,
+    // kept for backward compatibility with any code
+    // still reading this boolean directly.
+    // ------------------------------------------
+    formedByAI: {
+      type: Boolean,
+      default: true,
+    },
+
+    // ------------------------------------------
+    // formationMode: How this team came into being.
+    //   "manual" → student created it during
+    //              registration (Mode A). AI must
+    //              never modify a manual team.
+    //   "ai"     → produced by teamFormationService
+    //              from individually-registered
+    //              students (Mode B).
+    // ------------------------------------------
+    formationMode: {
+      type: String,
+      enum: ["manual", "ai"],
+      default: "ai",
+    },
+
+    // ------------------------------------------
+    // createdBy: For manually-created teams, the
+    // student who created the team during
+    // registration. Null for AI-formed teams.
+    // ------------------------------------------
+    createdBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      default: null,
+    },
+
+    description: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+
+    // ------------------------------------------
+    // assignedProblem: The ProblemStatement this team
+    // has been allocated, set once the organizer
+    // confirms a ProblemAllocation (spec section 13).
+    // Null before allocation is confirmed.
+    // ------------------------------------------
+    assignedProblem: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "ProblemStatement",
+      default: null,
+    },
+
+    // ------------------------------------------
+    // status: The current standing of the team
+    // in the hackathon.
+    //
+    //   "forming"    → Team is being assembled during
+    //                  registration/AI formation and is
+    //                  not yet finalized by the organizer.
+    //
+    //   "active"     → Team is finalized and still in
+    //                  the hackathon.
+    //
+    //   "eliminated" → Organizer finalized a qualification
+    //                  outcome / Judge issued an
+    //                  "eliminate" decision. Team can no
+    //                  longer participate in further
+    //                  review rounds. Team members
+    //                  receive a notification.
+    //
+    //   "winner"     → Judge/organizer marked this team as
+    //                  a winner when publishing final
+    //                  results. A hackathon can have one
+    //                  or more winners (e.g. 1st, 2nd, 3rd).
+    //
+    // Status is updated by:
+    //   - registration/team-finalization flow → "active"
+    //   - judgmentController → "eliminated"
+    //   - resultsController  → "winner"
+    // ------------------------------------------
+    status: {
+      type: String,
+      enum: ["forming", "active", "eliminated", "winner"],
+      default: "forming",
+    },
+  },
+
+  // ------------------------------------------
+  // Schema Options: Timestamps
+  // ------------------------------------------
+  // Mongoose automatically adds:
+  //   createdAt → when the team document was created
+  //               (i.e., when team formation ran)
+  //   updatedAt → when the team was last modified
+  //               (e.g., when status changes to eliminated)
+  { timestamps: true }
+);
+
+
+// =============================================
+// Compound Index — One team per number per hackathon
+// =============================================
+// Ensures that within a single hackathon, no two
+// teams share the same teamNumber.
+//
+// This prevents the formation service from
+// accidentally creating duplicate team numbers
+// if triggered more than once.
+//
+// Example:
+//   hackathon A, teamNumber 1 → OK ✅
+//   hackathon A, teamNumber 2 → OK ✅
+//   hackathon A, teamNumber 1 → ❌ Duplicate blocked
+//   hackathon B, teamNumber 1 → OK ✅ (different hackathon)
+teamSchema.index({ hackathon: 1, teamNumber: 1 }, { unique: true });
+
+
+// Create and export the Team model.
+// MongoDB collection will be named "teams".
+const Team = mongoose.model("Team", teamSchema);
+
+module.exports = Team;

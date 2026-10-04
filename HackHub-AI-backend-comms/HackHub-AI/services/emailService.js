@@ -1,0 +1,172 @@
+// =============================================
+//      HackHub AI — Email Service
+// =============================================
+// Sends transactional emails (registration
+// confirmation, payment verification, etc).
+//
+// Design principle (spec section 10):
+//   "Email failure must not delete a successful
+//    registration. Store email delivery status and
+//    allow retry/logging."
+//
+// This means EVERY function here:
+//   - Never throws to the caller
+//   - Always returns { status, error? } so the
+//     caller can persist delivery status on the
+//     relevant document (e.g. Registration.confirmationEmail)
+//   - Logs failures to the console for operator visibility
+//
+// SMTP configuration (all optional — if unset, emails
+// are logged instead of sent, so the app remains fully
+// functional in a demo/dev environment with no mail
+// server configured):
+//   SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS, EMAIL_FROM
+// =============================================
+
+let nodemailer;
+try {
+  // Lazily required so the service degrades gracefully
+  // (log-only mode) in environments where the
+  // "nodemailer" package hasn't been installed yet,
+  // instead of crashing the whole server on boot.
+  // eslint-disable-next-line global-require
+  nodemailer = require("nodemailer");
+} catch (e) {
+  nodemailer = null;
+}
+
+let cachedTransporter = null;
+
+const isSmtpConfigured = () =>
+  Boolean(process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS);
+
+const getTransporter = () => {
+  if (!nodemailer || !isSmtpConfigured()) return null;
+  if (cachedTransporter) return cachedTransporter;
+
+  cachedTransporter = nodemailer.createTransport({
+    host: process.env.SMTP_HOST,
+    port: Number(process.env.SMTP_PORT) || 587,
+    secure: Number(process.env.SMTP_PORT) === 465,
+    auth: {
+      user: process.env.SMTP_USER,
+      pass: process.env.SMTP_PASS,
+    },
+  });
+
+  return cachedTransporter;
+};
+
+// ---------------------------------------------
+// sendEmail — low-level send with graceful fallback.
+// Returns { status: "sent" | "failed", error?: string }
+// Never throws.
+// ---------------------------------------------
+const sendEmail = async ({ to, subject, html, text }) => {
+  const transporter = getTransporter();
+
+  if (!transporter) {
+    // No SMTP configured (or nodemailer not installed).
+    // Log the email so it's visible during development/
+    // demo instead of silently disappearing.
+    console.log(
+      `[emailService] SMTP not configured — logging email instead of sending.\n` +
+        `  To: ${to}\n  Subject: ${subject}\n  Body: ${text || html}`
+    );
+    return { status: "failed", error: "SMTP not configured" };
+  }
+
+  try {
+    await transporter.sendMail({
+      from: process.env.EMAIL_FROM || process.env.SMTP_USER,
+      to,
+      subject,
+      html,
+      text,
+    });
+    return { status: "sent" };
+  } catch (error) {
+    console.error(`[emailService] Failed to send email to ${to}: ${error.message}`);
+    return { status: "failed", error: error.message };
+  }
+};
+
+// ---------------------------------------------
+// sendRegistrationConfirmation — spec section 10.
+// Includes hackathon name, registration ID, team name,
+// payment status, registration date, important dates,
+// next steps.
+// ---------------------------------------------
+const sendRegistrationConfirmation = async ({ toEmail, hackathon, registration, teamName }) => {
+  const subject = `Registration Confirmed — HackHub AI`;
+
+  const paymentLine =
+    hackathon.registrationFee > 0
+      ? `Payment status: Verified (₹${hackathon.registrationFee})`
+      : `Payment status: Not required (free registration)`;
+
+  const text = [
+    `Your registration for "${hackathon.title}" is confirmed.`,
+    ``,
+    `Registration ID: ${registration._id}`,
+    teamName ? `Team: ${teamName}` : null,
+    paymentLine,
+    `Registered on: ${new Date(registration.updatedAt || Date.now()).toLocaleString()}`,
+    ``,
+    `Important dates:`,
+    `  Submission deadline: ${new Date(hackathon.submissionDeadline).toLocaleString()}`,
+    ``,
+    `Next steps: Watch your dashboard for team formation, problem allocation, and evaluation schedules.`,
+  ]
+    .filter(Boolean)
+    .join("\n");
+
+  const html = `
+    <h2>Registration Confirmed — HackHub AI</h2>
+    <p>Your registration for <strong>${hackathon.title}</strong> is confirmed.</p>
+    <ul>
+      <li><strong>Registration ID:</strong> ${registration._id}</li>
+      ${teamName ? `<li><strong>Team:</strong> ${teamName}</li>` : ""}
+      <li><strong>${paymentLine}</strong></li>
+      <li><strong>Submission deadline:</strong> ${new Date(hackathon.submissionDeadline).toLocaleString()}</li>
+    </ul>
+    <p>Watch your dashboard for team formation, problem allocation, and evaluation schedules.</p>
+  `;
+
+  return sendEmail({ to: toEmail, subject, html, text });
+};
+
+// ---------------------------------------------
+// sendJudgeInvitation — judge activation email.
+// Sends a link for the judge to set their password
+// and activate their account.
+// ---------------------------------------------
+const sendJudgeInvitation = async ({ toEmail, judgeName, hackathonTitle, activationUrl }) => {
+  const subject = `You've been invited as a Judge — HackHub AI`;
+
+  const text = [
+    `Hello ${judgeName},`,
+    ``,
+    `You have been invited to be a Judge for "${hackathonTitle}" on HackHub AI.`,
+    ``,
+    `To activate your account and set your password, click the link below:`,
+    `${activationUrl}`,
+    ``,
+    `This link will expire in 72 hours.`,
+    ``,
+    `If you did not expect this invitation, you can safely ignore this email.`,
+  ].join("\n");
+
+  const html = `
+    <h2>Judge Invitation — HackHub AI</h2>
+    <p>Hello <strong>${judgeName}</strong>,</p>
+    <p>You have been invited to be a <strong>Judge</strong> for <strong>${hackathonTitle}</strong> on HackHub AI.</p>
+    <p>To activate your account and set your password, click the button below:</p>
+    <p><a href="${activationUrl}" style="display:inline-block;padding:12px 24px;background:#FF6B35;color:white;text-decoration:none;border-radius:8px;font-weight:bold;">Activate Judge Account</a></p>
+    <p style="color:#666;font-size:12px;">This link will expire in 72 hours. If you did not expect this invitation, you can safely ignore this email.</p>
+  `;
+
+  return sendEmail({ to: toEmail, subject, html, text });
+};
+
+module.exports = { sendEmail, sendRegistrationConfirmation, sendJudgeInvitation, isSmtpConfigured };

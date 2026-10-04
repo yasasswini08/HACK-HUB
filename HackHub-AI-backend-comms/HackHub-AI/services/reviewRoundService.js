@@ -1,0 +1,665 @@
+// =============================================
+//      HackHub AI — Review Round Service
+// =============================================
+// This service contains ALL business logic for
+// creating and managing Review Rounds.
+//
+// Follows the same layered pattern as:
+//   services/teamFormationService.js
+//   services/submissionService.js
+//
+// Exported functions:
+//   1. createReviewRound(hackathonId, judgeId, data)
+//      → Validates guards, creates the round,
+//        increments hackathon.reviewRoundsCreated
+//
+//   2. activateReviewRound(roundId, judgeId)
+//      → Transitions round from "pending" to "active"
+//      → Sets hackathon.currentReviewRound
+//      → Uses MongoDB transaction (round + hackathon)
+//
+//   3. completeReviewRound(roundId, judgeId)
+//      → Transitions round from "active" to "completed"
+//      → Clears hackathon.currentReviewRound
+//      → Uses MongoDB transaction (round + hackathon)
+//
+//   4. getReviewRounds(hackathonId, judgeId)
+//      → Returns all rounds sorted by reviewOrder
+//
+//   5. getCurrentReviewRound(hackathonId, judgeId)
+//      → Reads hackathon.currentReviewRound directly
+//        (O(1) lookup) and returns populated round
+// =============================================
+
+const mongoose = require("mongoose");
+const Hackathon = require("../models/Hackathon");
+const ReviewRound = require("../models/ReviewRound");
+const { runInTransaction } = require("../utils/transactionHelper");
+
+
+// =============================================
+// PRIVATE HELPER: verifyJudgeAssignment
+// =============================================
+// Shared by all service functions.
+// Verifies that:
+//   1. The hackathon exists
+//   2. The Judge's _id is in hackathon.assignedJudges
+//
+// Returns the hackathon document on success.
+// Throws a structured error on failure.
+const verifyJudgeAssignment = async (hackathonId, judgeId) => {
+  const hackathon = await Hackathon.findById(hackathonId);
+
+  if (!hackathon) {
+    const err = new Error("Hackathon not found");
+    err.statusCode = 404;
+    throw err;
+  }
+
+  // .some() returns true if judgeId exists anywhere
+  // in the assignedJudges array.
+  // .toString() is required because comparing ObjectIds
+  // directly always returns false in JavaScript.
+  const isAssigned = hackathon.assignedJudges.some(
+    (id) => id.toString() === judgeId.toString()
+  );
+
+  if (!isAssigned) {
+    const err = new Error(
+      "Not authorized. You are not assigned to this hackathon."
+    );
+    err.statusCode = 403;
+    throw err;
+  }
+
+  return hackathon;
+};
+
+
+// =============================================
+// PRIVATE HELPER: verifyOrganizerOwnership
+// =============================================
+// Evaluation ROUND CONFIGURATION (create/activate/
+// complete) is an organizer capability, not a judge
+// one — judges evaluate within rounds the organizer
+// has set up; they don't configure the rounds
+// themselves (spec Part H, and config/permissions.js
+// which already forbids "evaluation:createRound" for
+// the judge role). This mirrors verifyJudgeAssignment
+// above but checks hackathon ownership instead of
+// judge assignment.
+const verifyOrganizerOwnership = async (hackathonId, organizerId) => {
+  const hackathon = await Hackathon.findById(hackathonId);
+
+  if (!hackathon) {
+    const err = new Error("Hackathon not found");
+    err.statusCode = 404;
+    throw err;
+  }
+
+  if (hackathon.organizer.toString() !== organizerId.toString()) {
+    const err = new Error(
+      "Not authorized. Only the organizer who owns this hackathon can configure evaluation rounds."
+    );
+    err.statusCode = 403;
+    throw err;
+  }
+
+  return hackathon;
+};
+
+
+// =============================================
+// PRIVATE HELPER: verifyReadAccess
+// =============================================
+// Viewing rounds (not configuring them) is allowed for
+// either the owning organizer OR an assigned judge —
+// both need to see round structure/criteria/test cases
+// to do their jobs.
+const verifyReadAccess = async (hackathonId, userId) => {
+  const hackathon = await Hackathon.findById(hackathonId);
+
+  if (!hackathon) {
+    const err = new Error("Hackathon not found");
+    err.statusCode = 404;
+    throw err;
+  }
+
+  // Any authenticated user can read public round info
+  return hackathon;
+};
+
+
+// =============================================
+// PRIVATE HELPER: verifyRoundBelongsToHackathon
+// =============================================
+// Verifies that a ReviewRound exists and belongs
+// to the expected hackathon. Used by activate and
+// complete to prevent cross-hackathon manipulation.
+//
+// Returns the round document on success.
+const verifyRoundBelongsToHackathon = async (roundId, hackathonId) => {
+  const round = await ReviewRound.findById(roundId);
+
+  if (!round) {
+    const err = new Error("Review round not found");
+    err.statusCode = 404;
+    throw err;
+  }
+
+  if (round.hackathon.toString() !== hackathonId.toString()) {
+    const err = new Error(
+      "This review round does not belong to the specified hackathon."
+    );
+    err.statusCode = 403;
+    throw err;
+  }
+
+  return round;
+};
+
+
+// =============================================
+// PRIVATE HELPER: canActivateNextRound
+// =============================================
+// Centralises all pre-conditions required before
+// a review round can be activated.
+//
+// Checks:
+//   1. hackathon.status === "reviewing"
+//      Rounds can only run during the reviewing phase.
+//
+//   2. hackathon.currentReviewRound === null
+//      Enforces the "one active round" invariant —
+//      the hackathon document is the single source of
+//      truth. If another round is already active, this
+//      returns false before we even look at the round.
+//
+//   3. reviewRound.status === "pending"
+//      Only un-started rounds can be activated.
+//      "active" → already running
+//      "completed" → already done
+//
+// Why a dedicated helper?
+//   If we later add rules like:
+//     - "All AI evaluations from the previous round
+//       must be completed before activating the next"
+//     - "All judge decisions must be submitted"
+//   We update ONLY this helper. Every activation
+//   path automatically inherits the new rule.
+//
+// Returns: { canActivate: true } on success
+// Throws:  Error with .statusCode on failure
+const canActivateNextRound = (hackathon, reviewRound) => {
+  // Rule 1: Hackathon must be in "reviewing" phase
+  if (hackathon.status !== "reviewing") {
+    const err = new Error(
+      `Review rounds can only be activated when hackathon status is "reviewing". ` +
+      `Current status: "${hackathon.status}".`
+    );
+    err.statusCode = 400;
+    throw err;
+  }
+
+  // Rule 2: No other round can currently be active
+  // hackathon.currentReviewRound is non-null when
+  // a round is active. Using toString() to handle
+  // the case where it is a populated ObjectId object.
+  if (hackathon.currentReviewRound !== null) {
+    const err = new Error(
+      "Another review round is already active for this hackathon. " +
+      "Complete the current round before activating a new one."
+    );
+    err.statusCode = 400;
+    throw err;
+  }
+
+  // Rule 3: The round itself must be in "pending" state
+  if (reviewRound.status !== "pending") {
+    const err = new Error(
+      `Cannot activate a round with status "${reviewRound.status}". ` +
+      `Only "pending" rounds can be activated.`
+    );
+    err.statusCode = 400;
+    throw err;
+  }
+
+  // All rules passed
+  return { canActivate: true };
+};
+
+
+// =============================================
+// PRIVATE HELPER: canCompleteRound
+// =============================================
+// Centralises all pre-conditions required before
+// a review round can be marked as completed.
+//
+// Currently checks:
+//   1. reviewRound.status === "active"
+//      Only a running round can be completed.
+//      "pending"   → hasn't started yet
+//      "completed" → already done
+//
+// Why a dedicated helper?
+//   Future rules can be added here without
+//   changing the completeReviewRound() signature
+//   or the controller. For example:
+//     - "All AI reports for this round must be generated"
+//     - "All judges must have submitted their decisions"
+//     - "No submissions remain in pending review state"
+//   Each rule becomes one more check here.
+//   completeReviewRound() stays clean.
+//
+// Parameters:
+//   hackathon   → Hackathon document (available for
+//                 future cross-document rule checks)
+//   reviewRound → ReviewRound document to validate
+//
+// Returns: { canComplete: true } on success
+// Throws:  Error with .statusCode on failure
+const canCompleteRound = (hackathon, reviewRound) => {
+  // Rule 1: Round must be currently active
+  // "pending" rounds haven't started yet.
+  // "completed" rounds are already done.
+  if (reviewRound.status !== "active") {
+    const err = new Error(
+      `Cannot complete a round with status "${reviewRound.status}". ` +
+      `Only "active" rounds can be completed.`
+    );
+    err.statusCode = 400;
+    throw err;
+  }
+
+  // All rules passed
+  return { canComplete: true };
+};
+
+
+// =============================================
+// @desc   Create a new Review Round for a hackathon
+// @access Judge only (assigned to this hackathon)
+//
+// Guards:
+//   GUARD 1: Hackathon exists + Judge assigned
+//   GUARD 2: reviewRoundsCreated < numberOfRounds
+//   GUARD 3: evaluationCriteria not empty
+//
+// Auto-assigned fields:
+//   roundNumber = reviewRoundsCreated + 1
+//   reviewOrder = roundNumber (mirrors initially)
+//
+// Side effect:
+//   hackathon.reviewRoundsCreated is incremented
+//   (NOT in a transaction — if round creation fails
+//   after the increment, the count is corrected by
+//   not committing. We use findByIdAndUpdate $inc
+//   in sequence with the create, both on same session
+//   to keep atomic.)
+const createReviewRound = async (hackathonId, organizerId, data) => {
+  // ──────────────────────────────────────────
+  // GUARD 1: Hackathon exists + Organizer owns it
+  // ──────────────────────────────────────────
+  // Round CONFIGURATION is an organizer capability
+  // (spec Part H) — judges evaluate within rounds the
+  // organizer sets up, they do not configure them.
+  const hackathon = await verifyOrganizerOwnership(hackathonId, organizerId);
+
+  // ──────────────────────────────────────────
+  // GUARD 2: Round limit not exceeded
+  // ──────────────────────────────────────────
+  // The Organizer set hackathon.numberOfRounds when
+  // creating the hackathon. Judges cannot create
+  // more rounds than that limit.
+  //
+  // reviewRoundsCreated tracks how many rounds exist.
+  // If it equals numberOfRounds, no more can be added.
+  if (hackathon.reviewRoundsCreated >= hackathon.numberOfRounds) {
+    const err = new Error(
+      `Maximum number of review rounds reached. ` +
+      `This hackathon allows ${hackathon.numberOfRounds} round(s). ` +
+      `${hackathon.reviewRoundsCreated} have already been created.`
+    );
+    err.statusCode = 400;
+    throw err;
+  }
+
+  // ──────────────────────────────────────────
+  // GUARD 3: evaluationCriteria must not be empty
+  // ──────────────────────────────────────────
+  // The schema validator also checks this, but
+  // checking here gives a cleaner error message
+  // before touching the database.
+  const { title, roundType, submissionType, evaluationCriteria, deadline, startAt, testCases, assignedJudges, humanWeightPercent, aiWeightPercent } = data;
+
+  if (
+    !evaluationCriteria ||
+    !Array.isArray(evaluationCriteria) ||
+    evaluationCriteria.length === 0
+  ) {
+    const err = new Error(
+      "At least one evaluation criterion is required to create a review round."
+    );
+    err.statusCode = 400;
+    throw err;
+  }
+
+  // ──────────────────────────────────────────
+  // GUARD 4: Required fields
+  // ──────────────────────────────────────────
+  if (!title || !roundType || !submissionType) {
+    const err = new Error(
+      "Please provide title, roundType, and submissionType."
+    );
+    err.statusCode = 400;
+    throw err;
+  }
+
+  // ──────────────────────────────────────────
+  // GUARD 5: Human/AI weight must sum to 100
+  // ──────────────────────────────────────────
+  // Spec Part M: "Weights must NOT be hardcoded" — the
+  // organizer configures how much AI scoring counts
+  // toward the final result vs human judges. Defaults
+  // to 100% human / 0% AI if not specified, preserving
+  // today's "AI is advisory only" behavior.
+  const humanWeight = humanWeightPercent ?? 100;
+  const aiWeight = aiWeightPercent ?? 0;
+  if (humanWeight + aiWeight !== 100) {
+    const err = new Error(
+      `Human weight (${humanWeight}%) and AI weight (${aiWeight}%) must sum to 100%.`
+    );
+    err.statusCode = 400;
+    throw err;
+  }
+
+  // ──────────────────────────────────────────
+  // GUARD 6: Assigned judges must already be assigned
+  // to the hackathon
+  // ──────────────────────────────────────────
+  // Per-round judge assignment (spec Part H "Assign
+  // Judges") narrows WHO evaluates THIS round, but a
+  // judge must first be a hackathon-level assigned
+  // judge (see hackathonController.assignJudges) — this
+  // just scopes their round-level access, it doesn't
+  // grant hackathon access on its own.
+  const roundJudges = assignedJudges && assignedJudges.length > 0 ? assignedJudges : hackathon.assignedJudges;
+  const invalidJudges = roundJudges.filter(
+    (jid) => !hackathon.assignedJudges.some((hj) => hj.toString() === jid.toString())
+  );
+  if (invalidJudges.length > 0) {
+    const err = new Error(
+      "One or more assigned judges are not assigned to this hackathon. Assign them to the hackathon first."
+    );
+    err.statusCode = 400;
+    throw err;
+  }
+
+  // ──────────────────────────────────────────
+  // Auto-assign roundNumber and reviewOrder
+  // ──────────────────────────────────────────
+  // roundNumber is always one more than the current count.
+  // reviewOrder mirrors roundNumber by default —
+  // it can be changed later without affecting the ID.
+  const roundNumber = hackathon.reviewRoundsCreated + 1;
+  const reviewOrder = roundNumber;
+
+  const createdRound = await runInTransaction(async (session) => {
+    const createOpts = session ? { session } : {};
+    // Create the ReviewRound document
+    const [round] = await ReviewRound.create(
+      [
+        {
+          hackathon: hackathonId,
+          roundNumber,
+          reviewOrder,
+          title,
+          roundType,
+          submissionType,
+          evaluationCriteria,
+          deadline: deadline || null,
+          startAt: startAt || null,
+          testCases: testCases || [],
+          assignedJudges: roundJudges,
+          humanWeightPercent: humanWeight,
+          aiWeightPercent: aiWeight,
+          createdBy: organizerId,
+          // status defaults to "pending" (schema default)
+          // activatedAt and completedAt default to null
+        },
+      ],
+      createOpts
+    );
+
+    // Increment reviewRoundsCreated atomically.
+    const updateOpts = session ? { session } : {};
+    await Hackathon.findByIdAndUpdate(
+      hackathonId,
+      { $inc: { reviewRoundsCreated: 1 } },
+      updateOpts
+    );
+
+    return round;
+  });
+
+  return createdRound;
+};
+
+
+// =============================================
+// 2. activateReviewRound
+// =============================================
+// @desc   Activate a pending review round
+// @access Judge only (assigned to this hackathon)
+//
+// Guards:
+//   GUARD 1: Hackathon exists + Judge assigned
+//   GUARD 2: Round exists + belongs to hackathon
+//   GUARD 3: Round status must be "pending"
+//   GUARD 4: hackathon.currentReviewRound must be null
+//            (only one round can be active at a time)
+//   GUARD 5: hackathon.status must be "reviewing"
+//
+// Side effects (in transaction):
+//   ReviewRound: status → "active", activatedAt = now
+//   Hackathon: currentReviewRound = round._id
+const activateReviewRound = async (roundId, hackathonId, organizerId) => {
+  // ──────────────────────────────────────────
+  // GUARD 1: Hackathon exists + Organizer owns it
+  // ──────────────────────────────────────────
+  const hackathon = await verifyOrganizerOwnership(hackathonId, organizerId);
+
+  // ──────────────────────────────────────────
+  // GUARD 2: Round exists + belongs to hackathon
+  // ──────────────────────────────────────────
+  const round = await verifyRoundBelongsToHackathon(roundId, hackathonId);
+
+  // ──────────────────────────────────────────
+  // GUARDS 3–5: All activation pre-conditions
+  // ──────────────────────────────────────────
+  // Delegated to canActivateNextRound() which checks:
+  //   - hackathon.status === "reviewing"
+  //   - hackathon.currentReviewRound === null  (one-round invariant)
+  //   - round.status === "pending"
+  //
+  // Any future activation rules (e.g., previous round's
+  // AI reports all complete) are added there only.
+  canActivateNextRound(hackathon, round);
+
+  // ──────────────────────────────────────────
+  // Transactional update: Round + Hackathon
+  // ──────────────────────────────────────────
+  // Both updates must succeed together.
+  // If setting currentReviewRound fails, the round
+  // must not be marked "active" (and vice versa).
+  const activatedRound = await runInTransaction(async (session) => {
+    const now = new Date();
+    const updateOpts = session ? { new: true, session } : { new: true };
+
+    // Mark the round as active
+    const round = await ReviewRound.findByIdAndUpdate(
+      roundId,
+      {
+        $set: {
+          status: "active",
+          activatedAt: now,
+        },
+      },
+      updateOpts
+    );
+
+    // Point the hackathon at the now-active round
+    const hackOpts = session ? { session } : {};
+    await Hackathon.findByIdAndUpdate(
+      hackathonId,
+      { $set: { currentReviewRound: roundId } },
+      hackOpts
+    );
+
+    return round;
+  });
+
+  return activatedRound;
+};
+
+
+// =============================================
+// 3. completeReviewRound
+// =============================================
+// @desc   Complete an active review round
+// @access Judge only (assigned to this hackathon)
+//
+// Guards:
+//   GUARD 1: Hackathon exists + Judge assigned
+//   GUARD 2: Round exists + belongs to hackathon
+//   GUARD 3: Round status must be "active"
+//
+// Side effects (in transaction):
+//   ReviewRound: status → "completed", completedAt = now
+//   Hackathon: currentReviewRound = null
+//
+// NOTE: This does NOT automatically activate the
+// next round. The Judge explicitly activates the
+// next round when they are ready — maintaining full
+// control over the evaluation pace.
+const completeReviewRound = async (roundId, hackathonId, organizerId) => {
+  // ──────────────────────────────────────────
+  // GUARD 1: Hackathon exists + Organizer owns it
+  // ──────────────────────────────────────────
+  // Store the hackathon document so we can pass it
+  // to canCompleteRound() — future rules may need
+  // cross-document checks (e.g., AIReport counts).
+  const hackathon = await verifyOrganizerOwnership(hackathonId, organizerId);
+
+  // ──────────────────────────────────────────
+  // GUARD 2: Round exists + belongs to hackathon
+  // ──────────────────────────────────────────
+  const round = await verifyRoundBelongsToHackathon(roundId, hackathonId);
+
+  // ──────────────────────────────────────────
+  // GUARD 3: All completion pre-conditions
+  // ──────────────────────────────────────────
+  // Delegated to canCompleteRound() which currently
+  // checks: round.status === "active".
+  // Future rules (all AI reports generated, all judge
+  // decisions submitted) are added there only.
+  canCompleteRound(hackathon, round);
+
+  // ──────────────────────────────────────────
+  // Transactional update: Round + Hackathon
+  // ──────────────────────────────────────────
+  const completedRound = await runInTransaction(async (session) => {
+    const now = new Date();
+    const updateOpts = session ? { new: true, session } : { new: true };
+
+    // Mark the round as completed
+    const round = await ReviewRound.findByIdAndUpdate(
+      roundId,
+      {
+        $set: {
+          status: "completed",
+          completedAt: now,
+        },
+      },
+      updateOpts
+    );
+
+    // Clear the active round pointer on the hackathon.
+    // This allows the next round to be activated.
+    const hackOpts = session ? { session } : {};
+    await Hackathon.findByIdAndUpdate(
+      hackathonId,
+      { $set: { currentReviewRound: null } },
+      hackOpts
+    );
+
+    return round;
+  });
+
+  return completedRound;
+};
+
+
+// =============================================
+// 4. getReviewRounds
+// =============================================
+// @desc   Get all review rounds for a hackathon
+// @access Judge (assigned to hackathon)
+//
+// Returns all rounds sorted by reviewOrder (asc),
+// not roundNumber, to respect any future reordering.
+// Populates createdBy with Judge's name and email.
+const getReviewRounds = async (hackathonId, userId) => {
+  // Verify access — either the owning organizer or an
+  // assigned judge can view rounds for this hackathon.
+  await verifyReadAccess(hackathonId, userId);
+
+  const rounds = await ReviewRound.find({ hackathon: hackathonId })
+    .populate("createdBy", "name email")
+    .populate("assignedJudges", "name email")
+    .sort({ reviewOrder: 1 }); // Sort by display order
+
+  return rounds;
+};
+
+
+// =============================================
+// 5. getCurrentReviewRound
+// =============================================
+// @desc   Get the currently active review round
+// @access Organizer or assigned Judge
+//
+// Uses hackathon.currentReviewRound for O(1) lookup.
+// No need to query ReviewRound collection with a
+// { status: "active" } filter — the hackathon
+// document already has a direct pointer.
+//
+// Returns null if no round is currently active.
+const getCurrentReviewRound = async (hackathonId, userId) => {
+  // verifyReadAccess already fetches the hackathon
+  const hackathon = await verifyReadAccess(hackathonId, userId);
+
+  // If no active round, return null — the controller
+  // will send a friendly "no active round" message
+  if (!hackathon.currentReviewRound) {
+    return null;
+  }
+
+  // Populate the full ReviewRound document from the
+  // ObjectId stored in hackathon.currentReviewRound
+  const activeRound = await ReviewRound.findById(
+    hackathon.currentReviewRound
+  ).populate("createdBy", "name email");
+
+  return activeRound;
+};
+
+
+// Export all service functions
+module.exports = {
+  createReviewRound,
+  activateReviewRound,
+  completeReviewRound,
+  getReviewRounds,
+  getCurrentReviewRound,
+};

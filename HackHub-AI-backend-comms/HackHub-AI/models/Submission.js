@@ -1,0 +1,319 @@
+// =============================================
+//      HackHub AI — Submission Model
+// =============================================
+// This file defines the schema for a project
+// submission made by a Team in a Hackathon.
+//
+// Key design decisions:
+//   - One Submission per Team per Hackathon
+//     (enforced by compound unique index)
+//   - Submission is owned by a Team, not an individual
+//   - submittedBy records WHICH team member submitted
+//   - Evaluation data (scores, remarks) lives in
+//     AIReport and Judgment — NOT here
+//   - Submission is purely project delivery data
+//
+// Relationships:
+//   hackathon   → ref: Hackathon (parent container)
+//   team        → ref: Team (the submitting team)
+//   submittedBy → ref: User (the student who submitted)
+//
+// Lifecycle:
+//   "draft"     → Team saved but has not officially submitted
+//   "submitted" → Team has locked in their final submission
+//
+// Submission is allowed ONLY when:
+//   hackathon.teamsFormed     === true
+//   hackathon.submissionStatus === "open"
+//   hackathon.status          === "ongoing"
+//   current date              <= hackathon.submissionDeadline
+// =============================================
+
+const mongoose = require("mongoose");
+
+const submissionSchema = new mongoose.Schema(
+  {
+    // ------------------------------------------
+    // hackathon: The Hackathon this submission
+    // belongs to.
+    //
+    // Used to:
+    //   - Scope all queries to the correct event
+    //   - Verify submission rules (status, deadline)
+    //   - Link AIReports and Judgments back to this
+    // ------------------------------------------
+    hackathon: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Hackathon",
+      required: [true, "Hackathon is required"],
+    },
+
+    // ------------------------------------------
+    // team: The Team making this submission.
+    //
+    // A Submission belongs to a Team, not an
+    // individual student. This is because:
+    //   - The whole team develops together
+    //   - AI evaluation scores the team's work
+    //   - Judge decisions are made per team
+    //
+    // The compound index (hackathon + team) ensures
+    // only ONE submission exists per team per hackathon.
+    // ------------------------------------------
+    team: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Team",
+      required: [true, "Team is required"],
+    },
+
+    // ------------------------------------------
+    // submittedBy: The specific student (team member)
+    // who performed the submission action.
+    //
+    // Any registered member of the team can submit
+    // or update on behalf of the team.
+    //
+    // This is used for:
+    //   - Audit trail (who last submitted/edited)
+    //   - Accountability in dispute resolution
+    // ------------------------------------------
+    submittedBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      required: [true, "Submitting user is required"],
+    },
+
+    // ------------------------------------------
+    // title: The name of the project being submitted.
+    // Example: "EcoTrack — AI-Powered Carbon Footprint Monitor"
+    // ------------------------------------------
+    title: {
+      type: String,
+      required: [true, "Project title is required"],
+      trim: true,
+    },
+
+    // ------------------------------------------
+    // description: A detailed description of the
+    // project — what it does, how it works, and
+    // the problem it solves.
+    //
+    // This is the primary content the AI evaluation
+    // engine and Judge read during assessment.
+    // ------------------------------------------
+    description: {
+      type: String,
+      required: [true, "Project description is required"],
+      trim: true,
+    },
+
+    // ------------------------------------------
+    // githubLink: URL to the project's source code
+    // repository on GitHub (or any public git host).
+    //
+    // Used by the AI evaluation engine to assess
+    // code quality and project structure.
+    // Not required — some teams may have private repos.
+    // ------------------------------------------
+    githubLink: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+
+    // ------------------------------------------
+    // demoLink: URL to a live hosted demo of
+    // the project.
+    // Example: "https://ecotrack.vercel.app"
+    //
+    // Optional — not all teams will have a live demo.
+    // ------------------------------------------
+    demoLink: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+
+    // ------------------------------------------
+    // presentationLink: URL to the team's slide deck
+    // or presentation file.
+    // Example: Google Slides, Canva, or PowerPoint link.
+    //
+    // Used during Presentation and Demo review rounds.
+    // ------------------------------------------
+    presentationLink: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+
+    // ------------------------------------------
+    // videoLink: URL to a demo video or walkthrough
+    // of the project.
+    // Example: YouTube, Loom, or Google Drive link.
+    //
+    // Used during review rounds that require a
+    // video demonstration instead of a live session.
+    // ------------------------------------------
+    videoLink: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+
+    // ------------------------------------------
+    // attachments: Array of additional files or
+    // documents the team wants to include.
+    //
+    // Each attachment is an object with:
+    //   name → display label for the file
+    //   url  → link to the hosted file
+    //           (e.g., Google Drive, Dropbox, S3)
+    //
+    // Examples:
+    //   - Project report (PDF)
+    //   - Architecture diagram (PNG)
+    //   - Research paper (PDF)
+    //   - Database schema (image)
+    //
+    // Stored as an array to support multiple files.
+    // Default is an empty array.
+    // ------------------------------------------
+    attachments: [
+      {
+        name: {
+          type: String,
+          trim: true,
+        },
+        url: {
+          type: String,
+          trim: true,
+        },
+      },
+    ],
+
+    // ------------------------------------------
+    // status: The current state of this submission.
+    //
+    //   "draft"     → Team has saved their work but
+    //                 has not officially submitted yet.
+    //                 The team can still edit all fields.
+    //                 This is the default state on creation.
+    //
+    //   "submitted" → Team has locked in their final
+    //                 submission. The submission is now
+    //                 visible to Judges and the AI engine.
+    //                 Editing is only allowed while
+    //                 submissionStatus === "open" on
+    //                 the parent hackathon.
+    //
+    // NOTE: Evaluation data (scores, AI recommendations,
+    // judge decisions) is NEVER stored here.
+    // Those live in AIReport and Judgment models.
+    // ------------------------------------------
+    status: {
+      type: String,
+      enum: [
+        "draft",
+        "submitted",
+        "screening",
+        "originality_review",
+        "advanced_to_judging",
+        "eliminated",
+        "judge_review",
+        "evaluated",
+        "finalist",
+        "winner",
+        "not_selected",
+      ],
+      default: "draft",
+    },
+
+    eliminationReason: {
+      type: String,
+      default: "",
+    },
+
+    organizerDecision: {
+      type: String,
+      enum: ["pending", "advance", "manual_review", "eliminate"],
+      default: "pending",
+    },
+
+    // ------------------------------------------
+    // submittedAt: The exact date and time when the
+    // team officially submitted (status → "submitted").
+    //
+    // Separate from createdAt because a team may
+    // save a draft (createdAt) days before they
+    // officially submit (submittedAt).
+    //
+    // Null until the team sets status to "submitted".
+    // ------------------------------------------
+    submittedAt: {
+      type: Date,
+      default: null,
+    },
+
+    // ------------------------------------------
+    // version: An incrementing counter that tracks
+    // how many times this submission has been edited.
+    //
+    // Starts at 1 when the draft is first created.
+    // Incremented by 1 on EVERY successful update
+    // (including both draft edits and final submit).
+    //
+    // Example:
+    //   Draft created       → version = 1
+    //   Team edits links    → version = 2
+    //   Team updates desc   → version = 3
+    //   Team hits "Submit"  → version = 4
+    //
+    // Benefits:
+    //   - Audit trail: "This submission was edited 3 times"
+    //   - Dispute resolution: "I didn't change that file"
+    //   - Dashboard display: show edit history count
+    //   - Future extension: version-history system
+    //
+    // Managed entirely by submissionService.js —
+    // never set manually by the client.
+    // ------------------------------------------
+    version: {
+      type: Number,
+      default: 1,
+    },
+
+  },
+
+  // ------------------------------------------
+  // Timestamps: Mongoose auto-adds:
+  //   createdAt → when the draft was first saved
+  //   updatedAt → when the submission was last edited
+  // ------------------------------------------
+  { timestamps: true }
+);
+
+
+// =============================================
+// Compound Unique Index
+// =============================================
+// Ensures that the COMBINATION of (hackathon, team)
+// is unique across the "submissions" collection.
+//
+// This means:
+//   Team A + Hackathon X → FIRST submission  ✅ Allowed
+//   Team A + Hackathon X → SECOND submission ❌ MongoDB blocks it
+//   Team B + Hackathon X → Submission        ✅ Allowed (different team)
+//   Team A + Hackathon Y → Submission        ✅ Allowed (different hackathon)
+//
+// One team can only have ONE submission per hackathon.
+// If a team wants to update, they edit the existing
+// document — not create a new one.
+submissionSchema.index({ hackathon: 1, team: 1 }, { unique: true });
+
+
+// Create and export the Submission model.
+// MongoDB collection will be named "submissions".
+const Submission = mongoose.model("Submission", submissionSchema);
+
+module.exports = Submission;

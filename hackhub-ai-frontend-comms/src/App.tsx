@@ -1,0 +1,116 @@
+import { Routes, Route, Navigate } from "react-router-dom";
+import { PublicLayout } from "@/components/layout/PublicLayout";
+import { DashboardLayout } from "@/components/layout/DashboardLayout";
+import { ProtectedRoute } from "@/components/common/ProtectedRoute";
+
+import { LandingPage } from "@/pages/landing/LandingPage";
+import { LoginPage } from "@/pages/auth/LoginPage";
+import { RegisterPage } from "@/pages/auth/RegisterPage";
+import { ForgotPasswordPage } from "@/pages/auth/ForgotPasswordPage";
+import { JudgeActivationPage } from "@/pages/auth/JudgeActivationPage";
+import { NotFoundPage } from "@/pages/misc/NotFoundPage";
+import { SettingsPage } from "@/pages/shared/SettingsPage";
+import { NotificationsPage } from "@/pages/shared/NotificationsPage";
+
+import { StudentDashboard } from "@/pages/student/StudentDashboard";
+import { HackathonListPage } from "@/pages/student/HackathonListPage";
+import { StudentHackathonDetailPage } from "@/pages/student/StudentHackathonDetailPage";
+import { RegistrationWizardPage } from "@/pages/student/RegistrationWizardPage";
+import { MyRegistrationsPage } from "@/pages/student/MyRegistrationsPage";
+import { CertificatesPage } from "@/pages/student/CertificatesPage";
+import { MentorChatPage } from "@/pages/student/MentorChatPage";
+import { StudentOriginalityPreCheckPage } from "@/pages/student/StudentOriginalityPreCheckPage";
+import { MessagesPage } from "@/pages/shared/MessagesPage";
+
+import { OrganizerDashboard } from "@/pages/organizer/OrganizerDashboard";
+import { OrganizerHackathonListPage } from "@/pages/organizer/OrganizerHackathonListPage";
+import { CreateHackathonPage } from "@/pages/organizer/CreateHackathonPage";
+import { OrganizerHackathonManagePage } from "@/pages/organizer/OrganizerHackathonManagePage";
+import { ScreeningManagementPage } from "@/pages/organizer/ScreeningManagementPage";
+
+import { JudgeDashboard } from "@/pages/judge/JudgeDashboard";
+import { JudgeAssignedHackathonsPage } from "@/pages/judge/JudgeAssignedHackathonsPage";
+import { JudgeHackathonWorkspace } from "@/pages/judge/JudgeHackathonWorkspace";
+import { JudgeProjectScreeningPage } from "@/pages/judge/JudgeProjectScreeningPage";
+
+import { AdminDashboard } from "@/pages/admin/AdminDashboard";
+import { AdminUsersPage } from "@/pages/admin/AdminUsersPage";
+import { AdminAnalyticsPage } from "@/pages/admin/AdminAnalyticsPage";
+
+function App() {
+  return (
+    <Routes>
+      {/* Public */}
+      <Route element={<PublicLayout />}>
+        <Route path="/" element={<LandingPage />} />
+      </Route>
+      <Route path="/login" element={<LoginPage />} />
+      <Route path="/register" element={<RegisterPage />} />
+      <Route path="/forgot-password" element={<ForgotPasswordPage />} />
+      <Route path="/activate/:token" element={<JudgeActivationPage />} />
+
+      {/* Student */}
+      <Route element={<ProtectedRoute allowedRoles={["student"]} />}>
+        <Route element={<DashboardLayout />}>
+          <Route path="/student" element={<StudentDashboard />} />
+          <Route path="/student/hackathons" element={<HackathonListPage />} />
+          <Route path="/student/hackathons/:id" element={<StudentHackathonDetailPage />} />
+          <Route path="/student/hackathons/:id/register" element={<RegistrationWizardPage />} />
+          <Route path="/student/hackathons/:id/originality-precheck" element={<StudentOriginalityPreCheckPage />} />
+          <Route path="/student/originality-precheck" element={<StudentOriginalityPreCheckPage />} />
+          <Route path="/student/my-hackathons" element={<MyRegistrationsPage />} />
+          <Route path="/student/certificates" element={<CertificatesPage />} />
+          <Route path="/student/mentor" element={<MentorChatPage />} />
+          <Route path="/student/messages" element={<MessagesPage />} />
+          <Route path="/student/notifications" element={<NotificationsPage />} />
+          <Route path="/student/settings" element={<SettingsPage />} />
+        </Route>
+      </Route>
+
+      {/* Organizer */}
+      <Route element={<ProtectedRoute allowedRoles={["organizer"]} />}>
+        <Route element={<DashboardLayout />}>
+          <Route path="/organizer" element={<OrganizerDashboard />} />
+          <Route path="/organizer/hackathons" element={<OrganizerHackathonListPage />} />
+          <Route path="/organizer/hackathons/new" element={<CreateHackathonPage />} />
+          <Route path="/organizer/hackathons/:id" element={<OrganizerHackathonManagePage />} />
+          <Route path="/organizer/hackathons/:id/screening" element={<ScreeningManagementPage />} />
+          <Route path="/organizer/hackathons/:id/screening/:teamId" element={<ScreeningManagementPage />} />
+          <Route path="/organizer/messages" element={<MessagesPage />} />
+          <Route path="/organizer/notifications" element={<NotificationsPage />} />
+          <Route path="/organizer/settings" element={<SettingsPage />} />
+        </Route>
+      </Route>
+
+      {/* Judge */}
+      <Route element={<ProtectedRoute allowedRoles={["judge"]} />}>
+        <Route element={<DashboardLayout />}>
+          <Route path="/judge" element={<JudgeDashboard />} />
+          <Route path="/judge/hackathons" element={<JudgeAssignedHackathonsPage />} />
+          <Route path="/judge/hackathons/:id" element={<JudgeHackathonWorkspace />} />
+          <Route path="/judge/hackathons/:id/projects/:teamId/screening" element={<JudgeProjectScreeningPage />} />
+          <Route path="/judge/messages" element={<MessagesPage />} />
+          <Route path="/judge/notifications" element={<NotificationsPage />} />
+          <Route path="/judge/settings" element={<SettingsPage />} />
+        </Route>
+      </Route>
+
+      {/* Admin */}
+      <Route element={<ProtectedRoute allowedRoles={["admin"]} />}>
+        <Route element={<DashboardLayout />}>
+          <Route path="/admin" element={<AdminDashboard />} />
+          <Route path="/admin/users" element={<AdminUsersPage />} />
+          <Route path="/admin/analytics" element={<AdminAnalyticsPage />} />
+          <Route path="/admin/notifications" element={<NotificationsPage />} />
+          <Route path="/admin/settings" element={<SettingsPage />} />
+        </Route>
+      </Route>
+
+      <Route path="/404" element={<NotFoundPage />} />
+      <Route path="*" element={<Navigate to="/404" replace />} />
+    </Routes>
+  );
+}
+
+export default App;
+

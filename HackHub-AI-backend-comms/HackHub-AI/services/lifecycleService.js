@@ -1,0 +1,288 @@
+// =============================================
+//      HackHub AI — Lifecycle Service
+// =============================================
+// Implements the flexible hackathon lifecycle state
+// machine (spec Part F) on top of the `lifecycleStage`
+// field added to the Hackathon model in Phase 1, and
+// the `LifecycleEvent` audit trail model.
+//
+// Two kinds of transitions:
+//   1. AUTOMATIC — draft <-> registration_open <->
+//      registration_closed, driven purely by the
+//      registration schedule (registrationStartAt /
+//      registrationDeadline). The organizer never has
+//      to click anything for these; they're synced
+//      alongside registrationStatus every time a
+//      hackathon is read (see
+//      controllers/hackathonController.js).
+//   2. MANUAL — every stage from team_finalization
+//      onward requires an explicit organizer action,
+//      because each of those steps has real
+//      consequences (forming teams, allocating
+//      problems, starting the clock, etc) that should
+//      never happen silently.
+//
+// Every transition — automatic or manual — is logged
+// to LifecycleEvent for the organizer's audit trail.
+// =============================================
+
+const Hackathon = require("../models/Hackathon");
+const LifecycleEvent = require("../models/LifecycleEvent");
+const Registration = require("../models/Registration");
+const Team = require("../models/Team");
+const { computeRegistrationStatus } = require("../utils/registrationTiming");
+
+const fail = (message, statusCode = 400) => {
+  const err = new Error(message);
+  err.statusCode = statusCode;
+  return err;
+};
+
+// ---------------------------------------------
+// The full forward order of the lifecycle. Used to
+// derive "is this a forward or backward move" for any
+// requested transition.
+// ---------------------------------------------
+const STAGE_ORDER = [
+  "draft",
+  "registration_open",
+  "registration_closed",
+  "team_finalization",
+  "problem_allocation",
+  "hackathon_active",
+  "evaluation",
+  "results",
+  "completed",
+];
+
+// ---------------------------------------------
+// MANUAL_TRANSITIONS — explicit allow-list of stage
+// changes an organizer may trigger via
+// transitionLifecycle(). Keyed by current stage, value
+// is the set of stages it may move to.
+//
+// Moving OUT of registration_closed into team-formation
+// is manual; entering/leaving the registration stages
+// themselves is schedule/override driven (see
+// hackathonController.updateRegistrationStatus and
+// autoSyncLifecycleStage below).
+// ---------------------------------------------
+const MANUAL_TRANSITIONS = {
+  registration_closed: ["team_finalization"],
+  team_finalization: ["problem_allocation", "registration_closed"], // undo: reopen for team review
+  problem_allocation: ["hackathon_active", "team_finalization"], // undo: allocation wasn't confirmed yet
+  hackathon_active: ["evaluation"],
+  evaluation: ["results", "hackathon_active"], // undo: reopen building period for a grace period
+  results: ["completed", "evaluation"], // undo: re-review before finalizing
+  completed: [],
+};
+
+const isForwardMove = (from, to) => STAGE_ORDER.indexOf(to) > STAGE_ORDER.indexOf(from);
+
+// ---------------------------------------------
+// GUARDS — stage-specific preconditions beyond "is this
+// transition on the allow-list". These encode the real
+// safety rules (spec: "Do not allow arbitrary invalid
+// jumps").
+// ---------------------------------------------
+const GUARDS = {
+  team_finalization: async (h) => {
+    const regCount = await Registration.countDocuments({
+      hackathon: h._id,
+      status: "registered",
+    });
+    const teamCount = await Team.countDocuments({
+      hackathon: h._id,
+    });
+    if (regCount === 0 && teamCount === 0 && (h.registrationCount || 0) === 0) {
+      throw fail("Cannot move to team finalization — no one has registered yet.", 400);
+    }
+    // Reconcile registrationCount if out of sync
+    if (regCount > (h.registrationCount || 0)) {
+      h.registrationCount = regCount;
+      await Hackathon.findByIdAndUpdate(h._id, { registrationCount: regCount });
+    }
+  },
+  hackathon_active: (h) => {
+    if (h.problemAllocationStatus !== "confirmed") {
+      throw fail("Cannot start the hackathon before problem allocation has been confirmed.", 400);
+    }
+  },
+  evaluation: (h) => {
+    if (!h.hackathonEnd) {
+      throw fail("Set a hackathon end date before starting evaluation.", 400);
+    }
+  },
+  completed: (h) => {
+    if (h.problemAllocationStatus !== "confirmed") {
+      throw fail("Cannot complete a hackathon that never confirmed a problem allocation.", 400);
+    }
+  },
+};
+
+// ---------------------------------------------
+// autoSyncLifecycleStage — the automatic half of the
+// state machine. Called alongside registration-status
+// sync on every read. Only ever moves between
+// draft/registration_open/registration_closed — never
+// touches team_finalization or later, which are always
+// organizer-initiated.
+// ---------------------------------------------
+const autoSyncLifecycleStage = async (hackathon, now = new Date()) => {
+  if (!["draft", "registration_open", "registration_closed"].includes(hackathon.lifecycleStage)) {
+    return hackathon; // already past the auto-managed range
+  }
+
+  const regStatus = computeRegistrationStatus(hackathon, now);
+  let nextStage = hackathon.lifecycleStage;
+
+  if (regStatus === "open" && hackathon.lifecycleStage !== "registration_open") {
+    nextStage = "registration_open";
+  } else if (
+    (regStatus === "closed" || regStatus === "full") &&
+    hackathon.lifecycleStage === "registration_open"
+  ) {
+    nextStage = "registration_closed";
+  }
+
+  if (nextStage !== hackathon.lifecycleStage) {
+    const previousStage = hackathon.lifecycleStage;
+    hackathon.lifecycleStage = nextStage;
+    hackathon.lifecycleStageEnteredAt = now;
+    await hackathon.save();
+
+    await LifecycleEvent.create({
+      hackathon: hackathon._id,
+      actor: hackathon.organizer,
+      eventType: "stage_transition",
+      previousStage,
+      newStage: nextStage,
+      reason: "Automatic — driven by the configured registration schedule",
+    });
+  }
+
+  return hackathon;
+};
+
+// ---------------------------------------------
+// transitionLifecycle — the manual half. Organizer-
+// triggered stage change with full validation + audit
+// logging.
+// ---------------------------------------------
+const transitionLifecycle = async (hackathonId, organizerId, targetStage, reason) => {
+  const hackathon = await Hackathon.findById(hackathonId);
+  if (!hackathon) throw fail("Hackathon not found", 404);
+  if (hackathon.organizer.toString() !== organizerId.toString()) {
+    throw fail("Not authorized. Only the organizer who owns this hackathon can change its lifecycle stage.", 403);
+  }
+
+  if (!STAGE_ORDER.includes(targetStage)) {
+    throw fail(`Invalid lifecycle stage: "${targetStage}"`, 400);
+  }
+
+  const currentStage = hackathon.lifecycleStage;
+  const allowed = MANUAL_TRANSITIONS[currentStage] || [];
+  if (!allowed.includes(targetStage)) {
+    throw fail(
+      `Cannot move from "${currentStage}" to "${targetStage}". Allowed next stage(s): ${allowed.join(", ") || "none"}.`,
+      400
+    );
+  }
+
+  // Backward moves ("undo") always require a reason, so
+  // the audit trail explains why the organizer stepped
+  // back — forward moves are self-explanatory from the
+  // stage name alone and don't need one.
+  if (!isForwardMove(currentStage, targetStage) && !reason) {
+    throw fail(`A reason is required to move backward from "${currentStage}" to "${targetStage}".`, 400);
+  }
+
+  const guard = GUARDS[targetStage];
+  if (guard) await guard(hackathon);
+
+  const STAGE_STATUS_MAP = {
+    draft: "upcoming",
+    registration_open: "open",
+    registration_closed: "open",
+    team_finalization: "ongoing",
+    problem_allocation: "ongoing",
+    hackathon_active: "ongoing",
+    evaluation: "reviewing",
+    results: "completed",
+    completed: "completed",
+  };
+  if (STAGE_STATUS_MAP[targetStage]) {
+    hackathon.status = STAGE_STATUS_MAP[targetStage];
+  }
+
+  hackathon.lifecycleStage = targetStage;
+  hackathon.lifecycleStageEnteredAt = new Date();
+  await hackathon.save();
+
+  await LifecycleEvent.create({
+    hackathon: hackathon._id,
+    actor: organizerId,
+    eventType: "stage_transition",
+    previousStage: currentStage,
+    newStage: targetStage,
+    reason: reason || "",
+  });
+
+  return hackathon;
+};
+
+// ---------------------------------------------
+// getHistory — the organizer's lifecycle audit trail
+// ---------------------------------------------
+const getHistory = async (hackathonId) => {
+  return LifecycleEvent.find({ hackathon: hackathonId })
+    .populate("actor", "name email")
+    .sort({ createdAt: -1 });
+};
+
+// ---------------------------------------------
+// getTimer — server-authoritative countdown data for
+// the frontend (spec Part G: "Never reset because the
+// browser refreshed", "Use server timestamps"). The
+// frontend computes a clock-skew offset once from
+// serverTime and drives the visible countdown off
+// (Date.now() + offset), instead of trusting the local
+// clock outright.
+// ---------------------------------------------
+const getTimer = (hackathon, now = new Date()) => {
+  const registrationStatus = computeRegistrationStatus(hackathon, now);
+
+  const registration =
+    registrationStatus === "scheduled"
+      ? { phase: "scheduled", label: "Registration opens in", target: hackathon.registrationStartAt }
+      : registrationStatus === "open"
+      ? { phase: "open", label: "Registration closes in", target: hackathon.registrationDeadline }
+      : { phase: registrationStatus, label: null, target: null };
+
+  let hackathonTimer = { phase: "not_scheduled", label: null, target: null };
+  if (hackathon.hackathonStart && hackathon.hackathonEnd) {
+    if (now < new Date(hackathon.hackathonStart)) {
+      hackathonTimer = { phase: "before_start", label: "Hackathon starts in", target: hackathon.hackathonStart };
+    } else if (now >= new Date(hackathon.hackathonStart) && now <= new Date(hackathon.hackathonEnd)) {
+      hackathonTimer = { phase: "live", label: "Ends in", target: hackathon.hackathonEnd };
+    } else {
+      hackathonTimer = { phase: "ended", label: null, target: null };
+    }
+  }
+
+  return {
+    serverTime: now.toISOString(),
+    lifecycleStage: hackathon.lifecycleStage,
+    registration,
+    hackathon: hackathonTimer,
+  };
+};
+
+module.exports = {
+  STAGE_ORDER,
+  MANUAL_TRANSITIONS,
+  autoSyncLifecycleStage,
+  transitionLifecycle,
+  getHistory,
+  getTimer,
+};

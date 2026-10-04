@@ -1,0 +1,516 @@
+// =============================================
+// HackHub AI — Shared Types
+// Mirrors the backend Mongoose schemas 1:1.
+// Do NOT add fields that don't exist on the backend.
+// =============================================
+
+export type Role = "admin" | "organizer" | "judge" | "student";
+
+export type ExperienceLevel = "beginner" | "intermediate" | "advanced";
+
+export interface User {
+  id?: string;
+  _id?: string;
+  name: string;
+  email: string;
+  role: Role;
+  skills: string[];
+  interests: string[];
+  preferredDomain: string;
+  experienceLevel: ExperienceLevel;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export type HackathonStatus = "upcoming" | "open" | "ongoing" | "reviewing" | "completed";
+export type RegistrationPortalStatus = "scheduled" | "open" | "closed" | "full";
+export type SubmissionPortalStatus = "open" | "closed";
+export type LifecycleStage =
+  | "draft"
+  | "registration_open"
+  | "registration_closed"
+  | "team_finalization"
+  | "problem_allocation"
+  | "hackathon_active"
+  | "evaluation"
+  | "results"
+  | "completed";
+
+export interface PaymentConfig {
+  upiId: string;
+  qrCodeUrl: string;
+  instructions: string;
+  accountDetails: string;
+}
+
+export interface Hackathon {
+  _id: string;
+  title: string;
+  description: string;
+  /** @deprecated legacy free-text field, no longer collected at creation */
+  problemStatement: string;
+  rules: string[];
+  minTeamSize: number;
+  maxTeamSize: number;
+  maxRegistrations: number;
+  registrationCount: number;
+  registrationStartAt: string | null;
+  registrationDeadline: string;
+  registrationOverride: "none" | "closed_early";
+  submissionDeadline: string | null;
+  hackathonStart: string | null;
+  hackathonEnd: string | null;
+  numberOfRounds: number;
+  status: HackathonStatus;
+  lifecycleStage: LifecycleStage;
+  registrationStatus: RegistrationPortalStatus;
+  submissionStatus: SubmissionPortalStatus;
+  organizer: { _id: string; name: string; email: string } | string;
+  teamsFormed: boolean;
+  assignedJudges: ({ _id: string; name: string; email: string } | string)[];
+  currentReviewRound: string | null;
+  reviewRoundsCreated: number;
+  registrationFee: number;
+  paymentConfig: PaymentConfig;
+  teamFormationModes: ("existing_team" | "individual_ai")[];
+  problemAllocationStrategy: AllocationStrategy;
+  problemEvaluationStrategy: ProblemEvaluationStrategy;
+  problemAllocationStatus: "not_started" | "previewed" | "confirmed";
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface HackathonTimer {
+  serverTime: string;
+  lifecycleStage: LifecycleStage;
+  registration: { phase: string; label: string | null; target: string | null };
+  hackathon: { phase: string; label: string | null; target: string | null };
+}
+
+export interface LifecycleEvent {
+  _id: string;
+  hackathon: string;
+  actor: { _id: string; name: string; email: string } | string;
+  eventType: "stage_transition" | "deadline_extended" | "deadline_reopened" | "note";
+  previousStage: string | null;
+  newStage: string | null;
+  deadlineField: string;
+  previousDeadline: string | null;
+  newDeadline: string | null;
+  reason: string;
+  createdAt: string;
+}
+
+export type RegistrationStatus =
+  | "draft"
+  | "pending_payment"
+  | "payment_review"
+  | "registered"
+  | "withdrawn"
+  | "rejected";
+
+export type RegistrationStep =
+  | "team_choice"
+  | "team_details"
+  | "members"
+  | "skills"
+  | "payment"
+  | "confirmation"
+  | "done";
+
+export type TeamFormationMode = "existing_team" | "individual" | null;
+
+export interface Registration {
+  _id: string;
+  student: string | Pick<User, "_id" | "name" | "email" | "skills" | "interests" | "preferredDomain" | "experienceLevel">;
+  hackathon: string | Pick<Hackathon, "_id" | "title" | "problemStatement" | "status" | "registrationStatus" | "registrationDeadline" | "submissionDeadline">;
+  status: RegistrationStatus;
+  currentStep: RegistrationStep;
+  teamFormationMode: TeamFormationMode;
+  skills: string[];
+  technologyPreferences: string[];
+  domainInterests: string[];
+  payment: string | null;
+  confirmationEmail: {
+    status: "not_sent" | "sent" | "failed";
+    sentAt: string | null;
+    lastError: string;
+    retryCount: number;
+  };
+  registeredAt: string;
+  withdrawnAt: string | null;
+  team: string | null;
+}
+
+export interface ProblemStatement {
+  _id: string;
+  code: string;
+  title: string;
+  description: string;
+  domain: string;
+  difficulty: "easy" | "medium" | "hard";
+  requiredSkills: string[];
+  constraints: string;
+  expectedOutcome: string;
+  createdBy: string;
+  status: "active" | "disabled";
+  hackathons: string[];
+  capacity: number | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type AllocationStrategy = "random" | "skill_based" | "preference_based" | "ai_powered";
+export type ProblemEvaluationStrategy = "ai_only" | "judge_only" | "hybrid";
+export type AllocationStatus = "preview" | "confirmed" | "superseded";
+
+export interface AllocationEntry {
+  _id: string;
+  team: string | Pick<Team, "_id" | "teamName" | "teamNumber">;
+  problem: string | Pick<ProblemStatement, "_id" | "title" | "code" | "domain" | "difficulty">;
+  matchReasons: string[];
+  conflict: boolean;
+  conflictReason: string;
+}
+
+export interface ProblemAllocation {
+  _id: string;
+  hackathon: string;
+  strategy: AllocationStrategy;
+  entries: AllocationEntry[];
+  status: AllocationStatus;
+  generatedBy: string;
+  confirmedBy: string | null;
+  confirmedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type ConversationType = "organizer_team" | "organizer_judge" | "judge_team" | "announcement";
+
+export interface Conversation {
+  _id: string;
+  hackathon: string;
+  type: ConversationType;
+  participants: Pick<User, "_id" | "name" | "email" | "role">[];
+  team: { _id: string; teamName: string; teamNumber: number } | null;
+  subject: string;
+  lastMessageAt: string;
+  lastMessagePreview: string;
+  createdBy: string;
+  unreadCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface Message {
+  _id: string;
+  conversation: string;
+  sender: Pick<User, "_id" | "name" | "email" | "role">;
+  body: string;
+  readBy: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type NotificationType =
+  | "registration_confirmation"
+  | "payment_verification"
+  | "team_invitation"
+  | "team_formed"
+  | "problem_allocation"
+  | "evaluation_starting_soon"
+  | "evaluation_started"
+  | "qualification"
+  | "rejection"
+  | "feedback_available"
+  | "organizer_announcement"
+  | "message_received";
+
+export interface AppNotification {
+  _id: string;
+  recipient: string;
+  hackathon: string | null;
+  type: NotificationType;
+  title: string;
+  body: string;
+  actionUrl: string;
+  read: boolean;
+  readAt: string | null;
+  createdAt: string;
+}
+
+export type PaymentStatus = "pending" | "submitted" | "verified" | "rejected";
+
+export interface Payment {
+  _id: string;
+  hackathon: string;
+  registration: string;
+  team: string | null;
+  submittedBy: string | Pick<User, "_id" | "name" | "email">;
+  amount: number;
+  transactionReference: string;
+  status: PaymentStatus;
+  submittedAt: string | null;
+  verifiedBy: string | null;
+  verifiedAt: string | null;
+  rejectionReason: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type TeamStatus = "forming" | "active" | "eliminated" | "winner";
+export type TeamFormationModeBackend = "manual" | "ai";
+
+export interface Team {
+  _id: string;
+  hackathon: string;
+  teamNumber: number;
+  teamName: string;
+  description?: string;
+  members: Pick<User, "_id" | "name" | "email" | "skills" | "interests" | "preferredDomain" | "experienceLevel">[];
+  formedByAI: boolean;
+  formationMode: TeamFormationModeBackend;
+  createdBy: string | null;
+  assignedProblem: string | null;
+  status: TeamStatus;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type SubmissionStatus =
+  | "draft"
+  | "submitted"
+  | "screening"
+  | "originality_review"
+  | "advanced_to_judging"
+  | "eliminated"
+  | "judge_review"
+  | "evaluated"
+  | "finalist"
+  | "winner"
+  | "not_selected";
+
+export interface SubmissionAttachment {
+  name: string;
+  url: string;
+}
+
+export interface Submission {
+  _id: string;
+  hackathon: string;
+  team: string;
+  submittedBy: string;
+  title: string;
+  description: string;
+  githubLink: string;
+  demoLink: string;
+  presentationLink: string;
+  videoLink: string;
+  attachments: SubmissionAttachment[];
+  status: SubmissionStatus;
+  eliminationReason?: string;
+  organizerDecision?: "pending" | "advance" | "eliminate" | "manual_review";
+  submittedAt: string | null;
+  version: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type RoundType = "code" | "demo" | "presentation" | "final";
+export type SubmissionType = "github" | "video" | "presentation" | "live";
+export type RoundStatus = "pending" | "active" | "completed";
+
+export interface EvaluationCriterion {
+  _id?: string;
+  key: string;
+  name: string;
+  description: string;
+  aiPrompt: string;
+  mandatory: boolean;
+  maxScore: number;
+  passingScore: number;
+}
+
+export interface ReviewRound {
+  _id: string;
+  hackathon: string;
+  roundNumber: number;
+  reviewOrder: number;
+  title: string;
+  roundType: RoundType;
+  submissionType: SubmissionType;
+  submissionStatus: "open" | "closed";
+  evaluationCriteria: EvaluationCriterion[];
+  status: RoundStatus;
+  deadline: string | null;
+  createdBy: string;
+  activatedAt: string | null;
+  completedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type AIRecommendation = "advance" | "hold" | "eliminate" | "needs_manual_review";
+export type AIReportStatus = "pending" | "completed" | "failed";
+
+export interface CriterionScore {
+  _id?: string;
+  key: string;
+  score: number;
+  maxScore: number;
+  feedback: string;
+  confidence: number;
+}
+
+export interface AIReport {
+  _id: string;
+  hackathon: string;
+  reviewRound: string;
+  team: string | Pick<Team, "_id" | "teamName" | "teamNumber">;
+  submission: string | Submission;
+  criterionScores: CriterionScore[];
+  totalScore: number;
+  overallFeedback: string;
+  recommendation: AIRecommendation;
+  status: AIReportStatus;
+  provider: string;
+  modelName: string;
+  promptVersion: string;
+  generationTimeMs: number;
+  retryCount: number;
+  generatedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type JudgmentDecision = "advance" | "hold" | "eliminate";
+export type JudgmentConfidence = "high" | "medium" | "low";
+export type JudgmentStatus = "draft" | "finalized";
+
+export interface Judgment {
+  _id: string;
+  hackathon: string;
+  reviewRound: string;
+  team: string | Pick<Team, "_id" | "teamName" | "teamNumber">;
+  submission: string | Submission;
+  aiReport: string | AIReport | null;
+  aiRecommendationAtDecision: AIRecommendation | null;
+  decision: JudgmentDecision;
+  notes: string;
+  overridden: boolean;
+  overrideReason: string;
+  decisionConfidence: JudgmentConfidence;
+  internalComments: string;
+  status: JudgmentStatus;
+  decidedBy: string | null;
+  finalizedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface LeaderboardEntry {
+  _id: string;
+  rank: number | null;
+  displayRank: string;
+  team: string | Pick<Team, "_id" | "teamName" | "teamNumber">;
+  submission: string | null;
+  aiReport: string | null;
+  judgment: string;
+  totalScore: number;
+  decision: JudgmentDecision;
+  overridden: boolean;
+  notes: string;
+}
+
+export interface ResultStatistics {
+  totalTeams: number;
+  advanced: number;
+  onHold: number;
+  eliminated: number;
+  aiOverrideCount: number;
+  avgScore: number;
+  highestScore: number;
+  lowestScore: number;
+  advanceRate: number;
+}
+
+export type ResultDocStatus = "draft" | "published" | "archived";
+
+export interface RoundResult {
+  _id: string;
+  hackathon: string;
+  reviewRound: string | Pick<ReviewRound, "_id" | "title" | "roundNumber">;
+  version: number;
+  isLatest: boolean;
+  status: ResultDocStatus;
+  leaderboard: LeaderboardEntry[];
+  statistics: ResultStatistics;
+  publishedBy: string | null;
+  publishedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+// =============================================
+// Hackathon Type — frontend-only configuration
+// =============================================
+// NOTE: hackathonType is NOT a backend field.
+// It pre-configures numberOfRounds during creation
+// and drives the recommended judging structure display.
+export type HackathonType = "full_stack" | "frontend" | "model";
+
+export type RoundEvaluationMethod = "judge" | "ai";
+
+export interface HackathonRoundConfig {
+  roundNumber: number;
+  title: string;
+  evaluationMethod: RoundEvaluationMethod;
+  submissionLabel: string;
+  description: string;
+}
+
+export const HACKATHON_TYPE_CONFIGS: Record<
+  HackathonType,
+  { label: string; description: string; rounds: HackathonRoundConfig[] }
+> = {
+  full_stack: {
+    label: "Full-stack Development",
+    description: "Complete application development with problem understanding, AI evaluation, and UI review.",
+    rounds: [
+      { roundNumber: 1, title: "Problem Understanding", evaluationMethod: "judge", submissionLabel: "Approach document / explanation", description: "Students explain their problem understanding, solution approach, and technical reasoning." },
+      { roundNumber: 2, title: "AI / Model Evaluation", evaluationMethod: "ai", submissionLabel: "Project ZIP / GitHub link", description: "AI evaluates the project implementation against configured criteria." },
+      { roundNumber: 3, title: "UI Evaluation", evaluationMethod: "judge", submissionLabel: "Screen recording / video", description: "Judges review the user interface, usability, and visual design." },
+    ],
+  },
+  frontend: {
+    label: "Frontend Development",
+    description: "Frontend-focused evaluation with animations and UI review.",
+    rounds: [
+      { roundNumber: 1, title: "UI Animations", evaluationMethod: "ai", submissionLabel: "Implementation / GitHub link", description: "AI evaluates animation smoothness, transitions, and interaction quality." },
+      { roundNumber: 2, title: "UI Evaluation", evaluationMethod: "judge", submissionLabel: "Video / screenshots", description: "Judges review visual design, usability, and responsiveness." },
+    ],
+  },
+  model: {
+    label: "Model Development",
+    description: "AI/ML model development with automated evaluation.",
+    rounds: [
+      { roundNumber: 1, title: "AI / Model Evaluation", evaluationMethod: "ai", submissionLabel: "Model artifact / project", description: "AI analyzes the model against domain-specific metrics and scoring criteria." },
+    ],
+  },
+};
+
+// =============================================
+// API envelope types
+// =============================================
+export interface ApiSuccess<T> {
+  success: true;
+  message?: string;
+  [key: string]: unknown;
+}
+
+export interface ApiError {
+  success: false;
+  message: string;
+  stack?: string;
+}

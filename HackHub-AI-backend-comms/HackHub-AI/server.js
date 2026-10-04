@@ -1,0 +1,406 @@
+// =============================================
+//         HackHub AI — Entry Point
+// =============================================
+// This is the FIRST file Node.js runs.
+// It sets up the entire Express application:
+//   1. Loads environment variables
+//   2. Connects to MongoDB
+//   3. Configures middleware
+//   4. Registers all routes
+//   5. Starts the server
+// =============================================
+
+
+// ---------------------------------------------
+// STEP 1: Load Environment Variables
+// ---------------------------------------------
+// This MUST be the very first line.
+// It reads the .env file and loads all variables
+// into process.env so every other file can
+// access them (e.g., process.env.PORT).
+require("dotenv").config();
+
+
+// ---------------------------------------------
+// STEP 2: Import Required Packages
+// ---------------------------------------------
+
+// Express is the web framework that handles
+// incoming HTTP requests and sends responses.
+const express = require("express");
+
+// cors allows our React frontend (running on a
+// different port like 3000) to communicate with
+// this backend (running on port 5000).
+const cors = require("cors");
+
+// Our custom database connection function
+// from config/db.js
+const connectDB = require("./config/db");
+
+
+// ---------------------------------------------
+// STEP 3: Import Route Files
+// ---------------------------------------------
+// Each route file handles a specific feature area.
+// We import them here and register them below
+// under their respective URL prefixes.
+
+// Auth routes → handles /api/auth/*
+// (register, login, get profile)
+const authRoutes = require("./routes/authRoutes");
+
+// Hackathon routes → handles /api/hackathons/*
+// (create, read, update, delete, change status)
+const hackathonRoutes = require("./routes/hackathonRoutes");
+
+// Registration routes → handles /api/registrations/*
+// (register, withdraw, view registrations)
+const registrationRoutes = require("./routes/registrationRoutes");
+
+// Registration Wizard routes → handles /api/registration-wizard/*
+// (multi-step registration: team choice, team details,
+// members, skills, payment, finalize — see Phase 2)
+const registrationWizardRoutes = require("./routes/registrationWizardRoutes");
+
+
+// Team routes → handles /api/teams/*
+// (trigger AI formation, view all teams, view my team)
+const teamRoutes = require("./routes/teamRoutes");
+
+// Submission routes → handles /api/submissions/*
+// (save draft, submit project, view submission)
+const submissionRoutes = require("./routes/submissionRoutes");
+
+// Review Round routes → handles /api/review-rounds/*
+// (create, activate, complete, view rounds)
+const reviewRoundRoutes = require("./routes/reviewRoundRoutes");
+
+// AI Evaluation routes → handles /api/ai-reports/*
+// (generate, regenerate, retrieve reports, leaderboard)
+const aiEvaluationRoutes = require("./routes/aiEvaluationRoutes");
+
+// Judgment routes → handles /api/judgments/*
+// (create draft, update draft, finalize, view judgments)
+const judgmentRoutes = require("./routes/judgmentRoutes");
+
+// Results routes → handles /api/results/*
+// (publish results, leaderboard, version history, team result)
+const resultsRoutes = require("./routes/resultsRoutes");
+
+// Problem Bank routes → handles /api/problems/*
+// (create/edit/enable-disable problem statements,
+// associate them with hackathons — see Phase 4)
+const problemRoutes = require("./routes/problemRoutes");
+
+// Allocation routes → handles /api/allocations/*
+// (preview/confirm team-to-problem allocation — Phase 4)
+const allocationRoutes = require("./routes/allocationRoutes");
+
+// Evaluation Score routes → handles /api/evaluation-scores/*
+// (multi-judge independent per-criterion scoring — Part L)
+const evaluationScoreRoutes = require("./routes/evaluationScoreRoutes");
+
+// Qualification routes → handles /api/qualification/*
+// (organizer-configured qualification rules — Part N)
+const qualificationRoutes = require("./routes/qualificationRoutes");
+
+// Conversation routes → handles /api/conversations/*
+// (the real Communication Portal, replacing the "Coming
+// Soon" placeholder)
+const conversationRoutes = require("./routes/conversationRoutes");
+
+// Notification routes → handles /api/notifications/*
+const notificationRoutes = require("./routes/notificationRoutes");
+
+// Future routes will be imported here as we
+// build each module:
+// const adminRoutes = require("./routes/adminRoutes");
+
+
+
+// ---------------------------------------------
+// STEP 4: Connect to MongoDB
+// ---------------------------------------------
+// Call connectDB() to establish the database
+// connection. If it fails, the server shuts
+// down automatically (handled inside db.js).
+connectDB();
+
+
+// ---------------------------------------------
+// STEP 5: Create the Express Application
+// ---------------------------------------------
+// app is our Express application instance.
+// All middleware and routes are registered on it.
+const app = express();
+
+
+// ---------------------------------------------
+// STEP 6: Register Global Middleware
+// ---------------------------------------------
+// Middleware runs on EVERY request before it
+// reaches any route handler.
+// ORDER MATTERS: middleware runs top to bottom.
+
+// cors() allows cross-origin requests.
+// Without this, the browser blocks any request
+// from React (port 3000) to this server (port 5000).
+app.use(cors());
+
+// express.json() reads the request body and
+// converts it from raw JSON text to a JavaScript
+// object available as req.body.
+// Without this, req.body will be undefined.
+app.use(express.json());
+
+
+// ---------------------------------------------
+// STEP 7: Register Routes
+// ---------------------------------------------
+// app.use(prefix, routerFile) tells Express:
+// "Any request whose URL starts with <prefix>
+//  should be handled by <routerFile>."
+//
+// The prefix is REMOVED before passing to the
+// router, so inside authRoutes.js we write
+// "/register" not "/api/auth/register".
+
+// Health check — GET http://localhost:5000/
+// Confirms the server is running.
+app.get("/", (req, res) => {
+  res.json({
+    success: true,
+    message: "HackHub AI Backend is Running",
+  });
+});
+
+// Auth routes
+// Full URLs: /api/auth/register, /api/auth/login, /api/auth/me
+app.use("/api/auth", authRoutes);
+
+// Hackathon routes
+// Full URLs: /api/hackathons, /api/hackathons/:id, /api/hackathons/:id/status
+app.use("/api/hackathons", hackathonRoutes);
+
+// Registration routes
+// Full URLs: /api/registrations/my, /api/registrations/:hackathonId
+app.use("/api/registrations", registrationRoutes);
+
+// Registration Wizard routes
+// Full URLs:
+//   POST   /api/registration-wizard/:hackathonId/start
+//   GET    /api/registration-wizard/:hackathonId/state
+//   PATCH  /api/registration-wizard/:hackathonId/team-choice
+//   PATCH  /api/registration-wizard/:hackathonId/team-details
+//   PATCH  /api/registration-wizard/:hackathonId/members
+//   PATCH  /api/registration-wizard/:hackathonId/skills
+//   POST   /api/registration-wizard/:hackathonId/payment/initiate
+//   POST   /api/registration-wizard/:hackathonId/payment/submit
+//   POST   /api/registration-wizard/:hackathonId/finalize
+//   GET    /api/registration-wizard/:hackathonId/payments (organizer)
+//   PATCH  /api/registration-wizard/:hackathonId/payments/:paymentId/verify (organizer)
+app.use("/api/registration-wizard", registrationWizardRoutes);
+
+// Team routes
+// Full URLs: /api/teams/form/:id, /api/teams/:id, /api/teams/my/:id
+app.use("/api/teams", teamRoutes);
+
+// Submission routes
+// Full URLs: /api/submissions/draft/:id, /api/submissions/submit/:id, /api/submissions/my/:id
+app.use("/api/submissions", submissionRoutes);
+
+// Review Round routes
+// Full URLs:
+//   GET   /api/review-rounds/:hackathonId/current
+//   POST  /api/review-rounds/:hackathonId
+//   GET   /api/review-rounds/:hackathonId
+//   PATCH /api/review-rounds/:hackathonId/:roundId/activate
+//   PATCH /api/review-rounds/:hackathonId/:roundId/complete
+app.use("/api/review-rounds", reviewRoundRoutes);
+
+// AI Evaluation routes
+// Full URLs:
+//   GET  /api/ai-reports/:hackathonId/leaderboard
+//   POST /api/ai-reports/:hackathonId/generate-all
+//   GET  /api/ai-reports/:hackathonId/team/:teamId
+//   POST /api/ai-reports/:hackathonId/team/:teamId
+//   POST /api/ai-reports/:hackathonId/team/:teamId/regenerate
+app.use("/api/ai-reports", aiEvaluationRoutes);
+
+// Judgment routes
+// Full URLs:
+//   GET   /api/judgments/:hackathonId/team/:teamId
+//   GET   /api/judgments/:hackathonId
+//   POST  /api/judgments/:hackathonId
+//   PUT   /api/judgments/:hackathonId/:judgmentId
+//   PATCH /api/judgments/:hackathonId/:judgmentId/finalize
+app.use("/api/judgments", judgmentRoutes);
+
+// Results routes
+// Full URLs:
+//   GET  /api/results/my/:hackathonId
+//   POST /api/results/:hackathonId/publish
+//   GET  /api/results/:hackathonId/history
+//   GET  /api/results/:hackathonId/team/:teamId
+//   GET  /api/results/:hackathonId
+app.use("/api/results", resultsRoutes);
+
+// Problem Bank routes
+// Full URLs:
+//   POST   /api/problems
+//   GET    /api/problems/mine
+//   GET    /api/problems/hackathon/:hackathonId
+//   PATCH  /api/problems/:id
+//   PATCH  /api/problems/:id/status
+//   POST   /api/problems/:id/hackathons/:hackathonId
+//   DELETE /api/problems/:id/hackathons/:hackathonId
+app.use("/api/problems", problemRoutes);
+
+// Allocation routes
+// Full URLs:
+//   POST /api/allocations/:hackathonId/preview
+//   POST /api/allocations/:hackathonId/:allocationId/confirm
+//   GET  /api/allocations/:hackathonId
+app.use("/api/allocations", allocationRoutes);
+
+// Evaluation Score routes
+// Full URLs:
+//   PUT /api/evaluation-scores/:hackathonId/:roundId/:teamId
+//   GET /api/evaluation-scores/:hackathonId/:roundId/:teamId/mine
+//   GET /api/evaluation-scores/:hackathonId/:roundId/:teamId/aggregate
+//   GET /api/evaluation-scores/:hackathonId/:roundId/aggregates
+app.use("/api/evaluation-scores", evaluationScoreRoutes);
+
+// Qualification routes
+// Full URLs:
+//   PUT  /api/qualification/:hackathonId/:roundId/rule
+//   GET  /api/qualification/:hackathonId/:roundId/preview
+//   POST /api/qualification/:hackathonId/:roundId/finalize
+app.use("/api/qualification", qualificationRoutes);
+
+// Conversation routes
+// Full URLs:
+//   GET  /api/conversations
+//   GET  /api/conversations/:conversationId/messages
+//   POST /api/conversations/:conversationId/messages
+//   POST /api/conversations/hackathons/:hackathonId/organizer-team/mine
+//   POST /api/conversations/hackathons/:hackathonId/organizer-team/:teamId
+//   POST /api/conversations/hackathons/:hackathonId/organizer-judge/:judgeId
+//   POST /api/conversations/hackathons/:hackathonId/judge-team/:judgeId/mine
+//   POST /api/conversations/hackathons/:hackathonId/judge-team/:judgeId/:teamId
+//   POST /api/conversations/hackathons/:hackathonId/announcements
+app.use("/api/conversations", conversationRoutes);
+
+// Notification routes
+// Full URLs:
+//   GET   /api/notifications
+//   PATCH /api/notifications/:id/read
+//   PATCH /api/notifications/read-all
+app.use("/api/notifications", notificationRoutes);
+
+// Judge account management (Organizer creates/manages judge accounts)
+const judgeAccountRoutes = require("./routes/judgeAccountRoutes");
+app.use("/api/judge-accounts", judgeAccountRoutes);
+
+// Future routes will be registered here:
+// app.use("/api/admin", adminRoutes);
+
+// GitHub repository analysis
+const githubRoutes = require("./routes/githubRoutes");
+app.use("/api/github", githubRoutes);
+
+// Originality / plagiarism screening
+const originalityRoutes = require("./routes/originalityRoutes");
+app.use("/api/originality", originalityRoutes);
+
+// Team advancement (organizer shortlisting)
+const advancementRoutes = require("./routes/advancementRoutes");
+app.use("/api/advancement", advancementRoutes);
+
+// Payments (Razorpay & Online verification)
+const paymentRoutes = require("./routes/paymentRoutes");
+app.use("/api/payments", paymentRoutes);
+
+
+// ---------------------------------------------
+// STEP 8: 404 — Route Not Found Handler
+// ---------------------------------------------
+// This middleware runs only when NO route above
+// matched the incoming request URL.
+//
+// In Express, any middleware defined AFTER all
+// routes acts as a catch-all fallback.
+//
+// Example:
+//   GET /api/unknown-endpoint
+//   → No route matches
+//   → Falls through to here
+//   → Client receives a clean 404 JSON response
+//
+// Must be placed AFTER all routes and
+// BEFORE the global error handler.
+app.use((req, res, next) => {
+  res.status(404).json({
+    success: false,
+    message: `Route not found: ${req.method} ${req.originalUrl}`,
+  });
+});
+
+
+// ---------------------------------------------
+// STEP 9: Global Error Handler
+// ---------------------------------------------
+// This is Express's special 4-argument middleware.
+// The first argument "err" is what makes Express
+// recognize this as an error-handling middleware.
+// It ONLY runs when next(err) is called from any
+// upstream route or middleware.
+//
+// Why do we need this?
+//   Without it, unhandled errors cause Express to
+//   send a raw HTML error page — confusing for
+//   API clients expecting JSON.
+//
+// Stack trace visibility:
+//   Development → stack trace included (helps debugging)
+//   Production  → stack trace hidden (security best practice)
+//   Stack traces can reveal internal file paths,
+//   library versions, and logic that attackers exploit.
+//
+// This MUST be the very last middleware registered.
+// Express requires exactly 4 parameters (err, req, res, next)
+// to identify this function as an error handler.
+// eslint-disable-next-line no-unused-vars
+app.use((err, req, res, next) => {
+  // Log the full error to the server console.
+  // This is visible only to developers — never sent to clients.
+  console.error(`[ERROR] ${err.message}`);
+
+  // Use the status code attached to the error object if set,
+  // otherwise fall back to 500 Internal Server Error.
+  // Example of setting a custom code upstream:
+  //   const err = new Error("Not found");
+  //   err.statusCode = 404;
+  //   next(err);
+  const statusCode = err.statusCode || 500;
+
+  res.status(statusCode).json({
+    success: false,
+    message: err.message || "An unexpected server error occurred",
+    // Show stack trace in development, hide it in production.
+    // Set NODE_ENV=production in your .env for deployment.
+    stack: process.env.NODE_ENV === "production" ? undefined : err.stack,
+  });
+});
+
+
+// ---------------------------------------------
+// Read the PORT from .env (process.env.PORT).
+// The server listens for incoming requests on
+// this port. Once listening, we log a message.
+const PORT = process.env.PORT || 5000;
+
+app.listen(PORT, () => {
+  console.log(`🚀 Server is running on http://localhost:${PORT}`);
+});

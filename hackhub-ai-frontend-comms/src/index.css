@@ -1,0 +1,253 @@
+@import "tailwindcss";
+
+@theme {
+  /* ═══════════════════════════════════════════
+     HACKHUB AI — CARTOON DESIGN SYSTEM TOKENS
+     Derived from IntroAnimation visual DNA
+     ═══════════════════════════════════════════ */
+
+  /* ─── Typography ─── */
+  --font-display: "Fredoka", "Comic Sans MS", "Arial Rounded MT Bold", cursive;
+  --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, sans-serif;
+
+  /* ─── Brand Palette ─── */
+  --hackhub-cream: #FFF8E7;
+  --hackhub-cream-dark: #FFE9C7;
+  --hackhub-cream-deep: #FFDCA8;
+
+  --hackhub-orange: #FF6B35;
+  --hackhub-orange-dark: #E85A28;
+  --hackhub-orange-light: #FF8A5C;
+  --hackhub-orange-soft: #FFF0E8;
+
+  --hackhub-yellow: #FFCF4A;
+  --hackhub-yellow-light: #FFE28A;
+  --hackhub-yellow-soft: #FFF9E0;
+
+  --hackhub-red: #FF7B7B;
+  --hackhub-red-dark: #E95F5F;
+  --hackhub-red-soft: #FFF0F0;
+
+  --hackhub-blue: #72D6FF;
+  --hackhub-blue-dark: #45BFEF;
+  --hackhub-blue-soft: #E8F7FF;
+
+  --hackhub-green: #B8E8C1;
+  --hackhub-green-light: #D9F5DE;
+  --hackhub-green-dark: #72C982;
+  --hackhub-green-soft: #F0FBF2;
+
+  --hackhub-ink: #1F2937;
+  --hackhub-ink-light: #374151;
+  --hackhub-ink-muted: #6B7280;
+  --hackhub-white: #FFFFFF;
+
+  /* ─── Semantic Aliases ─── */
+  --color-brand: var(--hackhub-orange);
+  --color-brand-hover: var(--hackhub-orange-dark);
+  --color-brand-light: var(--hackhub-orange-soft);
+
+  --color-background: var(--hackhub-cream);
+  --color-surface: var(--hackhub-white);
+  --color-surface-elevated: var(--hackhub-white);
+  --color-surface-interactive: #FFF5EC;
+
+  --color-border: var(--hackhub-ink);
+  --color-border-subtle: #E5E7EB;
+
+  --color-text: var(--hackhub-ink);
+  --color-text-secondary: var(--hackhub-ink-light);
+  --color-muted: var(--hackhub-ink-muted);
+  --color-muted-light: #9CA3AF;
+
+  --color-primary: var(--hackhub-orange);
+  --color-primary-hover: var(--hackhub-orange-dark);
+  --color-primary-light: var(--hackhub-orange-soft);
+
+  --color-success: var(--hackhub-green-dark);
+  --color-success-light: var(--hackhub-green-soft);
+  --color-success-muted: var(--hackhub-green);
+
+  --color-warning: var(--hackhub-yellow);
+  --color-warning-light: var(--hackhub-yellow-soft);
+
+  --color-danger: var(--hackhub-red-dark);
+  --color-danger-light: var(--hackhub-red-soft);
+
+  --color-info: var(--hackhub-blue-dark);
+  --color-info-light: var(--hackhub-blue-soft);
+
+  /* ─── Cartoon Shadows ─── */
+  --shadow-xs: 0 2px 0 var(--hackhub-ink);
+  --shadow-sm: 0 4px 0 var(--hackhub-ink);
+  --shadow-md: 0 6px 0 var(--hackhub-ink);
+  --shadow-lg: 0 8px 0 var(--hackhub-ink);
+  --shadow-xl: 0 10px 0 var(--hackhub-ink);
+  --shadow-2xl: 0 12px 0 var(--hackhub-ink);
+  --shadow-card: 0 6px 0 var(--hackhub-ink);
+  --shadow-soft: 0 4px 0 var(--hackhub-ink);
+  --shadow-float: 0 10px 25px rgba(31, 41, 55, 0.14), 0 6px 0 var(--hackhub-ink);
+  --shadow-glow-orange: 0 20px 50px rgba(255, 107, 53, 0.18);
+
+  /* ─── Radii ─── */
+  --radius-sm: 12px;
+  --radius-md: 16px;
+  --radius-lg: 20px;
+  --radius-xl: 24px;
+  --radius-2xl: 28px;
+  --radius-3xl: 32px;
+  --radius-4xl: 40px;
+  --radius-full: 9999px;
+
+  /* ─── Cartoon Border Widths ─── */
+  --border-normal: 3px;
+  --border-thick: 4px;
+  --border-thin: 2px;
+}
+
+/* ═══════════════════════════════════════════
+   BASE STYLES
+   ═══════════════════════════════════════════ */
+
+html, body, #root {
+  height: 100%;
+}
+
+body {
+  background-color: var(--hackhub-cream);
+  color: var(--hackhub-ink);
+  font-family: var(--font-display);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* Default border color for Tailwind's `border` utility */
+* {
+  border-color: var(--hackhub-ink);
+}
+
+::selection {
+  background-color: var(--hackhub-orange-soft);
+  color: var(--hackhub-orange-dark);
+}
+
+/* ─── Focus Ring System ─── */
+:focus-visible {
+  outline: 3px solid var(--hackhub-orange);
+  outline-offset: 2px;
+  border-radius: var(--radius-sm);
+}
+
+/* ─── Scrollbar ─── */
+.scrollbar-thin::-webkit-scrollbar { width: 8px; height: 8px; }
+.scrollbar-thin::-webkit-scrollbar-track { background: var(--hackhub-cream); }
+.scrollbar-thin::-webkit-scrollbar-thumb {
+  background-color: var(--hackhub-cream-dark);
+  border-radius: var(--radius-full);
+  border: 2px solid var(--hackhub-cream);
+}
+.scrollbar-thin::-webkit-scrollbar-thumb:hover {
+  background-color: var(--hackhub-orange-light);
+}
+
+/* ═══════════════════════════════════════════
+   ANIMATIONS
+   ═══════════════════════════════════════════ */
+
+@keyframes fade-in {
+  from { opacity: 0; transform: translateY(6px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+.animate-fade-in { animation: fade-in 0.35s cubic-bezier(0.16, 0.84, 0.24, 1); }
+
+@keyframes shimmer {
+  0%   { background-position: -200% 0; }
+  100% { background-position: 200% 0; }
+}
+.animate-shimmer {
+  background: linear-gradient(
+    90deg,
+    var(--hackhub-cream) 0%,
+    var(--hackhub-cream-dark) 50%,
+    var(--hackhub-cream) 100%
+  );
+  background-size: 200% 100%;
+  animation: shimmer 1.8s ease-in-out infinite;
+}
+
+@keyframes bounce-dot {
+  0%, 80%, 100% { transform: translateY(0); }
+  40% { transform: translateY(-12px); }
+}
+
+@keyframes pulse-ring {
+  0%   { transform: scale(0.95); opacity: 1; }
+  70%  { transform: scale(1.2); opacity: 0; }
+  100% { transform: scale(0.95); opacity: 0; }
+}
+.animate-pulse-ring {
+  animation: pulse-ring 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+}
+
+@keyframes float {
+  0%, 100% { transform: translateY(0px); }
+  50%      { transform: translateY(-6px); }
+}
+.animate-float {
+  animation: float 4s ease-in-out infinite;
+}
+
+@keyframes wiggle {
+  0%, 100% { transform: rotate(0deg); }
+  25% { transform: rotate(-2deg); }
+  75% { transform: rotate(2deg); }
+}
+
+/* ═══════════════════════════════════════════
+   UTILITY CLASSES
+   ═══════════════════════════════════════════ */
+
+/* Cartoon card base */
+.cartoon-card {
+  background: var(--hackhub-white);
+  border: 3px solid var(--hackhub-ink);
+  border-radius: var(--radius-xl);
+  box-shadow: 0 6px 0 var(--hackhub-ink);
+}
+
+.cartoon-card-lg {
+  border-radius: var(--radius-2xl);
+  box-shadow: 0 8px 0 var(--hackhub-ink);
+}
+
+.cartoon-card-sm {
+  border-radius: var(--radius-lg);
+  box-shadow: 0 4px 0 var(--hackhub-ink);
+}
+
+/* Cartoon interactive hover */
+.cartoon-hover {
+  transition: transform 0.2s cubic-bezier(0.16, 0.84, 0.24, 1),
+              box-shadow 0.2s cubic-bezier(0.16, 0.84, 0.24, 1);
+}
+.cartoon-hover:hover {
+  transform: translateY(-4px);
+  box-shadow: 0 10px 0 var(--hackhub-ink);
+}
+.cartoon-hover:active {
+  transform: translateY(2px);
+  box-shadow: 0 3px 0 var(--hackhub-ink);
+}
+
+/* ─── Reduced Motion ─── */
+@media (prefers-reduced-motion: reduce) {
+  .animate-fade-in,
+  .animate-shimmer,
+  .animate-float,
+  .animate-pulse-ring {
+    animation: none;
+  }
+  .cartoon-hover:hover {
+    transform: none;
+  }
+}

@@ -1,0 +1,162 @@
+// =============================================
+//      HackHub AI — Submission Routes
+// =============================================
+// This file maps all submission-related URL
+// endpoints to the correct controller functions
+// with appropriate middleware applied.
+//
+// Mounted in server.js under: /api/submissions
+//
+// Full URLs:
+//   PUT  /api/submissions/draft/:hackathonId   → Student saves/updates draft
+//   POST /api/submissions/submit/:hackathonId  → Student officially submits
+//   GET  /api/submissions/my/:hackathonId      → Student views their submission
+//
+// All routes are Student-only.
+// Business logic and all 7 validation gates live
+// in services/submissionService.js.
+//
+// Middleware order on every route:
+//   protect → authorize("student") → controller
+// =============================================
+
+const express = require("express");
+const router = express.Router();
+
+// Import controller functions
+const {
+  saveDraft,
+  submitProject,
+  getMySubmission,
+  getTeamSubmission,
+  getHackathonSubmissions,
+} = require("../controllers/submissionController");
+
+// Import middleware
+const { protect } = require("../middleware/authMiddleware");
+const { authorize } = require("../middleware/roleMiddleware");
+
+
+// =============================================
+// ROUTE ORDERING — NO CONFLICTS
+// =============================================
+// All three routes have different static prefixes
+// (/draft/, /submit/, /my/) followed by the same
+// dynamic :hackathonId segment.
+//
+// Because the static prefixes are all distinct,
+// Express will never confuse one route for another
+// regardless of the order they are defined.
+//
+// Comparison to previous modules:
+//   /registrations/my vs /:hackathonId → ordering critical
+//   /submissions/draft vs /submit vs /my → no conflict
+//   (all three have unique static prefixes before :hackathonId)
+// =============================================
+
+
+// =============================================
+// PUT /api/submissions/draft/:hackathonId
+// =============================================
+// Student saves or updates their team's project draft.
+//
+// Behavior:
+//   First call  → Creates a new draft (version = 1)
+//   Subsequent  → Updates existing draft (version++)
+//
+// Partial update supported:
+//   Only fields present in the request body are updated.
+//   Missing fields are NOT overwritten with empty values.
+//
+// Uses PUT (not POST) because the intent is:
+//   "Create-or-replace this team's draft for this hackathon"
+//   — a PUT is idempotent in intent (same endpoint, create or update).
+//
+// Returns: success, action ("created"/"updated"), version, status, submission
+//
+// NOTE: Only team members can call this route.
+//       Membership is verified in submissionService.runGates() (GATE 7).
+//
+// FUTURE: When a team leader feature is added, restrict
+//         draft editing to the team leader only:
+//         if (team.leader.toString() !== req.user._id.toString()) → 403
+router.put(
+  "/draft/:hackathonId",
+  protect,
+  authorize("student"),
+  saveDraft
+);
+
+
+// =============================================
+// POST /api/submissions/submit/:hackathonId
+// =============================================
+// Student officially submits their team's project.
+//
+// Behavior:
+//   - Transitions submission from "draft" → "submitted"
+//   - Records submittedAt timestamp
+//   - Increments version one final time
+//   - Submission becomes IMMUTABLE after this call
+//
+// No request body is needed or accepted.
+// The team must have already created a draft via
+// PUT /draft/:hackathonId with a title and description.
+//
+// Returns: success, status ("submitted"), version, submittedAt
+//
+// NOTE: Any team member can submit in the current version.
+//
+// FUTURE: Restrict to team leader only:
+//         if (team.leader.toString() !== req.user._id.toString()) → 403
+router.post(
+  "/submit/:hackathonId",
+  protect,
+  authorize("student"),
+  submitProject
+);
+
+
+// =============================================
+// GET /api/submissions/my/:hackathonId
+// =============================================
+// Student views their team's current submission.
+//
+// Behavior:
+//   If no draft exists yet:
+//     → 200 with { submission: null, message: "not created yet" }
+//   If draft or submission exists:
+//     → 200 with full submission document
+//
+// Returns null with a friendly message instead of 404
+// because "no submission yet" is normal and expected
+// before a team starts working.
+//
+// GATE 4 and GATE 5 are SKIPPED for this route:
+//   - Teams can always VIEW their submission, even after
+//     the portal closes or the deadline passes.
+//   - Only create/update operations are blocked after closing.
+router.get(
+  "/my/:hackathonId",
+  protect,
+  authorize("student"),
+  getMySubmission
+);
+
+// GET /api/submissions/:hackathonId/team/:teamId
+router.get(
+  "/:hackathonId/team/:teamId",
+  protect,
+  getTeamSubmission
+);
+
+// GET /api/submissions/:hackathonId
+router.get(
+  "/:hackathonId",
+  protect,
+  authorize("organizer", "judge", "admin"),
+  getHackathonSubmissions
+);
+
+// Export the router
+module.exports = router;

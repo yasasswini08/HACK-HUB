@@ -1,0 +1,101 @@
+// =============================================
+//      HackHub AI — Notification Model
+// =============================================
+// Powers the in-app notification center (spec section
+// 37). One document per (recipient, event) — deliberately
+// simple and denormalized so the notification bell can
+// render without joining into the source entity (payment,
+// team, evaluation round, etc.) on every request.
+//
+// Relationships:
+//   recipient → ref: User
+//   hackathon → ref: Hackathon (for scoping/filtering)
+// =============================================
+
+const mongoose = require("mongoose");
+
+const notificationSchema = new mongoose.Schema(
+  {
+    recipient: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      required: [true, "Recipient is required"],
+    },
+
+    hackathon: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Hackathon",
+      default: null,
+    },
+
+    // ------------------------------------------
+    // type: what kind of event this is — matches the
+    // list of supported notifications in spec section 37.
+    // ------------------------------------------
+    type: {
+      type: String,
+      enum: [
+        "registration_confirmation",
+        "payment_verification",
+        "team_invitation",
+        "team_formed",
+        "problem_allocation",
+        "evaluation_starting_soon",
+        "evaluation_started",
+        "qualification",
+        "rejection",
+        "feedback_available",
+        "organizer_announcement",
+        "message_received",
+        "submission_received",
+        "ai_screening_completed",
+        "originality_screening_completed",
+        "advancement",
+        "elimination",
+        "judge_assigned",
+        "judge_review_completed",
+        "results_published",
+      ],
+      required: [true, "Notification type is required"],
+    },
+
+    title: {
+      type: String,
+      required: [true, "Title is required"],
+      trim: true,
+    },
+
+    body: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+
+    // Optional deep link the frontend can navigate to
+    // when the notification is clicked, e.g.
+    // "/student/hackathons/:id/team".
+    actionUrl: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+
+    read: {
+      type: Boolean,
+      default: false,
+    },
+
+    readAt: {
+      type: Date,
+      default: null,
+    },
+  },
+
+  { timestamps: true }
+);
+
+notificationSchema.index({ recipient: 1, read: 1, createdAt: -1 });
+
+const Notification = mongoose.model("Notification", notificationSchema);
+
+module.exports = Notification;

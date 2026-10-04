@@ -1,0 +1,118 @@
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { hackathonsApi, type CreateHackathonPayload, type UpdateHackathonPayload } from "@/api/hackathons";
+import type { HackathonStatus, SubmissionPortalStatus, LifecycleStage } from "@/types";
+
+export const hackathonKeys = {
+  all: ["hackathons"] as const,
+  detail: (id: string) => ["hackathons", id] as const,
+  assigned: ["hackathons", "assigned"] as const,
+};
+
+export function useHackathons() {
+  return useQuery({ queryKey: hackathonKeys.all, queryFn: () => hackathonsApi.getAll() });
+}
+
+export function useHackathon(id: string | undefined) {
+  return useQuery({
+    queryKey: hackathonKeys.detail(id ?? ""),
+    queryFn: () => hackathonsApi.getById(id as string),
+    enabled: !!id,
+  });
+}
+
+export function useAssignedHackathons() {
+  return useQuery({ queryKey: hackathonKeys.assigned, queryFn: () => hackathonsApi.getAssigned() });
+}
+
+// ---------------------------------------------
+// useHackathonTimer — server-authoritative countdown
+// data (spec Part G). Polls periodically since the
+// underlying phase (scheduled/open/live/ended) can
+// change without the user doing anything.
+// ---------------------------------------------
+export function useHackathonTimer(id: string | undefined) {
+  return useQuery({
+    queryKey: ["hackathons", id, "timer"],
+    queryFn: () => hackathonsApi.getTimer(id as string),
+    enabled: !!id,
+    refetchInterval: 30_000, // re-sync with the server every 30s to correct drift
+  });
+}
+
+// ---------------------------------------------
+// Lifecycle (Phase 5)
+// ---------------------------------------------
+export function useTransitionLifecycle(id: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ targetStage, reason }: { targetStage: LifecycleStage; reason?: string }) =>
+      hackathonsApi.transitionLifecycle(id, targetStage, reason),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: hackathonKeys.detail(id) });
+      qc.invalidateQueries({ queryKey: ["hackathons", id, "lifecycle-history"] });
+    },
+  });
+}
+
+export function useLifecycleHistory(id: string | undefined) {
+  return useQuery({
+    queryKey: ["hackathons", id, "lifecycle-history"],
+    queryFn: () => hackathonsApi.getLifecycleHistory(id as string),
+    enabled: !!id,
+  });
+}
+
+export function useCreateHackathon() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (data: CreateHackathonPayload) => hackathonsApi.create(data),
+    onSuccess: () => qc.invalidateQueries({ queryKey: hackathonKeys.all }),
+  });
+}
+
+export function useUpdateHackathonStatus(id: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (status: HackathonStatus) => hackathonsApi.updateStatus(id, status),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: hackathonKeys.detail(id) });
+      qc.invalidateQueries({ queryKey: hackathonKeys.all });
+    },
+  });
+}
+
+export function useUpdateRegistrationStatus(id: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (status: "open" | "closed") => hackathonsApi.updateRegistrationStatus(id, status),
+    onSuccess: () => qc.invalidateQueries({ queryKey: hackathonKeys.detail(id) }),
+  });
+}
+
+export function useUpdateSubmissionStatus(id: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (status: SubmissionPortalStatus) => hackathonsApi.updateSubmissionStatus(id, status),
+    onSuccess: () => qc.invalidateQueries({ queryKey: hackathonKeys.detail(id) }),
+  });
+}
+
+export function useAssignJudges(id: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (judgeIds: string[]) => hackathonsApi.assignJudges(id, judgeIds),
+    onSuccess: () => qc.invalidateQueries({ queryKey: hackathonKeys.detail(id) }),
+  });
+}
+
+export function useUpdateHackathon(id: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (data: UpdateHackathonPayload) => hackathonsApi.update(id, data),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: hackathonKeys.detail(id) });
+      qc.invalidateQueries({ queryKey: hackathonKeys.all });
+      qc.invalidateQueries({ queryKey: ["hackathons", id, "lifecycle-history"] });
+    },
+  });
+}
