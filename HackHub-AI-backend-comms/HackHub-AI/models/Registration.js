@@ -189,6 +189,8 @@ const registrationSchema = new mongoose.Schema(
       sentAt: { type: Date, default: null },
       lastError: { type: String, default: "" },
       retryCount: { type: Number, default: 0 },
+      messageId: { type: String, default: "" },
+      provider: { type: String, default: "" },
     },
 
     // ------------------------------------------

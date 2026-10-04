@@ -124,6 +124,8 @@ const createJudge = async (req, res, next) => {
 
     // Persist email delivery status on the judge document
     user.invitationEmailStatus = emailResult.status;
+    user.invitationEmailMessageId = emailResult.messageId || "";
+    user.invitationEmailProvider = emailResult.provider || "";
     if (emailResult.status === "sent") {
       user.lastInvitationSentAt = new Date();
       user.invitationEmailError = "";
@@ -138,7 +140,7 @@ const createJudge = async (req, res, next) => {
       success: true,
       message: isEmailSent
         ? `Judge account created and invitation sent to ${user.email}.`
-        : `Judge account created successfully. However, the activation email could not be delivered (${emailResult.error || "Connection timeout"}). Please retry or share the activation link.`,
+        : `Judge account created successfully. However, the activation email could not be delivered (${emailResult.error || "Delivery failed"}). Please retry or share the activation link.`,
       judge: {
         id: user._id,
         name: user.name,
@@ -146,6 +148,8 @@ const createJudge = async (req, res, next) => {
         accountStatus: user.accountStatus,
         invitationEmailStatus: user.invitationEmailStatus,
         invitationEmailError: user.invitationEmailError,
+        invitationEmailMessageId: user.invitationEmailMessageId,
+        invitationEmailProvider: user.invitationEmailProvider,
       },
       emailStatus: emailResult.status,
       // Provide activation link if email delivery failed so organizer has a fallback
@@ -167,7 +171,7 @@ const listJudges = async (req, res, next) => {
     const { hackathonId } = req.params;
 
     const hackathon = await Hackathon.findById(hackathonId)
-      .populate("assignedJudges", "name email accountStatus invitationEmailStatus invitationEmailError lastInvitationSentAt createdAt");
+      .populate("assignedJudges", "name email accountStatus invitationEmailStatus invitationEmailError invitationEmailMessageId invitationEmailProvider lastInvitationSentAt createdAt");
 
     if (!hackathon) {
       return res.status(404).json({
@@ -189,6 +193,8 @@ const listJudges = async (req, res, next) => {
       accountStatus: j.accountStatus || "active",
       invitationEmailStatus: j.invitationEmailStatus || (j.accountStatus === "active" ? "sent" : "pending"),
       invitationEmailError: j.invitationEmailError || "",
+      invitationEmailMessageId: j.invitationEmailMessageId || "",
+      invitationEmailProvider: j.invitationEmailProvider || "",
       lastInvitationSentAt: j.lastInvitationSentAt,
       createdAt: j.createdAt,
     }));
@@ -243,6 +249,18 @@ const resendActivation = async (req, res, next) => {
       });
     }
 
+    // Debounce protection: enforce minimum 15 seconds between resend calls
+    if (judge.lastInvitationSentAt) {
+      const msSinceLast = Date.now() - new Date(judge.lastInvitationSentAt).getTime();
+      if (msSinceLast < 15000) {
+        const remainingSec = Math.ceil((15000 - msSinceLast) / 1000);
+        return res.status(429).json({
+          success: false,
+          message: `Please wait ${remainingSec} second(s) before requesting another activation email.`,
+        });
+      }
+    }
+
     // Generate new token, invalidate old one
     const rawToken = crypto.randomBytes(32).toString("hex");
     const hashedToken = crypto
@@ -267,6 +285,8 @@ const resendActivation = async (req, res, next) => {
     });
 
     judge.invitationEmailStatus = emailResult.status;
+    judge.invitationEmailMessageId = emailResult.messageId || "";
+    judge.invitationEmailProvider = emailResult.provider || "";
     if (emailResult.status === "sent") {
       judge.lastInvitationSentAt = new Date();
       judge.invitationEmailError = "";
@@ -281,7 +301,7 @@ const resendActivation = async (req, res, next) => {
       success: true,
       message: isEmailSent
         ? `Activation email resent successfully to ${judge.email}.`
-        : `Activation token refreshed, but email sending failed (${emailResult.error || "Connection timeout"}). Please retry or share the activation link.`,
+        : `Activation token refreshed, but email sending failed (${emailResult.error || "Delivery failed"}). Please retry or share the activation link.`,
       emailStatus: emailResult.status,
       ...(emailResult.status === "failed" ? { activationUrl } : {}),
     });
@@ -291,4 +311,47 @@ const resendActivation = async (req, res, next) => {
 };
 
 
-module.exports = { createJudge, listJudges, resendActivation };
+// =============================================
+// @desc    Diagnostic test for backend email delivery
+// @route   POST /api/judge-accounts/:hackathonId/test-email
+// @access  Private — Organizer or Admin only
+// =============================================
+const testEmailDiagnostic = async (req, res, next) => {
+  try {
+    const { hackathonId } = req.params;
+
+    const hackathon = await Hackathon.findById(hackathonId);
+    if (!hackathon) {
+      return res.status(404).json({
+        success: false,
+        message: "Hackathon not found.",
+      });
+    }
+    if (hackathon.organizer.toString() !== req.user._id.toString() && req.user.role !== "admin") {
+      return res.status(403).json({
+        success: false,
+        message: "Only the hackathon organizer or admin can run email diagnostics.",
+      });
+    }
+
+    const { testEmailDelivery, getEmailProviderStatus } = require("../services/emailService");
+    const targetEmail = (req.body.toEmail || req.user.email).trim().toLowerCase();
+    const providerStatus = getEmailProviderStatus();
+
+    const result = await testEmailDelivery({ toEmail: targetEmail });
+
+    res.status(result.status === "sent" ? 200 : 400).json({
+      success: result.status === "sent",
+      message: result.status === "sent"
+        ? `Diagnostic test email sent successfully via ${result.provider} to ${targetEmail}`
+        : `Diagnostic email delivery failed: ${result.error}`,
+      providerStatus,
+      result,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+
+module.exports = { createJudge, listJudges, resendActivation, testEmailDiagnostic };

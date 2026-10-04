@@ -140,6 +140,22 @@ const userSchema = new mongoose.Schema(
     },
 
     // ------------------------------------------
+    // invitationEmailMessageId: Provider message identifier
+    // ------------------------------------------
+    invitationEmailMessageId: {
+      type: String,
+      default: "",
+    },
+
+    // ------------------------------------------
+    // invitationEmailProvider: Transport used ("resend" | "sendgrid" | "smtp" | "none")
+    // ------------------------------------------
+    invitationEmailProvider: {
+      type: String,
+      default: "",
+    },
+
+    // ------------------------------------------
     // skills: List of technical skills the student has
     // Used by AI team formation to create balanced teams
     // Example: ["React", "Node.js", "Python", "MongoDB"]
