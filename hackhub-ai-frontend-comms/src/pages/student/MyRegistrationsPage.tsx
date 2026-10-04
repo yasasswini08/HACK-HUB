@@ -61,7 +61,8 @@ export function MyRegistrationsPage() {
             const h =
               typeof reg.hackathon === "string" ? null : reg.hackathon;
 
-            const hackathonId = extractId(reg.hackathon as never);
+            const hackathonId = extractId(reg.hackathon) || extractId((reg as any).hackathonId);
+            const teamName = (reg as any).team?.teamName || "";
 
             return (
               <Card
@@ -75,6 +76,12 @@ export function MyRegistrationsPage() {
                       <h2 className="truncate text-base font-semibold text-[--color-text]">
                         {h?.title ?? "Hackathon"}
                       </h2>
+
+                      {teamName && (
+                        <p className="mt-1 text-xs font-bold text-[var(--hackhub-orange)] truncate">
+                          Team {teamName}
+                        </p>
+                      )}
 
                       <div className="mt-2 flex items-center gap-2 text-xs text-[--color-muted]">
                         <CalendarDays className="h-3.5 w-3.5 shrink-0" />
@@ -97,14 +104,17 @@ export function MyRegistrationsPage() {
                     </p>
                   )}
 
-                  {/* Hackathon status */}
+                  {/* Hackathon status & stage */}
                   {h && (
-                    <div className="mt-5">
-                      <p className="mb-2 text-xs font-medium text-[--color-muted]">
-                        Hackathon status
-                      </p>
-
-                      <StatusBadge status={h.status} />
+                    <div className="mt-4 space-y-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <StatusBadge status={h.status} />
+                        {(h as any).lifecycleStage && (
+                          <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-700 capitalize">
+                            Stage: {String((h as any).lifecycleStage).replace(/_/g, " ")}
+                          </span>
+                        )}
+                      </div>
                     </div>
                   )}
                 </div>
@@ -114,13 +124,13 @@ export function MyRegistrationsPage() {
                   <Link
                     to={`/student/hackathons/${hackathonId}`}
                     className={buttonVariants({
-                      variant: "outline",
+                      variant: reg.status === "registered" ? "primary" : "outline",
                       size: "sm",
                       className:
-                        "w-full justify-between group-hover:border-[--color-primary] group-hover:text-[--color-primary]",
+                        "w-full justify-between font-bold",
                     })}
                   >
-                    View hackathon
+                    {reg.status === "registered" ? "Open Hackathon" : "View Hackathon"}
                     <ArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-1" />
                   </Link>
                 </div>

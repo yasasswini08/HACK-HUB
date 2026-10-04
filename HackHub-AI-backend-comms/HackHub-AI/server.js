@@ -143,10 +143,54 @@ const app = express();
 // reaches any route handler.
 // ORDER MATTERS: middleware runs top to bottom.
 
-// cors() allows cross-origin requests.
-// Without this, the browser blocks any request
-// from React (port 3000) to this server (port 5000).
-app.use(cors());
+// ---------------------------------------------
+// CORS Configuration
+// Supports:
+//   1. Local development (http://localhost:5173, http://localhost:3000)
+//   2. Production Vercel deployment (https://hack-hub-gules.vercel.app)
+//   3. Dynamic Vercel preview URLs (*.vercel.app)
+//   4. Configurable origins via CORS_ORIGINS / FRONTEND_URL env vars
+// ---------------------------------------------
+const rawAllowed = [
+  process.env.FRONTEND_URL,
+  process.env.CORS_ORIGIN,
+  ...(process.env.CORS_ORIGINS ? process.env.CORS_ORIGINS.split(",") : []),
+  "http://localhost:5173",
+  "http://localhost:3000",
+  "http://127.0.0.1:5173",
+  "https://hack-hub-gules.vercel.app",
+]
+  .filter(Boolean)
+  .map((s) => s.trim().replace(/\/+$/, ""));
+
+const allowedOrigins = [...new Set(rawAllowed)];
+
+const corsOptions = {
+  origin: function (origin, callback) {
+    // Allow non-browser requests (like curl, postman, server-to-server) where origin is undefined
+    if (!origin) return callback(null, true);
+
+    // Exact match
+    if (allowedOrigins.includes(origin)) {
+      return callback(null, true);
+    }
+
+    // Allow any Vercel preview deployment for this project (*.vercel.app)
+    if (/^https:\/\/hack-hub(-[a-z0-9-]+)?\.vercel\.app$/.test(origin) || origin.endsWith(".vercel.app")) {
+      return callback(null, true);
+    }
+
+    // Origin not allowed
+    return callback(new Error(`CORS blocked request from origin: ${origin}`));
+  },
+  credentials: true,
+  methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+  allowedHeaders: ["Content-Type", "Authorization", "X-Requested-With", "Accept"],
+  optionsSuccessStatus: 204,
+};
+
+app.use(cors(corsOptions));
+app.options("*", cors(corsOptions));
 
 // express.json() reads the request body and
 // converts it from raw JSON text to a JavaScript

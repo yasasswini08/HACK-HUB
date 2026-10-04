@@ -210,7 +210,7 @@ export function StudentHackathonDetailPage() {
           <div>
             <div className="flex flex-wrap items-center gap-2">
               <StatusBadge status={h.status} />
-              <StatusBadge status={h.registrationStatus} />
+              {h.registrationStatus && <StatusBadge status={h.registrationStatus} />}
             </div>
             <h1 className="mt-2 text-2xl font-bold font-[var(--font-display)] text-[--color-text]">{h.title}</h1>
             <p className="mt-2 max-w-2xl text-sm text-[--color-muted]">{h.description || h.problemStatement}</p>
@@ -271,7 +271,7 @@ export function StudentHackathonDetailPage() {
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
           <Card className="p-4 border-2 shadow-[0_4px_0_var(--hackhub-ink)]">
             <h4 className="text-xs font-bold text-gray-500 uppercase">Current Stage</h4>
-            <p className="mt-1 font-bold text-lg">{h.lifecycleStage.replace(/_/g, ' ')}</p>
+            <p className="mt-1 font-bold text-lg">{h.lifecycleStage ? h.lifecycleStage.replace(/_/g, ' ') : "Upcoming"}</p>
           </Card>
           <Card className="p-4 border-2 shadow-[0_4px_0_var(--hackhub-ink)]">
             <h4 className="text-xs font-bold text-gray-500 uppercase">Problem</h4>

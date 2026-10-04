@@ -39,7 +39,8 @@ export function initials(name: string): string {
     .join("");
 }
 
-export function extractId(ref: string | { _id: string } | null | undefined): string {
+export function extractId(ref: any): string {
   if (!ref) return "";
-  return typeof ref === "string" ? ref : ref._id;
+  if (typeof ref === "string") return ref;
+  return ref._id || ref.id || ref.hackathonId || "";
 }

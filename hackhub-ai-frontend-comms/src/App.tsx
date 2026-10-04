@@ -15,6 +15,8 @@ import { NotificationsPage } from "@/pages/shared/NotificationsPage";
 import { StudentDashboard } from "@/pages/student/StudentDashboard";
 import { HackathonListPage } from "@/pages/student/HackathonListPage";
 import { StudentHackathonDetailPage } from "@/pages/student/StudentHackathonDetailPage";
+import { StudentHackathonRouter } from "@/pages/student/StudentHackathonRouter";
+import { StudentHackathonWorkspacePage } from "@/pages/student/StudentHackathonWorkspacePage";
 import { RegistrationWizardPage } from "@/pages/student/RegistrationWizardPage";
 import { MyRegistrationsPage } from "@/pages/student/MyRegistrationsPage";
 import { CertificatesPage } from "@/pages/student/CertificatesPage";
@@ -51,14 +53,20 @@ function App() {
 
       {/* Student */}
       <Route element={<ProtectedRoute allowedRoles={["student"]} />}>
+        {/* Dedicated Immersive Student Hackathon Workspace */}
+        <Route path="/student/hackathons/:id/workspace" element={<StudentHackathonWorkspacePage />} />
+        <Route path="/student/hackathons/:id/workspace/:section" element={<StudentHackathonWorkspacePage />} />
+        <Route path="/student/hackathons/:id/:section" element={<StudentHackathonRouter />} />
+        <Route path="/student/hackathons/:id" element={<StudentHackathonRouter />} />
+
         <Route element={<DashboardLayout />}>
           <Route path="/student" element={<StudentDashboard />} />
           <Route path="/student/hackathons" element={<HackathonListPage />} />
-          <Route path="/student/hackathons/:id" element={<StudentHackathonDetailPage />} />
           <Route path="/student/hackathons/:id/register" element={<RegistrationWizardPage />} />
           <Route path="/student/hackathons/:id/originality-precheck" element={<StudentOriginalityPreCheckPage />} />
           <Route path="/student/originality-precheck" element={<StudentOriginalityPreCheckPage />} />
           <Route path="/student/my-hackathons" element={<MyRegistrationsPage />} />
+          <Route path="/student/my-teams" element={<Navigate to="/student/my-hackathons" replace />} />
           <Route path="/student/certificates" element={<CertificatesPage />} />
           <Route path="/student/mentor" element={<MentorChatPage />} />
           <Route path="/student/messages" element={<MessagesPage />} />

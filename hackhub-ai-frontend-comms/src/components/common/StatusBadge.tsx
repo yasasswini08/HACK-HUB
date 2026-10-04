@@ -31,11 +31,18 @@ const statusTone: Record<string, "default" | "primary" | "success" | "warning" |
   failed: "danger",
 };
 
-export function StatusBadge({ status }: { status: string }) {
+export function StatusBadge({ status, className }: { status?: string | null; className?: string }) {
+  if (!status) {
+    return (
+      <Badge tone="default" className={className || "capitalize"}>
+        Active
+      </Badge>
+    );
+  }
   const tone = statusTone[status] ?? "default";
-  const label = status.replace(/_/g, " ");
+  const label = typeof status === "string" ? status.replace(/_/g, " ") : String(status);
   return (
-    <Badge tone={tone} className="capitalize">
+    <Badge tone={tone} className={className || "capitalize"}>
       {label}
     </Badge>
   );
