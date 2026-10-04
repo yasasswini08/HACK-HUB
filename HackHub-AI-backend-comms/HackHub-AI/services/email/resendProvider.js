@@ -4,11 +4,14 @@
 // Sends emails via Resend's REST API over HTTPS:
 //   POST https://api.resend.com/emails
 //
-// Advantages on Render:
-//   - Uses standard HTTPS port 443 (never blocked by Render)
-//   - Bounded request timeout with AbortSignal
-//   - Never exposes API keys in logs or errors
-//   - Free tier includes 100 emails/day, 3,000/month
+// Complies with Resend Free Tier testing rules:
+//   - Without a verified custom domain, Resend allows
+//     sending testing emails only to the account owner
+//     (yasasswini.idimukkala.27@gmail.com).
+//   - External recipients return HTTP 403 (Forbidden),
+//     which is cleanly categorized as a recipient/domain
+//     restriction, NOT as an authentication failure.
+//   - Never exposes API keys in logs or responses.
 // =============================================
 
 class ResendProvider {
@@ -20,9 +23,9 @@ class ResendProvider {
 
   /**
    * Sanitizes from address:
-   * If user configured a free webmail address (e.g. @gmail.com)
-   * which Resend rejects without custom domain verification,
-   * fall back to the safe Resend test address.
+   * With Resend's test domain, "from" must be onboarding@resend.dev
+   * or a domain verified in resend.com/domains. Free webmail
+   * addresses (e.g. @gmail.com) are rejected by Resend.
    */
   resolveFromAddress(overrideFrom) {
     const candidate = overrideFrom || this.from;
@@ -34,10 +37,12 @@ class ResendProvider {
 
   /**
    * Sends transactional email via Resend HTTPS API.
-   * Never throws. Always returns { status: "sent" | "failed", ... }
+   * Never throws to the caller. Always returns:
+   *   { status: "sent" | "failed", messageId?, error?, provider: "resend", statusCode? }
    */
   async send({ to, subject, html, text, from }) {
     if (!this.apiKey) {
+      console.error("[emailService] Resend API key is missing. Set RESEND_API_KEY in Render environment variables.");
       return {
         status: "failed",
         error: "Resend API key is missing. Set RESEND_API_KEY in Render environment variables.",
@@ -72,8 +77,9 @@ class ResendProvider {
 
       const data = await response.json().catch(() => null);
 
+      // HTTP 200 / 201: Successfully dispatched by Resend
       if (response.ok && data?.id) {
-        console.log(`[emailService] Email accepted by Resend (id: ${data.id})`);
+        console.log(`[emailService] Email accepted by Resend (id: ${data.id}) to: ${recipients.join(", ")}`);
         return {
           status: "sent",
           messageId: data.id,
@@ -81,20 +87,38 @@ class ResendProvider {
         };
       }
 
-      // Handle HTTP error responses
       const errorMessage = data?.message || response.statusText || `HTTP ${response.status}`;
-      console.error(`[emailService] Resend rejected request (${response.status}): ${errorMessage}`);
 
-      if (response.status === 401 || response.status === 403) {
+      // HTTP 401 Unauthorized: Invalid or missing API key
+      if (response.status === 401) {
+        console.error(`[emailService] Resend API key unauthorized (401): ${errorMessage}`);
         return {
           status: "failed",
-          error: `Resend authentication failed: ${errorMessage}. Check RESEND_API_KEY.`,
+          error: "Resend API authentication failed: Invalid or expired API key. Check RESEND_API_KEY in Render environment variables.",
           provider: "resend",
-          statusCode: response.status,
+          statusCode: 401,
         };
       }
 
+      // HTTP 403 Forbidden: Recipient or domain restriction (Resend Free Tier test mode)
+      // DO NOT call this "authentication failed" — auth was valid, but recipient is restricted
+      if (response.status === 403) {
+        console.warn(`[emailService] Resend recipient/domain restriction (403): ${errorMessage}`);
+        const userFriendlyMessage =
+          data?.message ||
+          "Resend test mode restriction: In free testing mode without a verified custom domain, emails can only be sent to the verified account owner (yasasswini.idimukkala.27@gmail.com). To send to other recipients, verify a custom domain at resend.com/domains.";
+        return {
+          status: "failed",
+          error: userFriendlyMessage,
+          provider: "resend",
+          statusCode: 403,
+          restriction: "unverified_domain",
+        };
+      }
+
+      // HTTP 422 Unprocessable Entity: Malformed email, invalid payload, etc.
       if (response.status === 422) {
+        console.warn(`[emailService] Resend payload validation error (422): ${errorMessage}`);
         return {
           status: "failed",
           error: `Resend validation error: ${errorMessage}`,
@@ -103,18 +127,33 @@ class ResendProvider {
         };
       }
 
+      // HTTP 429 Too Many Requests: Rate limit
       if (response.status === 429) {
+        console.warn(`[emailService] Resend rate limit reached (429): ${errorMessage}`);
         return {
           status: "failed",
-          error: "Resend rate limit exceeded (429). Please retry in a few moments.",
+          error: "Resend rate limit exceeded (429). Please wait a few moments before retrying.",
           provider: "resend",
           statusCode: 429,
         };
       }
 
+      // HTTP 5xx: Provider internal error
+      if (response.status >= 500) {
+        console.error(`[emailService] Resend server error (${response.status}): ${errorMessage}`);
+        return {
+          status: "failed",
+          error: `Resend service temporarily unavailable (${response.status}). Please try again shortly.`,
+          provider: "resend",
+          statusCode: response.status,
+        };
+      }
+
+      // Other unexpected client errors (400, 404, etc.)
+      console.error(`[emailService] Resend rejected request (${response.status}): ${errorMessage}`);
       return {
         status: "failed",
-        error: `Resend API error: ${errorMessage}`,
+        error: `Resend error (${response.status}): ${errorMessage}`,
         provider: "resend",
         statusCode: response.status,
       };

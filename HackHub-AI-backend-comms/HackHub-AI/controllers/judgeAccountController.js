@@ -126,8 +126,8 @@ const createJudge = async (req, res, next) => {
     user.invitationEmailStatus = emailResult.status;
     user.invitationEmailMessageId = emailResult.messageId || "";
     user.invitationEmailProvider = emailResult.provider || "";
+    user.lastInvitationSentAt = new Date();
     if (emailResult.status === "sent") {
-      user.lastInvitationSentAt = new Date();
       user.invitationEmailError = "";
     } else {
       user.invitationEmailError = emailResult.error || "Email delivery failed";
@@ -287,8 +287,8 @@ const resendActivation = async (req, res, next) => {
     judge.invitationEmailStatus = emailResult.status;
     judge.invitationEmailMessageId = emailResult.messageId || "";
     judge.invitationEmailProvider = emailResult.provider || "";
+    judge.lastInvitationSentAt = new Date();
     if (emailResult.status === "sent") {
-      judge.lastInvitationSentAt = new Date();
       judge.invitationEmailError = "";
     } else {
       judge.invitationEmailError = emailResult.error || "Email delivery failed";
