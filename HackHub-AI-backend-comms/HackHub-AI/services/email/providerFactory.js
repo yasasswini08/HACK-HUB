@@ -4,15 +4,15 @@
 // Selects the transactional email provider.
 //
 // Policy:
-//   1. Resend HTTPS API is the primary email provider
-//      (bypasses Render SMTP port blocking).
-//   2. SendGrid HTTPS API is supported if configured.
-//   3. NEVER automatically falls back to SMTP.
-//      (SMTP only used if explicitly forced with EMAIL_PROVIDER=smtp in dev).
+//   1. Brevo HTTPS API is the primary transactional email provider
+//      (POST https://api.brevo.com/v3/smtp/email over HTTPS port 443).
+//   2. Resend / SendGrid supported as alternates.
+//   3. NEVER automatically falls back to SMTP in production.
 //   4. Fails fast in < 1ms if provider key is missing,
 //      without hanging or attempting blocked ports.
 // =============================================
 
+const BrevoProvider = require("./brevoProvider");
 const ResendProvider = require("./resendProvider");
 const SendGridProvider = require("./sendgridProvider");
 const SmtpProvider = require("./smtpProvider");
@@ -26,7 +26,16 @@ function createEmailProvider() {
   const isRender = process.env.RENDER === "true" || process.env.IS_RENDER === "true";
   const isProduction = process.env.NODE_ENV === "production" || isRender;
 
-  // 1. Resend HTTPS Provider (Primary)
+  // 1. Brevo HTTPS Provider (Primary)
+  if (process.env.BREVO_API_KEY) {
+    return new BrevoProvider({
+      apiKey: process.env.BREVO_API_KEY,
+      fromEmail: process.env.BREVO_FROM_EMAIL || "yasasswini.idimukkala.27@gmail.com",
+      fromName: process.env.BREVO_FROM_NAME || "HackHub AI",
+    });
+  }
+
+  // 2. Resend HTTPS Provider (Alternate)
   if (process.env.RESEND_API_KEY) {
     return new ResendProvider({
       apiKey: process.env.RESEND_API_KEY,
@@ -34,7 +43,7 @@ function createEmailProvider() {
     });
   }
 
-  // 2. SendGrid HTTPS Provider
+  // 3. SendGrid HTTPS Provider (Alternate)
   if (process.env.SENDGRID_API_KEY) {
     return new SendGridProvider({
       apiKey: process.env.SENDGRID_API_KEY,
@@ -42,9 +51,16 @@ function createEmailProvider() {
     });
   }
 
-  // 3. Explicit EMAIL_API_KEY mapping
+  // 4. Explicit EMAIL_API_KEY mapping
   if (process.env.EMAIL_API_KEY) {
-    const providerName = (process.env.EMAIL_PROVIDER || "resend").toLowerCase();
+    const providerName = (process.env.EMAIL_PROVIDER || "brevo").toLowerCase();
+    if (providerName === "brevo") {
+      return new BrevoProvider({
+        apiKey: process.env.EMAIL_API_KEY,
+        fromEmail: process.env.BREVO_FROM_EMAIL || process.env.EMAIL_FROM,
+        fromName: process.env.BREVO_FROM_NAME || "HackHub AI",
+      });
+    }
     if (providerName === "sendgrid") {
       return new SendGridProvider({
         apiKey: process.env.EMAIL_API_KEY,
@@ -57,7 +73,7 @@ function createEmailProvider() {
     });
   }
 
-  // 4. Explicit SMTP override ONLY if explicitly requested via EMAIL_PROVIDER=smtp (never default)
+  // 5. Explicit SMTP override ONLY if explicitly requested via EMAIL_PROVIDER=smtp (never default)
   if (process.env.EMAIL_PROVIDER === "smtp" && !isProduction && isSmtpConfigured()) {
     return new SmtpProvider({
       host: process.env.SMTP_HOST,
@@ -68,7 +84,7 @@ function createEmailProvider() {
     });
   }
 
-  // 5. Fail-fast provider — does not hang or fall back to SMTP
+  // 6. Fail-fast provider — does not hang or fall back to SMTP
   return new NullEmailProvider({ isProduction });
 }
 

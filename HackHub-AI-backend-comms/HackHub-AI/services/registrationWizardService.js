@@ -493,6 +493,8 @@ const finalizeRegistration = async (hackathonId, studentId) => {
     status: emailResult.status,
     sentAt: emailResult.status === "sent" ? new Date() : null,
     lastError: emailResult.error || "",
+    messageId: emailResult.messageId || "",
+    provider: emailResult.provider || "",
     retryCount: 0,
   };
   await registration.save();
@@ -544,6 +546,8 @@ const retryConfirmationEmail = async (hackathonId, studentId) => {
   registration.confirmationEmail.sentAt =
     emailResult.status === "sent" ? new Date() : registration.confirmationEmail.sentAt;
   registration.confirmationEmail.lastError = emailResult.error || "";
+  registration.confirmationEmail.messageId = emailResult.messageId || "";
+  registration.confirmationEmail.provider = emailResult.provider || "";
   registration.confirmationEmail.retryCount += 1;
   await registration.save();
 

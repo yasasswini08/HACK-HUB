@@ -21,7 +21,7 @@ async function run() {
   console.log("From Address    :", status.fromAddress);
   console.log("----------------------------------------");
 
-  const targetEmail = process.argv[2] || process.env.RESEND_ACCOUNT_EMAIL || "yasasswini.idimukkala.27@gmail.com";
+  const targetEmail = process.argv[2] || process.env.BREVO_FROM_EMAIL || process.env.RESEND_ACCOUNT_EMAIL || "yasasswini.idimukkala.27@gmail.com";
   console.log(`Sending diagnostic test email to: ${targetEmail}`);
 
   const result = await testEmailDelivery({ toEmail: targetEmail });

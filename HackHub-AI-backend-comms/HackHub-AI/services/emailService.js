@@ -25,7 +25,7 @@ const getEmailProviderStatus = () => {
   return {
     provider: provider.name,
     isConfigured: provider.name !== "unconfigured",
-    fromAddress: provider.from || "default",
+    fromAddress: provider.fromEmail || provider.from || "default",
     mode: provider.name === "smtp" ? "direct_smtp" : provider.name === "unconfigured" ? "none" : "https_api",
   };
 };
@@ -223,7 +223,7 @@ const sendNotificationEmail = async ({ toEmail, recipientName, subject, title, b
 // testEmailDelivery — diagnostic tool for testing HTTPS provider connection
 // ---------------------------------------------
 const testEmailDelivery = async ({ toEmail } = {}) => {
-  const targetEmail = (toEmail || process.env.RESEND_ACCOUNT_EMAIL || "yasasswini.idimukkala.27@gmail.com").trim();
+  const targetEmail = (toEmail || process.env.BREVO_FROM_EMAIL || process.env.RESEND_ACCOUNT_EMAIL || "yasasswini.idimukkala.27@gmail.com").trim();
   const startTime = Date.now();
   const subject = `HackHub AI — Email System Diagnostic Test`;
   const text = `This is a diagnostic test email from HackHub AI backend confirming HTTPS email delivery. Timestamp: ${new Date().toISOString()}`;

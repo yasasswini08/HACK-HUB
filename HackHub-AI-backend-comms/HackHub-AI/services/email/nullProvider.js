@@ -20,12 +20,12 @@ class NullEmailProvider {
         `[emailService] Email provider is not configured. Outbound email skipped.\n` +
           `  To: ${recipients}\n` +
           `  Subject: ${subject}\n` +
-          `  Configure RESEND_API_KEY (or SENDGRID_API_KEY) in Render environment variables.`
+          `  Configure BREVO_API_KEY in Render environment variables.`
       );
 
       return {
         status: "failed",
-        error: "Email provider is not configured in production. Set RESEND_API_KEY in Render environment variables.",
+        error: "Email provider is not configured in production. Set BREVO_API_KEY in Render environment variables.",
         provider: "unconfigured",
       };
     }
@@ -39,7 +39,7 @@ class NullEmailProvider {
 
     return {
       status: "failed",
-      error: "No email provider configured (dev mode log-only)",
+      error: "No email provider configured (dev mode log-only). Set BREVO_API_KEY to send emails.",
       provider: "unconfigured",
     };
   }
