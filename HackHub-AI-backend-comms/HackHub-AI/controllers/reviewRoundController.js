@@ -27,6 +27,10 @@
 // =============================================
 
 const reviewRoundService = require("../services/reviewRoundService");
+const roundEngineService = require("../services/roundEngineService");
+const judgeAssignmentService = require("../services/judgeAssignmentService");
+const rankingAdvancementService = require("../services/rankingAdvancementService");
+const pythonAiClient = require("../services/pythonAiClient");
 const Hackathon = require("../models/Hackathon");
 const ReviewRound = require("../models/ReviewRound");
 
@@ -308,6 +312,282 @@ const updateRoundSubmissionStatus = async (req, res) => {
 };
 
 
+// =============================================
+// Round Engine Handlers (Start, Pause, Resume, Stop, Timer)
+// =============================================
+
+const startRound = async (req, res) => {
+  try {
+    const { hackathonId, roundId } = req.params;
+    const round = await roundEngineService.startRound(hackathonId, roundId, req.user._id);
+    const timer = roundEngineService.computeRoundTimer(round);
+    res.status(200).json({
+      success: true,
+      message: `Round "${round.title}" started successfully.`,
+      round,
+      timer,
+    });
+  } catch (error) {
+    res.status(error.statusCode || 500).json({ success: false, message: error.message });
+  }
+};
+
+const pauseRound = async (req, res) => {
+  try {
+    const { hackathonId, roundId } = req.params;
+    const round = await roundEngineService.pauseRound(hackathonId, roundId, req.user._id);
+    const timer = roundEngineService.computeRoundTimer(round);
+    res.status(200).json({
+      success: true,
+      message: `Round "${round.title}" is paused. Submissions and evaluations are frozen.`,
+      round,
+      timer,
+    });
+  } catch (error) {
+    res.status(error.statusCode || 500).json({ success: false, message: error.message });
+  }
+};
+
+const resumeRound = async (req, res) => {
+  try {
+    const { hackathonId, roundId } = req.params;
+    const round = await roundEngineService.resumeRound(hackathonId, roundId, req.user._id);
+    const timer = roundEngineService.computeRoundTimer(round);
+    res.status(200).json({
+      success: true,
+      message: `Round "${round.title}" has resumed.`,
+      round,
+      timer,
+    });
+  } catch (error) {
+    res.status(error.statusCode || 500).json({ success: false, message: error.message });
+  }
+};
+
+const stopRound = async (req, res) => {
+  try {
+    const { hackathonId, roundId } = req.params;
+    const round = await roundEngineService.stopRound(hackathonId, roundId, req.user._id);
+    const timer = roundEngineService.computeRoundTimer(round);
+    res.status(200).json({
+      success: true,
+      message: `Round "${round.title}" stopped and marked completed.`,
+      round,
+      timer,
+    });
+  } catch (error) {
+    res.status(error.statusCode || 500).json({ success: false, message: error.message });
+  }
+};
+
+const getRoundTimer = async (req, res) => {
+  try {
+    const { hackathonId, roundId } = req.params;
+    const round = await ReviewRound.findOne({ _id: roundId, hackathon: hackathonId });
+    if (!round) {
+      return res.status(404).json({ success: false, message: "Round not found" });
+    }
+    const timer = roundEngineService.computeRoundTimer(round);
+    res.status(200).json({ success: true, timer, round });
+  } catch (error) {
+    res.status(error.statusCode || 500).json({ success: false, message: error.message });
+  }
+};
+
+// =============================================
+// Balanced Judge Assignment & Calibration Handlers
+// =============================================
+
+const autoAssignJudges = async (req, res) => {
+  try {
+    const { hackathonId, roundId } = req.params;
+    const { judgesPerTeam } = req.body;
+    const result = await judgeAssignmentService.autoAssignJudgesBalanced(
+      hackathonId,
+      roundId,
+      req.user._id,
+      judgesPerTeam || 1
+    );
+    res.status(200).json(result);
+  } catch (error) {
+    res.status(error.statusCode || 500).json({ success: false, message: error.message });
+  }
+};
+
+const getJudgeCalibration = async (req, res) => {
+  try {
+    const { hackathonId, roundId } = req.params;
+    const { varianceThreshold } = req.query;
+    const reports = await judgeAssignmentService.detectJudgeCalibrationVariance(
+      hackathonId,
+      roundId,
+      varianceThreshold ? Number(varianceThreshold) : 15
+    );
+    res.status(200).json({ success: true, calibrationReports: reports });
+  } catch (error) {
+    res.status(error.statusCode || 500).json({ success: false, message: error.message });
+  }
+};
+
+// =============================================
+// AI Ranking, Why-not-finalist & Advancement Handlers
+// =============================================
+
+const getRoundRankings = async (req, res) => {
+  try {
+    const { hackathonId, roundId } = req.params;
+    const rankings = await rankingAdvancementService.computeRoundRankings(hackathonId, roundId);
+    res.status(200).json({ success: true, rankings });
+  } catch (error) {
+    res.status(error.statusCode || 500).json({ success: false, message: error.message });
+  }
+};
+
+const explainWhyNotFinalist = async (req, res) => {
+  try {
+    const { hackathonId, roundId } = req.params;
+    const { teamId, candidate, finalists, cutoffScore } = req.body;
+    const explanation = await pythonAiClient.explainWhyNotFinalist({
+      teamId,
+      candidate,
+      finalists,
+      cutoffScore,
+    });
+    res.status(200).json({ success: true, explanation });
+  } catch (error) {
+    res.status(error.statusCode || 500).json({ success: false, message: error.message });
+  }
+};
+
+const recordAdvancementDecision = async (req, res) => {
+  try {
+    const { hackathonId, roundId } = req.params;
+    const { teamId, decision, reason } = req.body;
+    const result = await rankingAdvancementService.recordAdvancementDecision(
+      hackathonId,
+      roundId,
+      req.user._id,
+      teamId,
+      decision,
+      reason
+    );
+    res.status(200).json(result);
+  } catch (error) {
+    res.status(error.statusCode || 500).json({ success: false, message: error.message });
+  }
+};
+
+const publishRoundResults = async (req, res) => {
+  try {
+    const { hackathonId, roundId } = req.params;
+    const result = await rankingAdvancementService.publishRoundResults(hackathonId, roundId, req.user._id);
+    res.status(200).json(result);
+  } catch (error) {
+    res.status(error.statusCode || 500).json({ success: false, message: error.message });
+  }
+};
+
+const analyzeProblemCriteria = async (req, res) => {
+  try {
+    const { hackathonId, roundId } = req.params;
+    const { problemStatement, title, domain, hackathonType } = req.body;
+
+    const round = await ReviewRound.findOne({ _id: roundId, hackathon: hackathonId });
+    if (!round) {
+      return res.status(404).json({ success: false, message: "Review round not found" });
+    }
+
+    const hackathon = await Hackathon.findById(hackathonId);
+
+    const analysis = await pythonAiClient.analyzeProblemStatement({
+      title: title || round.title,
+      problemStatement: problemStatement || round.problemStatement || round.description,
+      domain: domain || "general",
+      hackathonType: hackathonType || hackathon?.hackathonType || "full_stack",
+    });
+
+    if (problemStatement) {
+      round.problemStatement = problemStatement;
+      round.problemRequirements = analysis.requirements || [];
+      await round.save();
+    }
+
+    res.status(200).json({
+      success: true,
+      analysis,
+    });
+  } catch (error) {
+    res.status(error.statusCode || 500).json({ success: false, message: error.message });
+  }
+};
+
+const approveRoundCriteria = async (req, res) => {
+  try {
+    const { hackathonId, roundId } = req.params;
+    const { criteria, problemStatement, problemRequirements } = req.body;
+
+    const round = await ReviewRound.findOne({ _id: roundId, hackathon: hackathonId });
+    if (!round) {
+      return res.status(404).json({ success: false, message: "Review round not found" });
+    }
+
+    if (!Array.isArray(criteria) || criteria.length === 0) {
+      return res.status(400).json({ success: false, message: "At least one evaluation criterion is required" });
+    }
+
+    const validation = await pythonAiClient.validateCriteria({
+      hackathonId,
+      roundId,
+      criteria,
+    });
+
+    if (!validation.isValid) {
+      return res.status(400).json({
+        success: false,
+        message: "Criteria validation failed",
+        errors: validation.errors,
+      });
+    }
+
+    round.evaluationCriteria = criteria.map(c => ({
+      key: c.key || (c.name || "criterion").toLowerCase().replace(/[^a-z0-9]+/g, "_"),
+      name: c.name,
+      description: c.description || "",
+      aiPrompt: c.aiPrompt || `Assess submission for ${c.name}`,
+      category: c.category || "functional",
+      weight: c.weight || 20,
+      evidenceExpected: c.evidenceExpected || "",
+      confidence: c.confidence || 0.85,
+      mandatory: Boolean(c.mandatory),
+      maxScore: c.maxScore || 20,
+      passingScore: c.passingScore || 0,
+    }));
+
+    if (problemStatement) round.problemStatement = problemStatement;
+    if (problemRequirements) round.problemRequirements = problemRequirements;
+    round.criteriaApproved = true;
+    await round.save();
+
+    const AuditLog = require("../models/AuditLog");
+    await AuditLog.create({
+      hackathon: hackathonId,
+      round: roundId,
+      actor: req.user._id,
+      action: "CRITERIA_APPROVED",
+      details: { criteriaCount: round.evaluationCriteria.length, validationWarnings: validation.warnings },
+    }).catch(err => console.warn("Audit log error:", err.message));
+
+    res.status(200).json({
+      success: true,
+      message: "Evaluation criteria approved and activated successfully",
+      round,
+      validation,
+    });
+  } catch (error) {
+    res.status(error.statusCode || 500).json({ success: false, message: error.message });
+  }
+};
+
 // Export all controller functions
 module.exports = {
   createReviewRound,
@@ -316,4 +596,18 @@ module.exports = {
   getReviewRounds,
   getCurrentReviewRound,
   updateRoundSubmissionStatus,
+  startRound,
+  pauseRound,
+  resumeRound,
+  stopRound,
+  getRoundTimer,
+  autoAssignJudges,
+  getJudgeCalibration,
+  getRoundRankings,
+  explainWhyNotFinalist,
+  recordAdvancementDecision,
+  publishRoundResults,
+  analyzeProblemCriteria,
+  approveRoundCriteria,
 };
+

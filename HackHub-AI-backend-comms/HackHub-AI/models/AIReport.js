@@ -154,6 +154,18 @@ const criterionScoreSchema = new mongoose.Schema(
       min: [0.0, "Confidence cannot be below 0"],
       max: [1.0, "Confidence cannot exceed 1"],
     },
+    evidence: {
+      type: Array,
+      default: [],
+    },
+    evidenceType: {
+      type: String,
+      default: "OBSERVED",
+      set: (v) => (typeof v === "string" ? v.toUpperCase() : v),
+    },
+    strengths: { type: [String], default: [] },
+    concerns: { type: [String], default: [] },
+    missingRequirements: { type: [String], default: [] },
   },
   { _id: true } // Each criterion score has its own _id
 );
@@ -324,6 +336,37 @@ const aiReportSchema = new mongoose.Schema(
       type: String,
       enum: ["advance", "hold", "eliminate", "needs_manual_review"],
       default: "needs_manual_review",
+    },
+
+    validationModeUsed: {
+      type: String,
+      enum: ["evaluate_all", "fail_fast"],
+      default: "evaluate_all",
+    },
+
+    failedCriterion: {
+      type: String,
+      default: null,
+    },
+
+    failureReason: {
+      type: String,
+      default: null,
+    },
+
+    howToFix: {
+      type: String,
+      default: null,
+    },
+
+    conflicts: {
+      type: [String],
+      default: [],
+    },
+
+    overallConfidence: {
+      type: Number,
+      default: 0.85,
     },
 
     // ------------------------------------------
@@ -516,6 +559,31 @@ const aiReportSchema = new mongoose.Schema(
     providerResponseId: {
       type: String,
       default: "",
+    },
+
+    conflicts: {
+      type: Array,
+      default: [],
+    },
+    failedCriterion: {
+      type: String,
+      default: null,
+    },
+    failureReason: {
+      type: String,
+      default: null,
+    },
+    howToFix: {
+      type: String,
+      default: null,
+    },
+    validationModeUsed: {
+      type: String,
+      default: "evaluate_all",
+    },
+    overallConfidence: {
+      type: Number,
+      default: 0.9,
     },
 
     // ------------------------------------------

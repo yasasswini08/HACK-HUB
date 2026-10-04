@@ -64,8 +64,10 @@ export function CreateHackathonPage() {
     toLocalInputValue(new Date(now.getTime() + 11 * 86400000))
   );
 
-  // --- Hackathon Type ---
+  // --- Hackathon Type & Delivery Mode ---
   const [hackathonType, setHackathonType] = useState<HackathonType>("full_stack");
+  const [deliveryMode, setDeliveryMode] = useState<"online" | "offline" | "hybrid">("online");
+  const [evaluationStrategy, setEvaluationStrategy] = useState<"manual" | "ai_assisted" | "hybrid">("ai_assisted");
 
   // --- Evaluation configuration ---
   const [problemAllocationStrategy, setProblemAllocationStrategy] = useState<AllocationStrategy>("ai_powered"); 
@@ -104,6 +106,9 @@ export function CreateHackathonPage() {
         hackathonStart: hackathonStart ? new Date(hackathonStart).toISOString() : null,
         hackathonEnd: hackathonEnd ? new Date(hackathonEnd).toISOString() : null,
         numberOfRounds: HACKATHON_TYPE_CONFIGS[hackathonType].rounds.length,
+        hackathonType,
+        deliveryMode,
+        evaluationStrategy,
         problemAllocationStrategy,
         problemEvaluationStrategy,
         registrationFee,
@@ -332,6 +337,32 @@ export function CreateHackathonPage() {
                       })}
                     </div>
 
+                    {/* Delivery Mode Selection */}
+                    <div className="mt-6">
+                      <h3 className="font-bold text-sm text-[var(--hackhub-ink)] mb-2">Delivery Mode</h3>
+                      <p className="text-xs text-[var(--hackhub-ink)]/70 mb-3">Choose whether this event takes place virtually, at an on-site venue, or both.</p>
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                        {[
+                          { mode: "online" as const, title: "Online", desc: "Remote submissions & AI-assisted screening" },
+                          { mode: "offline" as const, title: "Offline", desc: "In-person venue with balanced judge booths" },
+                          { mode: "hybrid" as const, title: "Hybrid", desc: "Online preliminary rounds + in-person finals" },
+                        ].map((item) => (
+                          <div
+                            key={item.mode}
+                            onClick={() => setDeliveryMode(item.mode)}
+                            className={`cursor-pointer p-3.5 rounded-xl border-2 transition-all ${
+                              deliveryMode === item.mode
+                                ? "border-[var(--hackhub-orange)] bg-[var(--hackhub-orange)]/10 ring-2 ring-[var(--hackhub-orange)]/40"
+                                : "border-[var(--hackhub-ink)]/20 hover:border-[var(--hackhub-ink)]/40 bg-white"
+                            }`}
+                          >
+                            <span className="font-bold text-xs uppercase tracking-wider text-[var(--hackhub-ink)]">{item.title}</span>
+                            <p className="text-[11px] text-[var(--hackhub-ink)]/60 mt-1">{item.desc}</p>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+
                     <div className="mt-6">
                       <h3 className="font-bold text-sm text-[var(--hackhub-ink)] mb-3">Recommended Judging Structure</h3>
                       <div className="space-y-3">
@@ -367,8 +398,33 @@ export function CreateHackathonPage() {
 
                 {step === 5 && (
                   <div className="space-y-5">
-                    <h2 className="text-xl font-bold text-[var(--hackhub-ink)] font-[var(--font-display)]">Evaluation Settings</h2>
+                    <h2 className="text-xl font-bold text-[var(--hackhub-ink)] font-[var(--font-display)]">Evaluation Strategy & Policy</h2>
                     <div className="space-y-4">
+                      <div>
+                        <Label>Evaluation Strategy</Label>
+                        <p className="text-xs text-[var(--hackhub-ink)]/50 mb-2">Controls whether evaluation is driven by human judges, automated AI screening, or a hybrid flow.</p>
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                          {[
+                            { strat: "ai_assisted" as const, title: "AI-Assisted Evaluation", desc: "AI screens with evidence & confidence; organizer approves" },
+                            { strat: "hybrid" as const, title: "Hybrid (AI + Human)", desc: "AI pre-screening followed by human judge scoring" },
+                            { strat: "manual" as const, title: "Manual Review", desc: "All rounds reviewed directly by assigned human judges" },
+                          ].map((item) => (
+                            <div
+                              key={item.strat}
+                              onClick={() => setEvaluationStrategy(item.strat)}
+                              className={`cursor-pointer p-3.5 rounded-xl border-2 transition-all ${
+                                evaluationStrategy === item.strat
+                                  ? "border-[var(--hackhub-orange)] bg-[var(--hackhub-orange)]/10 ring-2 ring-[var(--hackhub-orange)]/40"
+                                  : "border-[var(--hackhub-ink)]/20 hover:border-[var(--hackhub-ink)]/40 bg-white"
+                              }`}
+                            >
+                              <span className="font-bold text-xs uppercase tracking-wider text-[var(--hackhub-ink)]">{item.title}</span>
+                              <p className="text-[11px] text-[var(--hackhub-ink)]/60 mt-1">{item.desc}</p>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+
                       <div>
                         <Label>Problem Allocation Strategy</Label>
                         <p className="text-xs text-[var(--hackhub-ink)]/50 mb-2">How should problem statements be distributed among teams?</p>

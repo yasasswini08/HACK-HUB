@@ -46,4 +46,12 @@ export const submissionsApi = {
     apiClient
       .get<{ success: boolean; count: number; submissions: Submission[] }>(`/submissions/${hackathonId}`)
       .then((r) => r.data),
+
+  // GET /api/submissions/:hackathonId/history/:teamId — view submission version history
+  getHistory: (hackathonId: string, teamId: string) =>
+    apiClient
+      .get<{ success: boolean; count: number; history: import("@/types").SubmissionVersion[] }>(
+        `/submissions/${hackathonId}/history/${teamId}`
+      )
+      .then((r) => r.data),
 };

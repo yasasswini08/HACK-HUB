@@ -42,5 +42,126 @@ export const reviewRoundsApi = {
       .then((r) => r.data),
 
   updateRoundSubmissionStatus: (hackathonId: string, roundId: string, status: "open" | "closed") =>
-    apiClient.patch(`/review-rounds/${hackathonId}/${roundId}/submission-status`, { status }).then(r => r.data),
+    apiClient.patch(`/review-rounds/${hackathonId}/${roundId}/submission-status`, { status }).then((r) => r.data),
+
+  start: (hackathonId: string, roundId: string, durationMinutes?: number) =>
+    apiClient
+      .patch<{ success: boolean; message: string; round: ReviewRound }>(
+        `/review-rounds/${hackathonId}/${roundId}/start`,
+        { durationMinutes }
+      )
+      .then((r) => r.data),
+
+  pause: (hackathonId: string, roundId: string) =>
+    apiClient
+      .patch<{ success: boolean; message: string; round: ReviewRound }>(
+        `/review-rounds/${hackathonId}/${roundId}/pause`
+      )
+      .then((r) => r.data),
+
+  resume: (hackathonId: string, roundId: string) =>
+    apiClient
+      .patch<{ success: boolean; message: string; round: ReviewRound }>(
+        `/review-rounds/${hackathonId}/${roundId}/resume`
+      )
+      .then((r) => r.data),
+
+  stop: (hackathonId: string, roundId: string) =>
+    apiClient
+      .patch<{ success: boolean; message: string; round: ReviewRound }>(
+        `/review-rounds/${hackathonId}/${roundId}/stop`
+      )
+      .then((r) => r.data),
+
+  getTimer: (hackathonId: string, roundId: string) =>
+    apiClient
+      .get<{ success: boolean; timer: import("@/types").RoundTimerState }>(
+        `/review-rounds/${hackathonId}/${roundId}/timer`
+      )
+      .then((r) => r.data),
+
+  analyzeProblem: (
+    hackathonId: string,
+    roundId: string,
+    data: { problemStatement: string; title?: string; domain?: string; hackathonType?: string }
+  ) =>
+    apiClient
+      .post<{ success: boolean; analysis: any }>(
+        `/review-rounds/${hackathonId}/${roundId}/analyze-problem`,
+        data
+      )
+      .then((r) => r.data),
+
+  approveCriteria: (
+    hackathonId: string,
+    roundId: string,
+    data: { criteria: any[]; problemStatement?: string; problemRequirements?: any[] }
+  ) =>
+    apiClient
+      .post<{ success: boolean; message: string; round: ReviewRound; validation: any }>(
+        `/review-rounds/${hackathonId}/${roundId}/approve-criteria`,
+        data
+      )
+      .then((r) => r.data),
+
+  autoAssignJudges: (hackathonId: string, roundId: string, judgesPerTeam = 1) =>
+    apiClient
+      .post<{ success: boolean; message: string; assignments: import("@/types").JudgeAssignmentItem[]; summary: any }>(
+        `/review-rounds/${hackathonId}/${roundId}/auto-assign-judges`,
+        { judgesPerTeam }
+      )
+      .then((r) => r.data),
+
+  getCalibration: (hackathonId: string, roundId: string) =>
+    apiClient
+      .get<{ success: boolean; calibration: import("@/types").CalibrationItem }>(
+        `/review-rounds/${hackathonId}/${roundId}/calibration`
+      )
+      .then((r) => r.data),
+
+  getRankings: (hackathonId: string, roundId: string) =>
+    apiClient
+      .get<{
+        success: boolean;
+        ranking: {
+          roundId: string;
+          totalSubmissions: number;
+          cutoffScore: number;
+          finalistsCount: number;
+          finalists: any[];
+          manualReviewQueue: any[];
+          conflictsCount: number;
+          rankings: any[];
+        };
+      }>(`/review-rounds/${hackathonId}/${roundId}/rankings`)
+      .then((r) => r.data),
+
+  whyNotFinalist: (hackathonId: string, roundId: string, teamId: string) =>
+    apiClient
+      .post<{ success: boolean; explanation: import("@/types").WhyNotFinalistExplanation }>(
+        `/review-rounds/${hackathonId}/${roundId}/why-not-finalist`,
+        { teamId }
+      )
+      .then((r) => r.data),
+
+  recordAdvancementDecision: (
+    hackathonId: string,
+    roundId: string,
+    teamId: string,
+    decision: "advance" | "eliminate" | "manual_review",
+    reason?: string
+  ) =>
+    apiClient
+      .post<{ success: boolean; message: string; decision: any }>(
+        `/review-rounds/${hackathonId}/${roundId}/advance-decision`,
+        { teamId, decision, reason }
+      )
+      .then((r) => r.data),
+
+  publishResults: (hackathonId: string, roundId: string) =>
+    apiClient
+      .post<{ success: boolean; message: string; round: ReviewRound }>(
+        `/review-rounds/${hackathonId}/${roundId}/publish-results`
+      )
+      .then((r) => r.data),
 };

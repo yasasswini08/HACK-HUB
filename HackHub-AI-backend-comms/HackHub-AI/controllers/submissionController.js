@@ -205,6 +205,29 @@ const getHackathonSubmissions = async (req, res) => {
   }
 };
 
+// =============================================
+// @desc    Get version history of a team's submission
+// @route   GET /api/submissions/:hackathonId/history/:teamId
+// @access  Private — Student (own team), Organizer, Judge
+// =============================================
+const getSubmissionHistory = async (req, res) => {
+  try {
+    const { hackathonId, teamId } = req.params;
+    const history = await submissionService.getSubmissionHistory(hackathonId, teamId);
+    res.status(200).json({
+      success: true,
+      count: history.length,
+      history,
+    });
+  } catch (error) {
+    const statusCode = error.statusCode || 500;
+    res.status(statusCode).json({
+      success: false,
+      message: error.message || "Failed to fetch submission history",
+    });
+  }
+};
+
 // Export all controller functions
 module.exports = {
   saveDraft,
@@ -212,4 +235,6 @@ module.exports = {
   getMySubmission,
   getTeamSubmission,
   getHackathonSubmissions,
+  getSubmissionHistory,
 };
+

@@ -34,6 +34,19 @@ const {
   getReviewRounds,
   getCurrentReviewRound,
   updateRoundSubmissionStatus,
+  startRound,
+  pauseRound,
+  resumeRound,
+  stopRound,
+  getRoundTimer,
+  autoAssignJudges,
+  getJudgeCalibration,
+  getRoundRankings,
+  explainWhyNotFinalist,
+  recordAdvancementDecision,
+  publishRoundResults,
+  analyzeProblemCriteria,
+  approveRoundCriteria,
 } = require("../controllers/reviewRoundController");
 
 // Import middleware
@@ -185,6 +198,34 @@ router.patch(
   updateRoundSubmissionStatus
 );
 
+// =============================================
+// Round Engine State Transitions & Timer
+// =============================================
+router.patch("/:hackathonId/:roundId/start", protect, authorize("organizer"), startRound);
+router.patch("/:hackathonId/:roundId/pause", protect, authorize("organizer"), pauseRound);
+router.patch("/:hackathonId/:roundId/resume", protect, authorize("organizer"), resumeRound);
+router.patch("/:hackathonId/:roundId/stop", protect, authorize("organizer"), stopRound);
+router.get("/:hackathonId/:roundId/timer", protect, getRoundTimer);
+
+// =============================================
+// Balanced Judge Assignments & Calibration
+// =============================================
+router.post("/:hackathonId/:roundId/auto-assign-judges", protect, authorize("organizer"), autoAssignJudges);
+router.get("/:hackathonId/:roundId/calibration", protect, authorize("organizer"), getJudgeCalibration);
+
+// =============================================
+// Rankings, Finalists, Advancement & Results
+// =============================================
+router.get("/:hackathonId/:roundId/rankings", protect, authorize("organizer", "judge"), getRoundRankings);
+router.post("/:hackathonId/:roundId/why-not-finalist", protect, authorize("organizer"), explainWhyNotFinalist);
+router.post("/:hackathonId/:roundId/advance-decision", protect, authorize("organizer"), recordAdvancementDecision);
+router.post("/:hackathonId/:roundId/publish-results", protect, authorize("organizer"), publishRoundResults);
+// =============================================
+// Problem Statement Analysis & Dynamic Criteria Approval
+// =============================================
+router.post("/:hackathonId/:roundId/analyze-problem", protect, authorize("organizer"), analyzeProblemCriteria);
+router.post("/:hackathonId/:roundId/approve-criteria", protect, authorize("organizer"), approveRoundCriteria);
 
 // Export the router
 module.exports = router;
+

@@ -76,6 +76,9 @@ export interface Hackathon {
   problemAllocationStrategy: AllocationStrategy;
   problemEvaluationStrategy: ProblemEvaluationStrategy;
   problemAllocationStatus: "not_started" | "previewed" | "confirmed";
+  hackathonType?: "full_stack" | "frontend" | "model" | "other";
+  deliveryMode?: "online" | "offline" | "hybrid";
+  evaluationStrategy?: "manual" | "ai_assisted" | "hybrid";
   createdAt: string;
   updatedAt: string;
 }
@@ -319,7 +322,7 @@ export interface Submission {
 
 export type RoundType = "code" | "demo" | "presentation" | "final";
 export type SubmissionType = "github" | "video" | "presentation" | "live";
-export type RoundStatus = "pending" | "active" | "completed";
+export type RoundStatus = "upcoming" | "active" | "paused" | "completed" | "cancelled" | "pending";
 
 export interface EvaluationCriterion {
   _id?: string;
@@ -327,6 +330,10 @@ export interface EvaluationCriterion {
   name: string;
   description: string;
   aiPrompt: string;
+  category?: string;
+  weight?: number;
+  evidenceExpected?: string;
+  confidence?: number;
   mandatory: boolean;
   maxScore: number;
   passingScore: number;
@@ -338,12 +345,47 @@ export interface ReviewRound {
   roundNumber: number;
   reviewOrder: number;
   title: string;
+  purpose?: string;
+  description?: string;
   roundType: RoundType;
   submissionType: SubmissionType;
   submissionStatus: "open" | "closed";
   evaluationCriteria: EvaluationCriterion[];
   status: RoundStatus;
+  startAt?: string | null;
+  endAt?: string | null;
   deadline: string | null;
+  submissionRequirements?: {
+    github: boolean;
+    demo: boolean;
+    video: boolean;
+    presentation: boolean;
+    description: boolean;
+    instructions?: string;
+  };
+  aiPolicy?: "disabled" | "optional" | "required";
+  humanReviewPolicy?: "disabled" | "optional" | "required";
+  advancementPolicy?:
+    | "ai_recommendation"
+    | "manual_selection"
+    | "ai_recommendation_organizer_approval"
+    | "human_decision";
+  finalistCount?: number;
+  validationMode?: "evaluate_all" | "fail_fast";
+  resubmissionPolicy?: {
+    allowResubmission: boolean;
+    maxAttempts: number;
+  };
+  judgeVisibility?: {
+    showAiScreening: boolean;
+    showOriginality: boolean;
+    showPlagiarism: boolean;
+    showAiConfidence: boolean;
+    showAiRecommendation: boolean;
+  };
+  criteriaApproved?: boolean;
+  problemStatement?: string;
+  problemRequirements?: Array<any>;
   createdBy: string;
   activatedAt: string | null;
   completedAt: string | null;
@@ -353,6 +395,7 @@ export interface ReviewRound {
 
 export type AIRecommendation = "advance" | "hold" | "eliminate" | "needs_manual_review";
 export type AIReportStatus = "pending" | "completed" | "failed";
+export type EvidenceType = "claimed" | "observed" | "verified" | "not_found" | "conflicting";
 
 export interface CriterionScore {
   _id?: string;
@@ -361,6 +404,12 @@ export interface CriterionScore {
   maxScore: number;
   feedback: string;
   confidence: number;
+  evidence?: string[];
+  evidenceType?: EvidenceType;
+  strengths?: string[];
+  concerns?: string[];
+  missingRequirements?: string[];
+  passed?: boolean;
 }
 
 export interface AIReport {
@@ -379,9 +428,97 @@ export interface AIReport {
   promptVersion: string;
   generationTimeMs: number;
   retryCount: number;
+  overallConfidence?: number;
+  validationModeUsed?: "evaluate_all" | "fail_fast";
+  failedCriterion?: string;
+  failureReason?: string;
+  howToFix?: string;
+  conflicts?: Array<{
+    type: string;
+    severity: string;
+    description: string;
+    recommendation: string;
+  }>;
   generatedAt: string | null;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface RoundTimerState {
+  roundId: string;
+  roundNumber: number;
+  title: string;
+  status: RoundStatus;
+  startAt: string | null;
+  endAt: string | null;
+  remainingSeconds: number;
+  remainingFormatted: string;
+  isExpired: boolean;
+  isPaused: boolean;
+}
+
+export interface SubmissionVersion {
+  _id: string;
+  submission: string;
+  version: number;
+  title: string;
+  description: string;
+  githubLink: string;
+  demoLink?: string;
+  presentationLink?: string;
+  videoLink?: string;
+  commitSha?: string;
+  screeningResult?: any;
+  originalityResult?: any;
+  plagiarismResult?: any;
+  status: string;
+  archivedAt: string;
+}
+
+export interface JudgeAssignmentItem {
+  _id: string;
+  hackathon: string;
+  round: string;
+  judge: { _id: string; name: string; email: string } | string;
+  team: { _id: string; teamName: string; teamNumber: number } | string;
+  submission?: string;
+  status: "assigned" | "in_review" | "completed";
+  assignedAt: string;
+  completedAt?: string;
+}
+
+export interface CalibrationItem {
+  roundId: string;
+  totalAssignedJudges: number;
+  totalEvaluations: number;
+  flagsCount: number;
+  varianceFlags: Array<{
+    teamId: string;
+    teamName: string;
+    scores: Array<{ judgeId: string; judgeName: string; score: number }>;
+    meanScore: number;
+    stdDev: number;
+    flag: string;
+  }>;
+}
+
+export interface WhyNotFinalistExplanation {
+  teamId: string;
+  overallScore: number;
+  cutoffScore: number;
+  scoreGap: number;
+  confidence: number;
+  primaryReason: string;
+  criteriaGaps: Array<{
+    criterion: string;
+    score: number;
+    maxScore: number;
+    gap: number;
+    evidenceType: string;
+    notes: string;
+  }>;
+  missingRequirements: string[];
+  conflictsCount: number;
 }
 
 export type JudgmentDecision = "advance" | "hold" | "eliminate";

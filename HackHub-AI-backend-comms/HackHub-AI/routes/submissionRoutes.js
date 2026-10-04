@@ -30,6 +30,7 @@ const {
   getMySubmission,
   getTeamSubmission,
   getHackathonSubmissions,
+  getSubmissionHistory,
 } = require("../controllers/submissionController");
 
 // Import middleware
@@ -148,6 +149,13 @@ router.get(
   "/:hackathonId/team/:teamId",
   protect,
   getTeamSubmission
+);
+
+// GET /api/submissions/:hackathonId/history/:teamId
+router.get(
+  "/:hackathonId/history/:teamId",
+  protect,
+  getSubmissionHistory
 );
 
 // GET /api/submissions/:hackathonId

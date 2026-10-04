@@ -43,6 +43,7 @@ const Team       = require("../models/Team");
 const Submission = require("../models/Submission");
 const AIReport   = require("../models/AIReport");
 const Registration = require("../models/Registration");
+const pythonAiClient = require("./pythonAiClient");
 
 
 // =============================================
@@ -431,13 +432,90 @@ const deriveRecommendation = (criterionScores, evaluationCriteria) => {
 //   5. Generate overallFeedback (summary prompt)
 //   6. Return all collected data
 const runEvaluationForTeam = async (team, submission, reviewRound) => {
-  const criterionScores = [];
   const startTime = Date.now();
+
+  // 1. Attempt real evaluation via Python AI Evaluation Service
+  try {
+    const pythonResult = await pythonAiClient.evaluateSubmission({
+      hackathonId: String(reviewRound.hackathon),
+      roundId: String(reviewRound._id),
+      teamId: String(team._id),
+      submission: {
+        title: submission.title,
+        description: submission.description,
+        githubLink: submission.githubLink || "",
+        demoLink: submission.demoLink || "",
+        presentationLink: submission.presentationLink || "",
+        videoLink: submission.videoLink || "",
+        readmeContent: submission.description || "",
+      },
+      criteria: reviewRound.evaluationCriteria.map((c) => ({
+        key: c.key,
+        name: c.name,
+        description: c.description || "",
+        category: c.category || "functional",
+        weight: c.weight || c.maxScore,
+        maxScore: c.maxScore,
+        passingScore: c.passingScore || 0,
+        mandatory: c.mandatory || false,
+        evidenceExpected: c.evidenceExpected || "",
+      })),
+      validationMode: reviewRound.validationMode || "evaluate_all",
+    });
+
+    if (pythonResult && pythonResult.criteriaScores && pythonResult.criteriaScores.length > 0) {
+      const criterionScores = pythonResult.criteriaScores.map((cs) => ({
+        key: cs.criterionKey,
+        score: cs.score,
+        maxScore: cs.maxScore,
+        feedback: cs.explanation,
+        confidence: cs.confidence,
+        evidence: cs.evidence || [],
+        evidenceType: cs.evidenceType || "OBSERVED",
+        strengths: cs.strengths || [],
+        concerns: cs.concerns || [],
+        missingRequirements: cs.missingRequirements || [],
+      }));
+
+      const totalScore = pythonResult.totalScore;
+      const recMapping = {
+        ADVANCE: "advance",
+        HOLD: "hold",
+        ELIMINATE: "eliminate",
+        MANUAL_REVIEW: "needs_manual_review",
+      };
+      const recommendation = recMapping[pythonResult.recommendation] || "needs_manual_review";
+      const overallFeedback = pythonResult.failureReason
+        ? `Status: ${pythonResult.status}. ${pythonResult.failureReason}`
+        : `Evaluated ${criterionScores.length} criteria against submitted project artifacts. Overall score: ${pythonResult.totalScore}/${pythonResult.maxTotalScore} (${pythonResult.percentage}%). Recommendation: ${pythonResult.recommendation}.`;
+
+      return {
+        criterionScores,
+        totalScore,
+        recommendation,
+        overallFeedback,
+        evaluationPrompt: "Python AI Engine Evidence-First Rubric",
+        providerResponseId: "python-ai-service",
+        generationTimeMs: pythonResult.executionTimeMs || (Date.now() - startTime),
+        retryCount: 0,
+        validationModeUsed: pythonResult.validationModeUsed,
+        failedCriterion: pythonResult.failedCriterion,
+        failureReason: pythonResult.failureReason,
+        howToFix: pythonResult.howToFix,
+        conflicts: pythonResult.conflicts || [],
+        overallConfidence: pythonResult.overallConfidence || 0.85,
+      };
+    }
+  } catch (pyErr) {
+    console.warn(`[aiEvaluationService] Python AI evaluation call fallback: ${pyErr.message}`);
+  }
+
+  const criterionScores = [];
   let lastPrompt = "";
   let lastProviderResponseId = "";
   let totalRetries = 0;
 
-  // ── Evaluate each criterion ────────────────
+  // ── Fallback deterministic evaluation ──────
   for (const criterion of reviewRound.evaluationCriteria) {
     const prompt = buildEvaluationPrompt(
       submission,
@@ -695,6 +773,12 @@ const generateAIReport = async (hackathonId, teamId, judgeId) => {
         retryCount: evaluationResult.retryCount,
         status: finalStatus,
         generatedAt: new Date(),
+        validationModeUsed: evaluationResult.validationModeUsed || "evaluate_all",
+        failedCriterion: evaluationResult.failedCriterion || null,
+        failureReason: evaluationResult.failureReason || null,
+        howToFix: evaluationResult.howToFix || null,
+        conflicts: evaluationResult.conflicts || [],
+        overallConfidence: evaluationResult.overallConfidence || 0.85,
       },
     },
     { new: true }
@@ -907,6 +991,12 @@ const regenerateAIReport = async (hackathonId, teamId, judgeId) => {
         retryCount: evaluationResult.retryCount,
         status: hasFailedCriterion ? "failed" : "completed",
         generatedAt: new Date(),
+        validationModeUsed: evaluationResult.validationModeUsed || "evaluate_all",
+        failedCriterion: evaluationResult.failedCriterion || null,
+        failureReason: evaluationResult.failureReason || null,
+        howToFix: evaluationResult.howToFix || null,
+        conflicts: evaluationResult.conflicts || [],
+        overallConfidence: evaluationResult.overallConfidence || 0.85,
       },
     },
     { new: true }

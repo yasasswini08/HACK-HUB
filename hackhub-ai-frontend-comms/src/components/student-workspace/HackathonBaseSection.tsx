@@ -21,6 +21,7 @@ import {
   ExternalLink,
   ChevronDown,
   ChevronUp,
+  History,
 } from "lucide-react";
 import { Card } from "@/components/ui/Card";
 import { Button } from "@/components/ui/Button";
@@ -34,9 +35,11 @@ import { OriginalityPreCheckModal } from "@/components/student/OriginalityPreChe
 import { useSaveDraft, useSubmitProject } from "@/hooks/useSubmissions";
 import { useStudentPreCheck } from "@/hooks/useOriginality";
 import { useAskAssistant, useInvalidateWorkspace } from "@/hooks/useStudentWorkspace";
+import { submissionsApi } from "@/api/submissions";
 import { useToast } from "@/hooks/useToast";
 import type { StudentWorkspaceData } from "@/api/studentWorkspace";
 import type { PreCheckResult } from "@/api/originality";
+import type { SubmissionVersion } from "@/types";
 
 interface HackathonBaseSectionProps {
   data: StudentWorkspaceData;
@@ -92,6 +95,27 @@ export function HackathonBaseSection({ data }: HackathonBaseSectionProps) {
   const [confirmSubmitOpen, setConfirmSubmitOpen] = useState(false);
   const [preCheckModalOpen, setPreCheckModalOpen] = useState(false);
   const [preCheckResult, setPreCheckResult] = useState<PreCheckResult | null>(null);
+
+  // Version History state
+  const [historyModalOpen, setHistoryModalOpen] = useState(false);
+  const [submissionHistory, setSubmissionHistory] = useState<SubmissionVersion[]>([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
+
+  const handleOpenHistory = async () => {
+    if (!hackathonId || !team?._id) return;
+    setHistoryLoading(true);
+    setHistoryModalOpen(true);
+    try {
+      const res = await submissionsApi.getHistory(hackathonId, team._id);
+      if (res.success) {
+        setSubmissionHistory(res.history || []);
+      }
+    } catch (err) {
+      toast(err instanceof Error ? err.message : "Failed to load submission history", "error");
+    } finally {
+      setHistoryLoading(false);
+    }
+  };
 
   // Ask HackHub AI Chat state
   const [aiQuestion, setAiQuestion] = useState("");
@@ -223,6 +247,14 @@ export function HackathonBaseSection({ data }: HackathonBaseSectionProps) {
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={handleOpenHistory}
+              className="gap-1.5 text-xs"
+            >
+              <History className="h-4 w-4 text-[var(--hackhub-orange)]" /> History (v{submission?.version || 1})
+            </Button>
             {!isLocked && (
               <>
                 <Button
@@ -251,6 +283,52 @@ export function HackathonBaseSection({ data }: HackathonBaseSectionProps) {
           </div>
         </div>
       </div>
+
+      {/* Actionable Round Failure & Feedback Card */}
+      {(submission?.status === "eliminated" || aiScreening?.failedCriterion) && (
+        <Card className="border-3 border-red-500 bg-red-50/80 p-5 shadow-[4px_4px_0_#ef4444]">
+          <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-4">
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="bg-red-600 text-white font-bold text-[11px] px-2.5 py-0.5 rounded-full uppercase tracking-wider">
+                  {data?.currentRound?.title || "Active Round"} — NOT QUALIFIED
+                </span>
+                <span className="text-red-700 font-bold text-xs uppercase tracking-wider">
+                  STATUS: FAILED
+                </span>
+              </div>
+              <h3 className="text-lg font-bold text-red-950 font-[var(--font-display)]">
+                Failed Criterion: {aiScreening?.failedCriterion || "Required Milestone Unmet"}
+              </h3>
+              <p className="text-xs text-red-900 font-medium">
+                <strong>Why:</strong> {aiScreening?.failureReason || submission?.eliminationReason || "Required criteria evidence could not be independently verified."}
+              </p>
+              {aiScreening?.howToFix && (
+                <div className="rounded-xl border border-red-200 bg-white p-3 text-xs text-slate-800 space-y-1">
+                  <span className="font-bold text-emerald-800 uppercase tracking-wider text-[10px] block">
+                    How to Fix & Re-submit:
+                  </span>
+                  <p>{aiScreening.howToFix}</p>
+                </div>
+              )}
+            </div>
+
+            <div className="shrink-0 flex flex-col items-end gap-2">
+              <span className="text-[11px] text-slate-600 font-medium">
+                Version v{submission?.version || 1} evaluated
+              </span>
+              <Button
+                size="sm"
+                variant="outline"
+                className="bg-white border-red-300 text-red-700 hover:bg-red-50 text-xs font-semibold"
+                onClick={handleOpenHistory}
+              >
+                <History className="h-3.5 w-3.5 mr-1" /> View Version Audit
+              </Button>
+            </div>
+          </div>
+        </Card>
+      )}
 
       {/* 2. Top Grid: Project Info Form & Readiness Checklist */}
       <div className="grid gap-6 lg:grid-cols-3">
@@ -791,6 +869,59 @@ export function HackathonBaseSection({ data }: HackathonBaseSectionProps) {
         result={preCheckResult}
         loading={preCheckMut.isPending}
       />
+
+      {/* Submission Version History Dialog */}
+      <Dialog
+        open={historyModalOpen}
+        onClose={() => setHistoryModalOpen(false)}
+        title="Submission Version Audit History"
+        description="Historical snapshots for this team. Every version and evaluation is immutably archived."
+      >
+        <div className="space-y-4 pt-2 max-h-[60vh] overflow-y-auto">
+          {historyLoading ? (
+            <div className="py-6 flex justify-center">
+              <Loader2 className="h-6 w-6 animate-spin text-[var(--hackhub-orange)]" />
+            </div>
+          ) : submissionHistory.length > 0 ? (
+            <div className="space-y-2.5">
+              {submissionHistory.map((hist) => (
+                <div key={hist._id || hist.version} className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-1.5 text-xs">
+                  <div className="flex items-center justify-between">
+                    <span className="font-bold text-slate-800 text-sm">
+                      Version v{hist.version}
+                    </span>
+                    <span className="text-[10px] text-slate-500 font-mono">
+                      {new Date(hist.archivedAt).toLocaleString()}
+                    </span>
+                  </div>
+                  <p className="font-semibold text-slate-700">{hist.title}</p>
+                  <p className="text-[11px] text-slate-500 font-mono truncate">
+                    Repo: {hist.githubLink || "None"}
+                  </p>
+                  <div className="flex items-center gap-2 pt-1 border-t border-slate-200 text-[10px]">
+                    <span className="font-semibold text-slate-600">Status: {hist.status}</span>
+                    {hist.screeningResult && (
+                      <span className="text-purple-700 font-medium">
+                        Score: {hist.screeningResult.overallScore ?? "—"}/100
+                      </span>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div className="text-center py-6 text-xs text-slate-400">
+              No previous archived versions yet. Current active submission is v{submission?.version || 1}.
+            </div>
+          )}
+
+          <div className="flex justify-end pt-2 border-t">
+            <Button size="sm" variant="outline" onClick={() => setHistoryModalOpen(false)}>
+              Close Audit Log
+            </Button>
+          </div>
+        </div>
+      </Dialog>
     </div>
   );
 }

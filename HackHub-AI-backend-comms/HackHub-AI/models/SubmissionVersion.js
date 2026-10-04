@@ -1,0 +1,115 @@
+// =============================================
+//      HackHub AI — SubmissionVersion Model
+// =============================================
+// Tracks historical versions (v1, v2, v3, FINAL) of a
+// team's project submission.
+//
+// Key principles:
+//   - Historical submissions are NEVER deleted.
+//   - When resubmission occurs, the previous version is archived.
+//   - Stores evaluation results and commit metadata per version.
+// =============================================
+
+const mongoose = require("mongoose");
+
+const submissionVersionSchema = new mongoose.Schema(
+  {
+    submission: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Submission",
+      required: true,
+      index: true,
+    },
+    hackathon: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Hackathon",
+      required: true,
+      index: true,
+    },
+    team: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Team",
+      required: true,
+      index: true,
+    },
+    round: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "ReviewRound",
+      default: null,
+    },
+    versionNumber: {
+      type: Number,
+      required: true,
+    },
+    title: {
+      type: String,
+      trim: true,
+      required: true,
+    },
+    description: {
+      type: String,
+      trim: true,
+      required: true,
+    },
+    githubLink: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+    demoLink: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+    presentationLink: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+    videoLink: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+    attachments: [
+      {
+        name: { type: String, trim: true },
+        url: { type: String, trim: true },
+      },
+    ],
+    commitSha: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+    submittedBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      required: true,
+    },
+    submittedAt: {
+      type: Date,
+      default: Date.now,
+    },
+    screeningResult: {
+      status: String,
+      totalScore: Number,
+      percentage: Number,
+      recommendation: String,
+      failedCriterion: String,
+      failureReason: String,
+      howToFix: String,
+    },
+    originalityResult: {
+      riskLevel: String,
+      maxSimilarityPercentage: Number,
+    },
+  },
+  { timestamps: true }
+);
+
+submissionVersionSchema.index({ submission: 1, versionNumber: 1 }, { unique: true });
+
+const SubmissionVersion = mongoose.model("SubmissionVersion", submissionVersionSchema);
+
+module.exports = SubmissionVersion;

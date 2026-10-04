@@ -152,7 +152,7 @@ export interface StudentWorkspaceData {
   } | null;
   submission: {
     _id: string;
-    status: "draft" | "submitted" | "under_review" | "locked";
+    status: "draft" | "submitted" | "under_review" | "locked" | "eliminated" | "advanced";
     projectTitle: string;
     description: string;
     githubLink?: string;
@@ -160,6 +160,8 @@ export interface StudentWorkspaceData {
     presentationLink?: string;
     videoLink?: string;
     techStack?: string[];
+    version?: number;
+    eliminationReason?: string;
     submittedAt?: string;
     createdAt?: string;
     updatedAt?: string;
@@ -195,7 +197,16 @@ export interface StudentWorkspaceData {
     summary?: string;
     overallAssessment?: string;
     recommendation?: string;
+    failedCriterion?: string;
+    failureReason?: string;
+    howToFix?: string;
     createdAt?: string;
+  } | null;
+  currentRound?: {
+    _id: string;
+    roundNumber: number;
+    title: string;
+    status: string;
   } | null;
   judges: WorkspaceJudge[];
   results: {

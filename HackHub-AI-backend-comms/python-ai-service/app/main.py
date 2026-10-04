@@ -1,0 +1,38 @@
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from app.core.config import settings
+from app.api.routes import (
+    health,
+    problem_analysis,
+    criteria,
+    screening,
+    originality,
+    ranking
+)
+
+app = FastAPI(
+    title=settings.PROJECT_NAME,
+    version=settings.VERSION,
+    description="Python evaluation, criteria generation, code similarity, and ranking engine for HackHub AI."
+)
+
+# CORS Middleware
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.CORS_ORIGINS,
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+# Register Routers
+app.include_router(health.router, tags=["Health"])
+app.include_router(problem_analysis.router, prefix=f"{settings.API_V1_STR}/problem", tags=["Problem Analysis"])
+app.include_router(criteria.router, prefix=f"{settings.API_V1_STR}/criteria", tags=["Criteria Engine"])
+app.include_router(screening.router, prefix=f"{settings.API_V1_STR}/screening", tags=["Screening Engine"])
+app.include_router(originality.router, prefix=f"{settings.API_V1_STR}/originality", tags=["Originality & Similarity"])
+app.include_router(ranking.router, prefix=f"{settings.API_V1_STR}/ranking", tags=["Ranking & Finalists"])
+
+if __name__ == "__main__":
+    import uvicorn
+    uvicorn.run("app.main:app", host=settings.HOST, port=settings.PORT, reload=True)

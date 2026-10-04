@@ -1,0 +1,333 @@
+// =============================================
+//      HackHub AI — Round Engine Service
+// =============================================
+// Manages round lifecycle, server-authoritative timer,
+// start/pause/resume/stop state transitions, and deadline enforcement.
+// =============================================
+
+const ReviewRound = require("../models/ReviewRound");
+const Hackathon = require("../models/Hackathon");
+const AuditLog = require("../models/AuditLog");
+const { notifyMany } = require("./notificationService");
+const User = require("../models/User");
+
+/**
+ * Calculates authoritative remaining time and status for a round.
+ */
+function computeRoundTimer(round) {
+  const now = new Date();
+  const startAt = round.startAt ? new Date(round.startAt) : null;
+  const endAt = round.endAt || round.deadline ? new Date(round.endAt || round.deadline) : null;
+
+  let remainingSeconds = 0;
+  let timerPhase = "inactive"; // "upcoming" | "active" | "ended" | "paused"
+
+  if (round.status === "paused") {
+    timerPhase = "paused";
+    if (endAt && endAt > now) {
+      remainingSeconds = Math.max(0, Math.floor((endAt - now) / 1000));
+    }
+  } else if (round.status === "completed" || round.status === "cancelled") {
+    timerPhase = "ended";
+    remainingSeconds = 0;
+  } else if (round.status === "upcoming" || round.status === "pending") {
+    timerPhase = "upcoming";
+    if (startAt && startAt > now) {
+      remainingSeconds = Math.max(0, Math.floor((startAt - now) / 1000));
+    }
+  } else if (round.status === "active") {
+    if (endAt && endAt > now) {
+      timerPhase = "active";
+      remainingSeconds = Math.max(0, Math.floor((endAt - now) / 1000));
+    } else if (endAt && endAt <= now) {
+      timerPhase = "ended";
+      remainingSeconds = 0;
+    } else {
+      timerPhase = "active";
+      remainingSeconds = 3600 * 24; // default 24h if no explicit end time
+    }
+  }
+
+  // Format into HH:MM:SS
+  const hours = Math.floor(remainingSeconds / 3600);
+  const minutes = Math.floor((remainingSeconds % 3600) / 64);
+  const seconds = remainingSeconds % 60;
+  const formatted = `${String(hours).padStart(2, "0")}:${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
+
+  return {
+    serverTime: now.toISOString(),
+    status: round.status,
+    timerPhase,
+    remainingSeconds,
+    remainingFormatted: formatted,
+    formattedTimer: formatted,
+    startAt: round.startAt,
+    endAt: round.endAt || round.deadline,
+    isExpired: endAt ? now > endAt : false,
+  };
+}
+
+/**
+ * Creates a new round with complete policy configuration.
+ */
+async function createRound(hackathonId, organizerId, roundData) {
+  const hackathon = await Hackathon.findById(hackathonId);
+  if (!hackathon) {
+    const err = new Error("Hackathon not found");
+    err.statusCode = 404;
+    throw err;
+  }
+
+  const existingCount = await ReviewRound.countDocuments({ hackathon: hackathonId });
+  const roundNumber = existingCount + 1;
+
+  const round = new ReviewRound({
+    hackathon: hackathonId,
+    roundNumber,
+    reviewOrder: roundNumber,
+    title: roundData.title || `Round ${roundNumber}`,
+    description: roundData.description || "",
+    purpose: roundData.purpose || "",
+    roundType: roundData.roundType || "code",
+    submissionType: roundData.submissionType || "github",
+    status: "upcoming",
+    submissionStatus: "closed",
+    startAt: roundData.startAt ? new Date(roundData.startAt) : null,
+    endAt: roundData.endAt ? new Date(roundData.endAt) : roundData.deadline ? new Date(roundData.deadline) : null,
+    deadline: roundData.endAt ? new Date(roundData.endAt) : roundData.deadline ? new Date(roundData.deadline) : null,
+    submissionRequirements: roundData.submissionRequirements || {
+      github: true,
+      demo: false,
+      video: false,
+      presentation: false,
+      description: true,
+      instructions: "",
+    },
+    aiPolicy: roundData.aiPolicy || "required",
+    humanReviewPolicy: roundData.humanReviewPolicy || "optional",
+    advancementPolicy: roundData.advancementPolicy || "ai_recommendation_organizer_approval",
+    finalistCount: roundData.finalistCount || 10,
+    validationMode: roundData.validationMode || "evaluate_all",
+    resubmissionPolicy: roundData.resubmissionPolicy || { allowResubmission: true, maxAttempts: 3 },
+    evaluationCriteria: roundData.evaluationCriteria || [
+      {
+        key: "functional_implementation",
+        name: "Functional Implementation",
+        description: "Core features working end-to-end",
+        category: "functional",
+        weight: 40,
+        maxScore: 40,
+        passingScore: 24,
+        mandatory: true,
+        evidenceExpected: "Working source code files and endpoints",
+      },
+      {
+        key: "technical_architecture",
+        name: "Code Quality & Architecture",
+        description: "Modular structure, clean separation of concerns",
+        category: "technical",
+        weight: 30,
+        maxScore: 30,
+        passingScore: 18,
+        mandatory: false,
+        evidenceExpected: "Project structure and design patterns",
+      },
+      {
+        key: "problem_fit",
+        name: "Problem Understanding & Impact",
+        description: "Solution addresses challenge objectives",
+        category: "problem_relevance",
+        weight: 30,
+        maxScore: 30,
+        passingScore: 18,
+        mandatory: false,
+        evidenceExpected: "Project documentation and workflow",
+      },
+    ],
+    createdBy: organizerId,
+  });
+
+  await round.save();
+
+  hackathon.reviewRoundsCreated = roundNumber;
+  if (hackathon.numberOfRounds < roundNumber) {
+    hackathon.numberOfRounds = roundNumber;
+  }
+  await hackathon.save();
+
+  return round;
+}
+
+/**
+ * START ROUND — Organizer starts or activates the round.
+ */
+async function startRound(hackathonId, roundId, organizerId) {
+  const round = await ReviewRound.findOne({ _id: roundId, hackathon: hackathonId });
+  if (!round) {
+    const err = new Error("Round not found");
+    err.statusCode = 404;
+    throw err;
+  }
+
+  round.status = "active";
+  round.submissionStatus = "open";
+  round.activatedAt = new Date();
+  if (!round.startAt) {
+    round.startAt = new Date();
+  }
+  await round.save();
+
+  // Update hackathon currentReviewRound
+  await Hackathon.findByIdAndUpdate(hackathonId, {
+    currentReviewRound: round._id,
+    submissionStatus: "open",
+    lifecycleStage: "evaluation",
+  });
+
+  // Record AuditLog
+  await AuditLog.create({
+    hackathon: hackathonId,
+    round: roundId,
+    actor: organizerId,
+    action: "ROUND_STARTED",
+    details: { roundNumber: round.roundNumber, title: round.title },
+  });
+
+  return round;
+}
+
+/**
+ * PAUSE ROUND — Temporarily freezes submissions and evaluations.
+ */
+async function pauseRound(hackathonId, roundId, organizerId) {
+  const round = await ReviewRound.findOne({ _id: roundId, hackathon: hackathonId });
+  if (!round) {
+    const err = new Error("Round not found");
+    err.statusCode = 404;
+    throw err;
+  }
+
+  round.status = "paused";
+  round.submissionStatus = "closed";
+  await round.save();
+
+  await Hackathon.findByIdAndUpdate(hackathonId, { submissionStatus: "closed" });
+
+  await AuditLog.create({
+    hackathon: hackathonId,
+    round: roundId,
+    actor: organizerId,
+    action: "ROUND_PAUSED",
+    details: { roundNumber: round.roundNumber, title: round.title },
+  });
+
+  return round;
+}
+
+/**
+ * RESUME ROUND — Resumes an active paused round.
+ */
+async function resumeRound(hackathonId, roundId, organizerId) {
+  const round = await ReviewRound.findOne({ _id: roundId, hackathon: hackathonId });
+  if (!round) {
+    const err = new Error("Round not found");
+    err.statusCode = 404;
+    throw err;
+  }
+
+  round.status = "active";
+  round.submissionStatus = "open";
+  await round.save();
+
+  await Hackathon.findByIdAndUpdate(hackathonId, { submissionStatus: "open" });
+
+  await AuditLog.create({
+    hackathon: hackathonId,
+    round: roundId,
+    actor: organizerId,
+    action: "ROUND_RESUMED",
+    details: { roundNumber: round.roundNumber, title: round.title },
+  });
+
+  return round;
+}
+
+/**
+ * STOP / COMPLETE ROUND — Closes submissions and locks round for evaluation review.
+ */
+async function stopRound(hackathonId, roundId, organizerId) {
+  const round = await ReviewRound.findOne({ _id: roundId, hackathon: hackathonId });
+  if (!round) {
+    const err = new Error("Round not found");
+    err.statusCode = 404;
+    throw err;
+  }
+
+  round.status = "completed";
+  round.submissionStatus = "closed";
+  round.completedAt = new Date();
+  await round.save();
+
+  // Clear currentReviewRound on hackathon if it matches
+  const hackathon = await Hackathon.findById(hackathonId);
+  if (hackathon && String(hackathon.currentReviewRound) === String(roundId)) {
+    hackathon.currentReviewRound = null;
+    hackathon.submissionStatus = "closed";
+    await hackathon.save();
+  }
+
+  await AuditLog.create({
+    hackathon: hackathonId,
+    round: roundId,
+    actor: organizerId,
+    action: "ROUND_COMPLETED",
+    details: { roundNumber: round.roundNumber, title: round.title },
+  });
+
+  return round;
+}
+
+/**
+ * Validates whether a student can submit or resubmit to this round right now.
+ */
+async function validateSubmissionEligibility(hackathonId, roundId, teamId) {
+  const round = await ReviewRound.findOne({ _id: roundId, hackathon: hackathonId });
+  if (!round) {
+    return { eligible: false, message: "Round not found" };
+  }
+
+  if (round.status !== "active") {
+    return { eligible: false, message: `Submissions are closed. Round is currently ${round.status.toUpperCase()}.` };
+  }
+
+  if (round.submissionStatus !== "open") {
+    return { eligible: false, message: "Submissions are currently locked for this round by the organizer." };
+  }
+
+  const timer = computeRoundTimer(round);
+  if (timer.isExpired) {
+    return { eligible: false, message: "Round submission deadline has passed." };
+  }
+
+  return { eligible: true, round };
+}
+
+/**
+ * Fetches round and computes timer
+ */
+async function getRoundTimer(hackathonId, roundId) {
+  const round = await ReviewRound.findOne({ _id: roundId, hackathon: hackathonId });
+  if (!round) throw new Error("Review round not found");
+  return computeRoundTimer(round);
+}
+
+module.exports = {
+  computeRoundTimer,
+  getRoundTimer,
+  createRound,
+  startRound,
+  pauseRound,
+  resumeRound,
+  stopRound,
+  validateSubmissionEligibility,
+};

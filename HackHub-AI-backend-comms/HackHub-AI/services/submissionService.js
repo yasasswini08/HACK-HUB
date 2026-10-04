@@ -39,6 +39,8 @@ const Hackathon = require("../models/Hackathon");
 const Registration = require("../models/Registration");
 const Submission = require("../models/Submission");
 const Team = require("../models/Team");
+const ReviewRound = require("../models/ReviewRound");
+const SubmissionVersion = require("../models/SubmissionVersion");
 
 
 
@@ -315,15 +317,50 @@ const createOrUpdateDraft = async (hackathonId, studentId, data) => {
   //
   // If the team wants to make changes, they must
   // ask the Organizer to reopen the submission window
-  // and this guard would need to be relaxed.
-  // For now: submitted = immutable.
-  if (existingSubmission.status === "submitted") {
-    const err = new Error(
-      "Your submission has already been officially submitted and cannot be edited. " +
-      "Contact the Organizer if changes are needed."
-    );
-    err.statusCode = 400;
-    throw err;
+  if (existingSubmission.status !== "draft") {
+    // Check if active round permits resubmissions
+    const hackathon = await Hackathon.findById(hackathonId);
+    const activeRound = hackathon && hackathon.currentReviewRound
+      ? await ReviewRound.findById(hackathon.currentReviewRound)
+      : null;
+
+    const resubPolicy = activeRound ? activeRound.resubmissionPolicy : null;
+    const allowResubmission = resubPolicy ? resubPolicy.allowResubmission : true;
+
+    if (!allowResubmission) {
+      const err = new Error(
+        "Resubmissions are disabled for this round. Your project is locked."
+      );
+      err.statusCode = 400;
+      throw err;
+    }
+
+    const versionCount = await SubmissionVersion.countDocuments({ submission: existingSubmission._id });
+    if (resubPolicy && resubPolicy.maxAttempts && versionCount >= resubPolicy.maxAttempts) {
+      const err = new Error(
+        `Maximum resubmission attempts (${resubPolicy.maxAttempts}) reached for this round.`
+      );
+      err.statusCode = 400;
+      throw err;
+    }
+
+    // Archive current submission as a historical version before updating
+    await SubmissionVersion.create({
+      submission: existingSubmission._id,
+      hackathon: hackathonId,
+      team: team._id,
+      round: activeRound ? activeRound._id : null,
+      versionNumber: versionCount + 1,
+      title: existingSubmission.title,
+      description: existingSubmission.description,
+      githubLink: existingSubmission.githubLink,
+      demoLink: existingSubmission.demoLink,
+      presentationLink: existingSubmission.presentationLink,
+      videoLink: existingSubmission.videoLink,
+      attachments: existingSubmission.attachments,
+      submittedBy: existingSubmission.submittedBy,
+      submittedAt: existingSubmission.submittedAt || new Date(),
+    });
   }
 
   // Build the update object with only the fields
@@ -369,12 +406,7 @@ const createOrUpdateDraft = async (hackathonId, studentId, data) => {
 //
 // This function transitions the submission from
 // "draft" to "submitted" — the final, locked state.
-//
-// After this:
-//   - The submission is visible to Judges and AI
-//   - Content is immutable (cannot be edited)
-//   - submittedAt timestamp is recorded
-//   - version is incremented one final time
+// Supports resubmission when enabled by organizer round policy.
 const submitProject = async (hackathonId, studentId) => {
   // Run all 5 submission-window gates
   const { team } = await runGates(hackathonId, studentId, {
@@ -384,9 +416,6 @@ const submitProject = async (hackathonId, studentId) => {
   // ------------------------------------------
   // Find the team's existing submission
   // ------------------------------------------
-  // A team cannot submit without first saving a draft.
-  // This ensures they have at least a title and
-  // description before locking in the submission.
   const submission = await Submission.findOne({
     hackathon: hackathonId,
     team: team._id,
@@ -401,16 +430,53 @@ const submitProject = async (hackathonId, studentId) => {
   }
 
   // ------------------------------------------
-  // Prevent double submission
+  // Check double submission / resubmission
   // ------------------------------------------
   if (submission.status === "submitted") {
-    const err = new Error(
-      "Your project has already been submitted. " +
-      "No further action is required."
-    );
-    err.statusCode = 400;
-    throw err;
+    const hackathon = await Hackathon.findById(hackathonId);
+    const activeRound = hackathon && hackathon.currentReviewRound
+      ? await ReviewRound.findById(hackathon.currentReviewRound)
+      : null;
+
+    const resubPolicy = activeRound ? activeRound.resubmissionPolicy : null;
+    const allowResubmission = resubPolicy ? resubPolicy.allowResubmission : true;
+
+    if (!allowResubmission) {
+      const err = new Error(
+        "Your project has already been submitted. Resubmissions are disabled for this round."
+      );
+      err.statusCode = 400;
+      throw err;
+    }
+
+    const versionCount = await SubmissionVersion.countDocuments({ submission: submission._id });
+    if (resubPolicy && resubPolicy.maxAttempts && versionCount >= resubPolicy.maxAttempts) {
+      const err = new Error(
+        `Maximum resubmission attempts (${resubPolicy.maxAttempts}) reached for this round.`
+      );
+      err.statusCode = 400;
+      throw err;
+    }
+
+    // Archive previous version
+    await SubmissionVersion.create({
+      submission: submission._id,
+      hackathon: hackathonId,
+      team: team._id,
+      round: activeRound ? activeRound._id : null,
+      versionNumber: versionCount + 1,
+      title: submission.title,
+      description: submission.description,
+      githubLink: submission.githubLink,
+      demoLink: submission.demoLink,
+      presentationLink: submission.presentationLink,
+      videoLink: submission.videoLink,
+      attachments: submission.attachments,
+      submittedBy: submission.submittedBy,
+      submittedAt: submission.submittedAt || new Date(),
+    });
   }
+
 
   // ------------------------------------------
   // Validate required fields before locking
@@ -487,10 +553,24 @@ const getSubmission = async (hackathonId, studentId) => {
   return submission;
 };
 
+// =============================================
+// 4. getSubmissionHistory
+// =============================================
+// @desc   Retrieve all historical versions of a team's submission
+const getSubmissionHistory = async (hackathonId, teamId) => {
+  return await SubmissionVersion.find({
+    hackathon: hackathonId,
+    team: teamId,
+  })
+    .sort({ versionNumber: -1 })
+    .populate("submittedBy", "name email");
+};
 
-// Export the three service functions
+// Export the service functions
 module.exports = {
   createOrUpdateDraft,
   submitProject,
   getSubmission,
+  getSubmissionHistory,
 };
+

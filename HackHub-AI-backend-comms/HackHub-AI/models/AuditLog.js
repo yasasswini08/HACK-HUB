@@ -1,0 +1,67 @@
+// =============================================
+//      HackHub AI — AuditLog Model
+// =============================================
+// Tracks lifecycle actions, round states, criteria approvals,
+// evaluation results, overrides, and publication events.
+// =============================================
+
+const mongoose = require("mongoose");
+
+const auditLogSchema = new mongoose.Schema(
+  {
+    hackathon: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Hackathon",
+      required: true,
+      index: true,
+    },
+    round: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "ReviewRound",
+      default: null,
+      index: true,
+    },
+    actor: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      required: true,
+    },
+    action: {
+      type: String,
+      required: true,
+      enum: [
+        "ROUND_STARTED",
+        "ROUND_PAUSED",
+        "ROUND_RESUMED",
+        "ROUND_COMPLETED",
+        "CRITERIA_GENERATED",
+        "CRITERIA_APPROVED",
+        "CRITERIA_EDITED",
+        "AI_SCREENING_STARTED",
+        "AI_SCREENING_COMPLETED",
+        "PROJECT_FLAGGED",
+        "MANUAL_REVIEW_CREATED",
+        "TEAM_ADVANCED",
+        "TEAM_ELIMINATED",
+        "JUDGE_ASSIGNED",
+        "JUDGE_EVALUATED",
+        "ORGANIZER_OVERRIDE",
+        "RESULTS_PUBLISHED",
+      ],
+    },
+    details: {
+      type: mongoose.Schema.Types.Mixed,
+      default: {},
+    },
+    timestamp: {
+      type: Date,
+      default: Date.now,
+      index: true,
+    },
+  },
+  { timestamps: true }
+);
+
+const AuditLog = mongoose.model("AuditLog", auditLogSchema);
+
+module.exports = AuditLog;

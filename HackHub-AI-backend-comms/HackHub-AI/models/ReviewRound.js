@@ -113,8 +113,34 @@ const evaluationCriterionSchema = new mongoose.Schema(
     // ------------------------------------------
     aiPrompt: {
       type: String,
-      required: [true, "AI prompt is required for each criterion"],
       trim: true,
+      default: "",
+    },
+
+    category: {
+      type: String,
+      trim: true,
+      default: "functional",
+    },
+
+    weight: {
+      type: Number,
+      default: 20,
+      min: 0,
+      max: 100,
+    },
+
+    evidenceExpected: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+
+    confidence: {
+      type: Number,
+      default: 0.85,
+      min: 0,
+      max: 1,
     },
 
     // ------------------------------------------
@@ -355,68 +381,109 @@ const reviewRoundSchema = new mongoose.Schema(
     // ------------------------------------------
     status: {
       type: String,
-      enum: ["pending", "active", "completed"],
-      default: "pending",
+      enum: ["upcoming", "active", "paused", "completed", "cancelled", "pending"],
+      default: "upcoming",
     },
 
-    // ------------------------------------------
-    // submissionStatus: Per-round submission gate.
-    // Controls whether students can submit for
-    // THIS specific round.
-    //
-    //   "open"   → Students can submit/update
-    //   "closed" → Submissions locked for this round
-    //
-    // Organizer toggles this via:
-    //   PATCH /api/review-rounds/:hackathonId/:roundId/submission-status
-    //
-    // When opened, hackathon.submissionStatus is
-    // also synced to "open" for backward compatibility.
-    // When closed, hackathon.submissionStatus synced
-    // to "closed".
-    //
-    // Only meaningful when status === "active".
-    // Default is "closed" — organizer opens explicitly.
-    // ------------------------------------------
-    submissionStatus: {
+    purpose: {
       type: String,
-      enum: ["open", "closed"],
-      default: "closed",
+      trim: true,
+      default: "",
     },
 
-    // ------------------------------------------
-    // deadline: The date/time by which the Judge
-    // must complete all evaluations and decisions
-    // for this round.
-    //
-    // The AI evaluation can run after this deadline
-    // (it's automated), but Judge decisions should
-    // be finalized by this date.
-    //
-    // Optional — some hackathons may not set a
-    // per-round deadline.
-    // ------------------------------------------
+    description: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+
+    startAt: {
+      type: Date,
+      default: null,
+    },
+
+    endAt: {
+      type: Date,
+      default: null,
+    },
+
     deadline: {
       type: Date,
       default: null,
     },
 
-    // ------------------------------------------
-    // startAt: When this round's evaluation window
-    // opens (spec Part P: "Evaluation Scheduling").
-    // Paired with `deadline` (acting as the round's
-    // end time) to drive a server-authoritative
-    // "Evaluation starts in / is LIVE / ends in"
-    // countdown, the same pattern used for
-    // registration timing (see utils/registrationTiming.js).
-    //
-    // Optional — a round with no startAt is available
-    // for judging as soon as it's activated.
-    // ------------------------------------------
-    startAt: {
-      type: Date,
-      default: null,
+    submissionRequirements: {
+      github: { type: Boolean, default: true },
+      demo: { type: Boolean, default: false },
+      video: { type: Boolean, default: false },
+      presentation: { type: Boolean, default: false },
+      description: { type: Boolean, default: true },
+      instructions: { type: String, default: "" },
     },
+
+    aiPolicy: {
+      type: String,
+      enum: ["disabled", "optional", "required"],
+      default: "required",
+    },
+
+    humanReviewPolicy: {
+      type: String,
+      enum: ["disabled", "optional", "required"],
+      default: "optional",
+    },
+
+    advancementPolicy: {
+      type: String,
+      enum: [
+        "ai_recommendation",
+        "manual_selection",
+        "ai_recommendation_organizer_approval",
+        "human_decision",
+      ],
+      default: "ai_recommendation_organizer_approval",
+    },
+
+    finalistCount: {
+      type: Number,
+      default: 10,
+      min: 1,
+    },
+
+    validationMode: {
+      type: String,
+      enum: ["evaluate_all", "fail_fast"],
+      default: "evaluate_all",
+    },
+
+    resubmissionPolicy: {
+      allowResubmission: { type: Boolean, default: true },
+      maxAttempts: { type: Number, default: 3 },
+    },
+
+    judgeVisibility: {
+      showAiScreening: { type: Boolean, default: true },
+      showOriginality: { type: Boolean, default: true },
+      showPlagiarism: { type: Boolean, default: true },
+      showAiConfidence: { type: Boolean, default: true },
+      showAiRecommendation: { type: Boolean, default: true },
+    },
+
+    criteriaApproved: {
+      type: Boolean,
+      default: false,
+    },
+
+    problemStatement: {
+      type: String,
+      default: "",
+    },
+
+    problemRequirements: {
+      type: Array,
+      default: [],
+    },
+
 
     // ------------------------------------------
     // testCases: Organizer-defined pass/fail checks

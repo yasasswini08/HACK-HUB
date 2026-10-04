@@ -228,6 +228,34 @@ const hackathonSchema = new mongoose.Schema(
     },
 
     // ------------------------------------------
+    // hackathonType: Full-stack, Frontend, Model, Backend, or Custom
+    // ------------------------------------------
+    hackathonType: {
+      type: String,
+      enum: ["full_stack", "frontend", "model", "backend", "custom"],
+      default: "full_stack",
+    },
+
+    // ------------------------------------------
+    // deliveryMode: Online, Offline, or Hybrid
+    // ------------------------------------------
+    deliveryMode: {
+      type: String,
+      enum: ["online", "offline", "hybrid"],
+      default: "online",
+    },
+
+    // ------------------------------------------
+    // evaluationStrategy: Manual, AI-Assisted, or Hybrid
+    // ------------------------------------------
+    evaluationStrategy: {
+      type: String,
+      enum: ["manual", "ai_assisted", "hybrid"],
+      default: "ai_assisted",
+    },
+
+
+    // ------------------------------------------
     // status: DEPRECATED coarse lifecycle marker kept
     // for backward compatibility with existing code
     // (submission window checks, older dashboards, etc).
