@@ -169,4 +169,67 @@ const sendJudgeInvitation = async ({ toEmail, judgeName, hackathonTitle, activat
   return sendEmail({ to: toEmail, subject, html, text });
 };
 
-module.exports = { sendEmail, sendRegistrationConfirmation, sendJudgeInvitation, isSmtpConfigured };
+// ---------------------------------------------
+// sendAnnouncementEmail — broadcasts hackathon announcement
+// ---------------------------------------------
+const sendAnnouncementEmail = async ({ toEmail, studentName, hackathonTitle, announcementContent, actionUrl }) => {
+  const subject = `Announcement: ${hackathonTitle} — HackHub AI`;
+
+  const text = [
+    `Hello ${studentName || "Participant"},`,
+    ``,
+    `An announcement was published for "${hackathonTitle}":`,
+    ``,
+    `${announcementContent}`,
+    ``,
+    actionUrl ? `Open your Hackathon Workspace: ${actionUrl}` : "",
+  ].filter(Boolean).join("\n");
+
+  const html = `
+    <h2>Announcement — ${hackathonTitle}</h2>
+    <p>Hello <strong>${studentName || "Participant"}</strong>,</p>
+    <div style="padding:16px;background:#FFF8E7;border-left:4px solid #FF6B35;border-radius:4px;margin:16px 0;">
+      <p style="margin:0;font-size:15px;line-height:1.6;color:#1F2937;">${announcementContent.replace(/\n/g, "<br/>")}</p>
+    </div>
+    ${actionUrl ? `<p><a href="${actionUrl}" style="display:inline-block;padding:10px 20px;background:#FF6B35;color:white;text-decoration:none;border-radius:8px;font-weight:bold;">Open Hackathon Workspace</a></p>` : ""}
+  `;
+
+  return sendEmail({ to: toEmail, subject, html, text });
+};
+
+// ---------------------------------------------
+// sendSubmissionConfirmationEmail — project submission receipt
+// ---------------------------------------------
+const sendSubmissionConfirmationEmail = async ({ toEmail, studentName, hackathonTitle, projectTitle, teamName, actionUrl }) => {
+  const subject = `Submission Confirmed: ${hackathonTitle} — HackHub AI`;
+
+  const text = [
+    `Hello ${studentName || "Participant"},`,
+    ``,
+    `Your team "${teamName}" has successfully submitted "${projectTitle}" for "${hackathonTitle}".`,
+    ``,
+    `Your project is now locked and ready for evaluation.`,
+    ``,
+    actionUrl ? `View your submission in Hackathon Workspace: ${actionUrl}` : "",
+  ].filter(Boolean).join("\n");
+
+  const html = `
+    <h2>Project Submitted — ${hackathonTitle}</h2>
+    <p>Hello <strong>${studentName || "Participant"}</strong>,</p>
+    <p>Your team <strong>"${teamName}"</strong> has successfully submitted <strong>"${projectTitle}"</strong> for <strong>${hackathonTitle}</strong>.</p>
+    <p>Your deliverables are securely registered and queued for AI screening and judge review.</p>
+    ${actionUrl ? `<p><a href="${actionUrl}" style="display:inline-block;padding:10px 20px;background:#FF6B35;color:white;text-decoration:none;border-radius:8px;font-weight:bold;">View Project in Workspace</a></p>` : ""}
+  `;
+
+  return sendEmail({ to: toEmail, subject, html, text });
+};
+
+module.exports = {
+  sendEmail,
+  sendRegistrationConfirmation,
+  sendJudgeInvitation,
+  sendAnnouncementEmail,
+  sendSubmissionConfirmationEmail,
+  isSmtpConfigured,
+};
+

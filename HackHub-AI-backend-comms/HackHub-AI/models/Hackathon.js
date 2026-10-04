@@ -87,6 +87,23 @@ const hackathonSchema = new mongoose.Schema(
     },
 
     // ------------------------------------------
+    // resources: Links, datasets, starter repos,
+    // and documentation supplied by the organizer.
+    // ------------------------------------------
+    resources: [
+      {
+        title: { type: String, trim: true, required: true },
+        description: { type: String, trim: true, default: "" },
+        url: { type: String, trim: true, required: true },
+        type: {
+          type: String,
+          enum: ["documentation", "api", "dataset", "starter_repo", "tutorial", "template", "guideline", "link"],
+          default: "link",
+        },
+      },
+    ],
+
+    // ------------------------------------------
     // minTeamSize / maxTeamSize:
     // Allowed range of students per team.
     // AI uses these limits during team formation.

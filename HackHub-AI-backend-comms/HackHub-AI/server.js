@@ -322,6 +322,11 @@ app.use("/api/advancement", advancementRoutes);
 const paymentRoutes = require("./routes/paymentRoutes");
 app.use("/api/payments", paymentRoutes);
 
+// Student Hackathon Workspace
+const studentWorkspaceRoutes = require("./routes/studentWorkspaceRoutes");
+app.use("/api/student-workspace", studentWorkspaceRoutes);
+
+
 
 // ---------------------------------------------
 // STEP 8: 404 — Route Not Found Handler

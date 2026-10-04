@@ -354,8 +354,9 @@ const getMyRegistrations = async (req, res, next) => {
     })
       .populate(
         "hackathon",
-        "title problemStatement status registrationStatus registrationDeadline submissionDeadline"
+        "title problemStatement status registrationStatus registrationDeadline submissionDeadline lifecycleStage"
       )
+      .populate("team", "teamName teamNumber status")
       .sort({ registeredAt: -1 }); // Most recent first
 
     res.status(200).json({
