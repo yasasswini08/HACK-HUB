@@ -32,7 +32,7 @@ const githubHeaders = {
 const parseGithubUrl = (url) => {
   if (!url || typeof url !== "string") return null;
 
-  let cleaned = url.trim().replace(/\.git$/, "");
+  let cleaned = url.trim().replace(/\/+$/, "").replace(/\.git$/, "").replace(/\/+$/, "");
   if (!cleaned.startsWith("http://") && !cleaned.startsWith("https://")) {
     cleaned = "https://" + cleaned;
   }

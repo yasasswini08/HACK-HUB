@@ -5,6 +5,9 @@ export interface JudgeAccount {
   name: string;
   email: string;
   accountStatus: "pending_activation" | "active" | "deactivated";
+  invitationEmailStatus?: "pending" | "sent" | "failed";
+  invitationEmailError?: string;
+  lastInvitationSentAt?: string;
   createdAt: string;
   isExisting?: boolean;
 }

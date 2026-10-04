@@ -52,6 +52,10 @@ const getTransporter = () => {
       user: process.env.SMTP_USER,
       pass: process.env.SMTP_PASS,
     },
+    // Bounded timeouts prevent long hangs when SMTP is firewalled or unresponsive
+    connectionTimeout: 4000, // 4 seconds to establish connection
+    greetingTimeout: 4000,   // 4 seconds to receive initial greeting
+    socketTimeout: 5000,     // 5 seconds socket inactivity timeout
   });
 
   return cachedTransporter;
@@ -60,7 +64,7 @@ const getTransporter = () => {
 // ---------------------------------------------
 // sendEmail — low-level send with graceful fallback.
 // Returns { status: "sent" | "failed", error?: string }
-// Never throws.
+// Never throws. Guaranteed to complete within 5 seconds.
 // ---------------------------------------------
 const sendEmail = async ({ to, subject, html, text }) => {
   const transporter = getTransporter();
@@ -77,13 +81,23 @@ const sendEmail = async ({ to, subject, html, text }) => {
   }
 
   try {
-    await transporter.sendMail({
-      from: process.env.EMAIL_FROM || process.env.SMTP_USER,
+    const fromAddress =
+      process.env.EMAIL_FROM || process.env.SMTP_FROM || process.env.SMTP_USER;
+
+    // Strict 4.5-second cap so the API request is guaranteed to never hang
+    const sendPromise = transporter.sendMail({
+      from: fromAddress,
       to,
       subject,
       html,
       text,
     });
+
+    const timeoutPromise = new Promise((_, reject) => {
+      setTimeout(() => reject(new Error("Connection timeout")), 4500);
+    });
+
+    await Promise.race([sendPromise, timeoutPromise]);
     return { status: "sent" };
   } catch (error) {
     console.error(`[emailService] Failed to send email to ${to}: ${error.message}`);

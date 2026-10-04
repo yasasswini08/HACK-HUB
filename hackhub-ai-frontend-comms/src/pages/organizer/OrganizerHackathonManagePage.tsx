@@ -495,8 +495,14 @@ function JudgesTab({
     if (!judgeEmail.trim()) return toast("Judge email is required", "error");
     try {
       const result = await createJudgeMut.mutateAsync({ name: judgeName.trim(), email: judgeEmail.trim() });
-      toast(result.message, "success");
-      if (result.activationUrl) toast(`Activation link (dev mode): ${result.activationUrl}`, "info");
+      if (result.emailStatus === "failed") {
+        toast(result.message, "info");
+      } else {
+        toast(result.message, "success");
+      }
+      if (result.activationUrl) {
+        toast(`Activation link: ${result.activationUrl}`, "info");
+      }
       setJudgeName("");
       setJudgeEmail("");
       refetchJudges();
@@ -508,8 +514,15 @@ function JudgesTab({
   const handleResend = async (judgeId: string) => {
     try {
       const result = await resendMut.mutateAsync(judgeId);
-      toast(result.message, "success");
-      if (result.activationUrl) toast(`Activation link (dev mode): ${result.activationUrl}`, "info");
+      if (result.emailStatus === "failed") {
+        toast(result.message, "info");
+      } else {
+        toast(result.message, "success");
+      }
+      if (result.activationUrl) {
+        toast(`Activation link: ${result.activationUrl}`, "info");
+      }
+      refetchJudges();
     } catch (e) {
       toast(e instanceof Error ? e.message : "Failed to resend activation", "error");
     }
@@ -602,8 +615,20 @@ function JudgesTab({
                     <div className="flex items-center gap-2">
                       <p className="text-sm font-medium text-[--color-text]">{judge.name}</p>
                       <Badge tone={statusTone(judge.accountStatus)}>{statusLabel(judge.accountStatus)}</Badge>
+                      {judge.accountStatus === "pending_activation" && (
+                        judge.invitationEmailStatus === "failed" ? (
+                          <Badge tone="danger">Email Failed</Badge>
+                        ) : judge.invitationEmailStatus === "sent" ? (
+                          <Badge tone="primary">Invite Sent</Badge>
+                        ) : (
+                          <Badge tone="warning">Invite Pending</Badge>
+                        )
+                      )}
                     </div>
                     <p className="text-xs text-[--color-muted]">{judge.email}</p>
+                    {judge.invitationEmailError && (
+                      <p className="text-[11px] text-amber-600 mt-0.5">⚠️ {judge.invitationEmailError}</p>
+                    )}
                   </div>
                   <div className="flex items-center gap-2">
                     {judge.accountStatus === "pending_activation" && (

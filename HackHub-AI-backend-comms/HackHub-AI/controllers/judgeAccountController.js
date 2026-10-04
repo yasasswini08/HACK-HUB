@@ -75,6 +75,7 @@ const createJudge = async (req, res, next) => {
             name: user.name,
             email: user.email,
             accountStatus: user.accountStatus || "active",
+            invitationEmailStatus: user.invitationEmailStatus || (user.accountStatus === "active" ? "sent" : "pending"),
             isExisting: true,
           },
         });
@@ -102,6 +103,7 @@ const createJudge = async (req, res, next) => {
       accountStatus: "pending_activation",
       activationToken: hashedToken,
       activationTokenExpires: new Date(Date.now() + 72 * 60 * 60 * 1000), // 72 hours
+      invitationEmailStatus: "pending",
     });
 
     // Assign judge to hackathon
@@ -109,10 +111,10 @@ const createJudge = async (req, res, next) => {
     await hackathon.save();
 
     // Build activation URL
-    const baseUrl = process.env.FRONTEND_URL || "http://localhost:5173";
+    const baseUrl = process.env.FRONTEND_URL || "https://hack-hub-gules.vercel.app";
     const activationUrl = `${baseUrl}/activate/${rawToken}`;
 
-    // Send invitation email (never throws)
+    // Send invitation email (guaranteed bounded timeout, never throws)
     const emailResult = await sendJudgeInvitation({
       toEmail: user.email,
       judgeName: user.name,
@@ -120,17 +122,33 @@ const createJudge = async (req, res, next) => {
       activationUrl,
     });
 
+    // Persist email delivery status on the judge document
+    user.invitationEmailStatus = emailResult.status;
+    if (emailResult.status === "sent") {
+      user.lastInvitationSentAt = new Date();
+      user.invitationEmailError = "";
+    } else {
+      user.invitationEmailError = emailResult.error || "Email delivery failed";
+    }
+    await user.save();
+
+    const isEmailSent = emailResult.status === "sent";
+
     res.status(201).json({
       success: true,
-      message: `Judge account created and invitation sent to ${user.email}.`,
+      message: isEmailSent
+        ? `Judge account created and invitation sent to ${user.email}.`
+        : `Judge account created successfully. However, the activation email could not be delivered (${emailResult.error || "Connection timeout"}). Please retry or share the activation link.`,
       judge: {
         id: user._id,
         name: user.name,
         email: user.email,
         accountStatus: user.accountStatus,
+        invitationEmailStatus: user.invitationEmailStatus,
+        invitationEmailError: user.invitationEmailError,
       },
       emailStatus: emailResult.status,
-      // Include activation URL in dev/demo mode for testing
+      // Provide activation link if email delivery failed so organizer has a fallback
       ...(emailResult.status === "failed" ? { activationUrl } : {}),
     });
   } catch (error) {
@@ -149,7 +167,7 @@ const listJudges = async (req, res, next) => {
     const { hackathonId } = req.params;
 
     const hackathon = await Hackathon.findById(hackathonId)
-      .populate("assignedJudges", "name email accountStatus createdAt");
+      .populate("assignedJudges", "name email accountStatus invitationEmailStatus invitationEmailError lastInvitationSentAt createdAt");
 
     if (!hackathon) {
       return res.status(404).json({
@@ -169,6 +187,9 @@ const listJudges = async (req, res, next) => {
       name: j.name,
       email: j.email,
       accountStatus: j.accountStatus || "active",
+      invitationEmailStatus: j.invitationEmailStatus || (j.accountStatus === "active" ? "sent" : "pending"),
+      invitationEmailError: j.invitationEmailError || "",
+      lastInvitationSentAt: j.lastInvitationSentAt,
       createdAt: j.createdAt,
     }));
 
@@ -231,10 +252,11 @@ const resendActivation = async (req, res, next) => {
 
     judge.activationToken = hashedToken;
     judge.activationTokenExpires = new Date(Date.now() + 72 * 60 * 60 * 1000);
+    judge.invitationEmailStatus = "pending";
     await judge.save();
 
-    // Send new invitation
-    const baseUrl = process.env.FRONTEND_URL || "http://localhost:5173";
+    // Send new invitation (bounded timeout, never throws)
+    const baseUrl = process.env.FRONTEND_URL || "https://hack-hub-gules.vercel.app";
     const activationUrl = `${baseUrl}/activate/${rawToken}`;
 
     const emailResult = await sendJudgeInvitation({
@@ -244,9 +266,22 @@ const resendActivation = async (req, res, next) => {
       activationUrl,
     });
 
+    judge.invitationEmailStatus = emailResult.status;
+    if (emailResult.status === "sent") {
+      judge.lastInvitationSentAt = new Date();
+      judge.invitationEmailError = "";
+    } else {
+      judge.invitationEmailError = emailResult.error || "Email delivery failed";
+    }
+    await judge.save();
+
+    const isEmailSent = emailResult.status === "sent";
+
     res.status(200).json({
       success: true,
-      message: `Activation email resent to ${judge.email}.`,
+      message: isEmailSent
+        ? `Activation email resent successfully to ${judge.email}.`
+        : `Activation token refreshed, but email sending failed (${emailResult.error || "Connection timeout"}). Please retry or share the activation link.`,
       emailStatus: emailResult.status,
       ...(emailResult.status === "failed" ? { activationUrl } : {}),
     });

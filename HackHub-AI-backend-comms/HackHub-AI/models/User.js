@@ -115,6 +115,31 @@ const userSchema = new mongoose.Schema(
     activationTokenExpires: { type: Date },
 
     // ------------------------------------------
+    // invitationEmailStatus: Delivery status of the
+    // activation invitation email ("pending" | "sent" | "failed")
+    // ------------------------------------------
+    invitationEmailStatus: {
+      type: String,
+      enum: ["pending", "sent", "failed"],
+      default: "pending",
+    },
+
+    // ------------------------------------------
+    // invitationEmailError: Error message if email delivery failed
+    // ------------------------------------------
+    invitationEmailError: {
+      type: String,
+      default: "",
+    },
+
+    // ------------------------------------------
+    // lastInvitationSentAt: Timestamp of last invitation email attempt
+    // ------------------------------------------
+    lastInvitationSentAt: {
+      type: Date,
+    },
+
+    // ------------------------------------------
     // skills: List of technical skills the student has
     // Used by AI team formation to create balanced teams
     // Example: ["React", "Node.js", "Python", "MongoDB"]

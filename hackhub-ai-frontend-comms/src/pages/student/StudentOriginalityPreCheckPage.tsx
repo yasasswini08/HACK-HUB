@@ -20,18 +20,56 @@ import { Badge } from "@/components/ui/Badge";
 import { Spinner } from "@/components/ui/Spinner";
 import { useStudentPreCheck, usePreCheckHistory } from "@/hooks/useOriginality";
 import { useMyRegistrations } from "@/hooks/useRegistrations";
+import { useHackathons } from "@/hooks/useHackathons";
+import { useToast } from "@/hooks/useToast";
 import type { OriginalityPreCheckItem, SignalBreakdown } from "@/api/originality";
 
+/**
+ * Validates public GitHub repository URLs:
+ * Accepts:
+ *   https://github.com/owner/repo
+ *   http://github.com/owner/repo
+ *   github.com/owner/repo
+ * Handles trailing slashes, .git suffix, and sub-paths.
+ */
+function isValidGithubUrl(url: string): boolean {
+  if (!url || typeof url !== "string") return false;
+  const cleaned = url.trim().replace(/\/+$/, "").replace(/\.git$/, "").replace(/\/+$/, "");
+  return /^(https?:\/\/)?(www\.)?github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+(\/.*)?$/i.test(cleaned);
+}
+
 export function StudentOriginalityPreCheckPage() {
+  const { toast } = useToast();
   const { data: regData, isLoading: regLoading } = useMyRegistrations();
+  const { data: hackathonData, isLoading: hackLoading } = useHackathons();
+
   const registrations = regData?.registrations || [];
+  const allHackathons = hackathonData?.hackathons || [];
+
+  // Extract registered hackathons
+  const registeredHackathons = registrations
+    .map((r) => {
+      if (typeof r.hackathon === "object" && r.hackathon !== null) {
+        return { id: r.hackathon._id, title: r.hackathon.title, isRegistered: true };
+      }
+      if (typeof r.hackathon === "string" && r.hackathon) {
+        return { id: r.hackathon, title: `Hackathon ${r.hackathon}`, isRegistered: true };
+      }
+      return null;
+    })
+    .filter(Boolean) as { id: string; title: string; isRegistered: boolean }[];
+
+  // Non-registered public platform hackathons
+  const publicHackathons = allHackathons
+    .filter((h) => !registeredHackathons.some((r) => r.id === h._id))
+    .map((h) => ({ id: h._id, title: h.title, isRegistered: false }));
+
+  // Combined available hackathons for selection
+  const availableHackathons = [...registeredHackathons, ...publicHackathons];
 
   const [selectedHackathonId, setSelectedHackathonId] = useState<string>("");
-  const firstHackathonId =
-    typeof registrations[0]?.hackathon === "string"
-      ? registrations[0]?.hackathon
-      : registrations[0]?.hackathon?._id || "";
-  const activeHackathonId = selectedHackathonId || firstHackathonId;
+  const defaultHackathonId = availableHackathons[0]?.id || "";
+  const activeHackathonId = selectedHackathonId || defaultHackathonId;
 
   const [githubLink, setGithubLink] = useState("");
   const [title, setTitle] = useState("");
@@ -41,9 +79,19 @@ export function StudentOriginalityPreCheckPage() {
   const preCheckMut = useStudentPreCheck(activeHackathonId);
   const { data: historyData, isLoading: historyLoading } = usePreCheckHistory(activeHackathonId);
 
+  const isUrlValid = isValidGithubUrl(githubLink);
+  const canSubmit = isUrlValid && Boolean(activeHackathonId) && !preCheckMut.isPending;
+
   const handleRunCheck = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!githubLink.trim() || !activeHackathonId) return;
+    if (!isUrlValid) {
+      toast("Please enter a valid GitHub repository URL (e.g. https://github.com/owner/repo)", "error");
+      return;
+    }
+    if (!activeHackathonId) {
+      toast("Please select a hackathon to associate your advisory check.", "error");
+      return;
+    }
 
     try {
       const res = await preCheckMut.mutateAsync({
@@ -53,9 +101,11 @@ export function StudentOriginalityPreCheckPage() {
       });
       if (res.preCheck) {
         setActiveResult(res.preCheck);
+        toast("Originality pre-check completed successfully.", "success");
       }
-    } catch {
-      // Error handled by react-query mutation or toast
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : "Failed to run originality pre-check.";
+      toast(message, "error");
     }
   };
 
@@ -97,7 +147,7 @@ export function StudentOriginalityPreCheckPage() {
         </div>
 
         {/* Hackathon Selector */}
-        {registrations.length > 0 && (
+        {availableHackathons.length > 0 && (
           <div className="flex items-center gap-2">
             <span className="text-xs font-bold text-[var(--hackhub-ink)]/60 uppercase">Hackathon:</span>
             <select
@@ -108,15 +158,11 @@ export function StudentOriginalityPreCheckPage() {
               }}
               className="rounded-2xl border-2 border-[var(--hackhub-ink)] bg-white px-3 py-1.5 text-xs font-bold text-[var(--hackhub-ink)] shadow-[2px_2px_0px_#1F2937]"
             >
-              {registrations.map((r) => {
-                const hId = typeof r.hackathon === "string" ? r.hackathon : r.hackathon?._id || "";
-                const hTitle = typeof r.hackathon === "string" ? `Hackathon ${r.hackathon}` : r.hackathon?.title || "Hackathon";
-                return (
-                  <option key={hId} value={hId}>
-                    {hTitle}
-                  </option>
-                );
-              })}
+              {availableHackathons.map((h) => (
+                <option key={h.id} value={h.id}>
+                  {h.title} {h.isRegistered ? "(Registered)" : ""}
+                </option>
+              ))}
             </select>
           </div>
         )}
@@ -133,6 +179,16 @@ export function StudentOriginalityPreCheckPage() {
           organizers upon final submission.
         </div>
       </div>
+
+      {/* Notice if no hackathons available anywhere */}
+      {!regLoading && !hackLoading && availableHackathons.length === 0 && (
+        <div className="rounded-2xl border-2 border-amber-300 bg-amber-50 p-4 text-xs text-amber-900 flex items-center gap-2">
+          <AlertTriangle className="h-5 w-5 shrink-0 text-amber-600" />
+          <span>
+            No active hackathons found on the platform. Please check back when an organizer publishes a hackathon.
+          </span>
+        </div>
+      )}
 
       {/* ── Main Input & History Grid ── */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
@@ -160,6 +216,11 @@ export function StudentOriginalityPreCheckPage() {
                     onChange={(e) => setGithubLink(e.target.value)}
                     className="w-full rounded-2xl border-2 border-[var(--hackhub-ink)] bg-white px-3.5 py-2.5 text-sm font-medium text-[var(--hackhub-ink)] shadow-[2px_2px_0px_#1F2937] placeholder:text-gray-400 focus:outline-none focus:ring-2 focus:ring-[var(--hackhub-orange)]"
                   />
+                  {githubLink.trim() && !isUrlValid && (
+                    <p className="text-[11px] text-red-600 font-medium mt-1">
+                      Please enter a valid GitHub repository URL (e.g. https://github.com/owner/repo)
+                    </p>
+                  )}
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -189,13 +250,25 @@ export function StudentOriginalityPreCheckPage() {
                   </div>
                 </div>
 
-                <div className="flex justify-end pt-2">
+                <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-2">
+                  <div className="text-xs text-[var(--hackhub-ink)]/60">
+                    {!githubLink.trim() ? (
+                      <span>Enter your public GitHub repository URL above to enable scan.</span>
+                    ) : !isUrlValid ? (
+                      <span className="text-red-600">Incomplete or invalid GitHub repository URL.</span>
+                    ) : !activeHackathonId ? (
+                      <span className="text-amber-600">Select a hackathon above to run this advisory scan.</span>
+                    ) : (
+                      <span className="text-emerald-600 font-medium">Ready for advisory screening.</span>
+                    )}
+                  </div>
                   <Button
                     type="submit"
                     loading={preCheckMut.isPending}
-                    disabled={!githubLink.trim() || !activeHackathonId}
+                    disabled={!canSubmit}
                   >
-                    <Sparkles className="h-4 w-4 mr-1.5" /> Run Advisory Pre-Check
+                    <Sparkles className="h-4 w-4 mr-1.5" />
+                    {preCheckMut.isPending ? "Scanning Repository..." : "Run Advisory Pre-Check"}
                   </Button>
                 </div>
               </form>

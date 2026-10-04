@@ -13,9 +13,9 @@ const {
 const { protect } = require("../middleware/authMiddleware");
 const { authorize } = require("../middleware/roleMiddleware");
 
-// Student Pre-Check and My Team Report
-router.post("/:hackathonId/precheck", protect, authorize("student"), runPreCheck);
-router.get("/:hackathonId/precheck/history", protect, authorize("student"), getPreCheckHistory);
+// Student Pre-Check and My Team Report (Students primary; organizers/admins authorized for verification/testing)
+router.post("/:hackathonId/precheck", protect, authorize("student", "organizer", "admin"), runPreCheck);
+router.get("/:hackathonId/precheck/history", protect, authorize("student", "organizer", "admin"), getPreCheckHistory);
 router.get("/:hackathonId/my-team", protect, authorize("student"), getMyTeamReport);
 
 // Organizer / Judge routes
