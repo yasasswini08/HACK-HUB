@@ -385,6 +385,12 @@ const reviewRoundSchema = new mongoose.Schema(
       default: "upcoming",
     },
 
+    submissionStatus: {
+      type: String,
+      enum: ["open", "closed"],
+      default: "closed",
+    },
+
     purpose: {
       type: String,
       trim: true,

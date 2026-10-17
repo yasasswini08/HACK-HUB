@@ -87,18 +87,17 @@ const runGates = async (hackathonId, studentId, options = {}) => {
   }
 
   // ------------------------------------------
-  // GATE 3: Hackathon must be in "ongoing" status
   // ------------------------------------------
-  // Submissions are only valid during the "ongoing"
-  // phase. If the hackathon has moved to "reviewing"
-  // or "completed", submissions are permanently locked.
+  // GATE 3: Hackathon must be in "ongoing" or "reviewing" status
+  // ------------------------------------------
+  // Submissions are valid during the "ongoing" or "reviewing"
+  // phases (while review round submission windows are open).
   //
   //   "upcoming" / "open" → Too early. Teams not formed yet.
-  //   "reviewing"         → Too late. Submissions closed.
   //   "completed"         → Hackathon is over.
-  if (hackathon.status !== "ongoing") {
+  if (!["ongoing", "reviewing"].includes(hackathon.status)) {
     const err = new Error(
-      `Submissions are only accepted when hackathon status is "ongoing". ` +
+      `Submissions are only accepted when hackathon status is "ongoing" or "reviewing". ` +
       `Current status: "${hackathon.status}".`
     );
     err.statusCode = 400;

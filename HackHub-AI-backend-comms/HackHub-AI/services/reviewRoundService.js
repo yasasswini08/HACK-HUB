@@ -191,10 +191,10 @@ const verifyRoundBelongsToHackathon = async (roundId, hackathonId) => {
 // Returns: { canActivate: true } on success
 // Throws:  Error with .statusCode on failure
 const canActivateNextRound = (hackathon, reviewRound) => {
-  // Rule 1: Hackathon must be in "reviewing" phase
-  if (hackathon.status !== "reviewing") {
+  // Rule 1: Hackathon must be in "ongoing" or "reviewing" phase
+  if (!["ongoing", "reviewing"].includes(hackathon.status)) {
     const err = new Error(
-      `Review rounds can only be activated when hackathon status is "reviewing". ` +
+      `Review rounds can only be activated when hackathon status is "ongoing" or "reviewing". ` +
       `Current status: "${hackathon.status}".`
     );
     err.statusCode = 400;
@@ -214,11 +214,11 @@ const canActivateNextRound = (hackathon, reviewRound) => {
     throw err;
   }
 
-  // Rule 3: The round itself must be in "pending" state
-  if (reviewRound.status !== "pending") {
+  // Rule 3: The round itself must be in "pending" or "upcoming" state
+  if (!["pending", "upcoming"].includes(reviewRound.status)) {
     const err = new Error(
       `Cannot activate a round with status "${reviewRound.status}". ` +
-      `Only "pending" rounds can be activated.`
+      `Only "upcoming" or "pending" rounds can be activated.`
     );
     err.statusCode = 400;
     throw err;
@@ -583,24 +583,24 @@ const completeReviewRound = async (roundId, hackathonId, organizerId) => {
     const now = new Date();
     const updateOpts = session ? { new: true, session } : { new: true };
 
-    // Mark the round as completed
+    // Mark the round as completed and close submissions
     const round = await ReviewRound.findByIdAndUpdate(
       roundId,
       {
         $set: {
           status: "completed",
+          submissionStatus: "closed",
           completedAt: now,
         },
       },
       updateOpts
     );
 
-    // Clear the active round pointer on the hackathon.
-    // This allows the next round to be activated.
+    // Clear the active round pointer on the hackathon and close submissionStatus
     const hackOpts = session ? { session } : {};
     await Hackathon.findByIdAndUpdate(
       hackathonId,
-      { $set: { currentReviewRound: null } },
+      { $set: { currentReviewRound: null, submissionStatus: "closed" } },
       hackOpts
     );
 

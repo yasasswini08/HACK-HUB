@@ -277,6 +277,14 @@ const updateRoundSubmissionStatus = async (req, res) => {
       });
     }
 
+    // Completed rounds cannot have their submission status modified
+    if (round.status === "completed") {
+      return res.status(400).json({
+        success: false,
+        message: "Cannot modify submission status for a completed round. Submissions are permanently closed for completed rounds.",
+      });
+    }
+
     // When opening, the round must be active
     if (status === "open" && round.status !== "active") {
       return res.status(400).json({
