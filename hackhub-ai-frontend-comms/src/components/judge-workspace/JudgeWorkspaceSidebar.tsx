@@ -149,10 +149,10 @@ export function JudgeWorkspaceSidebar({
                   if (mobileOpen) onCloseMobile();
                 }}
                 className={cn(
-                  "flex w-full items-center justify-between rounded-xl px-3.5 py-2.5 text-left text-sm font-bold transition-all duration-150 border-2",
+                  "flex w-full items-center justify-between rounded-xl px-3.5 py-2.5 text-left text-sm font-bold transition-all duration-150",
                   isActive
-                    ? "bg-purple-100 text-purple-900 border-[var(--hackhub-ink)] shadow-[2px_2px_0_var(--hackhub-ink)] -translate-y-0.5"
-                    : "text-[var(--hackhub-ink)]/75 border-transparent hover:bg-slate-50 hover:text-[var(--hackhub-ink)]"
+                    ? "bg-purple-100 text-purple-900 border-2 border-[var(--hackhub-ink)] shadow-[2px_2px_0_var(--hackhub-ink)] -translate-y-0.5"
+                    : "text-[var(--hackhub-ink)]/75 hover:bg-purple-50 hover:text-purple-700"
                 )}
               >
                 <div className="flex items-center gap-3">

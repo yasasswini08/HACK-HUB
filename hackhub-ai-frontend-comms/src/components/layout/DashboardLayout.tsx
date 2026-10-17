@@ -120,10 +120,14 @@ export function DashboardLayout() {
                     role === "organizer"
                       ? isActive
                         ? "bg-[#E0F2FE] text-[#0284C7] border-2 border-[var(--hackhub-ink)] shadow-[2px_2px_0_var(--hackhub-ink)] -translate-y-0.5"
-                        : "text-[var(--hackhub-ink)] border-2 border-transparent hover:bg-[#F0F9FF] hover:text-[#0284C7]"
-                      : isActive
-                        ? "bg-[var(--hackhub-orange-soft)] text-[var(--hackhub-orange)]"
-                        : "text-[var(--hackhub-ink)] hover:bg-[var(--hackhub-cream)]"
+                        : "text-[var(--hackhub-ink)] hover:bg-[#F0F9FF] hover:text-[#0284C7]"
+                      : role === "judge"
+                        ? isActive
+                          ? "bg-purple-100 text-purple-900 border-2 border-[var(--hackhub-ink)] shadow-[2px_2px_0_var(--hackhub-ink)] -translate-y-0.5"
+                          : "text-[var(--hackhub-ink)] hover:bg-purple-50 hover:text-purple-700"
+                        : isActive
+                          ? "bg-[var(--hackhub-orange-soft)] text-[var(--hackhub-orange)]"
+                          : "text-[var(--hackhub-ink)] hover:bg-[var(--hackhub-cream)]"
                   )
                 }
               >
@@ -150,10 +154,14 @@ export function DashboardLayout() {
                 role === "organizer"
                   ? isActive
                     ? "bg-[#E0F2FE] text-[#0284C7] border-2 border-[var(--hackhub-ink)] shadow-[2px_2px_0_var(--hackhub-ink)] -translate-y-0.5"
-                    : "text-[var(--hackhub-ink)] border-2 border-transparent hover:bg-[#F0F9FF] hover:text-[#0284C7]"
-                  : isActive
-                    ? "bg-[var(--hackhub-orange-soft)] text-[var(--hackhub-orange)]"
-                    : "text-[var(--hackhub-ink)] hover:bg-[var(--hackhub-cream)]"
+                    : "text-[var(--hackhub-ink)] hover:bg-[#F0F9FF] hover:text-[#0284C7]"
+                  : role === "judge"
+                    ? isActive
+                      ? "bg-purple-100 text-purple-900 border-2 border-[var(--hackhub-ink)] shadow-[2px_2px_0_var(--hackhub-ink)] -translate-y-0.5"
+                      : "text-[var(--hackhub-ink)] hover:bg-purple-50 hover:text-purple-700"
+                    : isActive
+                      ? "bg-[var(--hackhub-orange-soft)] text-[var(--hackhub-orange)]"
+                      : "text-[var(--hackhub-ink)] hover:bg-[var(--hackhub-cream)]"
               )
             }
           >

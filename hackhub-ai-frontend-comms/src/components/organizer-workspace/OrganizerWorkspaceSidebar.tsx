@@ -189,10 +189,10 @@ export function OrganizerWorkspaceSidebar({
                   if (mobileOpen) onCloseMobile();
                 }}
                 className={cn(
-                  "flex w-full items-center justify-between rounded-xl px-3.5 py-2.5 text-left text-xs font-bold transition-all duration-150 border-2 select-none",
+                  "flex w-full items-center justify-between rounded-xl px-3.5 py-2.5 text-left text-xs font-bold transition-all duration-150 select-none",
                   isActive
-                    ? "bg-[#E0F2FE] text-[#0284C7] border-[var(--hackhub-ink)] shadow-[2px_2px_0_var(--hackhub-ink)] -translate-y-0.5"
-                    : "text-[var(--hackhub-ink)]/75 border-transparent hover:bg-[#F0F9FF] hover:text-[#0284C7]"
+                    ? "bg-[#E0F2FE] text-[#0284C7] border-2 border-[var(--hackhub-ink)] shadow-[2px_2px_0_var(--hackhub-ink)] -translate-y-0.5"
+                    : "text-[var(--hackhub-ink)]/75 hover:bg-[#F0F9FF] hover:text-[#0284C7]"
                 )}
               >
                 <div className="flex items-center gap-2.5 min-w-0">
