@@ -61,3 +61,40 @@ export function useUpdateRoundSubmissionStatus(hackathonId: string) {
     },
   });
 }
+
+export function useApproveCriteria(hackathonId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      roundId,
+      data,
+    }: {
+      roundId: string;
+      data: { criteria: any[]; problemStatement?: string; problemRequirements?: any[] };
+    }) => reviewRoundsApi.approveCriteria(hackathonId, roundId, data),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["reviewRounds", hackathonId] });
+      qc.invalidateQueries({ queryKey: hackathonKeys.detail(hackathonId) });
+    },
+  });
+}
+
+export function useAutoAssignJudges(hackathonId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ roundId, judgesPerTeam = 1 }: { roundId: string; judgesPerTeam?: number }) =>
+      reviewRoundsApi.autoAssignJudges(hackathonId, roundId, judgesPerTeam),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["reviewRounds", hackathonId] });
+      qc.invalidateQueries({ queryKey: hackathonKeys.detail(hackathonId) });
+    },
+  });
+}
+
+export function useRoundRankings(hackathonId: string | undefined, roundId: string | undefined) {
+  return useQuery({
+    queryKey: ["reviewRounds", hackathonId, roundId, "rankings"],
+    queryFn: () => reviewRoundsApi.getRankings(hackathonId as string, roundId as string),
+    enabled: !!hackathonId && !!roundId,
+  });
+}

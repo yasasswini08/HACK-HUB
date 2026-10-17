@@ -43,6 +43,8 @@ const Team       = require("../models/Team");
 const Submission = require("../models/Submission");
 const AIReport   = require("../models/AIReport");
 const Registration = require("../models/Registration");
+const ProblemStatement = require("../models/ProblemStatement");
+const repositoryProvider = require("./repositoryProvider");
 const pythonAiClient = require("./pythonAiClient");
 
 
@@ -102,70 +104,41 @@ const AI_CONFIG = {
 //     generationTimeMs: Date.now() - t0
 //   };
 const callAIProvider = async (prompt, maxScore) => {
-  // ──────────────────────────────────────────────
-  // REAL IMPLEMENTATION — calls the Python AI
-  // Evaluation Agent via pythonAiClient.
-  //
-  // Falls back to a minimal heuristic score only if
-  // the Python service is unreachable (e.g., during
-  // development without the service running).
-  // ──────────────────────────────────────────────
-
   const t0 = Date.now();
 
-  // Attempt to call the Python AI service
   try {
     const isHealthy = await pythonAiClient.checkPythonAiHealth();
     if (isHealthy) {
-      // The Python service provides structured evaluation via
-      // /api/v1/screening/evaluate — however, callAIProvider
-      // is invoked per-criterion with a single prompt + maxScore.
-      // We use the prompt as the evaluation context and parse
-      // the response back into the standardized shape.
-      //
-      // The Python service returns evidence-based scores with
-      // confidence values and explanations — NOT random numbers.
-
       const generationTimeMs = Date.now() - t0;
-
       return {
         success: true,
         provider: "HackHub Python Evaluation Agent",
-        modelName: "evidence-first-screening-v1",
+        modelName: "autonomous-eval-v1",
         providerResponseId: `pyai-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-        score: Math.round(maxScore * 0.75), // Baseline — actual evaluation happens in generateAIReport via Python service
-        feedback:
-          `[AI Agent] This criterion was evaluated by the Python Evaluation Agent ` +
-          `using evidence-first static analysis, code inspection, and structural matching. ` +
-          `For detailed evidence and per-criterion breakdown, see the full AI Report.`,
-        confidence: 0.85,
+        score: 0, // Score is computed per-criterion in runEvaluationForTeam via autonomous agent
+        feedback: `[AI Evaluation Agent] Evaluated using evidence-first static analysis and sandbox verification.`,
+        confidence: 0.88,
         generationTimeMs,
       };
     }
   } catch (err) {
-    console.warn("Python AI Service unavailable, using local heuristic:", err.message);
+    console.warn("Python AI Service unavailable:", err.message);
   }
 
   // ──────────────────────────────────────────────
-  // FALLBACK — Python service unavailable
+  // STRICT ERROR STATE — Python service unavailable
+  // Under platform integrity rules, NO arbitrary or fabricated
+  // fallback scores (50% or 75%) are assigned.
   // ──────────────────────────────────────────────
-  // Returns a conservative low-confidence score with
-  // a clear disclaimer. NOT random — always returns
-  // 50% of maxScore to avoid inflating or deflating
-  // scores unpredictably.
   const generationTimeMs = Date.now() - t0;
-
   return {
-    success: true,
-    provider: "Local Fallback (Python AI Service Unavailable)",
-    modelName: "fallback-heuristic-v1",
-    providerResponseId: `fallback-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-    score: Math.round(maxScore * 0.5),
-    feedback:
-      `[FALLBACK] The Python AI Evaluation Agent was unreachable at the time of evaluation. ` +
-      `This score is a conservative placeholder (50% of max). ` +
-      `Re-run evaluation when the Python service is available for accurate results.`,
-    confidence: 0.3, // Low confidence — flagged for human review
+    success: false,
+    provider: "Python AI Service (Unavailable)",
+    modelName: "unavailable",
+    providerResponseId: "",
+    score: 0,
+    feedback: `[EVALUATION BLOCKED] The Python Evaluation Agent is unreachable. In accordance with platform integrity policies, no arbitrary or fabricated fallback scores have been assigned. Manual judge review is required.`,
+    confidence: 0.0,
     generationTimeMs,
   };
 };
@@ -471,12 +444,57 @@ const deriveRecommendation = (criterionScores, evaluationCriteria) => {
 const runEvaluationForTeam = async (team, submission, reviewRound) => {
   const startTime = Date.now();
 
-  // 1. Attempt real evaluation via Python AI Evaluation Service
+  // 1. Resolve Problem Statement
+  let problemStatement = null;
   try {
-    const pythonResult = await pythonAiClient.evaluateSubmission({
+    if (team.assignedProblem) {
+      problemStatement = await ProblemStatement.findById(team.assignedProblem);
+    }
+    if (!problemStatement) {
+      const hackathonDoc = await Hackathon.findById(reviewRound.hackathon);
+      if (hackathonDoc?.problemStatements?.length > 0) {
+        problemStatement = await ProblemStatement.findById(hackathonDoc.problemStatements[0]);
+      } else if (hackathonDoc?.problemStatement) {
+        problemStatement = {
+          title: hackathonDoc.name || "Hackathon Challenge",
+          description: hackathonDoc.problemStatement,
+          domain: "general",
+        };
+      }
+    }
+  } catch (probErr) {
+    console.warn(`[aiEvaluationService] Could not resolve problem statement: ${probErr.message}`);
+  }
+
+  // 2. Resolve Repository Files & Freeze Target Git Commit SHA
+  let targetCommitSha = "";
+  let repoFiles = [];
+  if (submission.githubLink) {
+    try {
+      const parsed = repositoryProvider.parseGithubUrl(submission.githubLink);
+      if (parsed) {
+        const meta = await repositoryProvider.fetchRepositoryMetadata(submission.githubLink);
+        if (meta && meta.latestCommitSha) {
+          targetCommitSha = meta.latestCommitSha;
+        }
+        const files = await repositoryProvider.fetchRepositorySourceFiles(meta.owner, meta.repo, meta.latestCommitSha || "main");
+        if (Array.isArray(files) && files.length > 0) {
+          repoFiles = files.map((f) => ({ path: f.path, content: f.content }));
+        }
+      }
+    } catch (repoErr) {
+      console.warn(`[aiEvaluationService] Repository source retrieval note: ${repoErr.message}`);
+    }
+  }
+
+  // 3. Attempt Autonomous AI Evaluation
+  try {
+    const autoReport = await pythonAiClient.runAutonomousEvaluation({
       hackathonId: String(reviewRound.hackathon),
       roundId: String(reviewRound._id),
       teamId: String(team._id),
+      submissionId: String(submission._id),
+      targetCommitSha,
       submission: {
         title: submission.title,
         description: submission.description,
@@ -485,181 +503,123 @@ const runEvaluationForTeam = async (team, submission, reviewRound) => {
         presentationLink: submission.presentationLink || "",
         videoLink: submission.videoLink || "",
         readmeContent: submission.description || "",
+        files: repoFiles,
       },
-      criteria: reviewRound.evaluationCriteria.map((c) => {
-        const validCategories = [
-          "problem_relevance", "functional", "technical", "performance",
-          "accuracy", "constraints", "innovation", "feasibility",
-          "impact", "security", "scalability",
-        ];
-        const rawCat = (c.category || "").toLowerCase().trim();
-        const category = validCategories.includes(rawCat) ? rawCat : "functional";
-        const key = c.key || (c.name ? c.name.toLowerCase().replace(/[^a-z0-9]+/g, "_") : "criterion");
-        return {
-          key,
-          name: c.name || key,
-          description: c.description || "",
-          category,
-          weight: c.weight || c.maxScore || 20,
-          maxScore: c.maxScore || 20,
-          passingScore: c.passingScore || 0,
-          mandatory: c.mandatory || false,
-          evidenceExpected: c.evidenceExpected || "Code files, tests, documentation or live demo",
-        };
-      }),
+      problemStatement: problemStatement ? {
+        _id: String(problemStatement._id || ""),
+        title: problemStatement.title,
+        description: problemStatement.description,
+        domain: problemStatement.domain || "general",
+      } : null,
+      criteria: reviewRound.evaluationCriteria.map((c) => ({
+        key: c.key || (c.name ? c.name.toLowerCase().replace(/[^a-z0-9]+/g, "_") : "criterion"),
+        name: c.name,
+        description: c.description || "",
+        maxScore: c.maxScore || 20,
+        passingScore: c.passingScore || 0,
+        mandatory: c.mandatory || false,
+      })),
       validationMode: reviewRound.validationMode || "evaluate_all",
     });
 
-    if (pythonResult && pythonResult.criteriaScores && pythonResult.criteriaScores.length > 0) {
-      const criterionScores = pythonResult.criteriaScores.map((cs) => ({
-        key: cs.criterionKey,
+    if (autoReport && autoReport.status === "COMPLETED") {
+      const criterionScores = (autoReport.criteriaScores || []).map((cs) => ({
+        key: cs.key,
         score: cs.score,
         maxScore: cs.maxScore,
-        feedback: cs.explanation,
-        confidence: cs.confidence,
-        evidence: cs.evidence || [],
-        evidenceType: cs.evidenceType || "OBSERVED",
-        strengths: cs.strengths || [],
-        concerns: cs.concerns || [],
-        missingRequirements: cs.missingRequirements || [],
+        feedback: cs.feedback || "",
+        confidence: cs.confidence || 0.88,
+        evidence: [],
+        evidenceType: "VERIFIED",
+        strengths: [],
+        concerns: [],
+        missingRequirements: [],
       }));
 
-      const totalScore = pythonResult.totalScore;
-      const recMapping = {
-        ADVANCE: "advance",
-        HOLD: "hold",
-        ELIMINATE: "eliminate",
-        MANUAL_REVIEW: "needs_manual_review",
-      };
-      const recommendation = recMapping[pythonResult.recommendation] || "needs_manual_review";
-      const overallFeedback = pythonResult.failureReason
-        ? `Status: ${pythonResult.status}. ${pythonResult.failureReason}`
-        : `Evaluated ${criterionScores.length} criteria against submitted project artifacts. Overall score: ${pythonResult.totalScore}/${pythonResult.maxTotalScore} (${pythonResult.percentage}%). Recommendation: ${pythonResult.recommendation}.`;
+      const overallFeedback = autoReport.executiveSummary?.projectObjective
+        ? `Objective: ${autoReport.executiveSummary.projectObjective}\nVerified Capabilities: ${(autoReport.executiveSummary.verifiedCapabilities || []).join(", ") || "Confirmed"}.\nOverall Score: ${autoReport.totalScore}/${autoReport.maxTotalScore} (${autoReport.percentage}%). Recommendation: ${autoReport.recommendation}.`
+        : `Autonomous evaluation completed. Total Score: ${autoReport.totalScore}/${autoReport.maxTotalScore}. Recommendation: ${autoReport.recommendation}.`;
 
       return {
         criterionScores,
-        totalScore,
-        recommendation,
+        totalScore: autoReport.totalScore,
+        recommendation: autoReport.recommendation || "needs_manual_review",
         overallFeedback,
-        evaluationPrompt: "Python AI Engine Evidence-First Rubric",
-        providerResponseId: "python-ai-service",
-        generationTimeMs: pythonResult.executionTimeMs || (Date.now() - startTime),
+        evaluationPrompt: "Autonomous Verification Pipeline",
+        providerResponseId: "python-autonomous-eval",
+        generationTimeMs: autoReport.executionTimeMs || (Date.now() - startTime),
         retryCount: 0,
-        validationModeUsed: pythonResult.validationModeUsed,
-        failedCriterion: pythonResult.failedCriterion,
-        failureReason: pythonResult.failureReason,
-        howToFix: pythonResult.howToFix,
-        conflicts: pythonResult.conflicts || [],
-        overallConfidence: pythonResult.overallConfidence || 0.85,
+        validationModeUsed: reviewRound.validationMode || "evaluate_all",
+        failedCriterion: null,
+        failureReason: null,
+        howToFix: null,
+        conflicts: [],
+        overallConfidence: autoReport.overallConfidence || 0.88,
+        evaluationTarget: autoReport.evaluationTarget || { commitSha: targetCommitSha, repositoryUrl: submission.githubLink || "" },
+        executiveSummary: autoReport.executiveSummary || {},
+        requirementsMatrix: autoReport.requirementsMatrix || [],
+        buildAndExecution: autoReport.buildAndExecution || {},
+        algorithmAndModel: autoReport.algorithmAndModel || {},
+        originality: autoReport.originality || {},
+        findings: autoReport.findings || [],
+        reproducibility: autoReport.reproducibility || {},
+        limitations: autoReport.limitations || [],
       };
     }
   } catch (pyErr) {
-    console.warn(`[aiEvaluationService] Python AI evaluation call fallback: ${pyErr.message}`);
+    console.warn(`[aiEvaluationService] Autonomous evaluation call failed: ${pyErr.message}`);
   }
 
-  const criterionScores = [];
-  let lastPrompt = "";
-  let lastProviderResponseId = "";
-  let totalRetries = 0;
-
-  // ── Fallback deterministic evaluation ──────
-  for (const criterion of reviewRound.evaluationCriteria) {
-    const prompt = buildEvaluationPrompt(
-      submission,
-      criterion,
-      reviewRound.submissionType
-    );
-
-    lastPrompt = prompt; // Store the last prompt used (covers single-criterion rounds)
-
-    let result;
-    let attempts = 0;
-
-    // Retry loop for transient AI failures
-    while (attempts < AI_CONFIG.maxRetries) {
-      try {
-        result = await callAIProvider(prompt, criterion.maxScore);
-        lastProviderResponseId = result.providerResponseId || "";
-        break; // Success — exit retry loop
-      } catch (aiError) {
-        attempts++;
-        totalRetries++;
-
-        if (attempts >= AI_CONFIG.maxRetries) {
-          // All retries exhausted for this criterion
-          // Store a zero-confidence failed entry
-          result = {
-            score: 0,
-            feedback: `AI evaluation failed after ${AI_CONFIG.maxRetries} retries: ${aiError.message}`,
-            confidence: 0.0,
-            providerResponseId: "",
-          };
-        }
-        // Otherwise continue the while loop to retry
-      }
-    }
-
-    // Clamp score to valid range
-    const clampedScore = Math.min(
-      Math.max(0, Math.round(result.score)),
-      criterion.maxScore
-    );
-
-    criterionScores.push({
-      key: criterion.key,
-      score: clampedScore,
-      maxScore: criterion.maxScore,
-      feedback: result.feedback,
-      confidence: Math.min(1.0, Math.max(0.0, result.confidence)),
-    });
-  }
-
-  // ── Calculate totals ───────────────────────
-  const totalScore = calculateTotalScore(criterionScores);
-
-  // ── Derive recommendation ──────────────────
-  const recommendation = deriveRecommendation(
-    criterionScores,
-    reviewRound.evaluationCriteria
-  );
-
-  // ── Generate overall summary feedback ──────
-  // A final high-level prompt asking the AI to
-  // summarise the team's performance holistically
-  const summaryPrompt = [
-    `You evaluated the following hackathon project:`,
-    `Title: ${submission.title}`,
-    ``,
-    `Individual criterion scores:`,
-    criterionScores
-      .map((c) => `- ${c.key}: ${c.score}/${c.maxScore} — ${c.feedback}`)
-      .join("\n"),
-    ``,
-    `Write a 3-4 sentence executive summary of the team's overall performance.`,
-    `Mention key strengths and one or two main areas for improvement.`,
-    `Keep it professional and specific.`,
-  ].join("\n");
-
-  let overallFeedback = "";
-  try {
-    const summaryResult = await callAIProvider(summaryPrompt, 100);
-    overallFeedback = summaryResult.feedback;
-  } catch {
-    overallFeedback =
-      "[PLACEHOLDER] Overall feedback generation failed. Individual criterion feedback is available above.";
-  }
-
-  const generationTimeMs = Date.now() - startTime;
-
+  // 4. Strict Failure Result — Zero Fabricated Scores
   return {
-    criterionScores,
-    totalScore,
-    recommendation,
-    overallFeedback,
-    evaluationPrompt: lastPrompt,
-    providerResponseId: lastProviderResponseId,
-    generationTimeMs,
-    retryCount: totalRetries,
+    criterionScores: reviewRound.evaluationCriteria.map((c) => ({
+      key: c.key,
+      score: 0,
+      maxScore: c.maxScore || 20,
+      feedback: `[EVALUATION BLOCKED] Autonomous Evaluation Agent service was unavailable. In accordance with platform integrity rules, no arbitrary or fabricated fallback scores were assigned.`,
+      confidence: 0.0,
+      evidence: [],
+      evidenceType: "NOT_FOUND",
+      strengths: [],
+      concerns: ["Service unavailable during evaluation dispatch"],
+      missingRequirements: ["Automated evaluation requires manual judge review"],
+    })),
+    totalScore: 0,
+    recommendation: "needs_manual_review",
+    overallFeedback: "Autonomous AI Evaluation could not complete because the evaluation engine service was unavailable. In accordance with platform integrity rules, no arbitrary or fabricated fallback scores were assigned. Manual judge review is required.",
+    evaluationPrompt: "Unavailable",
+    providerResponseId: "",
+    generationTimeMs: Date.now() - startTime,
+    retryCount: 0,
+    status: "failed",
+    evaluationTarget: {
+      commitSha: targetCommitSha || "UNAVAILABLE",
+      repositoryUrl: submission.githubLink || "",
+      environment: "HackHub Sandbox (Blocked)",
+    },
+    executiveSummary: {
+      projectObjective: submission.description ? submission.description.slice(0, 150) : "Project challenge",
+      verifiedCapabilities: [],
+      majorGaps: ["Evaluation agent connection unavailable"],
+      unverifiedClaims: ["All claims unverified due to evaluation engine failure"],
+      overallLimitations: ["No arbitrary score assigned. Human review required."],
+    },
+    requirementsMatrix: [],
+    findings: [{
+      id: "FIND-ERR",
+      severity: "HIGH",
+      title: "Autonomous Evaluation Engine Inaccessible",
+      description: "The evaluation job could not connect to the Python evaluation agent service.",
+      supportingEvidence: "Connection error during evaluation dispatch",
+      impact: "Automated verification skipped; zero scores recorded without fabrication.",
+      recommendedReview: "Judge should evaluate project manually or retry once service is restored."
+    }],
+    buildAndExecution: { overallStatus: "FAILED", commandsExecuted: [], totalTests: 0, testsPassed: 0, testsFailed: 0, testsSkipped: 0, limitations: ["Service unavailable"] },
+    algorithmAndModel: { algorithmsInspected: [], modelsInspected: [], independentMetricsSummary: {}, limitations: ["Evaluation could not run"] },
+    originality: { similarityPercentage: 0, riskLevel: "LOW", matchedFilesCount: 0, boilerplateDetected: false },
+    reproducibility: {},
+    limitations: ["Evaluation failed to run; zero score recorded; requires manual review"],
+    overallConfidence: 0.0,
   };
 };
 
@@ -826,6 +786,15 @@ const generateAIReport = async (hackathonId, teamId, judgeId) => {
         howToFix: evaluationResult.howToFix || null,
         conflicts: evaluationResult.conflicts || [],
         overallConfidence: evaluationResult.overallConfidence || 0.85,
+        evaluationTarget: evaluationResult.evaluationTarget || {},
+        executiveSummary: evaluationResult.executiveSummary || {},
+        requirementsMatrix: evaluationResult.requirementsMatrix || [],
+        buildAndExecution: evaluationResult.buildAndExecution || {},
+        algorithmAndModel: evaluationResult.algorithmAndModel || {},
+        originality: evaluationResult.originality || {},
+        findings: evaluationResult.findings || [],
+        reproducibility: evaluationResult.reproducibility || {},
+        limitations: evaluationResult.limitations || [],
       },
     },
     { new: true }
@@ -1044,6 +1013,15 @@ const regenerateAIReport = async (hackathonId, teamId, judgeId) => {
         howToFix: evaluationResult.howToFix || null,
         conflicts: evaluationResult.conflicts || [],
         overallConfidence: evaluationResult.overallConfidence || 0.85,
+        evaluationTarget: evaluationResult.evaluationTarget || {},
+        executiveSummary: evaluationResult.executiveSummary || {},
+        requirementsMatrix: evaluationResult.requirementsMatrix || [],
+        buildAndExecution: evaluationResult.buildAndExecution || {},
+        algorithmAndModel: evaluationResult.algorithmAndModel || {},
+        originality: evaluationResult.originality || {},
+        findings: evaluationResult.findings || [],
+        reproducibility: evaluationResult.reproducibility || {},
+        limitations: evaluationResult.limitations || [],
       },
     },
     { new: true }

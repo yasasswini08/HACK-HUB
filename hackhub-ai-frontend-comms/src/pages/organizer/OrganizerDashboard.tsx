@@ -46,10 +46,10 @@ export function OrganizerDashboard() {
       {/* Recent Hackathons */}
       <div>
         <div className="mb-4 flex items-center justify-between">
-          <h2 className="text-lg font-semibold text-[var(--color-text)]">Your Hackathons</h2>
+          <h2 className="text-lg font-bold text-[var(--hackhub-ink)] font-[var(--font-display)]">Your Hackathons</h2>
           <Link
             to="/organizer/hackathons"
-            className="flex items-center gap-1 text-sm font-medium text-[var(--color-primary)] hover:text-[var(--color-primary-hover)] transition-colors"
+            className="flex items-center gap-1 text-sm font-bold text-[#0284C7] hover:text-[#075985] transition-colors"
           >
             View all <ArrowRight className="h-3.5 w-3.5" />
           </Link>
@@ -57,13 +57,13 @@ export function OrganizerDashboard() {
 
         {myHackathons.length === 0 ? (
           <EmptyState
-            icon={<Trophy className="h-6 w-6" />}
+            icon={<Trophy className="h-6 w-6 text-[#0284C7]" />}
             title="No hackathons yet"
             description="Create your first hackathon to get started."
-            action={<Link to="/organizer/hackathons/new" className="text-sm font-medium text-[var(--color-primary)]">Create Hackathon</Link>}
+            action={<Link to="/organizer/hackathons/new" className="text-sm font-bold text-[#0284C7] hover:underline">Create Hackathon</Link>}
           />
         ) : (
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 items-stretch">
             {myHackathons.slice(0, 6).map((h: any) => (
               <HackathonCard key={h._id} hackathon={h} basePath="/organizer/hackathons" />
             ))}

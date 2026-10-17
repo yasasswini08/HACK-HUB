@@ -3,7 +3,7 @@ import { Gavel, Trophy, ArrowRight, ClipboardCheck } from "lucide-react";
 import { useAuth } from "@/hooks/useAuth";
 import { useAssignedHackathons } from "@/hooks/useHackathons";
 import { DashboardHero } from "@/components/dashboard/DashboardHero";
-import { HackathonCard } from "@/components/hackathon/HackathonCard";
+import { JudgeHackathonCard } from "@/components/judge/JudgeHackathonCard";
 import { Spinner } from "@/components/ui/Spinner";
 import { EmptyState } from "@/components/ui/EmptyState";
 
@@ -41,7 +41,7 @@ export function JudgeDashboard() {
         ) : (
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
             {hackathons.map((h: any) => (
-              <HackathonCard key={h._id} hackathon={h} basePath="/judge/hackathons" />
+              <JudgeHackathonCard key={h._id} hackathon={h} />
             ))}
           </div>
         )}

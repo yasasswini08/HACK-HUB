@@ -27,8 +27,12 @@
 
 const Hackathon = require("../models/Hackathon");
 const User = require("../models/User");
+const JudgeAssignment = require("../models/JudgeAssignment");
+const Judgment = require("../models/Judgment");
+const Team = require("../models/Team");
 const { syncRegistrationStatus } = require("../utils/registrationTiming");
 const lifecycleService = require("../services/lifecycleService");
+
 
 
 // =============================================
@@ -682,10 +686,6 @@ const assignJudges = async (req, res, next) => {
 // This ensures Judges are scoped to their assignments.
 const getAssignedHackathons = async (req, res, next) => {
   try {
-    // Find all hackathons where the logged-in Judge's
-    // _id is in the assignedJudges array.
-    // $in is a MongoDB query operator that checks if
-    // a value exists in an array field.
     const hackathons = await Hackathon.find({
       assignedJudges: { $in: [req.user._id] },
     })
@@ -693,10 +693,62 @@ const getAssignedHackathons = async (req, res, next) => {
       .populate("assignedJudges", "name email")
       .sort({ createdAt: -1 });
 
+    const hackathonsWithStats = await Promise.all(
+      hackathons.map(async (h) => {
+        const hObj = h.toObject();
+        try {
+          // 1. Assigned teams count
+          const assignedJudgeCount = await JudgeAssignment.countDocuments({
+            hackathon: h._id,
+            judge: req.user._id,
+          });
+          const totalTeamsCount = await Team.countDocuments({
+            hackathon: h._id,
+            status: { $ne: "eliminated" },
+          });
+          const assignedTeamsCount = assignedJudgeCount > 0 ? assignedJudgeCount : totalTeamsCount;
+
+          // 2. Judgments by this judge
+          const completedEvaluationsCount = await Judgment.countDocuments({
+            hackathon: h._id,
+            decidedBy: req.user._id,
+            status: "finalized",
+          });
+          const draftEvaluationsCount = await Judgment.countDocuments({
+            hackathon: h._id,
+            decidedBy: req.user._id,
+            status: "draft",
+          });
+
+          const pendingEvaluationsCount = Math.max(0, assignedTeamsCount - completedEvaluationsCount);
+          const progressPercentage = assignedTeamsCount > 0
+            ? Math.round((completedEvaluationsCount / assignedTeamsCount) * 100)
+            : 0;
+
+          hObj.evaluationStats = {
+            assignedTeamsCount,
+            completedEvaluationsCount,
+            draftEvaluationsCount,
+            pendingEvaluationsCount,
+            progressPercentage,
+          };
+        } catch (e) {
+          hObj.evaluationStats = {
+            assignedTeamsCount: 0,
+            completedEvaluationsCount: 0,
+            draftEvaluationsCount: 0,
+            pendingEvaluationsCount: 0,
+            progressPercentage: 0,
+          };
+        }
+        return hObj;
+      })
+    );
+
     res.status(200).json({
       success: true,
-      count: hackathons.length,
-      hackathons,
+      count: hackathonsWithStats.length,
+      hackathons: hackathonsWithStats,
     });
   } catch (error) {
     next(error);

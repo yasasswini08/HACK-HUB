@@ -1,7 +1,7 @@
 import { GraduationCap } from "lucide-react";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { EmptyState } from "@/components/ui/EmptyState";
-import { HackathonCard } from "@/components/hackathon/HackathonCard";
+import { JudgeHackathonCard } from "@/components/judge/JudgeHackathonCard";
 import { useAssignedHackathons } from "@/hooks/useHackathons";
 
 export function JudgeAssignedHackathonsPage() {
@@ -26,7 +26,7 @@ export function JudgeAssignedHackathonsPage() {
 
       {!isLoading && (data?.hackathons.length ?? 0) > 0 && (
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          {data!.hackathons.map((h) => <HackathonCard key={h._id} hackathon={h} basePath="/judge/hackathons" />)}
+          {data!.hackathons.map((h) => <JudgeHackathonCard key={h._id} hackathon={h} />)}
         </div>
       )}
     </div>

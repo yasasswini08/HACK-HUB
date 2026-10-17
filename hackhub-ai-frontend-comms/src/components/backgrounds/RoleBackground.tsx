@@ -13,8 +13,8 @@ const roleConfig: Record<Role, {
   bgGradient: string;
 }> = {
   organizer: {
-    dotColor: "rgba(255,107,53,0.15)",
-    bgGradient: "linear-gradient(135deg, #FFE8DB 0%, #FFF8E7 100%)",
+    dotColor: "rgba(2,132,199,0.18)",
+    bgGradient: "linear-gradient(135deg, #E0F2FE 0%, #F0F9FF 100%)",
   },
   student: {
     dotColor: "rgba(114,214,255,0.15)",

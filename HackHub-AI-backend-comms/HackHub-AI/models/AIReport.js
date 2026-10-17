@@ -581,20 +581,49 @@ const aiReportSchema = new mongoose.Schema(
       type: String,
       default: "evaluate_all",
     },
-    overallConfidence: {
-      type: Number,
-      default: 0.9,
+    // ------------------------------------------
+    // Autonomous AI Verification Report Schema (Part 9)
+    // ------------------------------------------
+    evaluationTarget: {
+      type: mongoose.Schema.Types.Mixed,
+      default: {},
+    },
+    executiveSummary: {
+      type: mongoose.Schema.Types.Mixed,
+      default: {},
+    },
+    requirementsMatrix: {
+      type: [mongoose.Schema.Types.Mixed],
+      default: [],
+    },
+    buildAndExecution: {
+      type: mongoose.Schema.Types.Mixed,
+      default: {},
+    },
+    algorithmAndModel: {
+      type: mongoose.Schema.Types.Mixed,
+      default: {},
+    },
+    originality: {
+      type: mongoose.Schema.Types.Mixed,
+      default: {},
+    },
+    findings: {
+      type: [mongoose.Schema.Types.Mixed],
+      default: [],
+    },
+    reproducibility: {
+      type: mongoose.Schema.Types.Mixed,
+      default: {},
+    },
+    limitations: {
+      type: [String],
+      default: [],
     },
 
     // ------------------------------------------
     // generatedAt: The exact timestamp when the
     // AI evaluation completed successfully.
-    //
-    // Separate from createdAt (when the pending
-    // document was first created) because async
-    // AI evaluation may take seconds or minutes.
-    //
-    // null until status → "completed".
     // ------------------------------------------
     generatedAt: {
       type: Date,

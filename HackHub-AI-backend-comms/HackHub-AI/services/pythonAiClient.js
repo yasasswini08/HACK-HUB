@@ -144,6 +144,31 @@ async function explainWhyNotFinalist({ teamId, candidate, finalists, cutoffScore
   });
 }
 
+/**
+ * Runs the complete autonomous evaluation agent workflow.
+ */
+async function runAutonomousEvaluation({ hackathonId, roundId, teamId, submissionId, targetCommitSha, submission, problemStatement, criteria, validationMode, groundTruthEvaluationSet }) {
+  return await callPythonAi("/api/v1/autonomous-eval/run", {
+    hackathonId,
+    roundId,
+    teamId,
+    submissionId: submissionId || "",
+    targetCommitSha: targetCommitSha || "",
+    submission,
+    problemStatement: problemStatement || null,
+    criteria: criteria || [],
+    validationMode: validationMode || "evaluate_all",
+    groundTruthEvaluationSet: groundTruthEvaluationSet || null,
+  }, 45000);
+}
+
+/**
+ * Verifies controlled synthetic evaluation fixtures.
+ */
+async function verifyEvaluationFixtures() {
+  return await callPythonAi("/api/v1/autonomous-eval/verify-fixtures", {}, 30000);
+}
+
 module.exports = {
   checkPythonAiHealth,
   analyzeProblemStatement,
@@ -152,4 +177,6 @@ module.exports = {
   analyzeOriginality,
   rankCandidates,
   explainWhyNotFinalist,
+  runAutonomousEvaluation,
+  verifyEvaluationFixtures,
 };

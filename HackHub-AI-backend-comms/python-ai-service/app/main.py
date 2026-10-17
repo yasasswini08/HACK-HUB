@@ -7,7 +7,8 @@ from app.api.routes import (
     criteria,
     screening,
     originality,
-    ranking
+    ranking,
+    autonomous_eval
 )
 
 app = FastAPI(
@@ -27,11 +28,13 @@ app.add_middleware(
 
 # Register Routers
 app.include_router(health.router, tags=["Health"])
+app.include_router(health.router, prefix=f"{settings.API_V1_STR}", tags=["Health"])
 app.include_router(problem_analysis.router, prefix=f"{settings.API_V1_STR}/problem", tags=["Problem Analysis"])
 app.include_router(criteria.router, prefix=f"{settings.API_V1_STR}/criteria", tags=["Criteria Engine"])
 app.include_router(screening.router, prefix=f"{settings.API_V1_STR}/screening", tags=["Screening Engine"])
 app.include_router(originality.router, prefix=f"{settings.API_V1_STR}/originality", tags=["Originality & Similarity"])
 app.include_router(ranking.router, prefix=f"{settings.API_V1_STR}/ranking", tags=["Ranking & Finalists"])
+app.include_router(autonomous_eval.router, prefix=f"{settings.API_V1_STR}/autonomous-eval", tags=["Autonomous Evaluation Agent"])
 
 if __name__ == "__main__":
     import uvicorn

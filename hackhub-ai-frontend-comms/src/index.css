@@ -251,3 +251,89 @@ body {
     transform: none;
   }
 }
+
+/* ═══════════════════════════════════════════
+   ORGANIZER WORKSPACE THEME — SKY BLUE & ICE BLUE
+   ═══════════════════════════════════════════ */
+.organizer-theme {
+  --color-primary: #0284C7;
+  --color-primary-hover: #075985;
+  --color-primary-light: #E0F2FE;
+  --color-brand: #0284C7;
+  --color-brand-hover: #075985;
+  --color-brand-light: #E0F2FE;
+  --color-background: #F0F9FF;
+  --color-surface: #FFFFFF;
+  --color-surface-elevated: #FFFFFF;
+  --color-surface-interactive: #E0F2FE;
+  --color-text: #1F2937;
+  --color-text-secondary: #64748B;
+  --color-muted: #64748B;
+  --color-muted-light: #94A3B8;
+  --color-border: var(--hackhub-ink);
+  --color-border-subtle: #E2E8F0;
+
+  /* Theme tokens */
+  --org-sky: #0284C7;
+  --org-sky-deep: #0369A1;
+  --org-sky-hover: #075985;
+  --org-ice: #E0F2FE;
+  --org-bg: #F0F9FF;
+  --org-surface: #FFFFFF;
+  --org-text-primary: #1F2937;
+  --org-text-secondary: #64748B;
+
+  background-color: #F0F9FF;
+  color: #1F2937;
+}
+
+.organizer-theme :focus-visible {
+  outline: 2px solid #0284C7 !important;
+  outline-offset: 2px !important;
+}
+
+/* Card styling inside Organizer Workspace: match Judge Workspace 3px border and 6px dimensional shadow */
+.organizer-theme .bg-white.border-3 {
+  border-width: 3px !important;
+  border-color: var(--hackhub-ink) !important;
+  border-radius: 24px !important;
+  box-shadow: 0 6px 0 var(--hackhub-ink) !important;
+}
+
+/* Primary buttons in organizer workspace */
+.organizer-theme button.bg-\[var\(--hackhub-orange\)\],
+.organizer-theme a.bg-\[var\(--hackhub-orange\)\],
+.organizer-theme button.bg-\[var\(--hackhub-ink\)\],
+.organizer-theme a.bg-\[var\(--hackhub-ink\)\],
+.organizer-theme .btn-primary-org {
+  background-color: #0284C7 !important;
+  color: #FFFFFF !important;
+  border-color: var(--hackhub-ink) !important;
+  border-width: 2px !important;
+  box-shadow: 0 3px 0 var(--hackhub-ink) !important;
+}
+
+.organizer-theme button.bg-\[var\(--hackhub-orange\)\]:hover,
+.organizer-theme a.bg-\[var\(--hackhub-orange\)\]:hover,
+.organizer-theme button.bg-\[var\(--hackhub-ink\)\]:hover,
+.organizer-theme a.bg-\[var\(--hackhub-ink\)\]:hover,
+.organizer-theme .btn-primary-org:hover {
+  background-color: #075985 !important;
+}
+
+/* Secondary / outline buttons in organizer workspace */
+.organizer-theme button.border-3.bg-white,
+.organizer-theme a.border-3.bg-white {
+  background-color: #FFFFFF !important;
+  border-color: var(--hackhub-ink) !important;
+  color: var(--hackhub-ink) !important;
+  box-shadow: 0 3px 0 var(--hackhub-ink) !important;
+}
+
+.organizer-theme button.border-3.bg-white:hover,
+.organizer-theme a.border-3.bg-white:hover {
+  background-color: #E0F2FE !important;
+  color: #0284C7 !important;
+}
+
+

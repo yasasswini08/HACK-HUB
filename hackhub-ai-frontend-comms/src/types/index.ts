@@ -79,6 +79,13 @@ export interface Hackathon {
   hackathonType?: "full_stack" | "frontend" | "model" | "other";
   deliveryMode?: "online" | "offline" | "hybrid";
   evaluationStrategy?: "manual" | "ai_assisted" | "hybrid";
+  evaluationStats?: {
+    assignedTeamsCount: number;
+    completedEvaluationsCount: number;
+    draftEvaluationsCount: number;
+    pendingEvaluationsCount: number;
+    progressPercentage: number;
+  };
   createdAt: string;
   updatedAt: string;
 }
@@ -454,6 +461,95 @@ export interface AIReport {
     description: string;
     recommendation: string;
   }>;
+  evaluationTarget?: {
+    commitSha?: string;
+    repositoryUrl?: string;
+    submittedAt?: string;
+    sourceArchiveHash?: string;
+    environment?: string;
+    problemStatementId?: string;
+    problemStatementTitle?: string;
+  };
+  executiveSummary?: {
+    projectObjective?: string;
+    verifiedCapabilities?: string[];
+    majorGaps?: string[];
+    unverifiedClaims?: string[];
+    overallLimitations?: string[];
+  };
+  requirementsMatrix?: Array<{
+    requirementId: string;
+    originalRequirement: string;
+    category: string;
+    status: "VERIFIED" | "PARTIALLY_VERIFIED" | "UNVERIFIED" | "FAILED" | "NOT_APPLICABLE";
+    sourceRefs?: string[];
+    verificationMethod: string;
+    actualResult: string;
+    suggestedScore: number;
+    maxScore: number;
+    limitations?: string;
+  }>;
+  buildAndExecution?: {
+    overallStatus: string;
+    commandsExecuted?: Array<{
+      command: string;
+      exitCode: number;
+      durationMs: number;
+      stdoutSnippet: string;
+      stderrSnippet: string;
+      status: string;
+    }>;
+    totalTests: number;
+    testsPassed: number;
+    testsFailed: number;
+    testsSkipped: number;
+    detectedFramework?: string;
+    limitations?: string[];
+  };
+  algorithmAndModel?: {
+    algorithmsInspected?: Array<{
+      name: string;
+      claimedBehavior: string;
+      observedCodePath: string;
+      inputsOutputsVerified: boolean;
+      isFunctional: boolean;
+      limitations: string;
+    }>;
+    modelsInspected?: Array<{
+      name: string;
+      artifactFound: boolean;
+      artifactPath?: string;
+      architectureType: string;
+      isMockOrHardcoded: boolean;
+      mockEvidence?: string;
+      datasetReferenced?: string;
+      verifiedAccuracy?: number | null;
+      unverifiedClaims?: string[];
+    }>;
+    independentMetricsSummary?: Record<string, any>;
+    limitations?: string[];
+  };
+  originality?: {
+    similarityPercentage: number;
+    riskLevel: string;
+    matchedFilesCount: number;
+    boilerplateDetected: boolean;
+  };
+  findings?: Array<{
+    id: string;
+    severity: "CRITICAL" | "HIGH" | "MEDIUM" | "LOW" | "INFORMATIONAL";
+    title: string;
+    description: string;
+    supportingEvidence: string;
+    impact: string;
+    recommendedReview: string;
+  }>;
+  reproducibility?: {
+    targetCommitSha?: string;
+    sourceArchiveHash?: string;
+    reproducibleSteps?: string[];
+  };
+  limitations?: string[];
   generatedAt: string | null;
   createdAt: string;
   updatedAt: string;

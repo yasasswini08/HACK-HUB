@@ -117,9 +117,13 @@ export function DashboardLayout() {
                 className={({ isActive }) =>
                   cn(
                     "group relative flex items-center gap-3 rounded-2xl px-3 py-2.5 text-sm font-bold transition-all duration-200",
-                    isActive
-                      ? "bg-[var(--hackhub-orange-soft)] text-[var(--hackhub-orange)]"
-                      : "text-[var(--hackhub-ink)] hover:bg-[var(--hackhub-cream)]"
+                    role === "organizer"
+                      ? isActive
+                        ? "bg-[#E0F2FE] text-[#0284C7] border-2 border-[var(--hackhub-ink)] shadow-[2px_2px_0_var(--hackhub-ink)] -translate-y-0.5"
+                        : "text-[var(--hackhub-ink)] border-2 border-transparent hover:bg-[#F0F9FF] hover:text-[#0284C7]"
+                      : isActive
+                        ? "bg-[var(--hackhub-orange-soft)] text-[var(--hackhub-orange)]"
+                        : "text-[var(--hackhub-ink)] hover:bg-[var(--hackhub-cream)]"
                   )
                 }
               >
@@ -143,9 +147,13 @@ export function DashboardLayout() {
             className={({ isActive }) =>
               cn(
                 "flex items-center gap-3 rounded-2xl px-3 py-2.5 text-sm font-bold transition-all duration-200",
-                isActive
-                  ? "bg-[var(--hackhub-orange-soft)] text-[var(--hackhub-orange)]"
-                  : "text-[var(--hackhub-ink)] hover:bg-[var(--hackhub-cream)]"
+                role === "organizer"
+                  ? isActive
+                    ? "bg-[#E0F2FE] text-[#0284C7] border-2 border-[var(--hackhub-ink)] shadow-[2px_2px_0_var(--hackhub-ink)] -translate-y-0.5"
+                    : "text-[var(--hackhub-ink)] border-2 border-transparent hover:bg-[#F0F9FF] hover:text-[#0284C7]"
+                  : isActive
+                    ? "bg-[var(--hackhub-orange-soft)] text-[var(--hackhub-orange)]"
+                    : "text-[var(--hackhub-ink)] hover:bg-[var(--hackhub-cream)]"
               )
             }
           >
@@ -193,7 +201,12 @@ export function DashboardLayout() {
           <NotificationBell />
 
           <div className="flex items-center gap-2.5 rounded-full border-2 border-[var(--hackhub-ink)] py-1.5 pl-1.5 pr-3 transition-colors hover:bg-[var(--hackhub-cream)]">
-            <div className="flex h-8 w-8 items-center justify-center rounded-full bg-[var(--hackhub-orange)] text-xs font-semibold text-white border-2 border-[var(--hackhub-ink)]">
+            <div
+              className={cn(
+                "flex h-8 w-8 items-center justify-center rounded-full text-xs font-semibold text-white border-2 border-[var(--hackhub-ink)]",
+                role === "organizer" ? "bg-[#0284C7]" : "bg-[var(--hackhub-orange)]"
+              )}
+            >
               {user ? initials(user.name) : "?"}
             </div>
             <div className="hidden sm:block leading-tight">

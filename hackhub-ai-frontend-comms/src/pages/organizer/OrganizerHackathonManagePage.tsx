@@ -1,10 +1,10 @@
-import { useState } from "react";
-import { useParams, Link, useNavigate } from "react-router-dom";
+import { useState, useEffect } from "react";
+import { useParams, Link, useNavigate, useLocation } from "react-router-dom";
 import {
   ArrowLeft, Calendar, Users, Layers, Sparkles, Gavel, Trophy,
   PlayCircle, CheckCircle2, Lock, Unlock, UserPlus2, IndianRupee, Check, X,
   Plus, Target, Wand2, MessageSquare, ChevronDown, ChevronUp, AlertTriangle,
-  Send, Trash2, Clock, ArrowRight,
+  Send, Trash2, Clock, ArrowRight, ShieldAlert, Sliders, FileCode,
 } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/Card";
 import { Button } from "@/components/ui/Button";
@@ -21,6 +21,7 @@ import { StatusBadge } from "@/components/common/StatusBadge";
 import { InfoStat } from "@/components/hackathon/InfoStat";
 import { HackathonTimer } from "@/components/hackathon/HackathonTimer";
 import { LifecycleJourney } from "@/components/lifecycle/LifecycleJourney";
+import { useAuth } from "@/hooks/useAuth";
 import {
   useHackathon, useUpdateRegistrationStatus,
   useUpdateSubmissionStatus, useAssignJudges, useTransitionLifecycle, useLifecycleHistory,
@@ -43,7 +44,8 @@ import { useReviewRounds, useUpdateRoundSubmissionStatus } from "@/hooks/useRevi
 import type { AllocationStrategy } from "@/types";
 import { useFormTeams, useHackathonTeams, useFinalizeTeam, useFinalizeTeams } from "@/hooks/useTeams";
 import { usePublishResults, useLatestResults } from "@/hooks/useResults";
-import { formatDate, cn, isValidEmail, normalizeEmail } from "@/lib/utils";
+import { useLeaderboard } from "@/hooks/useAIReports";
+import { formatDate, cn, isValidEmail, normalizeEmail, extractId } from "@/lib/utils";
 import { useToast } from "@/hooks/useToast";
 import {
   useJudgeAccounts as useJudgeAccountsHook,
@@ -51,6 +53,14 @@ import {
   useResendJudgeActivation as useResendJudgeActivationMut,
 } from "@/hooks/useJudgeAccounts";
 import { ScreeningCenterTab } from "./ScreeningCenterTab";
+import { OrganizerWorkspaceNavbar } from "@/components/organizer-workspace/OrganizerWorkspaceNavbar";
+import {
+  OrganizerWorkspaceSidebar,
+  type OrganizerWorkspaceSection,
+} from "@/components/organizer-workspace/OrganizerWorkspaceSidebar";
+import { OrganizerEvaluationConfigSection } from "@/components/organizer-workspace/OrganizerEvaluationConfigSection";
+import { OrganizerAIReportsSection } from "@/components/organizer-workspace/OrganizerAIReportsSection";
+import { OrganizerSubmissionsSection } from "@/components/organizer-workspace/OrganizerSubmissionsSection";
 
 
 // Mirrors backend/HackHub-AI/services/lifecycleService.js
@@ -71,69 +81,221 @@ const STAGE_ORDER: LifecycleStage[] = [
   "problem_allocation", "hackathon_active", "evaluation", "results", "completed",
 ];
 
-const tabs = ["Overview", "Registrations", "Teams", "Problems", "Screening", "Judges", "Results"] as const;
-type Tab = (typeof tabs)[number];
-
 export function OrganizerHackathonManagePage() {
-  const { id } = useParams<{ id: string }>();
+  const { id, section } = useParams<{ id: string; section?: string }>();
+  const navigate = useNavigate();
+  const location = useLocation();
+  const { user } = useAuth();
   const { toast } = useToast();
-  const [tab, setTab] = useState<Tab>("Overview");
+
+  const validSections: OrganizerWorkspaceSection[] = [
+    "overview",
+    "management",
+    "registrations",
+    "teams",
+    "problems",
+    "submissions",
+    "judges",
+    "evaluation-config",
+    "ai-reports",
+    "results",
+  ];
+
+  const initialSection: OrganizerWorkspaceSection =
+    section && validSections.includes(section as OrganizerWorkspaceSection)
+      ? (section as OrganizerWorkspaceSection)
+      : "overview";
+
+  const [activeSection, setActiveSection] = useState<OrganizerWorkspaceSection>(initialSection);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  // Sync state if section in URL changes
+  useEffect(() => {
+    if (section && validSections.includes(section as OrganizerWorkspaceSection)) {
+      setActiveSection(section as OrganizerWorkspaceSection);
+    }
+  }, [section]);
+
   const { data, isLoading, isError, error, refetch } = useHackathon(id);
+  const { data: registrationsData } = useHackathonRegistrations(id);
+  const { data: pendingPaymentsData } = usePendingPayments(id);
+  const { data: teamsData } = useHackathonTeams(id);
+  const { data: problemsData } = useHackathonProblems(id);
+  const { data: roundsData } = useReviewRounds(id);
+  const { data: judgeAccountsData } = useJudgeAccountsHook(id);
+  const { data: leaderboardData } = useLeaderboard(id);
 
-  if (isLoading) return <Spinner label="Loading hackathon..." />;
-  if (isError || !data?.hackathon) return <ErrorState message={error instanceof Error ? error.message : "Not found"} onRetry={() => refetch()} />;
-  const h = data.hackathon;
+  const handleSelectSection = (newSection: OrganizerWorkspaceSection) => {
+    setActiveSection(newSection);
+    navigate(`/organizer/hackathons/${id}/${newSection}`, { replace: true });
+  };
 
-  return (
-    <div className="mx-auto max-w-5xl space-y-6">
-      <Link to="/organizer/hackathons" className="flex items-center gap-1.5 text-sm font-medium text-[--color-muted] hover:text-[--color-text]">
-        <ArrowLeft className="h-4 w-4" /> Back to my hackathons
-      </Link>
+  if (isLoading) {
+    return (
+      <div className="organizer-theme min-h-screen bg-[#F0F9FF] flex items-center justify-center p-6">
+        <Spinner label="Loading Organizer Hackathon Workspace..." />
+      </div>
+    );
+  }
 
-      <Card className="p-6">
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div>
-            <div className="flex flex-wrap items-center gap-2">
-              <StatusBadge status={h.status} />
-              <StatusBadge status={h.registrationStatus} />
-              <StatusBadge status={h.submissionStatus} />
-            </div>
-            <h1 className="mt-2 text-2xl font-bold text-[--color-text]">{h.title}</h1>
+  if (isError || !data?.hackathon) {
+    return (
+      <div className="organizer-theme min-h-screen bg-[#F0F9FF] flex items-center justify-center p-6">
+        <div className="rounded-2xl border-2 border-[var(--hackhub-ink)] bg-white p-8 max-w-lg w-full text-center shadow-[0_6px_0_var(--hackhub-ink)] space-y-4">
+          <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl border-2 border-rose-300 bg-rose-50 text-rose-600 shadow-[2px_2px_0_var(--hackhub-ink)]">
+            <ShieldAlert className="h-7 w-7" />
+          </div>
+          <h2 className="text-2xl font-bold text-[#1F2937] font-[var(--font-display)]">
+            Workspace Unavailable
+          </h2>
+          <p className="text-sm text-[#64748B]">
+            {error instanceof Error ? error.message : "Could not find the requested hackathon."}
+          </p>
+          <div className="flex justify-center gap-3 pt-2">
+            <Link to="/organizer/hackathons">
+              <Button variant="outline" className="border-2 border-[var(--hackhub-ink)] text-[#1F2937] hover:bg-[#F0F9FF]">
+                <ArrowLeft className="h-4 w-4 mr-1.5" /> Back to My Hackathons
+              </Button>
+            </Link>
+            <Button onClick={() => refetch()} className="bg-[#0284C7] hover:bg-[#075985] text-white border-2 border-[var(--hackhub-ink)] shadow-[2px_2px_0_var(--hackhub-ink)]">Retry</Button>
           </div>
         </div>
-        <div className="mt-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          <InfoStat icon={<Users className="h-4 w-4" />} label="Registrations" value={`${h.registrationCount}/${h.maxRegistrations}`} />
-          <InfoStat icon={<Calendar className="h-4 w-4" />} label="Registration closes" value={formatDate(h.registrationDeadline, false)} />
-          <InfoStat icon={<Calendar className="h-4 w-4" />} label="Submission deadline" value={formatDate(h.submissionDeadline, false)} />
-          <InfoStat icon={<Layers className="h-4 w-4" />} label="Rounds created" value={`${h.reviewRoundsCreated}/${h.numberOfRounds}`} />
-        </div>
-      </Card>
-
-      <div className="flex gap-1 overflow-x-auto rounded-xl border border-[--color-border] bg-white p-1">
-        {tabs.map((t) => (
-          <button
-            key={t}
-            onClick={() => setTab(t)}
-            className={cn(
-              "rounded-lg px-4 py-2 text-sm font-medium transition-colors whitespace-nowrap",
-              tab === t ? "bg-[--color-primary-light] text-[--color-primary]" : "text-[--color-muted] hover:bg-slate-50"
-            )}
-          >
-            {t}
-          </button>
-        ))}
       </div>
+    );
+  }
 
-      {tab === "Overview" && <OverviewTab hackathon={h} toast={toast} />}
-      {tab === "Registrations" && <RegistrationsTab hackathonId={h._id} toast={toast} />}
-      {tab === "Teams" && <TeamsTab hackathonId={h._id} registrationStatus={h.registrationStatus} teamsFormed={h.teamsFormed} toast={toast} />}
-      {tab === "Problems" && <ProblemsTab hackathonId={h._id} toast={toast} />}
-      {tab === "Screening" && <ScreeningCenterTab hackathonId={h._id} toast={toast} />}
-      {tab === "Judges" && <JudgesTab hackathonId={h._id} assignedJudges={h.assignedJudges} toast={toast} />}
-      {tab === "Results" && <ResultsTab hackathonId={h._id} toast={toast} />}
+  const h = data.hackathon;
+
+  // Authorization Check: Organizer must be the owner of the hackathon (or admin)
+  const isOwner =
+    extractId(h.organizer as never) === user?.id ||
+    extractId(h.organizer as never) === user?._id ||
+    user?.role === "admin";
+
+  if (!isOwner) {
+    return (
+      <div className="organizer-theme min-h-screen bg-[#F0F9FF] flex items-center justify-center p-6">
+        <div className="rounded-2xl border-2 border-[var(--hackhub-ink)] bg-white p-8 max-w-lg w-full text-center shadow-[0_6px_0_var(--hackhub-ink)] space-y-4">
+          <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl border-2 border-amber-300 bg-amber-50 text-amber-600 shadow-[2px_2px_0_var(--hackhub-ink)]">
+            <ShieldAlert className="h-7 w-7" />
+          </div>
+          <h2 className="text-2xl font-bold text-[#1F2937] font-[var(--font-display)]">
+            Unauthorized Access
+          </h2>
+          <p className="text-sm text-[#64748B]">
+            You are not authorized to manage <strong>{h.title}</strong>. You can only access and manage hackathons created by your organizer account.
+          </p>
+          <div className="flex justify-center pt-2">
+            <Link to="/organizer/hackathons">
+              <Button className="bg-[#0284C7] hover:bg-[#075985] text-white font-bold border-2 border-[var(--hackhub-ink)] shadow-[2px_2px_0_var(--hackhub-ink)]">
+                <ArrowLeft className="h-4 w-4 mr-1.5" /> Return to My Hackathons
+              </Button>
+            </Link>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  const activeRound =
+    (roundsData?.reviewRounds || []).find((r) => r.status === "active") ||
+    roundsData?.reviewRounds?.[0] ||
+    null;
+
+  const counts = {
+    totalRegistrations: h.registrationCount || registrationsData?.registrations?.length || 0,
+    pendingPayments: pendingPaymentsData?.payments?.length || 0,
+    totalTeams: teamsData?.teams?.length || 0,
+    totalProblems: problemsData?.problems?.length || 0,
+    assignedJudges: judgeAccountsData?.judges?.length || (h.assignedJudges || []).length || 0,
+    aiReportsCount: leaderboardData?.rankings?.length || 0,
+  };
+
+  return (
+    <div className="organizer-theme min-h-screen flex flex-col bg-[#F0F9FF] text-[#1F2937]">
+      {/* 1. Persistent Top Navbar */}
+      <OrganizerWorkspaceNavbar
+        hackathon={h}
+        activeRound={activeRound}
+        onOpenMobileMenu={() => setMobileMenuOpen(true)}
+      />
+
+      {/* 2. Main Workspace Layout */}
+      <div className="flex flex-1 overflow-hidden">
+        {/* Persistent Left Sidebar */}
+        <OrganizerWorkspaceSidebar
+          activeSection={activeSection}
+          onSelectSection={handleSelectSection}
+          hackathon={h}
+          counts={counts}
+          mobileOpen={mobileMenuOpen}
+          onCloseMobile={() => setMobileMenuOpen(false)}
+        />
+
+        {/* Dynamic Workspace Content */}
+        <main className="flex-1 overflow-y-auto p-4 sm:p-6 lg:p-8 bg-[#F0F9FF]">
+          <div className="mx-auto max-w-6xl">
+            {activeSection === "overview" && (
+              <OverviewTab hackathon={h} toast={toast} onNavigateSection={handleSelectSection} />
+            )}
+
+            {activeSection === "management" && (
+              <div className="space-y-6">
+                <SubmissionPortalCard hackathonId={h._id} toast={toast} />
+                <OverviewTab hackathon={h} toast={toast} onNavigateSection={handleSelectSection} />
+              </div>
+            )}
+
+            {activeSection === "registrations" && (
+              <RegistrationsTab hackathonId={h._id} toast={toast} />
+            )}
+
+            {activeSection === "teams" && (
+              <TeamsTab
+                hackathonId={h._id}
+                registrationStatus={h.registrationStatus}
+                teamsFormed={h.teamsFormed}
+                toast={toast}
+              />
+            )}
+
+            {activeSection === "problems" && (
+              <ProblemsTab hackathonId={h._id} toast={toast} />
+            )}
+
+            {activeSection === "submissions" && (
+              <OrganizerSubmissionsSection
+                hackathon={h}
+                onNavigateToAI={(teamId) => handleSelectSection("ai-reports")}
+              />
+            )}
+
+            {activeSection === "judges" && (
+              <JudgesTab hackathonId={h._id} assignedJudges={h.assignedJudges} toast={toast} />
+            )}
+
+            {activeSection === "evaluation-config" && (
+              <OrganizerEvaluationConfigSection hackathon={h} />
+            )}
+
+            {activeSection === "ai-reports" && (
+              <OrganizerAIReportsSection
+                hackathon={h}
+                onNavigateToResults={() => handleSelectSection("results")}
+              />
+            )}
+
+            {activeSection === "results" && (
+              <ResultsTab hackathonId={h._id} toast={toast} />
+            )}
+          </div>
+        </main>
+      </div>
     </div>
   );
 }
+
+export const OrganizerHackathonWorkspace = OrganizerHackathonManagePage;
 
 // =============================================
 // PER-ROUND SUBMISSION PORTAL (REQ 2+7)
@@ -211,9 +373,11 @@ function SubmissionPortalCard({
 function OverviewTab({
   hackathon: h,
   toast,
+  onNavigateSection,
 }: {
   hackathon: Hackathon;
   toast: (msg: string, tone?: "success" | "error" | "info") => void;
+  onNavigateSection?: (section: OrganizerWorkspaceSection) => void;
 }) {
   const regMut = useUpdateRegistrationStatus(h._id);
   const subMut = useUpdateSubmissionStatus(h._id);
@@ -272,7 +436,60 @@ function OverviewTab({
   };
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-6">
+      {/* Quick Action Jump Cards */}
+      {onNavigateSection && (
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          <button
+            type="button"
+            onClick={() => onNavigateSection("registrations")}
+            className="p-3.5 rounded-xl border-2 border-[var(--hackhub-ink)] bg-white hover:bg-[#F0F9FF] text-left shadow-[2px_2px_0_var(--hackhub-ink)] hover:-translate-y-0.5 transition-all flex items-center justify-between group"
+          >
+            <div>
+              <p className="text-[10px] font-bold text-[#64748B] uppercase font-mono">Participants</p>
+              <p className="text-xs font-bold text-[#1F2937] group-hover:text-[#0284C7]">Registrations</p>
+            </div>
+            <UserPlus2 className="h-5 w-5 text-[#0284C7] group-hover:scale-110 transition-transform" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onNavigateSection("teams")}
+            className="p-3.5 rounded-xl border-2 border-[var(--hackhub-ink)] bg-white hover:bg-[#F0F9FF] text-left shadow-[2px_2px_0_var(--hackhub-ink)] hover:-translate-y-0.5 transition-all flex items-center justify-between group"
+          >
+            <div>
+              <p className="text-[10px] font-bold text-[#64748B] uppercase font-mono">Allocation</p>
+              <p className="text-xs font-bold text-[#1F2937] group-hover:text-[#0284C7]">Teams & AI</p>
+            </div>
+            <Users className="h-5 w-5 text-[#0284C7] group-hover:scale-110 transition-transform" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onNavigateSection("judges")}
+            className="p-3.5 rounded-xl border-2 border-[var(--hackhub-ink)] bg-white hover:bg-[#F0F9FF] text-left shadow-[2px_2px_0_var(--hackhub-ink)] hover:-translate-y-0.5 transition-all flex items-center justify-between group"
+          >
+            <div>
+              <p className="text-[10px] font-bold text-[#64748B] uppercase font-mono">Evaluation</p>
+              <p className="text-xs font-bold text-[#1F2937] group-hover:text-[#0284C7]">Judges Roster</p>
+            </div>
+            <Gavel className="h-5 w-5 text-[#0284C7] group-hover:scale-110 transition-transform" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onNavigateSection("ai-reports")}
+            className="p-3.5 rounded-xl border-2 border-[var(--hackhub-ink)] bg-white hover:bg-[#F0F9FF] text-left shadow-[2px_2px_0_var(--hackhub-ink)] hover:-translate-y-0.5 transition-all flex items-center justify-between group"
+          >
+            <div>
+              <p className="text-[10px] font-bold text-[#64748B] uppercase font-mono">Agentic</p>
+              <p className="text-xs font-bold text-[#1F2937] group-hover:text-[#0284C7]">AI Verification</p>
+            </div>
+            <Sparkles className="h-5 w-5 text-[#0284C7] group-hover:scale-110 transition-transform" />
+          </button>
+        </div>
+      )}
+
       {/* Registration & Submission portals */}
       <div className="grid gap-4 sm:grid-cols-2">
         <Card>

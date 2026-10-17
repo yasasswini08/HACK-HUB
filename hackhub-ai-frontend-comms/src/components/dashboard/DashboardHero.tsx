@@ -62,11 +62,16 @@ export function DashboardHero({ role, userName, stats, cta, subtitle }: Dashboar
             <Link
               to={cta.to}
               className={cn(
-                "inline-flex items-center gap-2 rounded-2xl bg-[var(--hackhub-orange)] px-5 py-2.5",
+                "inline-flex items-center gap-2 rounded-2xl px-5 py-2.5",
                 "text-sm font-bold text-white",
                 "border-3 border-[var(--hackhub-ink)] shadow-[0_4px_0_var(--hackhub-ink)]",
                 "transition-all duration-200 hover:-translate-y-1 hover:shadow-[0_6px_0_var(--hackhub-ink)]",
-                "active:translate-y-[2px] active:shadow-[0_2px_0_var(--hackhub-ink)]"
+                "active:translate-y-[2px] active:shadow-[0_2px_0_var(--hackhub-ink)]",
+                role === "organizer"
+                  ? "bg-[#0284C7] hover:bg-[#075985]"
+                  : role === "judge"
+                  ? "bg-[var(--hackhub-purple,#7C3AED)] hover:bg-[#6D28D9]"
+                  : "bg-[var(--hackhub-orange)] hover:bg-[var(--hackhub-orange)]/90"
               )}
             >
               {cta.label}
@@ -84,7 +89,19 @@ export function DashboardHero({ role, userName, stats, cta, subtitle }: Dashboar
                 className="rounded-2xl border-2 border-[var(--hackhub-ink)] bg-white shadow-[0_4px_0_var(--hackhub-ink)] px-4 py-3"
               >
                 <div className="flex items-center gap-2">
-                  {stat.icon && <span className="text-[var(--hackhub-orange)]">{stat.icon}</span>}
+                  {stat.icon && (
+                    <span
+                      className={
+                        role === "organizer"
+                          ? "text-[#0284C7]"
+                          : role === "judge"
+                          ? "text-[var(--hackhub-purple,#7C3AED)]"
+                          : "text-[var(--hackhub-orange)]"
+                      }
+                    >
+                      {stat.icon}
+                    </span>
+                  )}
                   <span className="text-xl font-bold text-[var(--hackhub-ink)] font-[var(--font-display)]">{stat.value}</span>
                 </div>
                 <p className="mt-0.5 text-xs font-medium text-[var(--hackhub-ink)]/60">{stat.label}</p>

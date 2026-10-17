@@ -79,11 +79,16 @@ function App() {
 
       {/* Organizer */}
       <Route element={<ProtectedRoute allowedRoles={["organizer"]} />}>
+        {/* Dedicated Immersive Organizer Hackathon Workspace */}
+        <Route path="/organizer/hackathons/:id/workspace" element={<OrganizerHackathonManagePage />} />
+        <Route path="/organizer/hackathons/:id/workspace/:section" element={<OrganizerHackathonManagePage />} />
+        <Route path="/organizer/hackathons/:id/:section" element={<OrganizerHackathonManagePage />} />
+        <Route path="/organizer/hackathons/:id" element={<OrganizerHackathonManagePage />} />
+
         <Route element={<DashboardLayout />}>
           <Route path="/organizer" element={<OrganizerDashboard />} />
           <Route path="/organizer/hackathons" element={<OrganizerHackathonListPage />} />
           <Route path="/organizer/hackathons/new" element={<CreateHackathonPage />} />
-          <Route path="/organizer/hackathons/:id" element={<OrganizerHackathonManagePage />} />
           <Route path="/organizer/hackathons/:id/screening" element={<ScreeningManagementPage />} />
           <Route path="/organizer/hackathons/:id/screening/:teamId" element={<ScreeningManagementPage />} />
           <Route path="/organizer/messages" element={<MessagesPage />} />
@@ -94,10 +99,15 @@ function App() {
 
       {/* Judge */}
       <Route element={<ProtectedRoute allowedRoles={["judge"]} />}>
+        {/* Dedicated Immersive Judge Hackathon Workspace */}
+        <Route path="/judge/hackathons/:id/workspace" element={<JudgeHackathonWorkspace />} />
+        <Route path="/judge/hackathons/:id/workspace/:section" element={<JudgeHackathonWorkspace />} />
+        <Route path="/judge/hackathons/:id/:section" element={<JudgeHackathonWorkspace />} />
+        <Route path="/judge/hackathons/:id" element={<JudgeHackathonWorkspace />} />
+
         <Route element={<DashboardLayout />}>
           <Route path="/judge" element={<JudgeDashboard />} />
           <Route path="/judge/hackathons" element={<JudgeAssignedHackathonsPage />} />
-          <Route path="/judge/hackathons/:id" element={<JudgeHackathonWorkspace />} />
           <Route path="/judge/hackathons/:id/projects/:teamId/screening" element={<JudgeProjectScreeningPage />} />
           <Route path="/judge/messages" element={<MessagesPage />} />
           <Route path="/judge/notifications" element={<NotificationsPage />} />
