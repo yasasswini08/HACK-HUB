@@ -190,22 +190,24 @@ const verifyRoundBelongsToHackathon = async (roundId, hackathonId) => {
 //
 // Returns: { canActivate: true } on success
 // Throws:  Error with .statusCode on failure
-const canActivateNextRound = (hackathon, reviewRound) => {
-  // Rule 1: Hackathon must be in "ongoing" or "reviewing" phase
+const canActivateNextRound = async (hackathon, reviewRound) => {
+  // Rule 1: Hackathon must be in "ongoing" or "reviewing" phase (or teams formed)
   if (!["ongoing", "reviewing"].includes(hackathon.status)) {
-    const err = new Error(
-      `Review rounds can only be activated when hackathon status is "ongoing" or "reviewing". ` +
-      `Current status: "${hackathon.status}".`
-    );
-    err.statusCode = 400;
-    throw err;
+    if (hackathon.teamsFormed) {
+      hackathon.status = "ongoing";
+      await hackathon.save();
+    } else {
+      const err = new Error(
+        `Review rounds can only be activated when hackathon status is "ongoing" or "reviewing" and teams are formed. ` +
+        `Current status: "${hackathon.status}".`
+      );
+      err.statusCode = 400;
+      throw err;
+    }
   }
 
   // Rule 2: No other round can currently be active
-  // hackathon.currentReviewRound is non-null when
-  // a round is active. Using toString() to handle
-  // the case where it is a populated ObjectId object.
-  if (hackathon.currentReviewRound !== null) {
+  if (hackathon.currentReviewRound !== null && hackathon.currentReviewRound.toString() !== reviewRound._id.toString()) {
     const err = new Error(
       "Another review round is already active for this hackathon. " +
       "Complete the current round before activating a new one."
@@ -214,7 +216,22 @@ const canActivateNextRound = (hackathon, reviewRound) => {
     throw err;
   }
 
-  // Rule 3: The round itself must be in "pending" or "upcoming" state
+  // Rule 3: Sequential check: if roundNumber > 1, preceding round must be completed
+  if (reviewRound.roundNumber > 1) {
+    const prevRound = await ReviewRound.findOne({
+      hackathon: hackathon._id,
+      roundNumber: reviewRound.roundNumber - 1,
+    });
+    if (prevRound && prevRound.status !== "completed") {
+      const err = new Error(
+        `Cannot activate Round ${reviewRound.roundNumber} until Round ${reviewRound.roundNumber - 1} ("${prevRound.title}") is completed and qualification finalized.`
+      );
+      err.statusCode = 400;
+      throw err;
+    }
+  }
+
+  // Rule 4: The round itself must be in "pending" or "upcoming" state
   if (!["pending", "upcoming"].includes(reviewRound.status)) {
     const err = new Error(
       `Cannot activate a round with status "${reviewRound.status}". ` +
@@ -484,7 +501,7 @@ const activateReviewRound = async (roundId, hackathonId, organizerId) => {
   //
   // Any future activation rules (e.g., previous round's
   // AI reports all complete) are added there only.
-  canActivateNextRound(hackathon, round);
+  await canActivateNextRound(hackathon, round);
 
   // ──────────────────────────────────────────
   // Transactional update: Round + Hackathon

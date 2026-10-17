@@ -287,6 +287,16 @@ export interface Payment {
 export type TeamStatus = "forming" | "active" | "eliminated" | "winner";
 export type TeamFormationModeBackend = "manual" | "ai";
 
+export interface TeamRoundStatus {
+  roundNumber: number;
+  status: "pending" | "qualified" | "not_qualified";
+  score?: number;
+  feedback?: string;
+  decisionReason?: string;
+  evaluatedAt?: string | null;
+  qualifiedAt?: string | null;
+}
+
 export interface Team {
   _id: string;
   hackathon: string;
@@ -299,6 +309,8 @@ export interface Team {
   createdBy: string | null;
   assignedProblem: string | null;
   status: TeamStatus;
+  currentQualifiedRound?: number;
+  roundStatus?: TeamRoundStatus[];
   createdAt: string;
   updatedAt: string;
 }
@@ -321,6 +333,23 @@ export interface SubmissionAttachment {
   url: string;
 }
 
+export interface RoundSubmissionItem {
+  round?: string;
+  roundNumber: number;
+  title: string;
+  description: string;
+  githubLink?: string;
+  demoLink?: string;
+  presentationLink?: string;
+  videoLink?: string;
+  attachments?: SubmissionAttachment[];
+  status: string;
+  qualificationStatus?: "pending" | "qualified" | "not_qualified";
+  version: number;
+  submittedAt?: string | null;
+  submittedBy?: string;
+}
+
 export interface Submission {
   _id: string;
   hackathon: string;
@@ -336,14 +365,17 @@ export interface Submission {
   status: SubmissionStatus;
   eliminationReason?: string;
   organizerDecision?: "pending" | "advance" | "eliminate" | "manual_review";
+  round?: string;
+  roundNumber?: number;
+  roundSubmissions?: RoundSubmissionItem[];
   submittedAt: string | null;
   version: number;
   createdAt: string;
   updatedAt: string;
 }
 
-export type RoundType = "code" | "demo" | "presentation" | "final";
-export type SubmissionType = "github" | "video" | "presentation" | "live";
+export type RoundType = "preliminary" | "code" | "demo" | "presentation" | "final";
+export type SubmissionType = "github" | "video" | "presentation" | "live" | "document" | "zip" | "text" | "demo";
 export type RoundStatus = "upcoming" | "active" | "paused" | "completed" | "cancelled" | "pending";
 
 export interface EvaluationCriterion {
@@ -369,9 +401,11 @@ export interface ReviewRound {
   title: string;
   purpose?: string;
   description?: string;
+  evaluatorType?: "judge" | "ai" | "hybrid";
   roundType: RoundType;
   submissionType: SubmissionType;
   submissionStatus: "open" | "closed";
+  isPublished?: boolean;
   evaluationCriteria: EvaluationCriterion[];
   status: RoundStatus;
   startAt?: string | null;

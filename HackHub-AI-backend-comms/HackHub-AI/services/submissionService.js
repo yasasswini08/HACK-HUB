@@ -57,9 +57,8 @@ const SubmissionVersion = require("../models/SubmissionVersion");
 //   checkSubmissionWindow (default: true)
 //   → When false, skips GATE 4 and GATE 5.
 //   → Used by getSubmission so a team can still
-//     VIEW their submission after the window closes.
 const runGates = async (hackathonId, studentId, options = {}) => {
-  const { checkSubmissionWindow = true } = options;
+  const { checkSubmissionWindow = true, roundId = null, roundNumber = null } = options;
 
   // ------------------------------------------
   // GATE 1: Hackathon must exist
@@ -75,9 +74,6 @@ const runGates = async (hackathonId, studentId, options = {}) => {
   // ------------------------------------------
   // GATE 2: Teams must be formed
   // ------------------------------------------
-  // Submissions cannot exist without teams.
-  // If teamsFormed is false, the student has no
-  // team yet and there is nothing to submit for.
   if (!hackathon.teamsFormed) {
     const err = new Error(
       "Submissions are not yet open. Teams have not been formed for this hackathon."
@@ -87,14 +83,8 @@ const runGates = async (hackathonId, studentId, options = {}) => {
   }
 
   // ------------------------------------------
+  // GATE 3: Hackathon status check
   // ------------------------------------------
-  // GATE 3: Hackathon must be in "ongoing" or "reviewing" status
-  // ------------------------------------------
-  // Submissions are valid during the "ongoing" or "reviewing"
-  // phases (while review round submission windows are open).
-  //
-  //   "upcoming" / "open" → Too early. Teams not formed yet.
-  //   "completed"         → Hackathon is over.
   if (!["ongoing", "reviewing"].includes(hackathon.status)) {
     const err = new Error(
       `Submissions are only accepted when hackathon status is "ongoing" or "reviewing". ` +
@@ -104,56 +94,63 @@ const runGates = async (hackathonId, studentId, options = {}) => {
     throw err;
   }
 
+  // ------------------------------------------
+  // Resolve Target Round
+  // ------------------------------------------
+  const ReviewRound = require("../models/ReviewRound");
+  let targetRound = null;
+
+  if (roundId) {
+    targetRound = await ReviewRound.findOne({ _id: roundId, hackathon: hackathonId });
+  } else if (roundNumber) {
+    targetRound = await ReviewRound.findOne({ roundNumber, hackathon: hackathonId });
+  } else if (hackathon.currentReviewRound) {
+    targetRound = await ReviewRound.findById(hackathon.currentReviewRound);
+  } else {
+    // Look for active round with open submissions, or the first active round, or round 1
+    targetRound = await ReviewRound.findOne({ hackathon: hackathonId, status: "active", submissionStatus: "open" }) ||
+      await ReviewRound.findOne({ hackathon: hackathonId, status: "active" }) ||
+      await ReviewRound.findOne({ hackathon: hackathonId, roundNumber: 1 });
+  }
+
   if (checkSubmissionWindow) {
-    // ------------------------------------------
-    // GATE 4: Submission portal must be open
-    // ------------------------------------------
-    // The Organizer explicitly opens the submission
-    // window via PATCH /api/review-rounds/:hackathonId/:roundId/submission-status.
-    // The global hackathon.submissionStatus is synced
-    // for backward compatibility.
-    if (hackathon.submissionStatus !== "open") {
+    if (!targetRound) {
+      const err = new Error("Review round not found for this hackathon.");
+      err.statusCode = 404;
+      throw err;
+    }
+
+    // Round lifecycle: must be active
+    if (targetRound.status !== "active") {
       const err = new Error(
-        "The submission portal is currently closed. " +
-        "Wait for the Organizer to open submissions."
+        `Round ${targetRound.roundNumber} ("${targetRound.title}") is not active. Submissions are only accepted when the round is active.`
       );
       err.statusCode = 400;
       throw err;
     }
 
-    // ------------------------------------------
-    // GATE 5: Per-round submission check
-    // ------------------------------------------
-    // If there is an active review round, verify its
-    // submissionStatus is also "open". This ensures
-    // submissions are only accepted for the current
-    // round when the organizer has explicitly opened
-    // that round's submissions.
-    //
-    // NOTE: submissionDeadline is deprecated — the
-    // organizer now controls submissions per-round
-    // rather than relying on a fixed deadline. The
-    // deadline field is kept for backward compat but
-    // is no longer enforced as a gate.
-    if (hackathon.currentReviewRound) {
-      const ReviewRound = require("../models/ReviewRound");
-      const activeRound = await ReviewRound.findById(hackathon.currentReviewRound);
-      if (activeRound && activeRound.submissionStatus !== "open") {
-        const err = new Error(
-          `Submissions for "${activeRound.title}" are currently closed.`
-        );
-        err.statusCode = 400;
-        throw err;
-      }
+    // Submission window: must be open
+    if (targetRound.submissionStatus !== "open") {
+      const err = new Error(
+        `Submissions for Round ${targetRound.roundNumber} ("${targetRound.title}") are currently closed. Wait for the Organizer to open submissions.`
+      );
+      err.statusCode = 400;
+      throw err;
+    }
+
+    // Global hackathon submission gate
+    if (hackathon.submissionStatus !== "open") {
+      const err = new Error(
+        "The submission portal is currently closed. Wait for the Organizer to open submissions."
+      );
+      err.statusCode = 400;
+      throw err;
     }
   }
 
   // ------------------------------------------
-  // GATE 6: Student must belong to a team
+  // GATE 6: Student must belong to a registered team
   // ------------------------------------------
-  // Find the student's registration for this hackathon.
-  // The registration.team field is set by teamFormationService.
-  // If it is null or missing, the student is not in a team.
   const registration = await Registration.findOne({
     student: studentId,
     hackathon: hackathonId,
@@ -161,17 +158,14 @@ const runGates = async (hackathonId, studentId, options = {}) => {
   }).populate("team");
 
   if (!registration) {
-    const err = new Error(
-      "You are not registered for this hackathon."
-    );
+    const err = new Error("You are not registered for this hackathon.");
     err.statusCode = 403;
     throw err;
   }
 
   if (!registration.team) {
     const err = new Error(
-      "You have not been assigned to a team yet. " +
-      "Team formation may still be in progress."
+      "You have not been assigned to a team yet. Team formation may still be in progress."
     );
     err.statusCode = 400;
     throw err;
@@ -180,22 +174,6 @@ const runGates = async (hackathonId, studentId, options = {}) => {
   // ------------------------------------------
   // GATE 7: Student must be a member of their team
   // ------------------------------------------
-  // This is a defensive check. Under normal operation,
-  // Registration.team is set by teamFormationService
-  // and always points to a team the student is in.
-  //
-  // However, this guard protects against:
-  //   - Manual database edits by an admin
-  //   - Future bugs in the formation algorithm
-  //   - Corrupted Registration.team references
-  //
-  // We fetch the Team document and verify the student's
-  // _id actually appears in team.members[].
-  //
-  // .some() iterates the members array and returns true
-  // if ANY element matches. We use .toString() because
-  // ObjectId === ObjectId comparison always returns false
-  // in JavaScript — both sides must be strings.
   const team = await Team.findById(registration.team._id);
 
   if (!team) {
@@ -212,16 +190,52 @@ const runGates = async (hackathonId, studentId, options = {}) => {
 
   if (!isMember) {
     const err = new Error(
-      "You are not listed as a member of your assigned team. " +
-      "Please contact the Organizer to resolve this inconsistency."
+      "You are not listed as a member of your assigned team. Please contact the Organizer."
     );
     err.statusCode = 403;
     throw err;
   }
 
-  // All gates passed — return what the caller needs
-  return { hackathon, registration, team };
+  // ------------------------------------------
+  // GATE 8: Qualification Eligibility for target round
+  // ------------------------------------------
+  if (targetRound) {
+    const qualifiedRound = team.currentQualifiedRound || 1;
 
+    // Check if team was eliminated
+    if (team.status === "eliminated") {
+      const err = new Error(
+        `Your team has been eliminated and cannot submit to Round ${targetRound.roundNumber}.`
+      );
+      err.statusCode = 403;
+      throw err;
+    }
+
+    // Check round number against team's qualified round
+    if (targetRound.roundNumber > qualifiedRound) {
+      const err = new Error(
+        `Your team is not qualified for Round ${targetRound.roundNumber} ("${targetRound.title}"). ` +
+        `You must complete and qualify in Round ${targetRound.roundNumber - 1} first.`
+      );
+      err.statusCode = 403;
+      throw err;
+    }
+
+    // Check if marked not_qualified for any previous round
+    const prevStanding = (team.roundStatus || []).find(
+      (rs) => rs.roundNumber === targetRound.roundNumber - 1
+    );
+    if (prevStanding && prevStanding.status === "not_qualified") {
+      const err = new Error(
+        `Your team did not qualify for Round ${targetRound.roundNumber}.`
+      );
+      err.statusCode = 403;
+      throw err;
+    }
+  }
+
+  // All gates passed — return what the caller needs
+  return { hackathon, registration, team, targetRound };
 };
 
 
@@ -240,10 +254,12 @@ const runGates = async (hackathonId, studentId, options = {}) => {
 //   → Increment version by 1
 //   → Only allowed if status is still "draft"
 //      (submitted submissions are immutable)
-const createOrUpdateDraft = async (hackathonId, studentId, data) => {
-  // Run all 5 submission-window gates
-  const { team } = await runGates(hackathonId, studentId, {
+const createOrUpdateDraft = async (hackathonId, studentId, data = {}) => {
+  // Run submission gates and resolve target round
+  const { team, targetRound } = await runGates(hackathonId, studentId, {
     checkSubmissionWindow: true,
+    roundId: data?.roundId,
+    roundNumber: data?.roundNumber,
   });
 
   const {
@@ -256,35 +272,46 @@ const createOrUpdateDraft = async (hackathonId, studentId, data) => {
     attachments,
   } = data;
 
-  // ------------------------------------------
-  // Check if a submission already exists
-  // ------------------------------------------
-  // We use findOne instead of create to implement
-  // the "create-or-update" (upsert) pattern manually.
-  // Using Mongoose's findOneAndUpdate with upsert:true
-  // would skip the version increment logic and the
-  // "already submitted" check, so we do it explicitly.
   const existingSubmission = await Submission.findOne({
     hackathon: hackathonId,
     team: team._id,
   });
 
+  const roundNum = targetRound ? targetRound.roundNumber : 1;
+  const roundObjId = targetRound ? targetRound._id : null;
+
   // ------------------------------------------
   // CREATE: No submission exists yet
   // ------------------------------------------
   if (!existingSubmission) {
-    // Require at minimum a title to create a draft
     if (!title) {
-      const err = new Error(
-        "Project title is required to create a draft."
-      );
+      const err = new Error("Project title is required to create a draft.");
       err.statusCode = 400;
       throw err;
     }
 
+    const roundEntry = {
+      round: roundObjId,
+      roundNumber: roundNum,
+      title: title || "",
+      description: description || "",
+      githubLink: githubLink || "",
+      demoLink: demoLink || "",
+      presentationLink: presentationLink || "",
+      videoLink: videoLink || "",
+      attachments: attachments || [],
+      status: "draft",
+      qualificationStatus: "pending",
+      version: 1,
+      submittedBy: studentId,
+      submittedAt: null,
+    };
+
     const submission = await Submission.create({
       hackathon: hackathonId,
       team: team._id,
+      round: roundObjId,
+      roundNumber: roundNum,
       submittedBy: studentId,
       title,
       description: description || "",
@@ -294,8 +321,8 @@ const createOrUpdateDraft = async (hackathonId, studentId, data) => {
       videoLink: videoLink || "",
       attachments: attachments || [],
       status: "draft",
-      version: 1,  // First version
-      // submittedAt defaults to null (set in schema)
+      version: 1,
+      roundSubmissions: [roundEntry],
     });
 
     return {
@@ -307,80 +334,49 @@ const createOrUpdateDraft = async (hackathonId, studentId, data) => {
   // ------------------------------------------
   // UPDATE: Submission already exists
   // ------------------------------------------
+  const roundSubmissions = existingSubmission.roundSubmissions || [];
+  const existingRoundIdx = roundSubmissions.findIndex(
+    (rs) => rs.roundNumber === roundNum
+  );
 
-  // Immutability rule:
-  // Once a team has officially submitted, their
-  // submission content is LOCKED.
-  // The Organizer and Judge must see exactly what
-  // the team delivered — no post-submission edits.
-  //
-  // If the team wants to make changes, they must
-  // ask the Organizer to reopen the submission window
-  if (existingSubmission.status !== "draft") {
-    // Check if active round permits resubmissions
-    const hackathon = await Hackathon.findById(hackathonId);
-    const activeRound = hackathon && hackathon.currentReviewRound
-      ? await ReviewRound.findById(hackathon.currentReviewRound)
-      : null;
+  const updatedRoundEntry = {
+    round: roundObjId,
+    roundNumber: roundNum,
+    title: title !== undefined ? title : (existingRoundIdx >= 0 ? roundSubmissions[existingRoundIdx].title : existingSubmission.title),
+    description: description !== undefined ? description : (existingRoundIdx >= 0 ? roundSubmissions[existingRoundIdx].description : existingSubmission.description),
+    githubLink: githubLink !== undefined ? githubLink : (existingRoundIdx >= 0 ? roundSubmissions[existingRoundIdx].githubLink : existingSubmission.githubLink),
+    demoLink: demoLink !== undefined ? demoLink : (existingRoundIdx >= 0 ? roundSubmissions[existingRoundIdx].demoLink : existingSubmission.demoLink),
+    presentationLink: presentationLink !== undefined ? presentationLink : (existingRoundIdx >= 0 ? roundSubmissions[existingRoundIdx].presentationLink : existingSubmission.presentationLink),
+    videoLink: videoLink !== undefined ? videoLink : (existingRoundIdx >= 0 ? roundSubmissions[existingRoundIdx].videoLink : existingSubmission.videoLink),
+    attachments: attachments !== undefined ? attachments : (existingRoundIdx >= 0 ? roundSubmissions[existingRoundIdx].attachments : existingSubmission.attachments),
+    status: "draft",
+    qualificationStatus: existingRoundIdx >= 0 ? roundSubmissions[existingRoundIdx].qualificationStatus : "pending",
+    version: existingRoundIdx >= 0 ? (roundSubmissions[existingRoundIdx].version || 1) + 1 : 1,
+    submittedBy: studentId,
+    submittedAt: null,
+  };
 
-    const resubPolicy = activeRound ? activeRound.resubmissionPolicy : null;
-    const allowResubmission = resubPolicy ? resubPolicy.allowResubmission : true;
-
-    if (!allowResubmission) {
-      const err = new Error(
-        "Resubmissions are disabled for this round. Your project is locked."
-      );
-      err.statusCode = 400;
-      throw err;
-    }
-
-    const versionCount = await SubmissionVersion.countDocuments({ submission: existingSubmission._id });
-    if (resubPolicy && resubPolicy.maxAttempts && versionCount >= resubPolicy.maxAttempts) {
-      const err = new Error(
-        `Maximum resubmission attempts (${resubPolicy.maxAttempts}) reached for this round.`
-      );
-      err.statusCode = 400;
-      throw err;
-    }
-
-    // Archive current submission as a historical version before updating
-    await SubmissionVersion.create({
-      submission: existingSubmission._id,
-      hackathon: hackathonId,
-      team: team._id,
-      round: activeRound ? activeRound._id : null,
-      versionNumber: versionCount + 1,
-      title: existingSubmission.title,
-      description: existingSubmission.description,
-      githubLink: existingSubmission.githubLink,
-      demoLink: existingSubmission.demoLink,
-      presentationLink: existingSubmission.presentationLink,
-      videoLink: existingSubmission.videoLink,
-      attachments: existingSubmission.attachments,
-      submittedBy: existingSubmission.submittedBy,
-      submittedAt: existingSubmission.submittedAt || new Date(),
-    });
+  if (existingRoundIdx >= 0) {
+    roundSubmissions[existingRoundIdx] = updatedRoundEntry;
+  } else {
+    roundSubmissions.push(updatedRoundEntry);
   }
 
-  // Build the update object with only the fields
-  // the client sent (don't overwrite with undefined)
-  const updates = {};
-  if (title !== undefined)            updates.title = title;
-  if (description !== undefined)      updates.description = description;
-  if (githubLink !== undefined)       updates.githubLink = githubLink;
-  if (demoLink !== undefined)         updates.demoLink = demoLink;
+  const updates = {
+    round: roundObjId,
+    roundNumber: roundNum,
+    submittedBy: studentId,
+    status: "draft",
+    roundSubmissions,
+  };
+  if (title !== undefined) updates.title = title;
+  if (description !== undefined) updates.description = description;
+  if (githubLink !== undefined) updates.githubLink = githubLink;
+  if (demoLink !== undefined) updates.demoLink = demoLink;
   if (presentationLink !== undefined) updates.presentationLink = presentationLink;
-  if (videoLink !== undefined)        updates.videoLink = videoLink;
-  if (attachments !== undefined)      updates.attachments = attachments;
+  if (videoLink !== undefined) updates.videoLink = videoLink;
+  if (attachments !== undefined) updates.attachments = attachments;
 
-  // Update submittedBy to the student who made this edit
-  // (tracks the last person who modified the draft)
-  updates.submittedBy = studentId;
-
-  // Increment version using $inc (atomic).
-  // This ensures concurrent edits from two team
-  // members don't both read version=2 and both
-  // write version=3 — MongoDB handles it correctly.
   const updatedSubmission = await Submission.findByIdAndUpdate(
     existingSubmission._id,
     {
@@ -400,21 +396,15 @@ const createOrUpdateDraft = async (hackathonId, studentId, data) => {
 // =============================================
 // 2. submitProject
 // =============================================
-// @desc   Officially submit the team's project
+// @desc   Officially submit the team's project for the round
 // @access Student only (via controller)
-//
-// This function transitions the submission from
-// "draft" to "submitted" — the final, locked state.
-// Supports resubmission when enabled by organizer round policy.
-const submitProject = async (hackathonId, studentId) => {
-  // Run all 5 submission-window gates
-  const { team } = await runGates(hackathonId, studentId, {
+const submitProject = async (hackathonId, studentId, data = {}) => {
+  const { team, targetRound } = await runGates(hackathonId, studentId, {
     checkSubmissionWindow: true,
+    roundId: data?.roundId,
+    roundNumber: data?.roundNumber,
   });
 
-  // ------------------------------------------
-  // Find the team's existing submission
-  // ------------------------------------------
   const submission = await Submission.findOne({
     hackathon: hackathonId,
     team: team._id,
@@ -428,89 +418,106 @@ const submitProject = async (hackathonId, studentId) => {
     throw err;
   }
 
-  // ------------------------------------------
-  // Check double submission / resubmission
-  // ------------------------------------------
-  if (submission.status === "submitted") {
-    const hackathon = await Hackathon.findById(hackathonId);
-    const activeRound = hackathon && hackathon.currentReviewRound
-      ? await ReviewRound.findById(hackathon.currentReviewRound)
-      : null;
+  const roundNum = targetRound ? targetRound.roundNumber : 1;
+  const roundObjId = targetRound ? targetRound._id : null;
 
-    const resubPolicy = activeRound ? activeRound.resubmissionPolicy : null;
-    const allowResubmission = resubPolicy ? resubPolicy.allowResubmission : true;
-
-    if (!allowResubmission) {
-      const err = new Error(
-        "Your project has already been submitted. Resubmissions are disabled for this round."
-      );
-      err.statusCode = 400;
-      throw err;
-    }
-
-    const versionCount = await SubmissionVersion.countDocuments({ submission: submission._id });
-    if (resubPolicy && resubPolicy.maxAttempts && versionCount >= resubPolicy.maxAttempts) {
-      const err = new Error(
-        `Maximum resubmission attempts (${resubPolicy.maxAttempts}) reached for this round.`
-      );
-      err.statusCode = 400;
-      throw err;
-    }
-
-    // Archive previous version
-    await SubmissionVersion.create({
-      submission: submission._id,
-      hackathon: hackathonId,
-      team: team._id,
-      round: activeRound ? activeRound._id : null,
-      versionNumber: versionCount + 1,
-      title: submission.title,
-      description: submission.description,
-      githubLink: submission.githubLink,
-      demoLink: submission.demoLink,
-      presentationLink: submission.presentationLink,
-      videoLink: submission.videoLink,
-      attachments: submission.attachments,
-      submittedBy: submission.submittedBy,
-      submittedAt: submission.submittedAt || new Date(),
-    });
-  }
-
-
-  // ------------------------------------------
-  // Validate required fields before locking
-  // ------------------------------------------
-  // Both title and description must be present.
-  // We don't require links — some teams may have
-  // a private repo or no live demo.
+  // Validate core requirements
   if (!submission.title || !submission.title.trim()) {
-    const err = new Error(
-      "Project title is required before submitting."
-    );
+    const err = new Error("Project title is required before submitting.");
     err.statusCode = 400;
     throw err;
   }
 
   if (!submission.description || !submission.description.trim()) {
-    const err = new Error(
-      "Project description is required before submitting."
-    );
+    const err = new Error("Project description is required before submitting.");
     err.statusCode = 400;
     throw err;
   }
 
-  // ------------------------------------------
-  // Lock the submission
-  // ------------------------------------------
-  // Set status to "submitted", record the exact
-  // timestamp, and increment version one final time.
+  // Validate round-specific submission requirements if present
+  if (targetRound && targetRound.submissionRequirements) {
+    const reqs = targetRound.submissionRequirements;
+    if (reqs.presentation && !submission.presentationLink && !data?.presentationLink) {
+      const err = new Error(
+        `Presentation link / approach document is required for Round ${roundNum} ("${targetRound.title}").`
+      );
+      err.statusCode = 400;
+      throw err;
+    }
+    if (reqs.github && !submission.githubLink && !data?.githubLink) {
+      const err = new Error(
+        `GitHub repository link is required for Round ${roundNum} ("${targetRound.title}").`
+      );
+      err.statusCode = 400;
+      throw err;
+    }
+    if (reqs.video && !submission.videoLink && !data?.videoLink && !submission.demoLink && !data?.demoLink) {
+      const err = new Error(
+        `Demo video or live presentation is required for Round ${roundNum} ("${targetRound.title}").`
+      );
+      err.statusCode = 400;
+      throw err;
+    }
+  }
+
+  // Update roundSubmissions entry
+  const roundSubmissions = submission.roundSubmissions || [];
+  const existingRoundIdx = roundSubmissions.findIndex(
+    (rs) => rs.roundNumber === roundNum
+  );
+
+  const now = new Date();
+  const submittedRoundEntry = {
+    round: roundObjId,
+    roundNumber: roundNum,
+    title: submission.title,
+    description: submission.description,
+    githubLink: submission.githubLink,
+    demoLink: submission.demoLink,
+    presentationLink: submission.presentationLink,
+    videoLink: submission.videoLink,
+    attachments: submission.attachments,
+    status: "submitted",
+    qualificationStatus: "pending",
+    version: existingRoundIdx >= 0 ? (roundSubmissions[existingRoundIdx].version || 1) + 1 : 1,
+    submittedBy: studentId,
+    submittedAt: now,
+  };
+
+  if (existingRoundIdx >= 0) {
+    roundSubmissions[existingRoundIdx] = submittedRoundEntry;
+  } else {
+    roundSubmissions.push(submittedRoundEntry);
+  }
+
+  const versionCount = await SubmissionVersion.countDocuments({ submission: submission._id });
+  await SubmissionVersion.create({
+    submission: submission._id,
+    hackathon: hackathonId,
+    team: team._id,
+    round: roundObjId,
+    versionNumber: versionCount + 1,
+    title: submission.title,
+    description: submission.description,
+    githubLink: submission.githubLink,
+    demoLink: submission.demoLink,
+    presentationLink: submission.presentationLink,
+    videoLink: submission.videoLink,
+    attachments: submission.attachments,
+    submittedBy: studentId,
+    submittedAt: now,
+  });
+
   const submittedSubmission = await Submission.findByIdAndUpdate(
     submission._id,
     {
       $set: {
         status: "submitted",
-        submittedAt: new Date(),
-        submittedBy: studentId, // Record who pressed submit
+        round: roundObjId,
+        roundNumber: roundNum,
+        submittedAt: now,
+        submittedBy: studentId,
+        roundSubmissions,
       },
       $inc: { version: 1 },
     },

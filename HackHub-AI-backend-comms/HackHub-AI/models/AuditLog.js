@@ -47,6 +47,8 @@ const auditLogSchema = new mongoose.Schema(
         "JUDGE_EVALUATED",
         "ORGANIZER_OVERRIDE",
         "RESULTS_PUBLISHED",
+        "ROUND_ACTIVATED",
+        "QUALIFICATION_FINALIZED",
       ],
     },
     details: {

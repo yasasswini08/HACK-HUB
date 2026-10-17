@@ -269,6 +269,10 @@ async function runTests() {
   });
   const authRoundId = String(authRound._id);
 
+  // Ensure test team is qualified for test round 100
+  team.currentQualifiedRound = 100;
+  await team.save();
+
   // Unauthenticated request
   const unauthRes = await request(API_BASE, `/review-rounds/${hackathonId}/${authRoundId}/activate`, {
     method: "PATCH",

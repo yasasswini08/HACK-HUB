@@ -67,6 +67,89 @@ const submissionSchema = new mongoose.Schema(
     },
 
     // ------------------------------------------
+    // round: The current/active ReviewRound this
+    // top-level submission snapshot reflects.
+    // ------------------------------------------
+    round: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "ReviewRound",
+      default: null,
+    },
+
+    roundNumber: {
+      type: Number,
+      default: 1,
+    },
+
+    // ------------------------------------------
+    // roundSubmissions: Historical & multi-round records
+    // ------------------------------------------
+    roundSubmissions: [
+      {
+        round: {
+          type: mongoose.Schema.Types.ObjectId,
+          ref: "ReviewRound",
+        },
+        roundNumber: {
+          type: Number,
+          required: true,
+        },
+        title: {
+          type: String,
+          default: "",
+        },
+        description: {
+          type: String,
+          default: "",
+        },
+        githubLink: {
+          type: String,
+          default: "",
+        },
+        demoLink: {
+          type: String,
+          default: "",
+        },
+        presentationLink: {
+          type: String,
+          default: "",
+        },
+        videoLink: {
+          type: String,
+          default: "",
+        },
+        attachments: [
+          {
+            name: { type: String, trim: true },
+            url: { type: String, trim: true },
+          },
+        ],
+        status: {
+          type: String,
+          enum: ["draft", "submitted", "evaluated"],
+          default: "draft",
+        },
+        qualificationStatus: {
+          type: String,
+          enum: ["pending", "qualified", "not_qualified"],
+          default: "pending",
+        },
+        version: {
+          type: Number,
+          default: 1,
+        },
+        submittedAt: {
+          type: Date,
+          default: null,
+        },
+        submittedBy: {
+          type: mongoose.Schema.Types.ObjectId,
+          ref: "User",
+        },
+      },
+    ],
+
+    // ------------------------------------------
     // submittedBy: The specific student (team member)
     // who performed the submission action.
     //

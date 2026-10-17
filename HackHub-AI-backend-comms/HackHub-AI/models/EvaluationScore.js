@@ -132,7 +132,9 @@ evaluationScoreSchema.index({ reviewRound: 1, team: 1, judge: 1 }, { unique: tru
 evaluationScoreSchema.index({ reviewRound: 1, team: 1, status: 1 });
 
 evaluationScoreSchema.pre("save", function (next) {
-  this.totalScore = this.criterionScores.reduce((sum, c) => sum + (c.score || 0), 0);
+  if (this.criterionScores && this.criterionScores.length > 0) {
+    this.totalScore = this.criterionScores.reduce((sum, c) => sum + (c.score || 0), 0);
+  }
   next();
 });
 

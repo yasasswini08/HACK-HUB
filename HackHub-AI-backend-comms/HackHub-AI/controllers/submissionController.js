@@ -81,11 +81,10 @@ const submitProject = async (req, res) => {
   try {
     const { hackathonId } = req.params;
 
-    // No request body needed — the service reads the
-    // existing draft and promotes it to "submitted".
     const submission = await submissionService.submitProject(
       hackathonId,
-      req.user._id
+      req.user._id,
+      req.body
     );
 
     res.status(200).json({

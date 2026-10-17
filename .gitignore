@@ -15,4 +15,5 @@ scratch/
 .DS_Store
 *.DS_Store
 screenshot*.png
+reports/
 

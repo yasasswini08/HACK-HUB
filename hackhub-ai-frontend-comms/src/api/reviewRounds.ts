@@ -164,4 +164,29 @@ export const reviewRoundsApi = {
         `/review-rounds/${hackathonId}/${roundId}/publish-results`
       )
       .then((r) => r.data),
+
+  qualifyRound: (
+    hackathonId: string,
+    roundId: string,
+    data: {
+      ruleType: "minimum_score" | "top_n" | "top_percentage" | "combined" | "manual";
+      minimumScore?: number;
+      topN?: number;
+      topPercentage?: number;
+      manualDecisions?: Array<{ teamId: string; decision: "advance" | "eliminate"; reason?: string }>;
+    }
+  ) =>
+    apiClient
+      .post<{
+        success: boolean;
+        message: string;
+        roundNumber: number;
+        ruleType: string;
+        totalEvaluated: number;
+        qualifiedCount: number;
+        eliminatedCount: number;
+        qualifiedTeamIds: string[];
+        eliminatedTeamIds: string[];
+      }>(`/review-rounds/${hackathonId}/${roundId}/qualify`, data)
+      .then((r) => r.data),
 };

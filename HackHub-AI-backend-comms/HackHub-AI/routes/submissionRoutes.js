@@ -117,6 +117,21 @@ router.post(
   submitProject
 );
 
+// REST aliases
+router.put(
+  "/:hackathonId/draft",
+  protect,
+  authorize("student"),
+  saveDraft
+);
+
+router.post(
+  "/:hackathonId/submit",
+  protect,
+  authorize("student"),
+  submitProject
+);
+
 
 // =============================================
 // GET /api/submissions/my/:hackathonId

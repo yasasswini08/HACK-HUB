@@ -16,6 +16,7 @@ const { authorize } = require("../middleware/roleMiddleware");
 
 // Student Workspace
 router.get("/:hackathonId", protect, authorize("student"), getWorkspace);
+router.get("/:hackathonId/workspace", protect, authorize("student"), getWorkspace);
 router.post("/:hackathonId/assistant", protect, authorize("student"), askAssistant);
 
 // Organizer can manage resources

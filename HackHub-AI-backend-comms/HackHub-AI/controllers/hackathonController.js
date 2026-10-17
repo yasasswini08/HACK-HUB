@@ -30,8 +30,10 @@ const User = require("../models/User");
 const JudgeAssignment = require("../models/JudgeAssignment");
 const Judgment = require("../models/Judgment");
 const Team = require("../models/Team");
+const ReviewRound = require("../models/ReviewRound");
 const { syncRegistrationStatus } = require("../utils/registrationTiming");
 const lifecycleService = require("../services/lifecycleService");
+const { getTemplateForType } = require("../config/hackathonTemplates");
 
 
 
@@ -137,6 +139,15 @@ const createHackathon = async (req, res, next) => {
     // arrives, computed fresh on every read via
     // utils/registrationTiming.js. The organizer does NOT
     // need to manually "open" it.
+    const {
+      hackathonType,
+      deliveryMode,
+      evaluationStrategy,
+    } = req.body;
+
+    const template = getTemplateForType(hackathonType);
+    const roundCount = template.rounds ? template.rounds.length : (numberOfRounds || 1);
+
     const hackathon = await Hackathon.create({
       title,
       description: description || "",
@@ -148,7 +159,11 @@ const createHackathon = async (req, res, next) => {
       registrationStartAt,
       registrationDeadline,
       submissionDeadline: submissionDeadline || null,
-      numberOfRounds: numberOfRounds || 1,
+      numberOfRounds: roundCount,
+      hackathonType: template.type,
+      deliveryMode: deliveryMode || "online",
+      evaluationStrategy: evaluationStrategy || "ai_assisted",
+      reviewRoundsCreated: roundCount,
       registrationFee: registrationFee || 0,
       paymentConfig: paymentConfig || undefined,
       teamFormationModes: teamFormationModes || undefined,
@@ -164,6 +179,28 @@ const createHackathon = async (req, res, next) => {
       // assignedJudges defaults to [] (set in schema)
     });
 
+    // ------------------------------------------
+    // Seed review rounds from the canonical template
+    // ------------------------------------------
+    if (template.rounds && template.rounds.length > 0) {
+      for (const r of template.rounds) {
+        await ReviewRound.create({
+          hackathon: hackathon._id,
+          roundNumber: r.roundNumber,
+          reviewOrder: r.reviewOrder || r.roundNumber,
+          title: r.title,
+          evaluatorType: r.evaluatorType || "judge",
+          roundType: r.roundType,
+          submissionType: r.submissionType,
+          submissionRequirements: r.submissionRequirements,
+          evaluationCriteria: r.evaluationCriteria,
+          status: "upcoming",
+          submissionStatus: "closed",
+          createdBy: req.user._id,
+        });
+      }
+    }
+
     // Compute the true opening status immediately (handles
     // the edge case where registrationStartAt is set to
     // "now" or the past at creation time).
@@ -171,7 +208,7 @@ const createHackathon = async (req, res, next) => {
 
     res.status(201).json({
       success: true,
-      message: "Hackathon created successfully",
+      message: "Hackathon created successfully with configured round template",
       hackathon,
     });
   } catch (error) {

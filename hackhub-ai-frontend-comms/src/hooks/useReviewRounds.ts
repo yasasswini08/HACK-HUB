@@ -98,3 +98,42 @@ export function useRoundRankings(hackathonId: string | undefined, roundId: strin
     enabled: !!hackathonId && !!roundId,
   });
 }
+
+export function usePublishRoundResults(hackathonId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (roundId: string) => reviewRoundsApi.publishResults(hackathonId, roundId),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["reviewRounds", hackathonId] });
+      qc.invalidateQueries({ queryKey: hackathonKeys.detail(hackathonId) });
+      qc.invalidateQueries({ queryKey: ["studentWorkspace", hackathonId] });
+    },
+  });
+}
+
+export const usePublishResultsRound = usePublishRoundResults;
+
+export function useQualifyRound(hackathonId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      roundId,
+      data,
+    }: {
+      roundId: string;
+      data: {
+        ruleType: "minimum_score" | "top_n" | "top_percentage" | "combined" | "manual";
+        minimumScore?: number;
+        topN?: number;
+        topPercentage?: number;
+        manualDecisions?: Array<{ teamId: string; decision: "advance" | "eliminate"; reason?: string }>;
+      };
+    }) => reviewRoundsApi.qualifyRound(hackathonId, roundId, data),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["reviewRounds", hackathonId] });
+      qc.invalidateQueries({ queryKey: hackathonKeys.detail(hackathonId) });
+      qc.invalidateQueries({ queryKey: ["studentWorkspace", hackathonId] });
+      qc.invalidateQueries({ queryKey: ["teams", hackathonId] });
+    },
+  });
+}

@@ -32,11 +32,13 @@ import { Label } from "@/components/ui/Label";
 import { Dialog } from "@/components/ui/Dialog";
 import { StatusBadge } from "@/components/common/StatusBadge";
 import { OriginalityPreCheckModal } from "@/components/student/OriginalityPreCheckModal";
+import { StudentRoundTimeline } from "./StudentRoundTimeline";
 import { useSaveDraft, useSubmitProject } from "@/hooks/useSubmissions";
 import { useStudentPreCheck } from "@/hooks/useOriginality";
 import { useAskAssistant, useInvalidateWorkspace } from "@/hooks/useStudentWorkspace";
 import { submissionsApi } from "@/api/submissions";
 import { useToast } from "@/hooks/useToast";
+import { useReviewRounds } from "@/hooks/useReviewRounds";
 import type { StudentWorkspaceData } from "@/api/studentWorkspace";
 import type { PreCheckResult } from "@/api/originality";
 import type { SubmissionVersion } from "@/types";
@@ -66,6 +68,22 @@ export function HackathonBaseSection({ data }: HackathonBaseSectionProps) {
   const submitMut = useSubmitProject(hackathonId);
   const preCheckMut = useStudentPreCheck(hackathonId);
   const askAssistantMut = useAskAssistant(hackathonId);
+  const { data: fetchedRoundsData } = useReviewRounds(hackathonId);
+
+  const reviewRounds = (data?.reviewRounds && data.reviewRounds.length > 0)
+    ? (data.reviewRounds as any[])
+    : ((fetchedRoundsData?.reviewRounds || []) as any[]);
+  const [selectedRoundNumber, setSelectedRoundNumber] = useState<number>(() => {
+    return submission?.roundNumber || team?.currentQualifiedRound || 1;
+  });
+
+  const selectedRound = reviewRounds.find((r) => r.roundNumber === selectedRoundNumber) || reviewRounds[0];
+  const currentQualifiedRound = team?.currentQualifiedRound || 1;
+  const isTeamEliminated = team?.status === "eliminated";
+  const isSelectedRoundLocked = isTeamEliminated || (selectedRound && selectedRound.roundNumber > currentQualifiedRound);
+  const isSelectedRoundSubmissionsOpen = selectedRound?.submissionStatus === "open";
+  const isSelectedRoundActive = selectedRound?.status === "active";
+  const isLocked = isSelectedRoundLocked || !isSelectedRoundSubmissionsOpen || submission?.status === "submitted";
 
   // Form state for project info
   const [form, setForm] = useState({
@@ -128,15 +146,8 @@ export function HackathonBaseSection({ data }: HackathonBaseSectionProps) {
     },
   ]);
 
-  const isLocked = submission?.status === "submitted" || submission?.status === "locked";
-
   const handleSaveDraft = async () => {
     try {
-      const techStackArr = form.techStack
-        .split(",")
-        .map((s) => s.trim())
-        .filter(Boolean);
-
       await saveDraftMut.mutateAsync({
         title: form.title,
         description: form.description,
@@ -144,10 +155,12 @@ export function HackathonBaseSection({ data }: HackathonBaseSectionProps) {
         demoLink: form.demoLink,
         presentationLink: form.presentationLink,
         videoLink: form.videoLink,
+        roundNumber: selectedRoundNumber,
+        roundId: selectedRound?._id,
       });
 
       invalidateWorkspace(hackathon._id);
-      toast("Draft saved successfully to MongoDB.", "success");
+      toast(`Draft saved successfully for Round ${selectedRoundNumber}.`, "success");
     } catch (err) {
       toast(err instanceof Error ? err.message : "Failed to save draft", "error");
     }
@@ -162,10 +175,15 @@ export function HackathonBaseSection({ data }: HackathonBaseSectionProps) {
         demoLink: form.demoLink,
         presentationLink: form.presentationLink,
         videoLink: form.videoLink,
+        roundNumber: selectedRoundNumber,
+        roundId: selectedRound?._id,
       });
-      await submitMut.mutateAsync();
+      await submitMut.mutateAsync({
+        roundNumber: selectedRoundNumber,
+        roundId: selectedRound?._id,
+      });
       invalidateWorkspace(hackathon._id);
-      toast("Project submitted successfully! Your submission is now officially locked.", "success");
+      toast(`Project submitted successfully for Round ${selectedRoundNumber}!`, "success");
       setConfirmSubmitOpen(false);
     } catch (err) {
       toast(err instanceof Error ? err.message : "Submission failed", "error");
@@ -328,6 +346,18 @@ export function HackathonBaseSection({ data }: HackathonBaseSectionProps) {
             </div>
           </div>
         </Card>
+      )}
+
+      {/* Dynamic Multi-Round Lifecycle & Progression Timeline */}
+      {reviewRounds.length > 0 && (
+        <StudentRoundTimeline
+          hackathonId={hackathonId}
+          rounds={reviewRounds}
+          team={team as any}
+          submission={submission as any}
+          selectedRoundNumber={selectedRoundNumber}
+          onSelectRound={(roundNum) => setSelectedRoundNumber(roundNum)}
+        />
       )}
 
       {/* 2. Top Grid: Project Info Form & Readiness Checklist */}

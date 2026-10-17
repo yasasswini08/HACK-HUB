@@ -112,6 +112,8 @@ export interface StudentWorkspaceData {
     teamName: string;
     teamNumber: number;
     status: string;
+    currentQualifiedRound?: number;
+    roundStatus?: import("@/types").TeamRoundStatus[];
     leader: {
       _id: string;
       name: string;
@@ -161,11 +163,17 @@ export interface StudentWorkspaceData {
     videoLink?: string;
     techStack?: string[];
     version?: number;
+    roundNumber?: number;
+    round?: string;
+    roundSubmissions?: import("@/types").RoundSubmissionItem[];
     eliminationReason?: string;
     submittedAt?: string;
     createdAt?: string;
     updatedAt?: string;
   } | null;
+  hackathonType?: string;
+  numberOfRounds?: number;
+  reviewRounds?: import("@/types").ReviewRound[];
   originalityPreCheck: {
     riskLevel?: "low" | "medium" | "high";
     originalityScore?: number;

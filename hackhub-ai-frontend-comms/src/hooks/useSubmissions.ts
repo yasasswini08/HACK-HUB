@@ -20,7 +20,8 @@ export function useSaveDraft(hackathonId: string) {
 export function useSubmitProject(hackathonId: string) {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: () => submissionsApi.submit(hackathonId),
+    mutationFn: (data?: { roundNumber?: number; roundId?: string } | void) =>
+      submissionsApi.submit(hackathonId, data || undefined),
     onSuccess: () => qc.invalidateQueries({ queryKey: ["submissions", "my", hackathonId] }),
   });
 }

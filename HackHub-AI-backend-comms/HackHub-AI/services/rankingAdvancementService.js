@@ -12,6 +12,9 @@ const Submission = require("../models/Submission");
 const AIReport = require("../models/AIReport");
 const RoundResult = require("../models/RoundResult");
 const AuditLog = require("../models/AuditLog");
+const QualificationRule = require("../models/QualificationRule");
+const EvaluationScore = require("../models/EvaluationScore");
+const Judgment = require("../models/Judgment");
 const pythonAiClient = require("./pythonAiClient");
 const { notifyMany } = require("./notificationService");
 
@@ -133,6 +136,10 @@ async function recordAdvancementDecision(hackathonId, roundId, organizerId, team
     throw err;
   }
 
+  const round = await ReviewRound.findOne({ _id: roundId, hackathon: hackathonId });
+  const roundNum = round ? round.roundNumber : 1;
+  const nextRoundNumber = roundNum + 1;
+
   const aiReport = await AIReport.findOne({ hackathon: hackathonId, reviewRound: roundId, team: teamId });
   const aiRec = aiReport ? aiReport.recommendation : "HOLD";
   const isOverride = (decision === "advance" && aiRec !== "ADVANCE") || (decision === "eliminate" && aiRec === "ADVANCE");
@@ -145,13 +152,45 @@ async function recordAdvancementDecision(hackathonId, roundId, organizerId, team
         organizerDecision: decision,
         eliminationReason: decision === "eliminate" ? reason : "",
         status: decision === "advance" ? "advanced_to_judging" : decision === "eliminate" ? "eliminated" : "screening",
+        "roundSubmissions.$[elem].qualificationStatus": decision === "advance" ? "qualified" : "not_qualified",
       },
+    },
+    {
+      arrayFilters: [{ "elem.roundNumber": roundNum }],
     }
   );
 
-  // Update team status if eliminated
-  if (decision === "eliminate") {
+  const now = new Date();
+  // Update team status and round qualification
+  if (decision === "advance") {
+    team.currentQualifiedRound = Math.max(team.currentQualifiedRound || 1, nextRoundNumber);
+    const existingIdx = (team.roundStatus || []).findIndex((r) => r.roundNumber === roundNum);
+    const statusObj = {
+      roundNumber: roundNum,
+      status: "qualified",
+      decisionReason: reason || "Advanced by organizer",
+      qualifiedAt: now,
+    };
+    if (existingIdx >= 0) {
+      team.roundStatus[existingIdx] = Object.assign(team.roundStatus[existingIdx], statusObj);
+    } else {
+      team.roundStatus.push(statusObj);
+    }
+    await team.save();
+  } else if (decision === "eliminate") {
     team.status = "eliminated";
+    const existingIdx = (team.roundStatus || []).findIndex((r) => r.roundNumber === roundNum);
+    const statusObj = {
+      roundNumber: roundNum,
+      status: "not_qualified",
+      decisionReason: reason || "Eliminated by organizer",
+      qualifiedAt: null,
+    };
+    if (existingIdx >= 0) {
+      team.roundStatus[existingIdx] = Object.assign(team.roundStatus[existingIdx], statusObj);
+    } else {
+      team.roundStatus.push(statusObj);
+    }
     await team.save();
   }
 
@@ -167,6 +206,7 @@ async function recordAdvancementDecision(hackathonId, roundId, organizerId, team
       aiRecommendation: aiRec,
       isOverride,
       reason,
+      nextRoundNumber: decision === "advance" ? nextRoundNumber : null,
     },
   });
 
@@ -186,6 +226,263 @@ async function recordAdvancementDecision(hackathonId, roundId, organizerId, team
 }
 
 /**
+ * Finalizes qualification decisions for a round using the organizer's configured rule.
+ * Promotes qualified teams, records round standings, closes submissions, and completes the round.
+ */
+async function finalizeRoundQualification(hackathonId, roundId, organizerId, config = {}) {
+  const hackathon = await Hackathon.findById(hackathonId);
+  if (!hackathon) {
+    const err = new Error("Hackathon not found");
+    err.statusCode = 404;
+    throw err;
+  }
+  if (hackathon.organizer.toString() !== organizerId.toString()) {
+    const err = new Error("Not authorized. Only the organizer can finalize qualification.");
+    err.statusCode = 403;
+    throw err;
+  }
+
+  const round = await ReviewRound.findOne({ _id: roundId, hackathon: hackathonId });
+  if (!round) {
+    const err = new Error("Review round not found");
+    err.statusCode = 404;
+    throw err;
+  }
+
+  const {
+    ruleType = "minimum_score",
+    minimumScore = 60,
+    topN = 10,
+    topPercentage = 50,
+    manualDecisions = [], // [{ teamId, decision: "advance" | "eliminate", reason }]
+  } = config;
+
+  // Find all active teams in this hackathon
+  const teams = await Team.find({ hackathon: hackathonId, status: { $ne: "eliminated" } });
+
+  // Gather evaluation scores for each team in this round
+  const teamScores = [];
+  for (const t of teams) {
+    // 1. Check AI reports
+    const aiReport = await AIReport.findOne({ hackathon: hackathonId, reviewRound: roundId, team: t._id });
+    // 2. Check multi-judge evaluation scores
+    const judgeScores = await EvaluationScore.find({ hackathon: hackathonId, reviewRound: roundId, team: t._id });
+    // 3. Check single judgment
+    const judgment = await Judgment.findOne({ reviewRound: roundId, team: t._id });
+
+    let score = 0;
+    let evalSource = "none";
+    let feedback = "";
+
+    if (judgeScores && judgeScores.length > 0) {
+      const totalJudge = judgeScores.reduce((acc, js) => acc + (js.totalScore || 0), 0);
+      score = Math.round(totalJudge / judgeScores.length);
+      evalSource = "judges";
+      feedback = judgeScores.map((j) => j.remarks).filter(Boolean).join("; ");
+    } else if (aiReport && (aiReport.totalScore !== undefined || aiReport.score !== undefined)) {
+      score = aiReport.totalScore ?? aiReport.score ?? 0;
+      evalSource = "ai";
+      feedback = aiReport.summary || aiReport.recommendation || "";
+    } else if (judgment && judgment.totalScore !== undefined) {
+      score = judgment.totalScore;
+      evalSource = "judge_decision";
+      feedback = judgment.decisionRemarks || "";
+    }
+
+    teamScores.push({
+      teamId: t._id.toString(),
+      team: t,
+      score,
+      evalSource,
+      feedback,
+      aiRecommendation: aiReport ? aiReport.recommendation : null,
+    });
+  }
+
+  // Sort candidates by score descending
+  teamScores.sort((a, b) => b.score - a.score);
+
+  // Apply qualification rule
+  const qualifiedTeamIds = new Set();
+  const eliminatedTeamIds = new Set();
+  const decisionReasons = {};
+
+  if (ruleType === "minimum_score") {
+    for (const ts of teamScores) {
+      if (ts.score >= minimumScore) {
+        qualifiedTeamIds.add(ts.teamId);
+        decisionReasons[ts.teamId] = `Passed minimum score threshold (${ts.score}/${minimumScore})`;
+      } else {
+        eliminatedTeamIds.add(ts.teamId);
+        decisionReasons[ts.teamId] = `Score below threshold (${ts.score} < ${minimumScore})`;
+      }
+    }
+  } else if (ruleType === "top_n") {
+    teamScores.forEach((ts, idx) => {
+      if (idx < topN) {
+        qualifiedTeamIds.add(ts.teamId);
+        decisionReasons[ts.teamId] = `Qualified in top ${topN} (Rank #${idx + 1}, Score: ${ts.score})`;
+      } else {
+        eliminatedTeamIds.add(ts.teamId);
+        decisionReasons[ts.teamId] = `Ranked #${idx + 1}, outside top ${topN}`;
+      }
+    });
+  } else if (ruleType === "top_percentage") {
+    const cutoffCount = Math.max(1, Math.ceil((topPercentage / 100) * teamScores.length));
+    teamScores.forEach((ts, idx) => {
+      if (idx < cutoffCount) {
+        qualifiedTeamIds.add(ts.teamId);
+        decisionReasons[ts.teamId] = `Qualified in top ${topPercentage}% (Rank #${idx + 1})`;
+      } else {
+        eliminatedTeamIds.add(ts.teamId);
+        decisionReasons[ts.teamId] = `Ranked #${idx + 1}, outside top ${topPercentage}%`;
+      }
+    });
+  } else if (ruleType === "combined") {
+    teamScores.forEach((ts, idx) => {
+      const meetsScore = ts.score >= minimumScore;
+      const meetsRank = idx < topN;
+      if (meetsScore && meetsRank) {
+        qualifiedTeamIds.add(ts.teamId);
+        decisionReasons[ts.teamId] = `Met minimum score (${ts.score}) and top ${topN} rank`;
+      } else {
+        eliminatedTeamIds.add(ts.teamId);
+        decisionReasons[ts.teamId] = !meetsScore ? `Score below ${minimumScore}` : `Ranked #${idx + 1}, outside top ${topN}`;
+      }
+    });
+  } else if (ruleType === "manual") {
+    for (const ts of teamScores) {
+      eliminatedTeamIds.add(ts.teamId);
+      decisionReasons[ts.teamId] = "Pending manual decision";
+    }
+  }
+
+  // Apply explicit manual overrides
+  if (Array.isArray(manualDecisions)) {
+    for (const md of manualDecisions) {
+      if (!md.teamId) continue;
+      const tId = md.teamId.toString();
+      if (md.decision === "advance") {
+        qualifiedTeamIds.add(tId);
+        eliminatedTeamIds.delete(tId);
+        decisionReasons[tId] = md.reason || "Advanced via organizer manual override";
+      } else if (md.decision === "eliminate") {
+        eliminatedTeamIds.add(tId);
+        qualifiedTeamIds.delete(tId);
+        decisionReasons[tId] = md.reason || "Eliminated via organizer manual override";
+      }
+    }
+  }
+
+  const now = new Date();
+  const nextRoundNumber = round.roundNumber + 1;
+
+  // Execute persistence for each team
+  for (const ts of teamScores) {
+    const isAdvancing = qualifiedTeamIds.has(ts.teamId);
+    const reason = decisionReasons[ts.teamId] || (isAdvancing ? "Qualified" : "Not qualified");
+
+    // Update Team document
+    const teamDoc = ts.team;
+    if (isAdvancing) {
+      teamDoc.currentQualifiedRound = Math.max(teamDoc.currentQualifiedRound || 1, nextRoundNumber);
+    }
+    const existingStatusIdx = (teamDoc.roundStatus || []).findIndex(
+      (r) => r.roundNumber === round.roundNumber
+    );
+    const roundStatusItem = {
+      roundNumber: round.roundNumber,
+      status: isAdvancing ? "qualified" : "not_qualified",
+      score: ts.score,
+      feedback: ts.feedback || reason,
+      decisionReason: reason,
+      evaluatedAt: now,
+      qualifiedAt: isAdvancing ? now : null,
+    };
+
+    if (existingStatusIdx >= 0) {
+      teamDoc.roundStatus[existingStatusIdx] = roundStatusItem;
+    } else {
+      teamDoc.roundStatus.push(roundStatusItem);
+    }
+    await teamDoc.save();
+
+    // Update Submission document
+    await Submission.findOneAndUpdate(
+      { hackathon: hackathonId, team: ts.teamId },
+      {
+        $set: {
+          organizerDecision: isAdvancing ? "advance" : "eliminate",
+          eliminationReason: isAdvancing ? "" : reason,
+          "roundSubmissions.$[elem].qualificationStatus": isAdvancing ? "qualified" : "not_qualified",
+        },
+      },
+      {
+        arrayFilters: [{ "elem.roundNumber": round.roundNumber }],
+      }
+    );
+  }
+
+  // Persist QualificationRule
+  await QualificationRule.findOneAndUpdate(
+    { hackathon: hackathonId, reviewRound: roundId },
+    {
+      $set: {
+        hackathon: hackathonId,
+        reviewRound: roundId,
+        ruleType,
+        minimumScore,
+        topN,
+        topPercentage,
+        status: "applied",
+        appliedAt: now,
+        createdBy: organizerId,
+      },
+    },
+    { upsert: true, new: true }
+  );
+
+  // Close submissions & mark round as completed
+  round.submissionStatus = "closed";
+  round.status = "completed";
+  round.completedAt = now;
+  await round.save();
+
+  // If this was currentReviewRound, clear it so next round can be activated
+  if (hackathon.currentReviewRound && hackathon.currentReviewRound.toString() === round._id.toString()) {
+    hackathon.currentReviewRound = null;
+    await hackathon.save();
+  }
+
+  // Create audit log
+  await AuditLog.create({
+    hackathon: hackathonId,
+    round: roundId,
+    actor: organizerId,
+    action: "QUALIFICATION_FINALIZED",
+    details: {
+      roundNumber: round.roundNumber,
+      ruleType,
+      qualifiedCount: qualifiedTeamIds.size,
+      eliminatedCount: eliminatedTeamIds.size,
+      nextRoundNumber,
+    },
+  });
+
+  return {
+    success: true,
+    message: `Qualification finalized for Round ${round.roundNumber}. ${qualifiedTeamIds.size} team(s) qualified for Round ${nextRoundNumber}.`,
+    roundNumber: round.roundNumber,
+    ruleType,
+    totalEvaluated: teamScores.length,
+    qualifiedCount: qualifiedTeamIds.size,
+    eliminatedCount: eliminatedTeamIds.size,
+    qualifiedTeamIds: Array.from(qualifiedTeamIds),
+    eliminatedTeamIds: Array.from(eliminatedTeamIds),
+  };
+}
+
+/**
  * Publishes final round results to students.
  */
 async function publishRoundResults(hackathonId, roundId, organizerId) {
@@ -196,15 +493,16 @@ async function publishRoundResults(hackathonId, roundId, organizerId) {
     throw err;
   }
 
-  // Mark round completed
+  // Mark round completed and published
   round.status = "completed";
+  round.isPublished = true;
   round.completedAt = new Date();
   await round.save();
 
   // Mark latest RoundResult as published
   await RoundResult.updateMany(
     { hackathon: hackathonId, reviewRound: roundId },
-    { $set: { status: "published", publishedBy: organizerId, publishedAt: new Date() } }
+    { $set: { status: "published", isPublished: true, publishedBy: organizerId, publishedAt: new Date() } }
   );
 
   await AuditLog.create({
@@ -222,5 +520,6 @@ module.exports = {
   computeRoundRankings,
   getRoundRankings: computeRoundRankings,
   recordAdvancementDecision,
+  finalizeRoundQualification,
   publishRoundResults,
 };

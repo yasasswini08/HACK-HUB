@@ -195,6 +195,37 @@ const teamSchema = new mongoose.Schema(
       enum: ["forming", "active", "eliminated", "winner"],
       default: "forming",
     },
+
+    // ------------------------------------------
+    // currentQualifiedRound: The highest round number this
+    // team has earned qualification to participate in.
+    // Starts at 1 for all formed teams.
+    // Incremented when Organizer finalizes advancement.
+    // ------------------------------------------
+    currentQualifiedRound: {
+      type: Number,
+      default: 1,
+      min: 1,
+    },
+
+    // ------------------------------------------
+    // roundStatus: Per-round standing, scores, and feedback
+    // ------------------------------------------
+    roundStatus: [
+      {
+        roundNumber: { type: Number, required: true },
+        status: {
+          type: String,
+          enum: ["pending", "qualified", "not_qualified"],
+          default: "pending",
+        },
+        score: { type: Number, default: 0 },
+        feedback: { type: String, default: "" },
+        decisionReason: { type: String, default: "" },
+        evaluatedAt: { type: Date, default: null },
+        qualifiedAt: { type: Date, default: null },
+      },
+    ],
   },
 
   // ------------------------------------------

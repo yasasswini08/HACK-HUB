@@ -44,6 +44,7 @@ const {
   getRoundRankings,
   explainWhyNotFinalist,
   recordAdvancementDecision,
+  finalizeQualification,
   publishRoundResults,
   analyzeProblemCriteria,
   approveRoundCriteria,
@@ -219,6 +220,7 @@ router.get("/:hackathonId/:roundId/calibration", protect, authorize("organizer")
 router.get("/:hackathonId/:roundId/rankings", protect, authorize("organizer", "judge"), getRoundRankings);
 router.post("/:hackathonId/:roundId/why-not-finalist", protect, authorize("organizer"), explainWhyNotFinalist);
 router.post("/:hackathonId/:roundId/advance-decision", protect, authorize("organizer"), recordAdvancementDecision);
+router.post("/:hackathonId/:roundId/qualify", protect, authorize("organizer"), finalizeQualification);
 router.post("/:hackathonId/:roundId/publish-results", protect, authorize("organizer"), publishRoundResults);
 // =============================================
 // Problem Statement Analysis & Dynamic Criteria Approval

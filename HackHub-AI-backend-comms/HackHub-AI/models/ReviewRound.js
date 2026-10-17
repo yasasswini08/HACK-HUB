@@ -324,9 +324,21 @@ const reviewRoundSchema = new mongoose.Schema(
     // know which submission link to include in the
     // AI prompt, keeping evaluation contextual.
     // ------------------------------------------
+    // ------------------------------------------
+    // evaluatorType: Evaluator responsible for this round
+    //   "judge"  → Human judge panel evaluates submissions
+    //   "ai"     → Automated AI evaluation engine
+    //   "hybrid" → Both AI and Human judges contribute
+    // ------------------------------------------
+    evaluatorType: {
+      type: String,
+      enum: ["judge", "ai", "hybrid"],
+      default: "judge",
+    },
+
     submissionType: {
       type: String,
-      enum: ["github", "video", "presentation", "live"],
+      enum: ["github", "video", "presentation", "live", "document", "zip", "text", "demo"],
       required: [true, "Submission type is required"],
     },
 
@@ -389,6 +401,11 @@ const reviewRoundSchema = new mongoose.Schema(
       type: String,
       enum: ["open", "closed"],
       default: "closed",
+    },
+
+    isPublished: {
+      type: Boolean,
+      default: false,
     },
 
     purpose: {

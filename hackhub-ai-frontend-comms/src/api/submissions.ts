@@ -9,6 +9,8 @@ export interface SubmissionDraftPayload {
   presentationLink?: string;
   videoLink?: string;
   attachments?: SubmissionAttachment[];
+  roundNumber?: number;
+  roundId?: string;
 }
 
 export const submissionsApi = {
@@ -22,10 +24,11 @@ export const submissionsApi = {
       .then((r) => r.data),
 
   // POST /api/submissions/submit/:hackathonId — lock in final submission
-  submit: (hackathonId: string) =>
+  submit: (hackathonId: string, data?: { roundNumber?: number; roundId?: string }) =>
     apiClient
       .post<{ success: boolean; message: string; status: string; version: number; submittedAt: string; submission: Submission }>(
-        `/submissions/submit/${hackathonId}`
+        `/submissions/submit/${hackathonId}`,
+        data || {}
       )
       .then((r) => r.data),
 
