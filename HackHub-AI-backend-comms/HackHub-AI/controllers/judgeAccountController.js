@@ -13,6 +13,7 @@
 
 const crypto = require("crypto");
 const bcrypt = require("bcryptjs");
+const mongoose = require("mongoose");
 const User = require("../models/User");
 const Hackathon = require("../models/Hackathon");
 const { sendJudgeInvitation } = require("../services/emailService");
@@ -20,12 +21,12 @@ const { sendJudgeInvitation } = require("../services/emailService");
 
 // =============================================
 // @desc    Create a judge account and assign to hackathon
-// @route   POST /api/judge-accounts/:hackathonId
+// @route   POST /api/judge-accounts
+//          POST /api/judge-accounts/:hackathonId
 // @access  Private — Organizer only (must own hackathon)
 // =============================================
 const createJudge = async (req, res, next) => {
   try {
-    const { hackathonId } = req.params;
     const { name, email } = req.body;
 
     if (!name || !email) {
@@ -35,41 +36,73 @@ const createJudge = async (req, res, next) => {
       });
     }
 
-    // Verify hackathon exists and caller is organizer
-    const hackathon = await Hackathon.findById(hackathonId);
-    if (!hackathon) {
-      return res.status(404).json({
+    // Resolve target hackathon ID(s) from URL param or request body
+    let targetHackathonIds = [];
+    if (req.params.hackathonId) {
+      targetHackathonIds.push(req.params.hackathonId);
+    } else if (Array.isArray(req.body.hackathonIds) && req.body.hackathonIds.length > 0) {
+      targetHackathonIds.push(...req.body.hackathonIds);
+    } else if (req.body.hackathonId) {
+      targetHackathonIds.push(req.body.hackathonId);
+    }
+
+    if (targetHackathonIds.length === 0) {
+      return res.status(400).json({
         success: false,
-        message: "Hackathon not found.",
+        message: "Hackathon ID is required (in URL path or in request body as hackathonIds).",
       });
     }
-    if (hackathon.organizer.toString() !== req.user._id.toString()) {
-      return res.status(403).json({
-        success: false,
-        message: "Only the hackathon organizer can add judges.",
-      });
+
+    // Verify all specified hackathons exist and caller is the owner/organizer
+    const hackathons = [];
+    for (const hid of targetHackathonIds) {
+      if (!mongoose.Types.ObjectId.isValid(hid)) {
+        return res.status(400).json({
+          success: false,
+          message: `Invalid hackathon ID format: ${hid}`,
+        });
+      }
+      const hackathon = await Hackathon.findById(hid);
+      if (!hackathon) {
+        return res.status(404).json({
+          success: false,
+          message: `Hackathon ${hid} not found.`,
+        });
+      }
+      if (hackathon.organizer.toString() !== req.user._id.toString()) {
+        return res.status(403).json({
+          success: false,
+          message: `Only the hackathon organizer can add judges to "${hackathon.title}".`,
+        });
+      }
+      hackathons.push(hackathon);
     }
 
     // Check if user with this email already exists
     let user = await User.findOne({ email: email.toLowerCase().trim() });
 
     if (user) {
-      // If user exists and is already a judge, just assign
+      // If user exists and is already a judge, just assign to specified hackathon(s)
       if (user.role === "judge") {
-        // Check if already assigned to this hackathon
-        if (hackathon.assignedJudges.some((j) => j.toString() === user._id.toString())) {
+        let newlyAssignedCount = 0;
+        for (const h of hackathons) {
+          if (!h.assignedJudges.some((j) => j.toString() === user._id.toString())) {
+            h.assignedJudges.push(user._id);
+            await h.save();
+            newlyAssignedCount++;
+          }
+        }
+
+        if (newlyAssignedCount === 0) {
           return res.status(400).json({
             success: false,
-            message: "This judge is already assigned to this hackathon.",
+            message: "This judge is already assigned to the specified hackathon(s).",
           });
         }
-        // Assign existing judge to hackathon
-        hackathon.assignedJudges.push(user._id);
-        await hackathon.save();
 
         return res.status(200).json({
           success: true,
-          message: `Existing judge "${user.name}" assigned to this hackathon.`,
+          message: `Existing judge "${user.name}" assigned to ${hackathons.length > 1 ? hackathons.length + " hackathons" : "this hackathon"}.`,
           judge: {
             id: user._id,
             name: user.name,
@@ -106,19 +139,24 @@ const createJudge = async (req, res, next) => {
       invitationEmailStatus: "pending",
     });
 
-    // Assign judge to hackathon
-    hackathon.assignedJudges.push(user._id);
-    await hackathon.save();
+    // Assign judge to all specified hackathons
+    for (const h of hackathons) {
+      if (!h.assignedJudges.some((j) => j.toString() === user._id.toString())) {
+        h.assignedJudges.push(user._id);
+        await h.save();
+      }
+    }
 
     // Build activation URL
     const baseUrl = process.env.FRONTEND_URL || "https://hack-hub-gules.vercel.app";
     const activationUrl = `${baseUrl}/activate/${rawToken}`;
 
     // Send invitation email (guaranteed bounded timeout, never throws)
+    const hackathonTitle = hackathons.map((h) => h.title).join(", ");
     const emailResult = await sendJudgeInvitation({
       toEmail: user.email,
       judgeName: user.name,
-      hackathonTitle: hackathon.title,
+      hackathonTitle,
       activationUrl,
     });
 

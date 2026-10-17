@@ -7,7 +7,10 @@ const { createJudge, listJudges, resendActivation, testEmailDiagnostic } = requi
 const { protect } = require("../middleware/authMiddleware");
 const { authorize } = require("../middleware/roleMiddleware");
 
-// POST /api/judge-accounts/:hackathonId — Create judge + assign
+// POST /api/judge-accounts — Create judge + assign (body contains hackathonIds or hackathonId)
+router.post("/", protect, authorize("organizer"), createJudge);
+
+// POST /api/judge-accounts/:hackathonId — Create judge + assign (path param)
 router.post("/:hackathonId", protect, authorize("organizer"), createJudge);
 
 // GET /api/judge-accounts/:hackathonId — List judges for hackathon

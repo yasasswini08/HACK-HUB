@@ -107,12 +107,24 @@ const protect = async (req, res, next) => {
     }
 
     // -------------------------------------------
+    // STEP 5b: Check account status
+    // -------------------------------------------
+    if (req.user.accountStatus === "deactivated") {
+      return res.status(403).json({
+        success: false,
+        message: "Your account has been deactivated. Please contact an administrator.",
+      });
+    }
+    if (req.user.accountStatus === "pending_activation") {
+      return res.status(403).json({
+        success: false,
+        message: "Your account is pending activation. Please check your email for the activation link to set your password.",
+      });
+    }
+
+    // -------------------------------------------
     // STEP 6: Call next() to continue
     // -------------------------------------------
-    // next() passes control to the next function
-    // in the chain — which is the controller.
-    // Without calling next(), the request hangs
-    // forever and the client gets no response.
     next();
 
   } catch (error) {

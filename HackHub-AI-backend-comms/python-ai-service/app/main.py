@@ -8,7 +8,8 @@ from app.api.routes import (
     screening,
     originality,
     ranking,
-    autonomous_eval
+    autonomous_eval,
+    extra
 )
 
 app = FastAPI(
@@ -35,6 +36,8 @@ app.include_router(screening.router, prefix=f"{settings.API_V1_STR}/screening", 
 app.include_router(originality.router, prefix=f"{settings.API_V1_STR}/originality", tags=["Originality & Similarity"])
 app.include_router(ranking.router, prefix=f"{settings.API_V1_STR}/ranking", tags=["Ranking & Finalists"])
 app.include_router(autonomous_eval.router, prefix=f"{settings.API_V1_STR}/autonomous-eval", tags=["Autonomous Evaluation Agent"])
+app.include_router(extra.judge_accounts_router, prefix="/api/judge-accounts", tags=["Judge Accounts"])
+app.include_router(extra.judge_accounts_router, prefix=f"{settings.API_V1_STR}/judge-accounts", tags=["Judge Accounts"])
 
 if __name__ == "__main__":
     import uvicorn
