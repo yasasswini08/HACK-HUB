@@ -44,3 +44,22 @@ export function extractId(ref: any): string {
   if (typeof ref === "string") return ref;
   return ref._id || ref.id || ref.hackathonId || "";
 }
+
+/**
+ * RFC 5322-compliant email syntax validation supporting standard, academic,
+ * institutional, and internationalized multi-label domains (e.g. .ac.in, .edu, .co.uk).
+ */
+export const EMAIL_REGEX =
+  /^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)+$/;
+
+export function isValidEmail(email: string): boolean {
+  if (!email || typeof email !== "string") return false;
+  const trimmed = email.trim();
+  if (trimmed.length === 0 || trimmed.length > 254) return false;
+  return EMAIL_REGEX.test(trimmed);
+}
+
+export function normalizeEmail(email: string): string {
+  if (!email || typeof email !== "string") return "";
+  return email.trim().toLowerCase();
+}

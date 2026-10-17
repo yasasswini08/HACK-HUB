@@ -38,6 +38,7 @@ import { JudgeProjectScreeningPage } from "@/pages/judge/JudgeProjectScreeningPa
 import { AdminDashboard } from "@/pages/admin/AdminDashboard";
 import { AdminUsersPage } from "@/pages/admin/AdminUsersPage";
 import { AdminAnalyticsPage } from "@/pages/admin/AdminAnalyticsPage";
+import { CheckoutPage } from "@/pages/shared/CheckoutPage";
 
 function App() {
   return (
@@ -45,6 +46,7 @@ function App() {
       {/* Public */}
       <Route element={<PublicLayout />}>
         <Route path="/" element={<LandingPage />} />
+        <Route path="/checkout" element={<CheckoutPage />} />
       </Route>
       <Route path="/login" element={<LoginPage />} />
       <Route path="/register" element={<RegisterPage />} />

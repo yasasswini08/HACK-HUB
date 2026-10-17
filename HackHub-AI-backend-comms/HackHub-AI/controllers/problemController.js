@@ -94,4 +94,16 @@ const listMine = async (req, res, next) => {
   }
 };
 
-module.exports = { create, update, setStatus, associate, disassociate, listForHackathon, listMine };
+// @desc  Delete a problem statement
+// @route DELETE /api/problems/:id
+// @access Private — Organizer/authorized Judge
+const remove = async (req, res, next) => {
+  try {
+    const result = await problemService.deleteProblem(req.user, req.params.id);
+    res.status(200).json(result);
+  } catch (error) {
+    next(error);
+  }
+};
+
+module.exports = { create, update, setStatus, associate, disassociate, remove, listForHackathon, listMine };

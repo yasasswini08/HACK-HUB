@@ -195,8 +195,13 @@ app.options("*", cors(corsOptions));
 // express.json() reads the request body and
 // converts it from raw JSON text to a JavaScript
 // object available as req.body.
-// Without this, req.body will be undefined.
-app.use(express.json());
+app.use(
+  express.json({
+    verify: (req, res, buf) => {
+      req.rawBody = buf;
+    },
+  })
+);
 
 
 // ---------------------------------------------
@@ -366,6 +371,15 @@ app.use("/api/advancement", advancementRoutes);
 const paymentRoutes = require("./routes/paymentRoutes");
 app.use("/api/payments", paymentRoutes);
 
+// Razorpay Standard Web Checkout direct root endpoints
+const { createStandardOrder, verifyStandardPayment } = require("./controllers/paymentController");
+app.post("/api/create-order", createStandardOrder);
+app.post("/api/verify-payment", verifyStandardPayment);
+
+// Disqualifications (evidence-backed, audit-logged, appeals)
+const disqualificationRoutes = require("./routes/disqualificationRoutes");
+app.use("/api/disqualifications", disqualificationRoutes);
+
 // Student Hackathon Workspace
 const studentWorkspaceRoutes = require("./routes/studentWorkspaceRoutes");
 app.use("/api/student-workspace", studentWorkspaceRoutes);
@@ -450,6 +464,27 @@ app.use((err, req, res, next) => {
 // this port. Once listening, we log a message.
 const PORT = process.env.PORT || 5000;
 
-app.listen(PORT, () => {
+app.listen(PORT, async () => {
   console.log(`🚀 Server is running on http://localhost:${PORT}`);
+
+  // Restore active round timers that may have been lost on restart
+  try {
+    const { restoreActiveTimers } = require("./services/roundTimerService");
+    await restoreActiveTimers();
+  } catch (err) {
+    console.warn("⚠️  Round timer restoration skipped:", err.message);
+  }
+
+  // Check Python AI service connectivity
+  try {
+    const pythonAiClient = require("./services/pythonAiClient");
+    const isHealthy = await pythonAiClient.checkPythonAiHealth();
+    if (isHealthy) {
+      console.log("✅ Python AI Evaluation Agent is connected and healthy");
+    } else {
+      console.warn("⚠️  Python AI Evaluation Agent is not reachable — AI evaluation will use fallback scoring");
+    }
+  } catch (err) {
+    console.warn("⚠️  Python AI service check failed:", err.message);
+  }
 });

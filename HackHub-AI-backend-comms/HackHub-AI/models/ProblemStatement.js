@@ -125,6 +125,22 @@ const problemStatementSchema = new mongoose.Schema(
       type: Number,
       default: null,
     },
+
+    modifiedBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      default: null,
+    },
+
+    auditLog: [
+      {
+        action: { type: String, enum: ["created", "updated", "status_changed", "associated", "disassociated"] },
+        performedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
+        performedByRole: { type: String },
+        timestamp: { type: Date, default: Date.now },
+        details: { type: String },
+      },
+    ],
   },
 
   { timestamps: true }

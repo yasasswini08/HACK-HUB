@@ -140,6 +140,13 @@ const paymentSchema = new mongoose.Schema(
       trim: true,
       default: "",
     },
+
+    // Gateway failure description or reason when payment fails
+    failureReason: {
+      type: String,
+      trim: true,
+      default: "",
+    },
   },
 
   { timestamps: true }

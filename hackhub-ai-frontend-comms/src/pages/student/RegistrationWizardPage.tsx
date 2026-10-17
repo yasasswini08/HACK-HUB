@@ -18,7 +18,7 @@
 // =============================================
 import { useEffect, useState } from "react";
 import { useParams, useNavigate, Link } from "react-router-dom";
-import { ArrowLeft, Check, Users, User, Copy, Loader2, PartyPopper, Clock, CreditCard } from "lucide-react";
+import { ArrowLeft, Check, Users, User, Copy, Loader2, PartyPopper, Clock, CreditCard, AlertCircle } from "lucide-react";
 import { Card, CardTitle, CardDescription } from "@/components/ui/Card";
 import { Button } from "@/components/ui/Button";
 import { Badge } from "@/components/ui/Badge";
@@ -30,6 +30,7 @@ import { ErrorState } from "@/components/ui/ErrorState";
 import { useHackathon } from "@/hooks/useHackathons";
 import { useAuth } from "@/hooks/useAuth";
 import { useCreatePaymentOrder, useVerifyOnlinePayment } from "@/hooks/usePayments";
+import { openRazorpayCheckout } from "@/lib/razorpay";
 import {
   useWizardState,
   useStartWizard,
@@ -267,56 +268,64 @@ export function RegistrationWizardPage() {
   };
 
   const handlePayOnline = async () => {
+    if (onlinePaying || createOrderMut.isPending || verifyOnlineMut.isPending) return;
     setOnlinePaying(true);
     try {
       if (!payment) {
         await initiatePaymentMut.mutateAsync();
       }
       const order = await createOrderMut.mutateAsync();
+      const rzpKey = order.keyId || order.key_id || import.meta.env.VITE_RAZORPAY_KEY_ID || "";
+      const orderId = order.orderId || order.order_id || "";
+      if (!orderId) {
+        throw new Error("Payment order could not be created by the server. Please try again.");
+      }
 
-      if ((window as any).Razorpay) {
-        const options = {
-          key: order.keyId,
-          amount: Math.round(order.amount * 100),
-          currency: order.currency,
-          name: h?.title || "HackHub AI",
-          description: "Hackathon Registration Fee",
-          order_id: order.orderId,
-          handler: async (response: any) => {
-            await verifyOnlineMut.mutateAsync({
-              hackathonId: hackathonId ?? "",
-              paymentId: order.paymentId,
-              razorpayOrderId: response.razorpay_order_id,
-              razorpayPaymentId: response.razorpay_payment_id,
-              razorpaySignature: response.razorpay_signature,
-            });
-            toast("Payment verified successfully!", "success");
-            refetch();
-          },
-          prefill: {
-            name: user?.name,
-            email: user?.email,
-          },
-          theme: {
-            color: "#FF6B35",
-          },
-        };
-        const rzp = new (window as any).Razorpay(options);
-        rzp.open();
-      } else {
-        // Direct instant verification fallback
-        await verifyOnlineMut.mutateAsync({
-          hackathonId: hackathonId ?? "",
-          paymentId: order.paymentId,
-          razorpayOrderId: order.orderId,
-          razorpayPaymentId: "pay_online_" + Date.now(),
-          razorpaySignature: "simulated_verified_sig",
-        });
-        toast("Online payment processed and verified!", "success");
+      // Ensure amount is in paise (1 INR = 100 paise)
+      const amountPaise = (order as any).amountPaise ?? ((order.amount > 0 && order.amount < 100) ? Math.round(order.amount * 100) : order.amount);
+
+      const response = await openRazorpayCheckout({
+        key: rzpKey,
+        amount: amountPaise,
+        currency: order.currency || "INR",
+        name: h?.title || "HackHub AI",
+        description: `Hackathon Registration Fee: ₹${h?.registrationFee || 0}`,
+        order_id: orderId,
+        prefill: {
+          name: user?.name || "",
+          email: user?.email || "",
+        },
+        theme: {
+          color: "#FF6B35",
+        },
+      });
+
+      await verifyOnlineMut.mutateAsync({
+        hackathonId: hackathonId ?? "",
+        paymentId: order.paymentId,
+        razorpayOrderId: response.razorpay_order_id,
+        razorpayPaymentId: response.razorpay_payment_id,
+        razorpaySignature: response.razorpay_signature,
+      });
+      toast("Payment verified successfully via Razorpay!", "success");
+
+      // Auto-finalize registration once payment is confirmed
+      try {
+        await finalizeMut.mutateAsync();
+        toast("Registration completed! Welcome aboard.", "success");
+        navigate(`/student/hackathons/${hackathonId}`, { replace: true });
+        return;
+      } catch (_) {
         refetch();
       }
-    } catch (err) {
-      toast(err instanceof Error ? err.message : "Online payment failed", "error");
+    } catch (err: any) {
+      const msg = err instanceof Error ? err.message : "Online payment failed";
+      if (msg.toLowerCase().includes("cancelled")) {
+        toast("Payment cancelled by user. Your registration details remain saved, and you can retry anytime.", "info");
+      } else {
+        toast(msg, "error");
+      }
+      refetch();
     } finally {
       setOnlinePaying(false);
     }
@@ -454,13 +463,19 @@ export function RegistrationWizardPage() {
             <CardTitle>Registration fee</CardTitle>
             <CardDescription>This hackathon has a registration fee of ₹{h.registrationFee}.</CardDescription>
 
-            {!payment && (
-              <Button onClick={handleInitiatePayment} loading={initiatePaymentMut.isPending}>
-                Show payment details
-              </Button>
+            {payment?.status === "failed" && (
+              <div className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-800 flex items-start gap-2.5">
+                <AlertCircle className="h-5 w-5 text-red-600 shrink-0 mt-0.5" />
+                <div>
+                  <p className="font-semibold text-red-900">Payment Unsuccessful</p>
+                  <p className="text-red-700 mt-0.5">
+                    {payment.failureReason || "Your previous payment attempt was not completed. You can safely retry below."}
+                  </p>
+                </div>
+              </div>
             )}
 
-            {payment && payment.status === "pending" && (
+            {(!payment || payment.status === "pending" || payment.status === "failed" || payment.status === "cancelled") && (
               <div className="space-y-5">
                 {/* Instant Online Payment Option */}
                 <div className="rounded-2xl border-3 border-[var(--hackhub-ink)] bg-gradient-to-r from-orange-50 to-amber-50 p-4 shadow-[3px_3px_0px_var(--hackhub-ink)]">
@@ -476,9 +491,10 @@ export function RegistrationWizardPage() {
                   <Button
                     onClick={handlePayOnline}
                     loading={onlinePaying || createOrderMut.isPending || verifyOnlineMut.isPending}
-                    className="w-full bg-[var(--hackhub-orange)] hover:bg-[var(--hackhub-orange)]/90 text-white font-bold"
+                    disabled={onlinePaying || createOrderMut.isPending || verifyOnlineMut.isPending}
+                    className="w-full bg-[var(--hackhub-orange)] hover:bg-[var(--hackhub-orange)]/90 text-white font-bold py-3 text-base shadow-sm"
                   >
-                    <CreditCard className="h-4 w-4 mr-1.5" /> Pay ₹{h.registrationFee} Online Now
+                    <CreditCard className="h-4 w-4 mr-1.5" /> Pay ₹{h.registrationFee} & Complete Registration
                   </Button>
                 </div>
 
@@ -573,14 +589,46 @@ export function RegistrationWizardPage() {
               )}
               {h.registrationFee > 0 && (
                 <p>
-                  <span className="text-[--color-muted]">Payment:</span> Verified
+                  <span className="text-[--color-muted]">Payment:</span>{" "}
+                  {payment?.status === "verified" ? (
+                    <span className="text-emerald-600 font-semibold">Verified</span>
+                  ) : (
+                    <span className="text-amber-600 font-semibold">Pending Payment</span>
+                  )}
                 </p>
               )}
             </div>
-            <Button onClick={handleFinalize} loading={finalizeMut.isPending} size="lg" className="w-full">
-              {finalizeMut.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
-              Complete registration
-            </Button>
+
+            {h.registrationFee > 0 && payment?.status !== "verified" ? (
+              <div className="w-full space-y-3 mt-2">
+                {payment?.status === "failed" && (
+                  <div className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-800 text-left flex items-start gap-2.5">
+                    <AlertCircle className="h-5 w-5 text-red-600 shrink-0 mt-0.5" />
+                    <div>
+                      <p className="font-semibold text-red-900">Payment Unsuccessful</p>
+                      <p className="text-red-700 mt-0.5">
+                        {payment.failureReason || "Your previous payment attempt was not completed. You can safely retry below."}
+                      </p>
+                    </div>
+                  </div>
+                )}
+                <Button
+                  onClick={handlePayOnline}
+                  loading={onlinePaying || createOrderMut.isPending || verifyOnlineMut.isPending}
+                  disabled={onlinePaying || createOrderMut.isPending || verifyOnlineMut.isPending}
+                  size="lg"
+                  className="w-full bg-[var(--hackhub-orange)] hover:bg-[var(--hackhub-orange)]/90 text-white font-bold py-3 text-base shadow-sm"
+                >
+                  <CreditCard className="h-5 w-5 mr-2" />
+                  Pay ₹{h.registrationFee} & Complete Registration
+                </Button>
+              </div>
+            ) : (
+              <Button onClick={handleFinalize} loading={finalizeMut.isPending} size="lg" className="w-full">
+                {finalizeMut.isPending ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : null}
+                Complete registration
+              </Button>
+            )}
           </div>
         )}
       </Card>

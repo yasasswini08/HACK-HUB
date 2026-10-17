@@ -43,7 +43,7 @@ import { useReviewRounds, useUpdateRoundSubmissionStatus } from "@/hooks/useRevi
 import type { AllocationStrategy } from "@/types";
 import { useFormTeams, useHackathonTeams, useFinalizeTeam, useFinalizeTeams } from "@/hooks/useTeams";
 import { usePublishResults, useLatestResults } from "@/hooks/useResults";
-import { formatDate, cn } from "@/lib/utils";
+import { formatDate, cn, isValidEmail, normalizeEmail } from "@/lib/utils";
 import { useToast } from "@/hooks/useToast";
 import {
   useJudgeAccounts as useJudgeAccountsHook,
@@ -491,10 +491,15 @@ function JudgesTab({
   const existingIds = (assignedJudges as { _id: string }[]).map((j) => j._id);
 
   const handleCreateJudge = async () => {
-    if (!judgeName.trim()) return toast("Judge name is required", "error");
-    if (!judgeEmail.trim()) return toast("Judge email is required", "error");
+    const name = judgeName.trim();
+    const rawEmail = judgeEmail.trim();
+    if (!name) return toast("Judge name is required", "error");
+    if (!rawEmail) return toast("Judge email is required", "error");
+    if (!isValidEmail(rawEmail)) return toast("Invalid email format.", "error");
+
+    const email = normalizeEmail(rawEmail);
     try {
-      const result = await createJudgeMut.mutateAsync({ name: judgeName.trim(), email: judgeEmail.trim() });
+      const result = await createJudgeMut.mutateAsync({ name, email });
       if (result.emailStatus === "failed") {
         toast(result.message, "info");
       } else {

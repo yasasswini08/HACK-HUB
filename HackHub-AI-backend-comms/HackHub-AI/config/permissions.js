@@ -91,7 +91,11 @@ const PERMISSIONS = {
     "hackathon:viewAssigned",
     "team:viewAssigned",
     "problem:viewAssigned",
-    "problem:create", // organizer may authorize judges to contribute problems
+    "problem:create", // organizer authorizes assigned judges to contribute problems
+    "problem:edit",
+    "problem:delete",
+    "problem:enableDisable",
+    "problem:associateHackathon",
     "evaluation:participate",
     "evaluation:reviewApproach",
     "evaluation:reviewPrototype",

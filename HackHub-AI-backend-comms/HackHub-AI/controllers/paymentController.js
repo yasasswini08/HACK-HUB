@@ -2,33 +2,91 @@
 //      HackHub AI — Payment Controller
 // =============================================
 const crypto = require("crypto");
+const Razorpay = require("razorpay");
 const Hackathon = require("../models/Hackathon");
 const Registration = require("../models/Registration");
 const Payment = require("../models/Payment");
 const Team = require("../models/Team");
 const { notify } = require("../services/notificationService");
 
+// ---------------------------------------------
+// Helper: Structured Logger
+// ---------------------------------------------
+const logPaymentEvent = (level, operation, correlationId, details = {}) => {
+  const sanitized = { ...details };
+  delete sanitized.keySecret;
+  delete sanitized.key_secret;
+  delete sanitized.password;
+  delete sanitized.token;
+  delete sanitized.authorization;
+
+  const logMethod = level === "error" ? console.error : level === "warn" ? console.warn : console.log;
+  logMethod(
+    JSON.stringify({
+      timestamp: new Date().toISOString(),
+      service: "HackHub-AI-Payments",
+      operation,
+      correlationId: correlationId || `corr_${Date.now()}`,
+      ...sanitized,
+    })
+  );
+};
+
+// ---------------------------------------------
+// Helper: Razorpay Config Validation
+// ---------------------------------------------
+const getRazorpayInstance = () => {
+  const keyId = process.env.RAZORPAY_KEY_ID;
+  const keySecret = process.env.RAZORPAY_KEY_SECRET;
+
+  if (!keyId || !keySecret) {
+    const err = new Error("Razorpay credentials are not configured on the server. Please check RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET in .env.");
+    err.statusCode = 500;
+    throw err;
+  }
+
+  return {
+    instance: new Razorpay({ key_id: keyId, key_secret: keySecret }),
+    keyId,
+    keySecret,
+    isTestMode: keyId.startsWith("rzp_test_"),
+  };
+};
+
+// =============================================
 // POST /api/payments/create-order
+// Student Hackathon Registration Order Creation
+// =============================================
 const createOrder = async (req, res) => {
+  const correlationId = `req_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+
   try {
     const { hackathonId } = req.body;
     const studentId = req.user._id;
+
+    if (!hackathonId) {
+      return res.status(400).json({ success: false, message: "Hackathon ID is required" });
+    }
 
     const hackathon = await Hackathon.findById(hackathonId);
     if (!hackathon) {
       return res.status(404).json({ success: false, message: "Hackathon not found" });
     }
 
-    if (hackathon.registrationFee <= 0) {
+    if (!hackathon.registrationFee || hackathon.registrationFee <= 0) {
       return res.status(400).json({ success: false, message: "This hackathon is free to join." });
     }
 
-    let registration = await Registration.findOne({ student: studentId, hackathon: hackathonId });
+    const registration = await Registration.findOne({ student: studentId, hackathon: hackathonId });
     if (!registration) {
       return res.status(400).json({ success: false, message: "Please start registration before initiating payment." });
     }
 
     let payment = registration.payment ? await Payment.findById(registration.payment) : null;
+    if (payment && payment.status === "verified") {
+      return res.status(400).json({ success: false, message: "Payment has already been verified for this registration." });
+    }
+
     if (!payment) {
       payment = await Payment.create({
         hackathon: hackathonId,
@@ -44,127 +102,398 @@ const createOrder = async (req, res) => {
       await registration.save();
     }
 
-    const keyId = process.env.RAZORPAY_KEY_ID || "rzp_test_hackhub_ai";
-    const keySecret = process.env.RAZORPAY_KEY_SECRET;
-
-    let orderId = `order_${Date.now()}_${payment._id.toString().slice(-6)}`;
-
-    // If real Razorpay credentials exist, invoke Razorpay API
-    if (keySecret && process.env.RAZORPAY_KEY_ID) {
-      try {
-        const Razorpay = require("razorpay");
-        const instance = new Razorpay({ key_id: keyId, key_secret: keySecret });
-        const rzpOrder = await instance.orders.create({
-          amount: Math.round(hackathon.registrationFee * 100),
-          currency: "INR",
-          receipt: `rcpt_${payment._id.toString().slice(-8)}`,
-        });
-        orderId = rzpOrder.id;
-      } catch (err) {
-        console.warn("Razorpay API call failed, falling back to simulated order ID:", err.message);
-      }
+    // Amount conversion: ₹ to paise
+    const amountPaise = Math.round(hackathon.registrationFee * 100);
+    if (amountPaise < 100) {
+      return res.status(400).json({ success: false, message: "Registration fee must be at least ₹1.00 (100 paise)." });
     }
 
-    payment.gatewayOrderId = orderId;
+    // Validate credentials and initialize Razorpay SDK
+    const { instance, keyId, isTestMode } = getRazorpayInstance();
+
+    // Receipt ID: Max 40 characters, unique and traceable
+    const receipt = `rcpt_${payment._id.toString().slice(-10)}_${Date.now().toString().slice(-8)}`.slice(0, 40);
+
+    logPaymentEvent("info", "create_registration_order_start", correlationId, {
+      studentId: studentId.toString(),
+      hackathonId: hackathonId.toString(),
+      paymentId: payment._id.toString(),
+      amountPaise,
+      receipt,
+      isTestMode,
+    });
+
+    let rzpOrder;
+    try {
+      rzpOrder = await instance.orders.create({
+        amount: amountPaise,
+        currency: "INR",
+        receipt,
+        notes: {
+          hackathonId: hackathonId.toString(),
+          studentId: studentId.toString(),
+          registrationId: registration._id.toString(),
+          paymentId: payment._id.toString(),
+        },
+      });
+    } catch (apiErr) {
+      logPaymentEvent("error", "razorpay_order_create_api_failure", correlationId, {
+        errorMessage: apiErr.message,
+        statusCode: apiErr.statusCode,
+        errorDetail: apiErr.error || null,
+      });
+
+      payment.status = "failed";
+      const gatewayDesc = apiErr.error?.description || apiErr.message || "Failed to create order on payment gateway";
+      const failureMsg = gatewayDesc === "Authentication failed"
+        ? "Razorpay API credentials authentication failed. Please verify the active Key ID and Key Secret in server configuration."
+        : gatewayDesc;
+      payment.failureReason = failureMsg;
+      await payment.save();
+
+      // Crucial: Upstream gateway auth failure MUST return 502 Bad Gateway, NEVER 401.
+      // Returning 401 would falsely cause client-side interceptors to treat the student session as expired!
+      const gatewayStatus = (apiErr.statusCode && apiErr.statusCode >= 400 && apiErr.statusCode !== 401) ? apiErr.statusCode : 502;
+
+      return res.status(gatewayStatus).json({
+        success: false,
+        message: `Payment gateway error: ${failureMsg}`,
+        correlationId,
+      });
+    }
+
+    // Persist real order ID to MongoDB
+    payment.gatewayOrderId = rzpOrder.id;
     payment.paymentMethod = "razorpay";
     payment.status = "pending";
+    payment.failureReason = "";
     await payment.save();
+
+    logPaymentEvent("info", "create_registration_order_success", correlationId, {
+      orderId: rzpOrder.id,
+      amountPaise: rzpOrder.amount,
+      receipt: rzpOrder.receipt,
+    });
 
     res.status(200).json({
       success: true,
-      orderId,
-      amount: hackathon.registrationFee,
-      currency: "INR",
+      orderId: rzpOrder.id,
+      order_id: rzpOrder.id,
+      amount: rzpOrder.amount, // in paise
+      amountPaise: rzpOrder.amount,
+      amountRupees: hackathon.registrationFee,
+      currency: rzpOrder.currency || "INR",
+      receipt: rzpOrder.receipt,
       keyId,
+      key_id: keyId,
       paymentId: payment._id,
+      correlationId,
     });
   } catch (error) {
+    logPaymentEvent("error", "create_registration_order_unhandled", correlationId, {
+      errorMessage: error.message,
+    });
     res.status(error.statusCode || 500).json({
       success: false,
       message: error.message || "Failed to create payment order",
+      correlationId,
     });
   }
 };
 
-// POST /api/payments/verify
-const verifyPayment = async (req, res) => {
-  try {
-    const { hackathonId, paymentId, razorpayOrderId, razorpayPaymentId, razorpaySignature } = req.body;
-    const studentId = req.user._id;
+// =============================================
+// POST /api/create-order (Standard Web Checkout)
+// =============================================
+const createStandardOrder = async (req, res) => {
+  const correlationId = `req_std_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
 
-    const payment = await Payment.findById(paymentId);
-    if (!payment) {
-      return res.status(404).json({ success: false, message: "Payment record not found" });
+  try {
+    const { amount, currency = "INR", receipt, notes = {}, hackathonId } = req.body;
+
+    const amountNum = Number(amount);
+    if (!amount || isNaN(amountNum) || amountNum < 100) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid amount. Minimum amount is 100 paise (₹1.00).",
+      });
+    }
+
+    const { instance, keyId, isTestMode } = getRazorpayInstance();
+    const receiptId = (receipt || `rcpt_std_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`).slice(0, 40);
+
+    logPaymentEvent("info", "create_standard_order_start", correlationId, {
+      amountNum,
+      currency,
+      receipt: receiptId,
+      isTestMode,
+    });
+
+    let rzpOrder;
+    try {
+      rzpOrder = await instance.orders.create({
+        amount: Math.round(amountNum),
+        currency: (currency || "INR").toUpperCase(),
+        receipt: receiptId,
+        notes: notes || {},
+      });
+    } catch (apiErr) {
+      logPaymentEvent("error", "razorpay_standard_order_api_failure", correlationId, {
+        errorMessage: apiErr.message,
+        statusCode: apiErr.statusCode,
+        errorDetail: apiErr.error || null,
+      });
+
+      const gatewayDesc = apiErr.error?.description || apiErr.message || "Failed to create order on payment gateway";
+      const failureMsg = gatewayDesc === "Authentication failed"
+        ? "Razorpay API credentials authentication failed. Please verify the active Key ID and Key Secret in server configuration."
+        : gatewayDesc;
+      const gatewayStatus = (apiErr.statusCode && apiErr.statusCode >= 400 && apiErr.statusCode !== 401) ? apiErr.statusCode : 502;
+
+      return res.status(gatewayStatus).json({
+        success: false,
+        message: `Payment gateway error: ${failureMsg}`,
+        correlationId,
+      });
+    }
+
+    let paymentDocId = null;
+    try {
+      const paymentDoc = await Payment.create({
+        hackathon: hackathonId || null,
+        submittedBy: req.user?._id || null,
+        amount: Math.round(amountNum) / 100,
+        currency: (currency || "INR").toUpperCase(),
+        gatewayOrderId: rzpOrder.id,
+        paymentMethod: "razorpay",
+        status: "pending",
+        transactionReference: rzpOrder.id,
+      });
+      paymentDocId = paymentDoc._id;
+    } catch (_) {}
+
+    logPaymentEvent("info", "create_standard_order_success", correlationId, {
+      orderId: rzpOrder.id,
+      amount: rzpOrder.amount,
+      receipt: rzpOrder.receipt,
+    });
+
+    return res.status(200).json({
+      success: true,
+      order_id: rzpOrder.id,
+      orderId: rzpOrder.id,
+      amount: rzpOrder.amount,
+      amountPaise: rzpOrder.amount,
+      amountRupees: Math.round(rzpOrder.amount) / 100,
+      currency: rzpOrder.currency,
+      receipt: rzpOrder.receipt,
+      key_id: keyId,
+      keyId,
+      paymentId: paymentDocId,
+      correlationId,
+    });
+  } catch (error) {
+    logPaymentEvent("error", "create_standard_order_unhandled", correlationId, {
+      errorMessage: error.message,
+    });
+    return res.status(error.statusCode || 500).json({
+      success: false,
+      message: error.message || "Failed to create Razorpay order",
+      correlationId,
+    });
+  }
+};
+
+// =============================================
+// POST /api/payments/verify or /api/verify-payment
+// Server-side HMAC-SHA256 Signature Verification
+// =============================================
+const verifyPayment = async (req, res) => {
+  const correlationId = `req_ver_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+
+  try {
+    const orderId =
+      req.body.order_id || req.body.razorpay_order_id || req.body.razorpayOrderId;
+    const paymentId =
+      req.body.payment_id || req.body.razorpay_payment_id || req.body.razorpayPaymentId;
+    const signature =
+      req.body.signature || req.body.razorpay_signature || req.body.razorpaySignature;
+    const mongoPaymentId = req.body.paymentId;
+    const hackathonId = req.body.hackathonId;
+
+    if (!orderId || !paymentId || !signature) {
+      logPaymentEvent("warn", "verify_missing_fields", correlationId, {
+        hasOrderId: !!orderId,
+        hasPaymentId: !!paymentId,
+        hasSignature: !!signature,
+      });
+      return res.status(400).json({
+        success: false,
+        message: "Missing required fields: order_id, payment_id, and signature are required.",
+      });
     }
 
     const keySecret = process.env.RAZORPAY_KEY_SECRET;
-    let isValid = true;
-
-    if (keySecret && razorpaySignature) {
-      const generatedSignature = crypto
-        .createHmac("sha256", keySecret)
-        .update(`${razorpayOrderId}|${razorpayPaymentId}`)
-        .digest("hex");
-
-      if (generatedSignature !== razorpaySignature) {
-        isValid = false;
-      }
+    if (!keySecret) {
+      logPaymentEvent("error", "verify_secret_missing", correlationId);
+      return res.status(500).json({
+        success: false,
+        message: "Razorpay Key Secret is not configured on the server.",
+      });
     }
 
-    if (!isValid) {
-      payment.status = "failed";
+    // Cryptographic HMAC-SHA256 signature generation:
+    // Format: order_id + "|" + payment_id
+    const generatedSignature = crypto
+      .createHmac("sha256", keySecret)
+      .update(`${orderId}|${paymentId}`)
+      .digest("hex");
+
+    // Timing-safe buffer comparison to prevent side-channel timing attacks
+    const generatedBuf = Buffer.from(generatedSignature, "utf8");
+    const signatureBuf = Buffer.from(signature, "utf8");
+    const isSignatureValid =
+      generatedBuf.length === signatureBuf.length &&
+      crypto.timingSafeEqual(generatedBuf, signatureBuf);
+
+    if (!isSignatureValid) {
+      logPaymentEvent("warn", "verify_signature_mismatch", correlationId, {
+        orderId,
+        paymentId,
+      });
+
+      // Mark payment as failed if record exists
+      try {
+        await Payment.findOneAndUpdate(
+          { $or: [{ gatewayOrderId: orderId }, { _id: mongoPaymentId }] },
+          { status: "failed", failureReason: "Invalid HMAC-SHA256 signature" }
+        );
+      } catch (_) {}
+
+      return res.status(400).json({
+        success: false,
+        message: "Invalid payment signature. Verification failed.",
+      });
+    }
+
+    // Find the payment record
+    let payment = null;
+    if (mongoPaymentId) {
+      payment = await Payment.findById(mongoPaymentId);
+    }
+    if (!payment) {
+      payment = await Payment.findOne({ gatewayOrderId: orderId });
+    }
+
+    // Check for idempotency: if already verified, return successful response safely
+    if (payment && payment.status === "verified") {
+      logPaymentEvent("info", "verify_already_processed_idempotent", correlationId, {
+        orderId,
+        paymentId,
+        paymentDocId: payment._id.toString(),
+      });
+      return res.status(200).json({
+        success: true,
+        message: "Payment already verified",
+        order_id: orderId,
+        payment_id: paymentId,
+        record_id: payment._id,
+        payment,
+      });
+    }
+
+    // Verify hackathon match if supplied
+    if (payment && hackathonId && payment.hackathon && payment.hackathon.toString() !== hackathonId.toString()) {
+      logPaymentEvent("error", "verify_hackathon_mismatch", correlationId, {
+        expectedHackathon: payment.hackathon.toString(),
+        receivedHackathon: hackathonId,
+      });
+      return res.status(400).json({
+        success: false,
+        message: "Payment belongs to a different hackathon.",
+      });
+    }
+
+    // Update payment record to verified
+    let recordId = null;
+    if (payment) {
+      payment.status = "verified";
+      payment.paymentMethod = "razorpay";
+      payment.gatewayOrderId = orderId;
+      payment.gatewayPaymentId = paymentId;
+      payment.gatewaySignature = signature;
+      payment.transactionReference = paymentId;
+      payment.verifiedAt = new Date();
+      payment.failureReason = "";
       await payment.save();
-      return res.status(400).json({ success: false, message: "Invalid payment signature" });
-    }
+      recordId = payment._id;
 
-    // Success — mark payment as verified
-    payment.status = "verified";
-    payment.paymentMethod = "razorpay";
-    payment.gatewayOrderId = razorpayOrderId || payment.gatewayOrderId;
-    payment.gatewayPaymentId = razorpayPaymentId || `pay_${Date.now()}`;
-    payment.gatewaySignature = razorpaySignature || "verified_sig";
-    payment.transactionReference = razorpayPaymentId || `pay_${Date.now()}`;
-    payment.verifiedAt = new Date();
-    await payment.save();
+      // Update associated registration if present
+      if (payment.registration) {
+        const registration = await Registration.findById(payment.registration);
+        if (registration) {
+          const wasRegistered = registration.status === "registered";
+          registration.currentStep = "confirmation";
+          registration.status = "registered";
+          await registration.save();
 
-    const registration = await Registration.findById(payment.registration);
-    if (registration) {
-      const wasRegistered = registration.status === "registered";
-      registration.currentStep = "confirmation";
-      registration.status = "registered";
-      await registration.save();
+          // Increment hackathon registration count atomically if not already counted
+          if (!wasRegistered && payment.hackathon) {
+            await Hackathon.findByIdAndUpdate(payment.hackathon, { $inc: { registrationCount: 1 } });
+          }
 
-      if (!wasRegistered) {
-        await Hackathon.findByIdAndUpdate(hackathonId, { $inc: { registrationCount: 1 } });
+          // Activate team if linked
+          if (registration.team) {
+            await Team.findByIdAndUpdate(registration.team, { status: "active" });
+          }
+        }
       }
 
-      if (registration.team) {
-        await Team.findByIdAndUpdate(registration.team, { status: "active" });
+      // Notify student
+      if (payment.submittedBy && payment.hackathon) {
+        try {
+          await notify({
+            recipient: payment.submittedBy,
+            hackathon: payment.hackathon,
+            type: "payment_verification",
+            title: "Payment Verified",
+            body: `Your payment of ₹${payment.amount} has been successfully verified via Razorpay online payment.`,
+          });
+        } catch (_) {}
       }
     }
 
-    await notify({
-      recipient: studentId,
-      hackathon: hackathonId,
-      type: "payment_verification",
-      title: "Payment Verified",
-      body: `Your payment of ₹${payment.amount} has been successfully verified via online payment.`,
+    logPaymentEvent("info", "verify_signature_success", correlationId, {
+      orderId,
+      paymentId,
+      recordId: recordId ? recordId.toString() : null,
     });
 
-    res.status(200).json({
+    return res.status(200).json({
       success: true,
       message: "Payment verified successfully",
+      order_id: orderId,
+      payment_id: paymentId,
+      record_id: recordId,
       payment,
     });
   } catch (error) {
-    res.status(error.statusCode || 500).json({
+    logPaymentEvent("error", "verify_unhandled_error", correlationId, {
+      errorMessage: error.message,
+    });
+    return res.status(500).json({
       success: false,
       message: error.message || "Payment verification failed",
+      correlationId,
     });
   }
 };
 
+// Alias for standard route compatibility
+const verifyStandardPayment = verifyPayment;
+
+// =============================================
 // GET /api/payments/:hackathonId/status
+// =============================================
 const getPaymentStatus = async (req, res) => {
   try {
     const { hackathonId } = req.params;
@@ -187,7 +516,9 @@ const getPaymentStatus = async (req, res) => {
   }
 };
 
-// GET /api/payments/:hackathonId/all
+// =============================================
+// GET /api/payments/:hackathonId/all (Organizer)
+// =============================================
 const getAllPayments = async (req, res) => {
   try {
     const { hackathonId } = req.params;
@@ -218,9 +549,116 @@ const getAllPayments = async (req, res) => {
   }
 };
 
+// =============================================
+// POST /api/payments/webhook
+// Razorpay Asynchronous Webhook Notification Handler
+// =============================================
+const handleWebhook = async (req, res) => {
+  const correlationId = `wh_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+
+  try {
+    const webhookSignature = req.headers["x-razorpay-signature"];
+    const webhookSecret = process.env.RAZORPAY_WEBHOOK_SECRET;
+
+    if (!webhookSecret) {
+      logPaymentEvent("error", "webhook_secret_missing", correlationId);
+      return res.status(500).json({ success: false, message: "Webhook secret is not configured" });
+    }
+
+    if (!webhookSignature) {
+      logPaymentEvent("warn", "webhook_missing_signature", correlationId);
+      return res.status(400).json({ success: false, message: "Missing x-razorpay-signature header" });
+    }
+
+    // Verify webhook signature with raw payload
+    const payload = req.rawBody ? req.rawBody : (typeof req.body === "string" ? req.body : JSON.stringify(req.body));
+    const expectedSignature = crypto
+      .createHmac("sha256", webhookSecret)
+      .update(payload)
+      .digest("hex");
+
+    const expectedBuf = Buffer.from(expectedSignature, "utf8");
+    const sigBuf = Buffer.from(webhookSignature, "utf8");
+    const isWebhookValid =
+      expectedBuf.length === sigBuf.length &&
+      crypto.timingSafeEqual(expectedBuf, sigBuf);
+
+    if (!isWebhookValid) {
+      logPaymentEvent("warn", "webhook_invalid_signature", correlationId);
+      return res.status(400).json({ success: false, message: "Invalid webhook signature" });
+    }
+
+    const event = typeof req.body === "string" ? JSON.parse(req.body) : req.body;
+    const eventType = event.event;
+
+    logPaymentEvent("info", "webhook_received", correlationId, { eventType });
+
+    if (eventType === "payment.captured" || eventType === "order.paid") {
+      const paymentEntity = event.payload?.payment?.entity;
+      const orderId = paymentEntity?.order_id;
+      const paymentId = paymentEntity?.id;
+
+      if (orderId) {
+        const payment = await Payment.findOne({ gatewayOrderId: orderId });
+        if (payment && payment.status !== "verified") {
+          payment.status = "verified";
+          payment.gatewayPaymentId = paymentId || payment.gatewayPaymentId;
+          payment.verifiedAt = new Date();
+          payment.transactionReference = paymentId || payment.transactionReference;
+          payment.failureReason = "";
+          await payment.save();
+
+          const registration = await Registration.findById(payment.registration);
+          if (registration && registration.status !== "registered") {
+            registration.currentStep = "confirmation";
+            registration.status = "registered";
+            await registration.save();
+            await Hackathon.findByIdAndUpdate(payment.hackathon, { $inc: { registrationCount: 1 } });
+            if (registration.team) {
+              await Team.findByIdAndUpdate(registration.team, { status: "active" });
+            }
+          }
+
+          logPaymentEvent("info", "webhook_payment_verified", correlationId, {
+            orderId,
+            paymentId,
+          });
+        }
+      }
+    } else if (eventType === "payment.failed") {
+      const paymentEntity = event.payload?.payment?.entity;
+      const orderId = paymentEntity?.order_id;
+      const errorDesc = paymentEntity?.error_description || "Payment failed at gateway";
+
+      if (orderId) {
+        const payment = await Payment.findOne({ gatewayOrderId: orderId });
+        if (payment && payment.status !== "verified") {
+          payment.status = "failed";
+          payment.failureReason = errorDesc;
+          await payment.save();
+          logPaymentEvent("info", "webhook_payment_failed_saved", correlationId, {
+            orderId,
+            errorDesc,
+          });
+        }
+      }
+    }
+
+    return res.status(200).json({ status: "ok" });
+  } catch (error) {
+    logPaymentEvent("error", "webhook_processing_error", correlationId, {
+      errorMessage: error.message,
+    });
+    return res.status(500).json({ success: false, message: error.message });
+  }
+};
+
 module.exports = {
   createOrder,
   verifyPayment,
   getPaymentStatus,
   getAllPayments,
+  handleWebhook,
+  createStandardOrder,
+  verifyStandardPayment,
 };

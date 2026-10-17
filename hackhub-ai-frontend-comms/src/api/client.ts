@@ -52,15 +52,35 @@ apiClient.interceptors.response.use(
   (response) => response,
   (error: AxiosError<{ message?: string }>) => {
     if (error.response?.status === 401) {
-      localStorage.removeItem(TOKEN_KEY);
-      localStorage.removeItem(USER_KEY);
-      onUnauthorized?.();
+      const backendMessage = String(error.response?.data?.message || "");
+      const url = String(error.config?.url || "");
+
+      // Only treat this as an expired user session if the 401 is an authentic user auth failure
+      const isUserSessionExpired =
+        url.includes("/auth/") ||
+        backendMessage.includes("Not authorized") ||
+        backendMessage.includes("token") ||
+        backendMessage.includes("Token");
+
+      // Payment gateway errors or external service errors must NEVER wipe user session!
+      const isPaymentOrGatewayError =
+        url.includes("/payments/") ||
+        url.includes("/create-order") ||
+        url.includes("/verify") ||
+        backendMessage.toLowerCase().includes("gateway") ||
+        backendMessage.toLowerCase().includes("razorpay");
+
+      if (isUserSessionExpired && !isPaymentOrGatewayError) {
+        localStorage.removeItem(TOKEN_KEY);
+        localStorage.removeItem(USER_KEY);
+        onUnauthorized?.();
+      }
     }
 
     // Extract exact backend message if available
-    const backendMessage = error.response?.data?.message;
+    const backendMessage = error.response?.data?.message || (error.response?.data as any)?.detail;
     if (backendMessage) {
-      return Promise.reject(new Error(backendMessage));
+      return Promise.reject(new Error(typeof backendMessage === "string" ? backendMessage : JSON.stringify(backendMessage)));
     }
 
     // Handle network unavailability, CORS blocks, or connection refused

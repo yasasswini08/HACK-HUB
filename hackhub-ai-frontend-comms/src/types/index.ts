@@ -243,7 +243,16 @@ export interface AppNotification {
   createdAt: string;
 }
 
-export type PaymentStatus = "pending" | "submitted" | "verified" | "rejected";
+export type PaymentStatus =
+  | "pending"
+  | "submitted"
+  | "verified"
+  | "rejected"
+  | "processing"
+  | "paid"
+  | "failed"
+  | "cancelled"
+  | "refunded";
 
 export interface Payment {
   _id: string;
@@ -253,11 +262,17 @@ export interface Payment {
   submittedBy: string | Pick<User, "_id" | "name" | "email">;
   amount: number;
   transactionReference: string;
+  paymentMethod?: string;
+  currency?: string;
+  gatewayOrderId?: string;
+  gatewayPaymentId?: string;
+  gatewaySignature?: string;
   status: PaymentStatus;
   submittedAt: string | null;
   verifiedBy: string | null;
   verifiedAt: string | null;
   rejectionReason: string;
+  failureReason?: string;
   createdAt: string;
   updatedAt: string;
 }

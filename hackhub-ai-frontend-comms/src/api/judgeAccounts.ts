@@ -16,8 +16,12 @@ export const judgeAccountsApi = {
   create: (hackathonId: string, data: { name: string; email: string }) =>
     apiClient
       .post<{ success: boolean; message: string; judge: JudgeAccount; emailStatus: string; activationUrl?: string }>(
-        `/judge-accounts/${hackathonId}`,
-        data
+        "/judge-accounts",
+        {
+          name: data.name.trim(),
+          email: data.email.trim(),
+          hackathonIds: [hackathonId],
+        }
       )
       .then((r) => r.data),
 

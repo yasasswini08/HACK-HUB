@@ -54,6 +54,17 @@ export function useSetProblemStatus(hackathonId?: string) {
   });
 }
 
+export function useDeleteProblem(hackathonId?: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => problemsApi.delete(id),
+    onSuccess: () => {
+      if (hackathonId) qc.invalidateQueries({ queryKey: problemsKey(hackathonId) });
+      qc.invalidateQueries({ queryKey: myProblemsKey });
+    },
+  });
+}
+
 export function useAssociateProblem(hackathonId: string) {
   const qc = useQueryClient();
   return useMutation({

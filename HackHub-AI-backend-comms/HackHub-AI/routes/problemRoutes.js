@@ -21,7 +21,7 @@
 const express = require("express");
 const router = express.Router();
 
-const { create, update, setStatus, associate, disassociate, listForHackathon, listMine } = require("../controllers/problemController");
+const { create, update, setStatus, associate, disassociate, remove, listForHackathon, listMine } = require("../controllers/problemController");
 const { protect } = require("../middleware/authMiddleware");
 const { can } = require("../middleware/roleMiddleware");
 
@@ -29,6 +29,7 @@ router.post("/", protect, can("problem:create"), create);
 router.get("/mine", protect, can("problem:create"), listMine);
 router.get("/hackathon/:hackathonId", protect, listForHackathon);
 router.patch("/:id", protect, can("problem:edit"), update);
+router.delete("/:id", protect, can("problem:delete"), remove);
 router.patch("/:id/status", protect, can("problem:enableDisable"), setStatus);
 router.post("/:id/hackathons/:hackathonId", protect, can("problem:associateHackathon"), associate);
 router.delete("/:id/hackathons/:hackathonId", protect, can("problem:associateHackathon"), disassociate);

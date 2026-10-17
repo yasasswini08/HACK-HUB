@@ -47,6 +47,9 @@ export const problemsApi = {
       )
       .then((r) => r.data),
 
+  delete: (id: string) =>
+    apiClient.delete<{ success: boolean; message: string; id: string }>(`/problems/${id}`).then((r) => r.data),
+
   listMine: () =>
     apiClient.get<{ success: boolean; count: number; problems: ProblemStatement[] }>(`/problems/mine`).then((r) => r.data),
 };

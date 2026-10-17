@@ -519,6 +519,17 @@ const activateReviewRound = async (roundId, hackathonId, organizerId) => {
     return round;
   });
 
+  // Start the server-side timer enforcement if
+  // the round has a deadline (endAt).
+  if (activatedRound && activatedRound.endAt) {
+    try {
+      const { startTimerCheck } = require("./roundTimerService");
+      startTimerCheck(activatedRound._id);
+    } catch (err) {
+      console.warn("[reviewRoundService] Timer start skipped:", err.message);
+    }
+  }
+
   return activatedRound;
 };
 

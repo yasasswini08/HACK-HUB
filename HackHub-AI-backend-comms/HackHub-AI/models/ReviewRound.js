@@ -306,7 +306,7 @@ const reviewRoundSchema = new mongoose.Schema(
     // ------------------------------------------
     roundType: {
       type: String,
-      enum: ["code", "demo", "presentation", "final"],
+      enum: ["preliminary", "code", "demo", "presentation", "final"],
       required: [true, "Round type is required"],
     },
 

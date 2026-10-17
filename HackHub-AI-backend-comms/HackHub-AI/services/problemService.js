@@ -11,6 +11,7 @@
 // =============================================
 
 const ProblemStatement = require("../models/ProblemStatement");
+const ProblemAllocation = require("../models/ProblemAllocation");
 const Hackathon = require("../models/Hackathon");
 
 const fail = (message, statusCode = 400) => {
@@ -41,31 +42,62 @@ const assertCanManage = async (hackathonId, user) => {
 };
 
 // ---------------------------------------------
-// createProblem
+// createProblem — supports Organizers and assigned Judges
 // ---------------------------------------------
 const createProblem = async (user, payload) => {
-  const { title, description, domain, difficulty, requiredSkills, constraints, expectedOutcome, capacity, hackathonId } =
-    payload;
+  const {
+    title,
+    description,
+    domain,
+    difficulty,
+    requiredSkills,
+    constraints,
+    expectedOutcome,
+    capacity,
+    hackathonId,
+    attachments,
+  } = payload;
 
   if (!title || !description) throw fail("Title and description are required", 400);
 
-  if (hackathonId) await assertCanManage(hackathonId, user);
+  if (hackathonId) {
+    await assertCanManage(hackathonId, user);
+
+    // Duplicate detection within the same hackathon pool
+    const existing = await ProblemStatement.findOne({
+      hackathons: hackathonId,
+      title: { $regex: new RegExp(`^${title.trim()}$`, "i") },
+    });
+    if (existing) {
+      throw fail(`A problem statement titled "${title.trim()}" already exists in this hackathon.`, 409);
+    }
+  }
 
   const count = await ProblemStatement.countDocuments();
   const code = payload.code || `PS-${String(count + 1).padStart(3, "0")}`;
 
   const problem = await ProblemStatement.create({
     code,
-    title,
-    description,
+    title: title.trim(),
+    description: description.trim(),
     domain: domain || "",
     difficulty: difficulty || "medium",
-    requiredSkills: requiredSkills || [],
+    requiredSkills: Array.isArray(requiredSkills) ? requiredSkills : [],
     constraints: constraints || "",
     expectedOutcome: expectedOutcome || "",
-    capacity: capacity ?? null,
+    attachments: Array.isArray(attachments) ? attachments : [],
+    capacity: capacity !== undefined ? capacity : null,
     createdBy: user._id,
     hackathons: hackathonId ? [hackathonId] : [],
+    auditLog: [
+      {
+        action: "created",
+        performedBy: user._id,
+        performedByRole: user.role,
+        timestamp: new Date(),
+        details: `Problem created by ${user.role} (${user.email || user.name || user._id})`,
+      },
+    ],
   });
 
   return problem;
@@ -107,10 +139,25 @@ const updateProblem = async (user, problemId, updates) => {
     "constraints",
     "expectedOutcome",
     "capacity",
+    "attachments",
   ];
+  const changedFields = [];
   for (const field of editable) {
-    if (updates[field] !== undefined) problem[field] = updates[field];
+    if (updates[field] !== undefined) {
+      problem[field] = updates[field];
+      changedFields.push(field);
+    }
   }
+
+  problem.modifiedBy = user._id;
+  problem.auditLog.push({
+    action: "updated",
+    performedBy: user._id,
+    performedByRole: user.role,
+    timestamp: new Date(),
+    details: `Updated fields: ${changedFields.join(", ") || "none"}`,
+  });
+
   await problem.save();
   return problem;
 };
@@ -123,6 +170,13 @@ const setProblemStatus = async (user, problemId, status) => {
   if (!["active", "disabled"].includes(status)) throw fail("status must be 'active' or 'disabled'", 400);
   const problem = await updateProblem(user, problemId, {});
   problem.status = status;
+  problem.auditLog.push({
+    action: "status_changed",
+    performedBy: user._id,
+    performedByRole: user.role,
+    timestamp: new Date(),
+    details: `Status changed to ${status}`,
+  });
   await problem.save();
   return problem;
 };
@@ -138,6 +192,13 @@ const associateWithHackathon = async (user, problemId, hackathonId) => {
 
   if (!problem.hackathons.map((h) => h.toString()).includes(hackathonId)) {
     problem.hackathons.push(hackathonId);
+    problem.auditLog.push({
+      action: "associated",
+      performedBy: user._id,
+      performedByRole: user.role,
+      timestamp: new Date(),
+      details: `Associated with hackathon ${hackathonId}`,
+    });
     await problem.save();
   }
   return problem;
@@ -152,27 +213,72 @@ const removeFromHackathon = async (user, problemId, hackathonId) => {
   if (!problem) throw fail("Problem not found", 404);
 
   problem.hackathons = problem.hackathons.filter((h) => h.toString() !== hackathonId);
+  problem.auditLog.push({
+    action: "disassociated",
+    performedBy: user._id,
+    performedByRole: user.role,
+    timestamp: new Date(),
+    details: `Disassociated from hackathon ${hackathonId}`,
+  });
   await problem.save();
   return problem;
 };
 
 // ---------------------------------------------
+// deleteProblem — safe deletion with allocation check
+// ---------------------------------------------
+const deleteProblem = async (user, problemId) => {
+  const problem = await ProblemStatement.findById(problemId);
+  if (!problem) throw fail("Problem not found", 404);
+
+  // Authorization check
+  if (problem.hackathons.length > 0) {
+    let authorized = false;
+    for (const hId of problem.hackathons) {
+      try {
+        await assertCanManage(hId.toString(), user);
+        authorized = true;
+        break;
+      } catch {}
+    }
+    if (!authorized) throw fail("Not authorized to delete this problem", 403);
+  } else if (problem.createdBy.toString() !== user._id.toString()) {
+    throw fail("Not authorized to delete this problem", 403);
+  }
+
+  // Safety check: is it allocated in any confirmed allocation?
+  const allocated = await ProblemAllocation.findOne({
+    status: "confirmed",
+    "entries.problem": problemId,
+  });
+
+  if (allocated) {
+    throw fail(
+      "Cannot delete problem statement: It is currently allocated to active teams in an active hackathon. Please disable the problem statement instead to preserve evaluation and audit integrity.",
+      400
+    );
+  }
+
+  await ProblemStatement.findByIdAndDelete(problemId);
+  return { success: true, message: "Problem statement deleted successfully", id: problemId };
+};
+
+// ---------------------------------------------
 // listForHackathon — the pool of problems a hackathon
-// can currently draw from (used by the allocation
-// engine and the organizer's problem-bank UI)
+// can currently draw from
 // ---------------------------------------------
 const listForHackathon = async (hackathonId, { includeDisabled = false } = {}) => {
   const query = { hackathons: hackathonId };
   if (!includeDisabled) query.status = "active";
-  return ProblemStatement.find(query).sort({ createdAt: -1 });
+  return ProblemStatement.find(query).populate("createdBy", "name email role").sort({ createdAt: -1 });
 };
 
 // ---------------------------------------------
-// listAll — organizer's full personal bank (across all
+// listAll — user's personal problem bank (across all
 // their hackathons, for reuse)
 // ---------------------------------------------
 const listAll = async (user) => {
-  return ProblemStatement.find({ createdBy: user._id }).sort({ createdAt: -1 });
+  return ProblemStatement.find({ createdBy: user._id }).populate("createdBy", "name email role").sort({ createdAt: -1 });
 };
 
 module.exports = {
@@ -181,6 +287,7 @@ module.exports = {
   setProblemStatus,
   associateWithHackathon,
   removeFromHackathon,
+  deleteProblem,
   listForHackathon,
   listAll,
   assertCanManage,

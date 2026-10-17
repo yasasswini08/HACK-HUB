@@ -3,7 +3,7 @@ import { useParams, Link, useNavigate } from "react-router-dom";
 import { useForm, useFieldArray } from "react-hook-form";
 import {
   ArrowLeft, Layers, PlayCircle, CheckCircle2, Plus, Trash2, Sparkles,
-  Trophy, Gavel, RefreshCw, MessageSquare,
+  Trophy, Gavel, RefreshCw, MessageSquare, Target,
 } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/Card";
 import { Button } from "@/components/ui/Button";
@@ -25,13 +25,14 @@ import { useJudgmentsForRound, useCreateJudgment, useFinalizeJudgment } from "@/
 import { useToast } from "@/hooks/useToast";
 import { useAuth } from "@/hooks/useAuth";
 import { useOpenThread } from "@/hooks/useConversations";
+import { useHackathonProblems, useCreateProblem, useSetProblemStatus, useDeleteProblem } from "@/hooks/useProblemsAndAllocation";
 import { cn } from "@/lib/utils";
 import type { JudgmentDecision, RoundType, SubmissionType } from "@/types";
 
 import { AiVsHumanComparison } from "@/components/analytics/AiVsHumanComparison";
 import { ProjectScreeningCenterModal } from "@/components/judge/ProjectScreeningCenterModal";
 
-const tabs = ["Rounds", "Teams", "AI Leaderboard", "Judgments", "AI vs Human"] as const;
+const tabs = ["Rounds", "Teams", "Problem Bank", "AI Leaderboard", "Judgments", "AI vs Human"] as const;
 type Tab = (typeof tabs)[number];
 
 export function JudgeHackathonWorkspace() {
@@ -92,6 +93,7 @@ export function JudgeHackathonWorkspace() {
 
       {tab === "Rounds" && <RoundsTab hackathonId={h._id} maxRounds={h.numberOfRounds} createdRounds={h.reviewRoundsCreated} />}
       {tab === "Teams" && <TeamsTab hackathonId={h._id} onScreenTeam={(t) => setScreeningTeam(t)} />}
+      {tab === "Problem Bank" && <JudgeProblemsTab hackathonId={h._id} toast={toast} />}
       {tab === "AI Leaderboard" && <LeaderboardTab hackathonId={h._id} />}
       {tab === "Judgments" && <JudgmentsTab hackathonId={h._id} onScreenTeam={(t) => setScreeningTeam(t)} />}
       {tab === "AI vs Human" && <AiVsHumanComparison hackathonId={h._id} />}
@@ -511,6 +513,270 @@ function JudgmentsTab({
         <div className="flex justify-end gap-2">
           <Button variant="outline" onClick={() => setPendingFinalize(null)}>Cancel</Button>
           <Button loading={finalizeMut.isPending} onClick={handleFinalize}>Yes, finalize</Button>
+        </div>
+      </Dialog>
+    </div>
+  );
+}
+
+function JudgeProblemsTab({
+  hackathonId,
+  toast,
+}: {
+  hackathonId: string;
+  toast: (msg: string, tone?: "success" | "error" | "info") => void;
+}) {
+  const { data: problemsData, isLoading: problemsLoading } = useHackathonProblems(hackathonId, true);
+  const createMut = useCreateProblem(hackathonId);
+  const setStatusMut = useSetProblemStatus(hackathonId);
+  const deleteMut = useDeleteProblem(hackathonId);
+
+  const [showForm, setShowForm] = useState(false);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [form, setForm] = useState({
+    title: "",
+    description: "",
+    domain: "",
+    difficulty: "medium" as "easy" | "medium" | "hard",
+    requiredSkills: "",
+    constraints: "",
+    expectedOutcome: "",
+    capacity: "",
+  });
+
+  const problems = problemsData?.problems ?? [];
+
+  const handleCreate = async () => {
+    if (!form.title.trim() || !form.description.trim()) {
+      return toast("Title and description are required", "error");
+    }
+    try {
+      await createMut.mutateAsync({
+        title: form.title,
+        description: form.description,
+        domain: form.domain,
+        difficulty: form.difficulty,
+        requiredSkills: form.requiredSkills.split(",").map((s) => s.trim()).filter(Boolean),
+        constraints: form.constraints,
+        expectedOutcome: form.expectedOutcome,
+        capacity: form.capacity ? Number(form.capacity) : null,
+        hackathonId,
+      });
+      setForm({
+        title: "",
+        description: "",
+        domain: "",
+        difficulty: "medium",
+        requiredSkills: "",
+        constraints: "",
+        expectedOutcome: "",
+        capacity: "",
+      });
+      setShowForm(false);
+      toast("Problem statement created and added to this hackathon bank.", "success");
+    } catch (err) {
+      toast(err instanceof Error ? err.message : "Failed to create problem", "error");
+    }
+  };
+
+  const handleToggleStatus = async (id: string, current: "active" | "disabled") => {
+    try {
+      await setStatusMut.mutateAsync({ id, status: current === "active" ? "disabled" : "active" });
+      toast(`Problem ${current === "active" ? "disabled" : "enabled"} successfully.`, "success");
+    } catch (err) {
+      toast(err instanceof Error ? err.message : "Failed to update problem status", "error");
+    }
+  };
+
+  const handleDelete = async (id: string) => {
+    try {
+      await deleteMut.mutateAsync(id);
+      setDeletingId(null);
+      toast("Problem statement deleted successfully.", "success");
+    } catch (err) {
+      toast(err instanceof Error ? err.message : "Failed to delete problem", "error");
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      <Card className="border-2 border-[var(--hackhub-ink)] shadow-[2px_2px_0px_var(--hackhub-ink)]">
+        <CardHeader>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <CardTitle className="flex items-center gap-2">
+                <Target className="h-4 w-4" /> Problem Statement Bank
+              </CardTitle>
+              <CardDescription>
+                Contribute and manage problem statements for this hackathon as an authorized Judge.
+              </CardDescription>
+            </div>
+            <Button size="sm" variant="outline" onClick={() => setShowForm((v) => !v)}>
+              <Plus className="h-3.5 w-3.5" /> {showForm ? "Cancel" : "Add Problem Statement"}
+            </Button>
+          </div>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          {showForm && (
+            <div className="space-y-4 rounded-xl border border-[--color-border] bg-slate-50/50 p-4">
+              <h3 className="text-sm font-semibold text-[--color-text]">Create Problem Statement</h3>
+              <div>
+                <Label>Title *</Label>
+                <Input
+                  value={form.title}
+                  onChange={(e) => setForm({ ...form, title: e.target.value })}
+                  placeholder="e.g. AI-powered Clinical Diagnostic Assistant"
+                />
+              </div>
+              <div>
+                <Label>Description *</Label>
+                <Textarea
+                  value={form.description}
+                  onChange={(e) => setForm({ ...form, description: e.target.value })}
+                  placeholder="Detailed problem background and objectives for participating teams..."
+                  rows={4}
+                />
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                <div>
+                  <Label>Domain / Category</Label>
+                  <Input
+                    value={form.domain}
+                    onChange={(e) => setForm({ ...form, domain: e.target.value })}
+                    placeholder="e.g. Healthcare, FinTech, AI/ML"
+                  />
+                </div>
+                <div>
+                  <Label>Difficulty</Label>
+                  <Select
+                    value={form.difficulty}
+                    onChange={(e) => setForm({ ...form, difficulty: e.target.value as "easy" | "medium" | "hard" })}
+                  >
+                    <option value="easy">Easy</option>
+                    <option value="medium">Medium</option>
+                    <option value="hard">Hard</option>
+                  </Select>
+                </div>
+                <div>
+                  <Label>Team Capacity (optional)</Label>
+                  <Input
+                    type="number"
+                    min={1}
+                    value={form.capacity}
+                    onChange={(e) => setForm({ ...form, capacity: e.target.value })}
+                    placeholder="Unlimited"
+                  />
+                </div>
+              </div>
+              <div>
+                <Label>Required Skills (comma separated)</Label>
+                <Input
+                  value={form.requiredSkills}
+                  onChange={(e) => setForm({ ...form, requiredSkills: e.target.value })}
+                  placeholder="e.g. Python, PyTorch, FastAPi, React"
+                />
+              </div>
+              <div>
+                <Label>Constraints & Technical Requirements</Label>
+                <Textarea
+                  value={form.constraints}
+                  onChange={(e) => setForm({ ...form, constraints: e.target.value })}
+                  placeholder="e.g. Model inference under 200ms, GDPR compliance, mobile responsive"
+                  rows={2}
+                />
+              </div>
+              <div>
+                <Label>Expected Outcomes & Deliverables</Label>
+                <Textarea
+                  value={form.expectedOutcome}
+                  onChange={(e) => setForm({ ...form, expectedOutcome: e.target.value })}
+                  placeholder="e.g. Working prototype repository, REST API, evaluation demo"
+                  rows={2}
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <Button size="sm" variant="outline" onClick={() => setShowForm(false)}>
+                  Cancel
+                </Button>
+                <Button size="sm" onClick={handleCreate} loading={createMut.isPending}>
+                  Save to Problem Bank
+                </Button>
+              </div>
+            </div>
+          )}
+
+          {problemsLoading && <Spinner label="Loading problem statements..." />}
+          {!problemsLoading && problems.length === 0 && (
+            <EmptyState
+              icon={<Target className="h-5 w-5" />}
+              title="No problem statements yet"
+              description="Contribute a problem statement using the button above."
+            />
+          )}
+          {!problemsLoading && problems.length > 0 && (
+            <div className="divide-y divide-[--color-border]">
+              {problems.map((p) => (
+                <div key={p._id} className="flex flex-col md:flex-row md:items-center justify-between gap-4 py-4">
+                  <div className="space-y-1 max-w-2xl">
+                    <div className="flex items-center gap-2">
+                      <span className="font-mono text-xs font-bold text-[--color-primary]">{p.code}</span>
+                      <p className="text-sm font-semibold text-[--color-text]">{p.title}</p>
+                      <Badge tone={p.difficulty === "hard" ? "danger" : p.difficulty === "medium" ? "warning" : "success"}>
+                        {p.difficulty}
+                      </Badge>
+                    </div>
+                    <p className="text-xs text-[--color-muted] line-clamp-2">{p.description}</p>
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-[--color-muted] pt-1">
+                      {p.domain && <span className="bg-slate-100 px-2 py-0.5 rounded text-[11px]">{p.domain}</span>}
+                      {p.requiredSkills.length > 0 && (
+                        <span>Skills: {p.requiredSkills.join(", ")}</span>
+                      )}
+                      {p.capacity && <span>Capacity: {p.capacity} teams</span>}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <Badge tone={p.status === "active" ? "success" : "muted"}>{p.status}</Badge>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => handleToggleStatus(p._id, p.status)}
+                      loading={setStatusMut.isPending}
+                    >
+                      {p.status === "active" ? "Disable" : "Enable"}
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="text-red-600 hover:bg-red-50"
+                      onClick={() => setDeletingId(p._id)}
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </Button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      <Dialog
+        open={!!deletingId}
+        onClose={() => setDeletingId(null)}
+        title="Delete Problem Statement?"
+        description="Are you sure you want to delete this problem statement? Note: Problem statements allocated to active teams cannot be deleted (they must be disabled instead)."
+      >
+        <div className="flex justify-end gap-2">
+          <Button variant="outline" onClick={() => setDeletingId(null)}>
+            Cancel
+          </Button>
+          <Button
+            className="bg-red-600 hover:bg-red-700 text-white"
+            loading={deleteMut.isPending}
+            onClick={() => deletingId && handleDelete(deletingId)}
+          >
+            Yes, Delete
+          </Button>
         </div>
       </Dialog>
     </div>
