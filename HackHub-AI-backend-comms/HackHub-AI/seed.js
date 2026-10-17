@@ -29,7 +29,7 @@ const DEMO_PASSWORD = "Password123!";
 const demoUsers = [
   { name: "Revanth", email: "revanthgopal9@gmail.com", role: "organizer" },
   { name: "Jordan Judge", email: "judge@hackhub.ai", role: "judge" },
-  { name: "Sam Admin", email: "admin@hackhub.ai", role: "admin" },
+  { name: "Syed Asif", email: "syedmunnu1418@gmail.com", role: "admin" },
   // Sample students — enough for AI team formation to form 2-3 teams.
   { name: "Priya Sharma", email: "priya@hackhub.ai", role: "student", skills: ["React", "Node.js"], interests: ["Web Development"], preferredDomain: "Web", experienceLevel: "advanced" },
   { name: "Liam Chen", email: "liam@hackhub.ai", role: "student", skills: ["Python", "TensorFlow"], interests: ["Machine Learning"], preferredDomain: "AI/ML", experienceLevel: "intermediate" },
