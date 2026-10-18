@@ -137,3 +137,50 @@ export function useQualifyRound(hackathonId: string) {
     },
   });
 }
+
+export function useUpdateRoundSchedule(hackathonId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      roundId,
+      data,
+    }: {
+      roundId: string;
+      data: {
+        startAt?: string;
+        endAt?: string;
+        startDate?: string;
+        startTime?: string;
+        endDate?: string;
+        endTime?: string;
+        durationHours?: number;
+        timezone?: string;
+        purpose?: string;
+        description?: string;
+      };
+    }) => reviewRoundsApi.updateSchedule(hackathonId, roundId, data),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["reviewRounds", hackathonId] });
+      qc.invalidateQueries({ queryKey: hackathonKeys.detail(hackathonId) });
+      qc.invalidateQueries({ queryKey: ["studentWorkspace", hackathonId] });
+    },
+  });
+}
+
+export function useUpdateRoundDeliveryMode(hackathonId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      roundId,
+      data,
+    }: {
+      roundId: string;
+      data: { roundMode: "online" | "offline"; venueDetails?: string; confirmTransition?: boolean };
+    }) => reviewRoundsApi.updateMode(hackathonId, roundId, data),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["reviewRounds", hackathonId] });
+      qc.invalidateQueries({ queryKey: hackathonKeys.detail(hackathonId) });
+      qc.invalidateQueries({ queryKey: ["studentWorkspace", hackathonId] });
+    },
+  });
+}

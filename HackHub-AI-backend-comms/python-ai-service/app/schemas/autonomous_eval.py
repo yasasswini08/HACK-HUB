@@ -134,6 +134,9 @@ class AutonomousEvaluationRequest(BaseModel):
     teamId: str
     submissionId: Optional[str] = ""
     targetCommitSha: Optional[str] = ""
+    evaluationType: Optional[str] = "fullstack"
+    roundTitle: Optional[str] = ""
+    roundNumber: Optional[int] = 1
     submission: Dict[str, Any]
     problemStatement: Optional[Dict[str, Any]] = None
     criteria: Optional[List[Dict[str, Any]]] = None

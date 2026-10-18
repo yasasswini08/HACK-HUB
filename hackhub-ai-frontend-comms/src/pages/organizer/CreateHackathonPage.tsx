@@ -69,6 +69,20 @@ export function CreateHackathonPage() {
   const [deliveryMode, setDeliveryMode] = useState<"online" | "offline" | "hybrid">("online");
   const [evaluationStrategy, setEvaluationStrategy] = useState<"manual" | "ai_assisted" | "hybrid">("ai_assisted");
 
+  // --- Physical Venue Configuration (for Offline & Hybrid) ---
+  const [venue, setVenue] = useState("");
+  const [venueAddress, setVenueAddress] = useState("");
+  const [venueCity, setVenueCity] = useState("");
+  const [venueInstructions, setVenueInstructions] = useState("");
+  const [roundModes, setRoundModes] = useState<Record<number, "online" | "offline">>({});
+
+  // Helper for effective mode per round
+  const getRoundEffectiveMode = (roundNumber: number): "online" | "offline" => {
+    if (deliveryMode === "offline") return "offline";
+    if (deliveryMode === "online") return "online";
+    return roundModes[roundNumber] || "online";
+  };
+
   // --- Evaluation configuration ---
   const [problemAllocationStrategy, setProblemAllocationStrategy] = useState<AllocationStrategy>("ai_powered"); 
   const [problemEvaluationStrategy, setProblemEvaluationStrategy] = useState<'ai_only' | 'judge_only' | 'hybrid'>('hybrid');
@@ -86,6 +100,10 @@ export function CreateHackathonPage() {
     if (!title.trim()) return toast("Title is required", "error");
     if (!allowExistingTeam && !allowIndividualAI) {
       return toast("Allow at least one team formation mode", "error");
+    }
+
+    if (deliveryMode === "offline" && !venue.trim()) {
+      return toast("Please specify the physical venue name for offline hackathon", "error");
     }
 
     const teamFormationModes = [
@@ -109,6 +127,14 @@ export function CreateHackathonPage() {
         hackathonType,
         deliveryMode,
         evaluationStrategy,
+        venue: venue.trim(),
+        physicalEventDetails: (venue || venueAddress || venueCity || venueInstructions) ? {
+          venueName: venue.trim(),
+          address: venueAddress.trim(),
+          city: venueCity.trim(),
+          instructions: venueInstructions.trim(),
+        } : undefined,
+        roundModes: deliveryMode === "hybrid" ? roundModes : undefined,
         problemAllocationStrategy,
         problemEvaluationStrategy,
         registrationFee,
@@ -340,12 +366,14 @@ export function CreateHackathonPage() {
                     {/* Delivery Mode Selection */}
                     <div className="mt-6">
                       <h3 className="font-bold text-sm text-[var(--hackhub-ink)] mb-2">Delivery Mode</h3>
-                      <p className="text-xs text-[var(--hackhub-ink)]/70 mb-3">Choose whether this event takes place virtually, at an on-site venue, or both.</p>
+                      <p className="text-xs text-[var(--hackhub-ink)]/70 mb-3">
+                        Choose whether this event operates online via AI evaluation, at a physical venue with manual judging, or hybrid with round-level control.
+                      </p>
                       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                         {[
-                          { mode: "online" as const, title: "Online", desc: "Remote submissions & AI-assisted screening" },
-                          { mode: "offline" as const, title: "Offline", desc: "In-person venue with balanced judge booths" },
-                          { mode: "hybrid" as const, title: "Hybrid", desc: "Online preliminary rounds + in-person finals" },
+                          { mode: "online" as const, title: "Online", desc: "Remote submissions & automated AI agent evaluation" },
+                          { mode: "offline" as const, title: "Offline", desc: "On-site venue with manual judge evaluation & score entry" },
+                          { mode: "hybrid" as const, title: "Hybrid", desc: "Organizer-selected Online or Offline workflow per round" },
                         ].map((item) => (
                           <div
                             key={item.mode}
@@ -363,34 +391,165 @@ export function CreateHackathonPage() {
                       </div>
                     </div>
 
-                    <div className="mt-6">
-                      <h3 className="font-bold text-sm text-[var(--hackhub-ink)] mb-3">Recommended Judging Structure</h3>
-                      <div className="space-y-3">
-                        {HACKATHON_TYPE_CONFIGS[hackathonType].rounds.map((round) => (
-                          <div key={round.roundNumber} className="flex flex-col sm:flex-row gap-4 p-4 rounded-xl border-2 border-[var(--hackhub-ink)]/10 bg-white">
-                            <div className="shrink-0">
-                              <div className="flex h-8 w-8 items-center justify-center rounded-full bg-[var(--hackhub-cream)] border-2 border-[var(--hackhub-ink)]/20 text-xs font-bold text-[var(--hackhub-ink)]">
-                                R{round.roundNumber}
-                              </div>
-                            </div>
-                            <div>
-                              <div className="flex items-center gap-2">
-                                <h4 className="font-bold text-sm text-[var(--hackhub-ink)]">{round.title}</h4>
-                                <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
-                                  round.evaluationMethod === 'ai' 
-                                    ? 'bg-[var(--hackhub-orange)]/10 text-[var(--hackhub-orange)] border-[var(--hackhub-orange)]/20' 
-                                    : 'bg-[var(--hackhub-blue)]/10 text-[var(--hackhub-blue)] border-[var(--hackhub-blue)]/20'
-                                }`}>
-                                  {round.evaluationMethod === 'ai' ? 'AI Evaluated' : 'Judge Evaluated'}
-                                </span>
-                              </div>
-                              <p className="text-xs text-[var(--hackhub-ink)]/70 mt-1">{round.description}</p>
-                              <div className="mt-2 text-[10px] font-medium text-[var(--hackhub-ink)]/50">
-                                Submission: {round.submissionLabel}
-                              </div>
-                            </div>
+                    {/* Physical Venue Details (Required for Offline, Optional for Hybrid) */}
+                    {(deliveryMode === "offline" || deliveryMode === "hybrid") && (
+                      <div className="mt-5 p-4 rounded-xl border-2 border-[var(--hackhub-ink)]/15 bg-white space-y-3">
+                        <div className="flex items-center justify-between">
+                          <h4 className="font-bold text-xs uppercase tracking-wider text-[var(--hackhub-ink)]">
+                            Physical Venue & Attendance Details {deliveryMode === "offline" && <span className="text-rose-600">*</span>}
+                          </h4>
+                          <span className="text-[10px] font-semibold text-slate-500">
+                            {deliveryMode === "offline" ? "Required for In-Person Event" : "Optional for Hybrid In-Person Rounds"}
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <div>
+                            <Label htmlFor="venueName" className="text-xs">Venue / Campus Name {deliveryMode === "offline" && "*"}</Label>
+                            <Input
+                              id="venueName"
+                              placeholder="e.g. Main Auditorium, Tech Innovation Hub"
+                              value={venue}
+                              onChange={(e) => setVenue(e.target.value)}
+                              className="mt-1 text-xs"
+                            />
                           </div>
-                        ))}
+                          <div>
+                            <Label htmlFor="venueCity" className="text-xs">City</Label>
+                            <Input
+                              id="venueCity"
+                              placeholder="e.g. San Francisco, CA"
+                              value={venueCity}
+                              onChange={(e) => setVenueCity(e.target.value)}
+                              className="mt-1 text-xs"
+                            />
+                          </div>
+                        </div>
+                        <div>
+                          <Label htmlFor="venueAddress" className="text-xs">Address</Label>
+                          <Input
+                            id="venueAddress"
+                            placeholder="e.g. 500 Innovation Boulevard, 3rd Floor"
+                            value={venueAddress}
+                            onChange={(e) => setVenueAddress(e.target.value)}
+                            className="mt-1 text-xs"
+                          />
+                        </div>
+                        <div>
+                          <Label htmlFor="venueInstructions" className="text-xs">Attendance & Check-in Instructions</Label>
+                          <Textarea
+                            id="venueInstructions"
+                            placeholder="e.g. In-person registration starts at 08:30 AM. Photo ID and personal laptop required for offline inspection."
+                            value={venueInstructions}
+                            onChange={(e) => setVenueInstructions(e.target.value)}
+                            rows={2}
+                            className="mt-1 text-xs"
+                          />
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Recommended Judging Structure Preview */}
+                    <div className="mt-6">
+                      <div className="flex items-center justify-between mb-3">
+                        <div>
+                          <h3 className="font-bold text-sm text-[var(--hackhub-ink)]">
+                            Recommended Judging Structure
+                          </h3>
+                          <p className="text-xs text-slate-500">
+                            {deliveryMode === "online"
+                              ? "Online hackathon: All rounds default to automated AI evaluation."
+                              : deliveryMode === "offline"
+                              ? "Offline hackathon: All rounds default to in-person judge evaluation and manual score entry."
+                              : "Hybrid hackathon: Choose Online (AI) or Offline (Judge) for each round."}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="space-y-3">
+                        {HACKATHON_TYPE_CONFIGS[hackathonType].rounds.map((round) => {
+                          const effectiveMode = getRoundEffectiveMode(round.roundNumber);
+                          const isAiEvaluated = effectiveMode === "online";
+
+                          return (
+                            <div
+                              key={round.roundNumber}
+                              className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 p-4 rounded-xl border-2 border-[var(--hackhub-ink)]/10 bg-white"
+                            >
+                              <div className="flex items-start gap-3.5 min-w-0">
+                                <div className="shrink-0">
+                                  <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[var(--hackhub-cream)] border-2 border-[var(--hackhub-ink)]/20 text-xs font-bold text-[var(--hackhub-ink)]">
+                                    R{round.roundNumber}
+                                  </div>
+                                </div>
+                                <div>
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <h4 className="font-bold text-sm text-[var(--hackhub-ink)]">
+                                      {round.title}
+                                    </h4>
+                                    <span
+                                      className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
+                                        isAiEvaluated
+                                          ? "bg-[var(--hackhub-orange)]/10 text-[var(--hackhub-orange)] border-[var(--hackhub-orange)]/20"
+                                          : "bg-[var(--hackhub-blue)]/10 text-[var(--hackhub-blue)] border-[var(--hackhub-blue)]/20"
+                                      }`}
+                                    >
+                                      {isAiEvaluated ? "AI Evaluated" : "Judge Evaluated"}
+                                    </span>
+                                    {deliveryMode === "hybrid" && (
+                                      <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 bg-slate-100 px-1.5 py-0.5 rounded">
+                                        {effectiveMode}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <p className="text-xs text-[var(--hackhub-ink)]/70 mt-1 max-w-xl">
+                                    {round.description}
+                                  </p>
+                                  <div className="mt-1.5 text-[10px] font-medium text-[var(--hackhub-ink)]/50">
+                                    Submission: {round.submissionLabel}
+                                  </div>
+                                </div>
+                              </div>
+
+                              {/* Per-round selector for Hybrid mode */}
+                              {deliveryMode === "hybrid" && (
+                                <div className="shrink-0 flex items-center gap-1 p-1 rounded-xl bg-slate-100 border border-slate-200">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setRoundModes({
+                                        ...roundModes,
+                                        [round.roundNumber]: "online",
+                                      })
+                                    }
+                                    className={`px-2.5 py-1 text-xs font-bold rounded-lg transition-all ${
+                                      effectiveMode === "online"
+                                        ? "bg-[var(--hackhub-orange)] text-white shadow-sm"
+                                        : "text-slate-600 hover:text-slate-900"
+                                    }`}
+                                  >
+                                    Online (AI)
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setRoundModes({
+                                        ...roundModes,
+                                        [round.roundNumber]: "offline",
+                                      })
+                                    }
+                                    className={`px-2.5 py-1 text-xs font-bold rounded-lg transition-all ${
+                                      effectiveMode === "offline"
+                                        ? "bg-[var(--hackhub-blue)] text-white shadow-sm"
+                                        : "text-slate-600 hover:text-slate-900"
+                                    }`}
+                                  >
+                                    Offline (Judge)
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
                       </div>
                     </div>
                   </div>

@@ -1,9 +1,11 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useMemo } from "react";
+import { Link } from "react-router-dom";
 import {
   Rocket,
   Save,
   CheckCircle2,
   AlertTriangle,
+  AlertCircle,
   GitBranch,
   Globe,
   FileText,
@@ -11,17 +13,14 @@ import {
   Presentation,
   ShieldCheck,
   Bot,
-  HelpCircle,
-  Sparkles,
   Send,
   Loader2,
   Lock,
   Layers,
-  Circle,
-  ExternalLink,
-  ChevronDown,
-  ChevronUp,
+  Clock,
   History,
+  Sparkles,
+  Users,
 } from "lucide-react";
 import { Card } from "@/components/ui/Card";
 import { Button } from "@/components/ui/Button";
@@ -30,36 +29,99 @@ import { Input } from "@/components/ui/Input";
 import { Textarea } from "@/components/ui/Textarea";
 import { Label } from "@/components/ui/Label";
 import { Dialog } from "@/components/ui/Dialog";
-import { StatusBadge } from "@/components/common/StatusBadge";
-import { OriginalityPreCheckModal } from "@/components/student/OriginalityPreCheckModal";
-import { StudentRoundTimeline } from "./StudentRoundTimeline";
+import {
+  StudentRoundTabs,
+  StudentRoundProgressCard,
+  StudentReadinessChecklistCard,
+  getRoundStatusInfoHelper,
+} from "./StudentRoundTimeline";
 import { useSaveDraft, useSubmitProject } from "@/hooks/useSubmissions";
 import { useStudentPreCheck } from "@/hooks/useOriginality";
 import { useAskAssistant, useInvalidateWorkspace } from "@/hooks/useStudentWorkspace";
 import { submissionsApi } from "@/api/submissions";
 import { useToast } from "@/hooks/useToast";
 import { useReviewRounds } from "@/hooks/useReviewRounds";
+import { cn } from "@/lib/utils";
 import type { StudentWorkspaceData } from "@/api/studentWorkspace";
 import type { PreCheckResult } from "@/api/originality";
-import type { SubmissionVersion } from "@/types";
+import type { SubmissionVersion, ReviewRound } from "@/types";
 
 interface HackathonBaseSectionProps {
   data: StudentWorkspaceData;
 }
 
+function useCountdownTimer(targetDeadline: string | Date | null | undefined) {
+  const [timeLeft, setTimeLeft] = useState<{
+    days: number;
+    hours: number;
+    minutes: number;
+    seconds: number;
+    formatted: string;
+    isExpired: boolean;
+  }>({
+    days: 0,
+    hours: 0,
+    minutes: 0,
+    seconds: 0,
+    formatted: "Closes at Round End",
+    isExpired: false,
+  });
+
+  useEffect(() => {
+    if (!targetDeadline) {
+      setTimeLeft({
+        days: 0,
+        hours: 0,
+        minutes: 0,
+        seconds: 0,
+        formatted: "Closes at Round End",
+        isExpired: false,
+      });
+      return;
+    }
+
+    const calc = () => {
+      const now = new Date().getTime();
+      const target = new Date(targetDeadline).getTime();
+      const diff = target - now;
+
+      if (diff <= 0) {
+        setTimeLeft({
+          days: 0,
+          hours: 0,
+          minutes: 0,
+          seconds: 0,
+          formatted: "Submission Window Closed",
+          isExpired: true,
+        });
+        return;
+      }
+
+      const days = Math.floor(diff / (1000 * 60 * 60 * 24));
+      const hours = Math.floor((diff % (1000 * 60 * 60 * 24)) / (1000 * 60 * 60));
+      const minutes = Math.floor((diff % (1000 * 60 * 60)) / (1000 * 60));
+      const seconds = Math.floor((diff % (1000 * 60)) / 1000);
+
+      const formatted =
+        days > 0
+          ? `Closes in ${days}d ${hours.toString().padStart(2, "0")}h ${minutes.toString().padStart(2, "0")}m`
+          : `Closes in ${hours.toString().padStart(2, "0")}h ${minutes.toString().padStart(2, "0")}m ${seconds.toString().padStart(2, "0")}s`;
+
+      setTimeLeft({ days, hours, minutes, seconds, formatted, isExpired: false });
+    };
+
+    calc();
+    const interval = setInterval(calc, 1000);
+    return () => clearInterval(interval);
+  }, [targetDeadline]);
+
+  return timeLeft;
+}
+
 export function HackathonBaseSection({ data }: HackathonBaseSectionProps) {
   const hackathon = data?.hackathon || ({} as any);
-  const team = data?.team;
-  const submission = data?.submission;
-  const originalityPreCheck = data?.originalityPreCheck;
-  const originalityReport = data?.originalityReport;
-  const aiScreening = data?.aiScreening;
-  const readinessChecklist = data?.readinessChecklist || {
-    completedCount: 0,
-    totalCount: 10,
-    isReady: false,
-    items: [],
-  };
+  const team = data?.team || null;
+  const submission = data?.submission || null;
   const { toast } = useToast();
   const invalidateWorkspace = useInvalidateWorkspace();
 
@@ -68,22 +130,59 @@ export function HackathonBaseSection({ data }: HackathonBaseSectionProps) {
   const submitMut = useSubmitProject(hackathonId);
   const preCheckMut = useStudentPreCheck(hackathonId);
   const askAssistantMut = useAskAssistant(hackathonId);
-  const { data: fetchedRoundsData } = useReviewRounds(hackathonId);
+  const {
+    data: fetchedRoundsData,
+    isLoading: roundsLoading,
+    isError: roundsError,
+    error: roundsErr,
+    refetch: refetchRounds,
+  } = useReviewRounds(hackathonId);
 
-  const reviewRounds = (data?.reviewRounds && data.reviewRounds.length > 0)
-    ? (data.reviewRounds as any[])
-    : ((fetchedRoundsData?.reviewRounds || []) as any[]);
+  const reviewRounds: ReviewRound[] = useMemo(() => {
+    if (data?.reviewRounds && data.reviewRounds.length > 0) {
+      return data.reviewRounds as any[];
+    }
+    if (fetchedRoundsData) {
+      if (Array.isArray(fetchedRoundsData)) return fetchedRoundsData;
+      if (Array.isArray((fetchedRoundsData as any).reviewRounds)) return (fetchedRoundsData as any).reviewRounds;
+      if (Array.isArray((fetchedRoundsData as any).rounds)) return (fetchedRoundsData as any).rounds;
+      if (Array.isArray((fetchedRoundsData as any).data)) return (fetchedRoundsData as any).data;
+    }
+    return [];
+  }, [data?.reviewRounds, fetchedRoundsData]);
+
+  const currentQualifiedRound = team?.currentQualifiedRound || 1;
   const [selectedRoundNumber, setSelectedRoundNumber] = useState<number>(() => {
-    return submission?.roundNumber || team?.currentQualifiedRound || 1;
+    return submission?.roundNumber || currentQualifiedRound;
   });
 
-  const selectedRound = reviewRounds.find((r) => r.roundNumber === selectedRoundNumber) || reviewRounds[0];
-  const currentQualifiedRound = team?.currentQualifiedRound || 1;
+  // Ensure selectedRoundNumber stays synced with accessible/active rounds
+  useEffect(() => {
+    if (reviewRounds.length > 0) {
+      const exists = reviewRounds.some((r) => r.roundNumber === selectedRoundNumber);
+      if (!exists) {
+        const active = reviewRounds.find((r) => r.status === "active");
+        setSelectedRoundNumber(active ? active.roundNumber : reviewRounds[0].roundNumber);
+      }
+    }
+  }, [reviewRounds, selectedRoundNumber]);
+
+  const selectedRound =
+    reviewRounds.find((r) => r.roundNumber === selectedRoundNumber) || reviewRounds[0] || null;
+
+  const roundInfo = selectedRound
+    ? getRoundStatusInfoHelper(selectedRound, reviewRounds, team as any, submission as any)
+    : { isLocked: false, lockReason: "", isQualified: true, roundSub: null, currentStanding: null };
+
   const isTeamEliminated = team?.status === "eliminated";
-  const isSelectedRoundLocked = isTeamEliminated || (selectedRound && selectedRound.roundNumber > currentQualifiedRound);
   const isSelectedRoundSubmissionsOpen = selectedRound?.submissionStatus === "open";
   const isSelectedRoundActive = selectedRound?.status === "active";
-  const isLocked = isSelectedRoundLocked || !isSelectedRoundSubmissionsOpen || submission?.status === "submitted";
+  const isLocked =
+    roundInfo.isLocked || !isSelectedRoundSubmissionsOpen || !isSelectedRoundActive;
+
+  // Countdown timer derived from persisted deadline or end date
+  const roundDeadline = selectedRound?.deadline || selectedRound?.endAt || hackathon?.submissionDeadline;
+  const countdown = useCountdownTimer(roundDeadline);
 
   // Form state for project info
   const [form, setForm] = useState({
@@ -96,10 +195,30 @@ export function HackathonBaseSection({ data }: HackathonBaseSectionProps) {
     techStack: "",
   });
 
+  // Sync form from round-specific submission or top-level submission
   useEffect(() => {
-    if (submission) {
+    const roundSub =
+      submission?.roundSubmissions?.find((rs) => rs.roundNumber === selectedRoundNumber) ||
+      (submission?.roundNumber === selectedRoundNumber ? submission : null);
+
+    if (roundSub) {
       setForm({
-        title: submission.projectTitle || "",
+        title:
+          (roundSub as any).title ||
+          (roundSub as any).projectTitle ||
+          submission?.projectTitle ||
+          (submission as any)?.title ||
+          "",
+        description: roundSub.description || submission?.description || "",
+        githubLink: roundSub.githubLink || submission?.githubLink || "",
+        demoLink: roundSub.demoLink || submission?.demoLink || "",
+        presentationLink: roundSub.presentationLink || submission?.presentationLink || "",
+        videoLink: roundSub.videoLink || submission?.videoLink || "",
+        techStack: (submission?.techStack || []).join(", "),
+      });
+    } else if (submission) {
+      setForm({
+        title: submission.projectTitle || (submission as any).title || "",
         description: submission.description || "",
         githubLink: submission.githubLink || "",
         demoLink: submission.demoLink || "",
@@ -108,13 +227,9 @@ export function HackathonBaseSection({ data }: HackathonBaseSectionProps) {
         techStack: (submission.techStack || []).join(", "),
       });
     }
-  }, [submission]);
+  }, [submission, selectedRoundNumber]);
 
   const [confirmSubmitOpen, setConfirmSubmitOpen] = useState(false);
-  const [preCheckModalOpen, setPreCheckModalOpen] = useState(false);
-  const [preCheckResult, setPreCheckResult] = useState<PreCheckResult | null>(null);
-
-  // Version History state
   const [historyModalOpen, setHistoryModalOpen] = useState(false);
   const [submissionHistory, setSubmissionHistory] = useState<SubmissionVersion[]>([]);
   const [historyLoading, setHistoryLoading] = useState(false);
@@ -135,18 +250,11 @@ export function HackathonBaseSection({ data }: HackathonBaseSectionProps) {
     }
   };
 
-  // Ask HackHub AI Chat state
-  const [aiQuestion, setAiQuestion] = useState("");
-  const [aiChatHistory, setAiChatHistory] = useState<
-    Array<{ sender: "user" | "ai"; text: string; confidence?: string; sources?: string[] }>
-  >([
-    {
-      sender: "ai",
-      text: `Hello! I am your HackHub AI Assistant for "${hackathon.title}". Ask me about your assigned problem, submission requirements, missing verification steps, evaluation criteria, or screening feedback!`,
-    },
-  ]);
-
   const handleSaveDraft = async () => {
+    if (isLocked) {
+      toast(roundInfo.lockReason || "Submissions for this round are locked.", "error");
+      return;
+    }
     try {
       await saveDraftMut.mutateAsync({
         title: form.title,
@@ -167,6 +275,10 @@ export function HackathonBaseSection({ data }: HackathonBaseSectionProps) {
   };
 
   const handleSubmitFinal = async () => {
+    if (isLocked) {
+      toast(roundInfo.lockReason || "Submissions for this round are locked.", "error");
+      return;
+    }
     try {
       await saveDraftMut.mutateAsync({
         title: form.title,
@@ -190,196 +302,175 @@ export function HackathonBaseSection({ data }: HackathonBaseSectionProps) {
     }
   };
 
-  const handleRunPreCheck = async () => {
-    if (!form.githubLink && !form.title) {
-      toast("Please provide at least a GitHub link or project title to run pre-check.", "info");
-      return;
-    }
-    setPreCheckModalOpen(true);
-    setPreCheckResult(null);
-    try {
-      const res = await preCheckMut.mutateAsync({
-        githubLink: form.githubLink,
-        title: form.title,
-        description: form.description,
-      });
-      setPreCheckResult(res.preCheck);
-      invalidateWorkspace(hackathon._id);
-    } catch (err) {
-      toast(err instanceof Error ? err.message : "Pre-check scan failed", "error");
-    }
-  };
-
-  const handleAskAi = async (customPrompt?: string) => {
-    const q = customPrompt || aiQuestion;
-    if (!q.trim()) return;
-
-    setAiChatHistory((prev) => [...prev, { sender: "user", text: q }]);
-    setAiQuestion("");
-
-    try {
-      const res = await askAssistantMut.mutateAsync(q);
-      setAiChatHistory((prev) => [
-        ...prev,
-        {
-          sender: "ai",
-          text: res.answer,
-          confidence: res.confidence,
-          sources: res.sourceSections,
-        },
-      ]);
-    } catch (err) {
-      setAiChatHistory((prev) => [
-        ...prev,
-        {
-          sender: "ai",
-          text: err instanceof Error ? err.message : "Sorry, I could not process your question at this moment.",
-        },
-      ]);
-    }
-  };
-
   return (
-    <div className="space-y-8">
-      {/* 1. Command Center Header */}
-      <div className="rounded-2xl border-3 border-[var(--hackhub-ink)] bg-[var(--hackhub-cream)] p-6 shadow-[4px_4px_0_var(--hackhub-ink)]">
+    <div className="space-y-6">
+      {/* 1. Project Command Center Header Card */}
+      <div className="rounded-2xl border-2.5 border-[var(--hackhub-ink)] bg-white p-5 sm:p-6 shadow-[3px_3px_0_var(--hackhub-ink)]">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div className="space-y-1">
-            <div className="flex flex-wrap items-center gap-2">
-              <Badge tone="primary">Project Command Center</Badge>
-              {submission?.status && (
-                <StatusBadge status={submission.status} />
-              )}
-              {isLocked && (
-                <Badge tone="muted" className="gap-1">
-                  <Lock className="h-3 w-3" /> Locked for Review
-                </Badge>
-              )}
-            </div>
-            <h2 className="text-2xl sm:text-3xl font-bold text-[var(--hackhub-ink)] font-[var(--font-display)] mt-2">
+          <div>
+            <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-bold text-white bg-[#FF6534]">
+              Project Command Center
+            </span>
+            <h1 className="text-2xl sm:text-3xl font-extrabold text-[var(--hackhub-ink)] font-[var(--font-display)] mt-2">
               Hackathon Base
-            </h2>
-            <p className="text-xs sm:text-sm text-[--color-muted]">
-              Manage project deliverables, run originality pre-checks, review AI evaluations, and verify submission readiness.
+            </h1>
+            <p className="text-xs sm:text-sm text-slate-600 mt-0.5 font-medium">
+              Manage your project deliverables and round progress.
             </p>
           </div>
-
-          <div className="flex flex-wrap items-center gap-2.5">
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={handleOpenHistory}
-              className="gap-1.5 text-xs"
-            >
-              <History className="h-4 w-4 text-[var(--hackhub-orange)]" /> History (v{submission?.version || 1})
-            </Button>
-            {!isLocked && (
-              <>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={handleSaveDraft}
-                  loading={saveDraftMut.isPending}
-                  className="gap-1.5"
-                >
-                  <Save className="h-4 w-4" /> Save Draft
-                </Button>
-                <Button
-                  size="sm"
-                  onClick={() => setConfirmSubmitOpen(true)}
-                  className="gap-1.5 font-bold shadow-[2px_2px_0_var(--hackhub-ink)]"
-                >
-                  <Rocket className="h-4 w-4" /> Submit Final Project
-                </Button>
-              </>
-            )}
-            {isLocked && (
-              <Badge tone="success" className="py-1.5 px-3 font-bold text-xs">
-                ✓ Submitted Final
-              </Badge>
+          <div className="flex items-center gap-2.5">
+            <Link to={`/student/hackathons/${hackathonId}/problem`}>
+              <Button
+                variant="outline"
+                className="border-2 border-[var(--hackhub-ink)] bg-white text-[var(--hackhub-ink)] hover:bg-slate-50 rounded-full font-bold text-xs px-4 py-2 shadow-[2px_2px_0_var(--hackhub-ink)] flex items-center gap-2"
+              >
+                <FileText className="h-4 w-4 text-[var(--hackhub-ink)]" />
+                View Problem Statement
+              </Button>
+            </Link>
+            {submission && (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={handleOpenHistory}
+                className="border-2 border-[var(--hackhub-ink)] bg-white text-slate-700 hover:bg-slate-50 rounded-full text-xs font-bold px-3 py-1.5 shadow-[1px_1px_0_var(--hackhub-ink)] flex items-center gap-1.5"
+              >
+                <History className="h-3.5 w-3.5" />
+                Audit v{submission.version || 1}
+              </Button>
             )}
           </div>
         </div>
       </div>
 
-      {/* Actionable Round Failure & Feedback Card */}
-      {(submission?.status === "eliminated" || aiScreening?.failedCriterion) && (
-        <Card className="border-3 border-red-500 bg-red-50/80 p-5 shadow-[4px_4px_0_#ef4444]">
-          <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-4">
-            <div className="space-y-2">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="bg-red-600 text-white font-bold text-[11px] px-2.5 py-0.5 rounded-full uppercase tracking-wider">
-                  {data?.currentRound?.title || "Active Round"} — NOT QUALIFIED
-                </span>
-                <span className="text-red-700 font-bold text-xs uppercase tracking-wider">
-                  STATUS: FAILED
-                </span>
-              </div>
-              <h3 className="text-lg font-bold text-red-950 font-[var(--font-display)]">
-                Failed Criterion: {aiScreening?.failedCriterion || "Required Milestone Unmet"}
-              </h3>
-              <p className="text-xs text-red-900 font-medium">
-                <strong>Why:</strong> {aiScreening?.failureReason || submission?.eliminationReason || "Required criteria evidence could not be independently verified."}
-              </p>
-              {aiScreening?.howToFix && (
-                <div className="rounded-xl border border-red-200 bg-white p-3 text-xs text-slate-800 space-y-1">
-                  <span className="font-bold text-emerald-800 uppercase tracking-wider text-[10px] block">
-                    How to Fix & Re-submit:
-                  </span>
-                  <p>{aiScreening.howToFix}</p>
-                </div>
-              )}
-            </div>
-
-            <div className="shrink-0 flex flex-col items-end gap-2">
-              <span className="text-[11px] text-slate-600 font-medium">
-                Version v{submission?.version || 1} evaluated
-              </span>
-              <Button
-                size="sm"
-                variant="outline"
-                className="bg-white border-red-300 text-red-700 hover:bg-red-50 text-xs font-semibold"
-                onClick={handleOpenHistory}
-              >
-                <History className="h-3.5 w-3.5 mr-1" /> View Version Audit
-              </Button>
-            </div>
+      {/* 2. Dynamic Round Tabs (Horizontal) */}
+      {roundsError && reviewRounds.length === 0 && (
+        <div className="p-4 rounded-2xl border-2 border-rose-500 bg-rose-50 text-rose-900 text-xs font-semibold flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <AlertCircle className="h-4 w-4 text-rose-600 shrink-0" />
+            <span>Failed to load hackathon rounds: {roundsErr instanceof Error ? roundsErr.message : "Network error"}</span>
           </div>
-        </Card>
+          <Button size="sm" variant="outline" onClick={() => refetchRounds()} className="text-xs bg-white">Retry</Button>
+        </div>
       )}
 
-      {/* Dynamic Multi-Round Lifecycle & Progression Timeline */}
-      {reviewRounds.length > 0 && (
-        <StudentRoundTimeline
-          hackathonId={hackathonId}
-          rounds={reviewRounds}
-          team={team as any}
-          submission={submission as any}
-          selectedRoundNumber={selectedRoundNumber}
-          onSelectRound={(roundNum) => setSelectedRoundNumber(roundNum)}
-        />
+      <StudentRoundTabs
+        rounds={reviewRounds}
+        team={team as any}
+        submission={submission as any}
+        selectedRoundNumber={selectedRoundNumber}
+        onSelectRound={(num) => setSelectedRoundNumber(num)}
+        onLockedClick={(reason) => toast(reason, "info")}
+        isLoading={roundsLoading && reviewRounds.length === 0}
+      />
+
+      {/* 3. Status Pill Row */}
+      {selectedRound && (
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-[#D1FADF] text-[#027A48] border border-emerald-300">
+            <span className="h-2 w-2 rounded-full bg-[#12B76A]" />
+            Round {selectedRound.roundNumber}{" "}
+            {selectedRound.status === "active"
+              ? "Active"
+              : selectedRound.status === "completed"
+              ? "Completed"
+              : "Upcoming"}
+          </div>
+
+          <div
+            className={cn(
+              "inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold uppercase tracking-wider border",
+              (selectedRound.roundMode || "online") === "online"
+                ? "bg-[#D1FADF] text-[#027A48] border-emerald-300"
+                : "bg-[#D1E9FF] text-[#175CD3] border-blue-300"
+            )}
+          >
+            {(selectedRound.roundMode || (hackathon?.deliveryMode === "offline" ? "offline" : "online"))} Round
+          </div>
+
+          <div
+            className={cn(
+              "inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold border",
+              selectedRound.submissionStatus === "open"
+                ? "bg-[#D1E9FF] text-[#175CD3] border-blue-300"
+                : "bg-slate-100 text-slate-600 border-slate-300"
+            )}
+          >
+            <span
+              className={cn(
+                "h-2 w-2 rounded-full",
+                selectedRound.submissionStatus === "open" ? "bg-[#2E90FA]" : "bg-slate-400"
+              )}
+            />
+            Submission {selectedRound.submissionStatus === "open" ? "Open" : "Closed"}
+          </div>
+
+          <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-[#FEF0C7] text-[#B54708] border border-amber-300">
+            <Clock className="h-3.5 w-3.5 text-[#B54708]" />
+            {countdown.formatted}
+          </div>
+        </div>
       )}
 
-      {/* 2. Top Grid: Project Info Form & Readiness Checklist */}
-      <div className="grid gap-6 lg:grid-cols-3">
-        {/* Left 2 Cols: Form */}
-        <div className="lg:col-span-2 space-y-6">
-          <Card className="p-6">
-            <div className="flex items-center justify-between mb-4">
-              <h3 className="text-lg font-bold text-[var(--hackhub-ink)] font-[var(--font-display)] flex items-center gap-2">
-                <Layers className="h-5 w-5 text-[var(--hackhub-orange)]" />
-                Project Information
-              </h3>
+      {/* Offline Event Participation Banner */}
+      {selectedRound && selectedRound.roundMode === "offline" && (
+        <div className="rounded-xl border-2 border-blue-300 bg-blue-50/70 p-4 text-xs font-medium text-blue-900 flex items-start gap-3 shadow-[1px_1px_0_#93C5FD]">
+          <Users className="h-5 w-5 text-blue-700 shrink-0 mt-0.5" />
+          <div>
+            <p className="font-bold text-sm">Offline Round — In-Person Participation</p>
+            <p className="mt-0.5 text-blue-800">
+              {hackathon?.venue ? `Venue: ${hackathon.venue}. ` : ""}
+              {hackathon?.physicalEventDetails?.address ? `${hackathon.physicalEventDetails.address}, ` : ""}
+              {hackathon?.physicalEventDetails?.city ? `${hackathon.physicalEventDetails.city}. ` : ""}
+              {hackathon?.physicalEventDetails?.instructions ||
+                "Participate at the physical venue. Human judges will inspect deliverables on-site and enter evaluation scores into HackHub."}
+            </p>
+          </div>
+        </div>
+      )}
+
+      {/* Lock banner if round is not accessible */}
+      {roundInfo.isLocked && (
+        <div className="rounded-xl border-2 border-amber-300 bg-amber-50 p-4 text-xs font-medium text-amber-900 flex items-start gap-3 shadow-[2px_2px_0_#FCD34D]">
+          <Lock className="h-4 w-4 text-amber-700 shrink-0 mt-0.5" />
+          <div>
+            <p className="font-bold text-sm">Round {selectedRoundNumber} is Currently Locked</p>
+            <p className="mt-0.5 text-amber-800">{roundInfo.lockReason}</p>
+          </div>
+        </div>
+      )}
+
+      {/* 4. Main 2-Column Grid */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        {/* Left Column: Project Information Form (~60%) */}
+        <div className="lg:col-span-7 space-y-6">
+          <div className="rounded-2xl border-2.5 border-[var(--hackhub-ink)] bg-white p-5 sm:p-6 shadow-[3px_3px_0_var(--hackhub-ink)]">
+            <div className="flex items-center justify-between mb-5">
+              <div className="flex items-center gap-2.5">
+                <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-orange-100 text-[#FF6534]">
+                  <Layers className="h-4 w-4" />
+                </div>
+                <h3 className="font-extrabold text-base text-[var(--hackhub-ink)] font-[var(--font-display)]">
+                  Project Information
+                </h3>
+              </div>
               {submission?.updatedAt && (
-                <span className="text-[11px] text-[--color-muted]">
-                  Last saved: {new Date(submission.updatedAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}
+                <span className="text-[11px] text-slate-500 font-medium">
+                  Last saved:{" "}
+                  {new Date(submission.updatedAt).toLocaleTimeString([], {
+                    hour: "numeric",
+                    minute: "2-digit",
+                  })}
                 </span>
               )}
             </div>
 
             <div className="space-y-4">
               <div>
-                <Label htmlFor="title" className="font-bold text-xs uppercase tracking-wider text-[var(--hackhub-ink)]">
+                <Label
+                  htmlFor="title"
+                  className="font-bold text-[11px] uppercase tracking-wider text-[var(--hackhub-ink)]"
+                >
                   Project Title *
                 </Label>
                 <Input
@@ -388,12 +479,15 @@ export function HackathonBaseSection({ data }: HackathonBaseSectionProps) {
                   value={form.title}
                   disabled={isLocked}
                   onChange={(e) => setForm({ ...form, title: e.target.value })}
-                  className="mt-1"
+                  className="mt-1 border-2 border-[var(--hackhub-ink)]/20 rounded-xl text-xs sm:text-sm font-medium"
                 />
               </div>
 
               <div>
-                <Label htmlFor="description" className="font-bold text-xs uppercase tracking-wider text-[var(--hackhub-ink)]">
+                <Label
+                  htmlFor="description"
+                  className="font-bold text-[11px] uppercase tracking-wider text-[var(--hackhub-ink)]"
+                >
                   Project Description & Architecture *
                 </Label>
                 <Textarea
@@ -403,12 +497,15 @@ export function HackathonBaseSection({ data }: HackathonBaseSectionProps) {
                   value={form.description}
                   disabled={isLocked}
                   onChange={(e) => setForm({ ...form, description: e.target.value })}
-                  className="mt-1"
+                  className="mt-1 border-2 border-[var(--hackhub-ink)]/20 rounded-xl text-xs sm:text-sm font-medium"
                 />
               </div>
 
               <div>
-                <Label htmlFor="techStack" className="font-bold text-xs uppercase tracking-wider text-[var(--hackhub-ink)]">
+                <Label
+                  htmlFor="techStack"
+                  className="font-bold text-[11px] uppercase tracking-wider text-[var(--hackhub-ink)]"
+                >
                   Tech Stack (comma-separated)
                 </Label>
                 <Input
@@ -417,42 +514,56 @@ export function HackathonBaseSection({ data }: HackathonBaseSectionProps) {
                   value={form.techStack}
                   disabled={isLocked}
                   onChange={(e) => setForm({ ...form, techStack: e.target.value })}
-                  className="mt-1"
+                  className="mt-1 border-2 border-[var(--hackhub-ink)]/20 rounded-xl text-xs sm:text-sm font-medium"
                 />
               </div>
 
-              <div className="grid gap-4 sm:grid-cols-2 pt-2">
+              {/* 2-Column Links Row */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 pt-1">
                 <div>
-                  <Label htmlFor="githubLink" className="font-bold text-xs uppercase tracking-wider text-[var(--hackhub-ink)] flex items-center gap-1.5">
-                    <GitBranch className="h-3.5 w-3.5" /> GitHub Repository URL
+                  <Label
+                    htmlFor="githubLink"
+                    className="font-bold text-[11px] uppercase tracking-wider text-[var(--hackhub-ink)] flex items-center gap-1.5"
+                  >
+                    <GitBranch className="h-3.5 w-3.5 text-slate-700" /> GitHub Repository URL
                   </Label>
                   <Input
                     id="githubLink"
-                    placeholder="https://github.com/org/repo"
+                    placeholder="https://github.com/your-repo"
                     value={form.githubLink}
                     disabled={isLocked}
                     onChange={(e) => setForm({ ...form, githubLink: e.target.value })}
-                    className="mt-1"
+                    className="mt-1 border-2 border-[var(--hackhub-ink)]/20 rounded-xl text-xs font-mono"
                   />
                 </div>
 
                 <div>
-                  <Label htmlFor="demoLink" className="font-bold text-xs uppercase tracking-wider text-[var(--hackhub-ink)] flex items-center gap-1.5">
-                    <Globe className="h-3.5 w-3.5" /> Live Demo URL
+                  <Label
+                    htmlFor="demoLink"
+                    className="font-bold text-[11px] uppercase tracking-wider text-[var(--hackhub-ink)] flex items-center gap-1.5"
+                  >
+                    <Globe className="h-3.5 w-3.5 text-slate-700" /> Live Demo URL
                   </Label>
                   <Input
                     id="demoLink"
-                    placeholder="https://my-demo-app.vercel.app"
+                    placeholder="https://your-demo.vercel.app"
                     value={form.demoLink}
                     disabled={isLocked}
                     onChange={(e) => setForm({ ...form, demoLink: e.target.value })}
-                    className="mt-1"
+                    className="mt-1 border-2 border-[var(--hackhub-ink)]/20 rounded-xl text-xs font-mono"
                   />
                 </div>
+              </div>
 
+              {/* Optional Slide / Video links based on round requirements */}
+              {(selectedRound?.submissionType === "presentation" ||
+                selectedRound?.submissionRequirements?.presentation) && (
                 <div>
-                  <Label htmlFor="presentationLink" className="font-bold text-xs uppercase tracking-wider text-[var(--hackhub-ink)] flex items-center gap-1.5">
-                    <Presentation className="h-3.5 w-3.5" /> Slide Deck / PPT URL
+                  <Label
+                    htmlFor="presentationLink"
+                    className="font-bold text-[11px] uppercase tracking-wider text-[var(--hackhub-ink)] flex items-center gap-1.5"
+                  >
+                    <Presentation className="h-3.5 w-3.5 text-slate-700" /> Slide Deck / Document URL
                   </Label>
                   <Input
                     id="presentationLink"
@@ -460,496 +571,157 @@ export function HackathonBaseSection({ data }: HackathonBaseSectionProps) {
                     value={form.presentationLink}
                     disabled={isLocked}
                     onChange={(e) => setForm({ ...form, presentationLink: e.target.value })}
-                    className="mt-1"
+                    className="mt-1 border-2 border-[var(--hackhub-ink)]/20 rounded-xl text-xs font-mono"
                   />
                 </div>
+              )}
 
+              {(selectedRound?.submissionType === "demo" ||
+                selectedRound?.submissionType === "video" ||
+                selectedRound?.submissionRequirements?.video) && (
                 <div>
-                  <Label htmlFor="videoLink" className="font-bold text-xs uppercase tracking-wider text-[var(--hackhub-ink)] flex items-center gap-1.5">
-                    <Video className="h-3.5 w-3.5" /> Demo Video URL
+                  <Label
+                    htmlFor="videoLink"
+                    className="font-bold text-[11px] uppercase tracking-wider text-[var(--hackhub-ink)] flex items-center gap-1.5"
+                  >
+                    <Video className="h-3.5 w-3.5 text-slate-700" /> Screen Recording / Demo Video URL
                   </Label>
                   <Input
                     id="videoLink"
-                    placeholder="https://youtube.com/watch?v=..."
+                    placeholder="https://youtube.com/watch?v=... or loom.com"
                     value={form.videoLink}
                     disabled={isLocked}
                     onChange={(e) => setForm({ ...form, videoLink: e.target.value })}
-                    className="mt-1"
+                    className="mt-1 border-2 border-[var(--hackhub-ink)]/20 rounded-xl text-xs font-mono"
                   />
                 </div>
-              </div>
-
-              {!isLocked && (
-                <div className="flex justify-end gap-3 pt-3">
-                  <Button
-                    variant="outline"
-                    onClick={handleSaveDraft}
-                    loading={saveDraftMut.isPending}
-                  >
-                    <Save className="h-4 w-4" /> Save Project Draft
-                  </Button>
-                </div>
               )}
-            </div>
-          </Card>
-        </div>
 
-        {/* Right Col: Submission Readiness Checklist */}
-        <div className="space-y-6">
-          <Card className="p-6">
-            <div className="mb-4">
-              <h3 className="text-base font-bold text-[var(--hackhub-ink)] font-[var(--font-display)]">
-                Readiness Checklist
-              </h3>
-              <p className="text-xs text-[--color-muted]">
-                {readinessChecklist.completedCount} of {readinessChecklist.totalCount} requirements satisfied
-              </p>
-            </div>
-
-            {/* Meter */}
-            <div className="h-3 w-full rounded-full bg-slate-100 overflow-hidden mb-4 border border-slate-200">
-              <div
-                className={`h-full rounded-full transition-all duration-500 ${
-                  readinessChecklist.isReady ? "bg-emerald-500" : "bg-[var(--hackhub-orange)]"
-                }`}
-                style={{
-                  width: `${Math.round(
-                    (readinessChecklist.completedCount / readinessChecklist.totalCount) * 100
-                  )}%`,
-                }}
-              />
-            </div>
-
-            <div className="space-y-2">
-              {(readinessChecklist?.items || []).map((item) => (
-                <div
-                  key={item.id}
-                  className="flex items-center justify-between rounded-xl border border-[--color-border] bg-white p-2.5 text-xs"
+              {/* Action Buttons Row */}
+              <div className="flex flex-wrap items-center gap-3 pt-3">
+                <Button
+                  type="button"
+                  onClick={handleSaveDraft}
+                  disabled={isLocked || saveDraftMut.isPending}
+                  className="bg-[#FF6534] hover:bg-[#E55729] text-white border-2 border-[var(--hackhub-ink)] rounded-full font-bold text-xs sm:text-sm px-6 py-2.5 shadow-[2px_2px_0_var(--hackhub-ink)] flex items-center gap-2"
                 >
-                  <div className="flex items-center gap-2 min-w-0">
-                    {item.completed ? (
-                      <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
-                    ) : item.required ? (
-                      <AlertTriangle className="h-4 w-4 text-amber-500 shrink-0" />
-                    ) : (
-                      <Circle className="h-4 w-4 text-slate-300 shrink-0" />
-                    )}
-                    <span className={`font-semibold truncate ${item.completed ? "text-slate-800" : "text-slate-500"}`}>
-                      {item.label}
-                    </span>
-                  </div>
-                  <span className="text-[10px] text-[--color-muted] shrink-0 ml-1">
-                    {item.hint}
-                  </span>
-                </div>
-              ))}
-            </div>
+                  {saveDraftMut.isPending ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <Save className="h-4 w-4" />
+                  )}
+                  Save Draft
+                </Button>
 
-            <div className="mt-4 pt-3 border-t border-[--color-border]">
-              <Button
-                variant="outline"
-                size="sm"
-                className="w-full text-xs"
-                onClick={handleRunPreCheck}
-                loading={preCheckMut.isPending}
-              >
-                <ShieldCheck className="h-3.5 w-3.5 text-[var(--hackhub-orange)]" /> Run Originality Pre-Check
-              </Button>
-            </div>
-          </Card>
-        </div>
-      </div>
-
-      {/* 3. Section C & D: Originality Analysis & AI Technical Screening Cards */}
-      <div className="grid gap-6 md:grid-cols-2">
-        {/* C. Originality Pre-Check Card */}
-        <Card className="p-6">
-          <div className="flex items-center justify-between mb-4">
-            <div className="flex items-center gap-2">
-              <ShieldCheck className="h-5 w-5 text-emerald-600" />
-              <h3 className="text-base font-bold text-[var(--hackhub-ink)] font-[var(--font-display)]">
-                Originality & Provenance Pre-Check
-              </h3>
-            </div>
-            {originalityReport ? (
-              <Badge tone={originalityReport.riskLevel === "low" || originalityReport.riskLevel === "clear" ? "success" : "warning"}>
-                Score: {originalityReport.originalityScore}%
-              </Badge>
-            ) : originalityPreCheck ? (
-              <Badge tone={originalityPreCheck.riskLevel === "low" ? "success" : "warning"}>
-                Score: {originalityPreCheck.originalityScore}%
-              </Badge>
-            ) : (
-              <Badge tone="muted">Not Run Yet</Badge>
-            )}
-          </div>
-
-          <p className="text-xs text-[--color-muted] mb-4">
-            Advisory scan verifying repository history, commit continuity, provenance, and code similarity before final judging.
-          </p>
-
-          {originalityReport ? (
-            <div className="space-y-3">
-              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs space-y-1.5">
-                <div className="flex justify-between">
-                  <span className="text-slate-500">Risk Assessment:</span>
-                  <span className="font-bold capitalize text-slate-800">{originalityReport.riskLevel}</span>
-                </div>
-                {originalityReport.provenance && (
-                  <>
-                    <div className="flex justify-between">
-                      <span className="text-slate-500">Repo Age:</span>
-                      <span className="font-semibold text-slate-800">{originalityReport.provenance.repoAgeDays || 0} days</span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span className="text-slate-500">Fork Status:</span>
-                      <span className="font-semibold text-slate-800">
-                        {originalityReport.provenance.isFork ? "Forked upstream" : "Original standalone repo"}
-                      </span>
-                    </div>
-                  </>
-                )}
-                {originalityReport.summary && (
-                  <p className="text-slate-600 italic pt-1 border-t border-slate-200">
-                    "{originalityReport.summary}"
-                  </p>
-                )}
+                <Button
+                  type="button"
+                  onClick={() => setConfirmSubmitOpen(true)}
+                  disabled={isLocked || submitMut.isPending}
+                  className="bg-white hover:bg-slate-50 text-[var(--hackhub-ink)] border-2 border-[var(--hackhub-ink)] rounded-full font-bold text-xs sm:text-sm px-6 py-2.5 shadow-[2px_2px_0_var(--hackhub-ink)] flex items-center gap-2"
+                >
+                  {submitMut.isPending ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <Send className="h-4 w-4" />
+                  )}
+                  Submit Round {selectedRoundNumber}
+                </Button>
               </div>
             </div>
-          ) : originalityPreCheck ? (
-            <div className="space-y-3">
-              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs space-y-1.5">
-                <div className="flex justify-between">
-                  <span className="text-slate-500">Risk Assessment:</span>
-                  <span className="font-bold capitalize text-slate-800">{originalityPreCheck.riskLevel}</span>
-                </div>
-                {originalityPreCheck.repositorySignals?.map((sig, i) => (
-                  <div key={i} className="flex justify-between">
-                    <span className="text-slate-500">{sig.name}:</span>
-                    <span className="font-semibold text-slate-800">{sig.details}</span>
-                  </div>
-                ))}
-              </div>
-            </div>
-          ) : (
-            <div className="py-4 text-center text-xs text-[--color-muted]">
-              No pre-check report generated yet. Run a pre-check anytime to inspect signals.
-            </div>
-          )}
-
-          <div className="mt-4 pt-3 border-t border-[--color-border] flex justify-end">
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={handleRunPreCheck}
-              loading={preCheckMut.isPending}
-              className="text-xs"
-            >
-              <ShieldCheck className="h-3.5 w-3.5" /> Scan Repository
-            </Button>
-          </div>
-        </Card>
-
-        {/* D. AI Technical Screening Card */}
-        <Card className="p-6">
-          <div className="flex items-center justify-between mb-4">
-            <div className="flex items-center gap-2">
-              <Bot className="h-5 w-5 text-purple-600" />
-              <h3 className="text-base font-bold text-[var(--hackhub-ink)] font-[var(--font-display)]">
-                AI Technical Screening
-              </h3>
-            </div>
-            {aiScreening?.status === "completed" ? (
-              <Badge tone="primary">Score: {aiScreening.technicalScore ?? "N/A"}/100</Badge>
-            ) : (
-              <Badge tone="muted">{aiScreening?.status || "Pending Screening"}</Badge>
-            )}
-          </div>
-
-          <p className="text-xs text-[--color-muted] mb-4">
-            Automated technical evaluation of code structure, architectural feasibility, documentation, and innovation.
-          </p>
-
-          {aiScreening && aiScreening.status === "completed" ? (
-            <div className="space-y-3">
-              {/* Breakdown */}
-              {aiScreening.criteriaBreakdown && aiScreening.criteriaBreakdown.length > 0 && (
-                <div className="space-y-1.5">
-                  {aiScreening.criteriaBreakdown.map((crit, i) => (
-                    <div key={i} className="space-y-1">
-                      <div className="flex justify-between text-xs">
-                        <span className="font-semibold text-slate-700">{crit.criterion}</span>
-                        <span className="font-bold text-slate-900">{crit.score}/{crit.maxScore}</span>
-                      </div>
-                      <div className="h-1.5 w-full rounded-full bg-slate-100 overflow-hidden">
-                        <div
-                          className="h-full bg-purple-500 rounded-full"
-                          style={{ width: `${Math.round((crit.score / crit.maxScore) * 100)}%` }}
-                        />
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-
-              {aiScreening.strengths && aiScreening.strengths.length > 0 && (
-                <div className="rounded-xl border border-emerald-200 bg-emerald-50/50 p-2.5 text-xs">
-                  <span className="font-bold text-emerald-800">Key Strengths: </span>
-                  <span className="text-emerald-900">{aiScreening.strengths.slice(0, 2).join("; ")}</span>
-                </div>
-              )}
-
-              {aiScreening.summary && (
-                <p className="text-xs text-slate-600 line-clamp-2 italic">
-                  "{aiScreening.summary}"
-                </p>
-              )}
-            </div>
-          ) : (
-            <div className="py-6 text-center text-xs text-[--color-muted]">
-              AI screening runs automatically during the evaluation round. Once completed, scores and feedback breakdown will appear here.
-            </div>
-          )}
-        </Card>
-      </div>
-
-      {/* 4. Section F: ASK HACKHUB AI (Authorized Context-Aware Student Assistant) */}
-      <Card className="p-6 border-3 border-[var(--hackhub-ink)] shadow-[4px_4px_0_var(--hackhub-ink)]">
-        <div className="flex items-center justify-between mb-4">
-          <div className="flex items-center gap-2.5">
-            <div className="rounded-xl border-2 border-[var(--hackhub-ink)] bg-orange-100 p-2 text-[var(--hackhub-orange)] shadow-[2px_2px_0_var(--hackhub-ink)]">
-              <Sparkles className="h-5 w-5" />
-            </div>
-            <div>
-              <h3 className="text-lg font-bold text-[var(--hackhub-ink)] font-[var(--font-display)]">
-                Ask HackHub AI
-              </h3>
-              <p className="text-xs text-[--color-muted]">
-                Context-aware assistant scoped strictly to your hackathon, team, and assigned deliverables.
-              </p>
-            </div>
           </div>
         </div>
 
-        {/* Quick prompt chips */}
-        <div className="flex flex-wrap gap-2 mb-4">
-          {[
-            "What is our assigned problem?",
-            "What are the submission requirements?",
-            "What is still incomplete?",
-            "When is the submission deadline?",
-            "Explain our evaluation criteria.",
-            "Summarize our latest screening report.",
-          ].map((prompt, i) => (
-            <button
-              key={i}
-              onClick={() => handleAskAi(prompt)}
-              disabled={askAssistantMut.isPending}
-              className="rounded-full border border-[var(--hackhub-ink)] bg-[var(--hackhub-cream)] px-3 py-1 text-xs font-semibold text-[var(--hackhub-ink)] hover:bg-white shadow-[1px_1px_0_var(--hackhub-ink)] transition-transform active:scale-95 disabled:opacity-50"
-            >
-              {prompt}
-            </button>
-          ))}
-        </div>
-
-        {/* Chat Stream Window */}
-        <div className="h-64 overflow-y-auto rounded-xl border-2 border-[var(--hackhub-ink)] bg-slate-50/70 p-4 space-y-3">
-          {aiChatHistory.map((msg, i) => (
-            <div
-              key={i}
-              className={`flex flex-col ${msg.sender === "user" ? "items-end" : "items-start"}`}
-            >
-              <div
-                className={`max-w-[85%] rounded-2xl p-3 text-xs sm:text-sm ${
-                  msg.sender === "user"
-                    ? "bg-[var(--hackhub-orange)] text-white font-medium shadow-[2px_2px_0_var(--hackhub-ink)]"
-                    : "bg-white text-[var(--hackhub-ink)] border border-[var(--hackhub-ink)] shadow-[2px_2px_0_rgba(0,0,0,0.06)] leading-relaxed whitespace-pre-line"
-                }`}
-              >
-                {msg.text}
-              </div>
-              {msg.sources && msg.sources.length > 0 && (
-                <div className="mt-1 flex items-center gap-1 text-[10px] text-[--color-muted]">
-                  <span>Sources: {msg.sources.join(", ")}</span>
-                </div>
-              )}
-            </div>
-          ))}
-
-          {askAssistantMut.isPending && (
-            <div className="flex items-center gap-2 rounded-2xl bg-white p-3 text-xs border border-[var(--hackhub-ink)] text-[--color-muted] w-fit">
-              <Loader2 className="h-4 w-4 animate-spin text-[var(--hackhub-orange)]" />
-              <span>HackHub AI is analyzing your hackathon context...</span>
-            </div>
-          )}
-        </div>
-
-        {/* Chat Input Bar */}
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            handleAskAi();
-          }}
-          className="mt-3 flex gap-2"
-        >
-          <Input
-            placeholder="Ask any question about your project, problem, criteria, or deadlines..."
-            value={aiQuestion}
-            onChange={(e) => setAiQuestion(e.target.value)}
-            disabled={askAssistantMut.isPending}
-            className="flex-1"
+        {/* Right Column: Round Progress & Readiness Checklist (~40%) */}
+        <div className="lg:col-span-5 space-y-6">
+          <StudentRoundProgressCard
+            rounds={reviewRounds}
+            team={team as any}
+            submission={submission as any}
+            selectedRoundNumber={selectedRoundNumber}
+            isLoading={roundsLoading && reviewRounds.length === 0}
           />
-          <Button
-            type="submit"
-            disabled={!aiQuestion.trim() || askAssistantMut.isPending}
-            className="gap-1.5 shrink-0"
-          >
-            <Send className="h-4 w-4" /> Ask
-          </Button>
-        </form>
-      </Card>
 
-      {/* 5. Section G: Evaluation Preview ("How Will My Project Be Evaluated?") */}
-      <Card className="p-6">
-        <div className="flex items-center justify-between mb-4">
-          <div>
-            <h3 className="text-lg font-bold text-[var(--hackhub-ink)] font-[var(--font-display)]">
-              How Will My Project Be Evaluated?
-            </h3>
-            <p className="text-xs text-[--color-muted]">
-              Official evaluation rubric configured by {hackathon.title} organizers
-            </p>
-          </div>
+          <StudentReadinessChecklistCard
+            team={team as any}
+            submission={submission as any}
+            form={form}
+          />
         </div>
+      </div>
 
-        {(hackathon.evaluationCriteria || []).length > 0 ? (
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            {hackathon.evaluationCriteria?.map((crit, i) => (
-              <div
-                key={i}
-                className="rounded-xl border border-[--color-border] bg-white p-4 space-y-2 shadow-sm"
-              >
-                <div className="flex items-center justify-between">
-                  <h4 className="font-bold text-sm text-[var(--hackhub-ink)]">
-                    {crit.name}
-                  </h4>
-                  <Badge tone="primary">{crit.weight}%</Badge>
-                </div>
-                {crit.description && (
-                  <p className="text-xs text-[--color-muted]">
-                    {crit.description}
-                  </p>
-                )}
-                {/* Visual bar */}
-                <div className="h-2 w-full rounded-full bg-slate-100 overflow-hidden">
-                  <div
-                    className="h-full bg-[var(--hackhub-orange)] rounded-full"
-                    style={{ width: `${crit.weight}%` }}
-                  />
-                </div>
-              </div>
-            ))}
-          </div>
-        ) : (
-          <div className="py-6 text-center text-xs text-[--color-muted]">
-            Organizers have not published specific criterion percentages yet. Standard HackHub AI evaluation rubric applies.
-          </div>
-        )}
-      </Card>
-
-      {/* Confirm Final Submission Modal */}
+      {/* Confirmation Submit Dialog */}
       <Dialog
         open={confirmSubmitOpen}
         onClose={() => setConfirmSubmitOpen(false)}
-        title="Confirm Final Project Submission"
-        description="Are you sure you want to submit your final project? Once submitted, your submission will be officially locked for judging and AI screening."
+        title={`Confirm Final Submission for Round ${selectedRoundNumber}`}
+        description={`Are you sure you want to lock in your submission for "${selectedRound?.title}"? Once submitted, your artifacts will be officially frozen for evaluation.`}
       >
         <div className="space-y-4 pt-2">
-          <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900 space-y-1">
-            <p className="font-bold flex items-center gap-1.5">
-              <AlertTriangle className="h-4 w-4 text-amber-600" /> Important Submission Checklist
+          <div className="rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-xs text-amber-900">
+            <p className="font-bold flex items-center gap-1.5 mb-1">
+              <AlertTriangle className="h-4 w-4 text-amber-600" />
+              Final Submission Notice
             </p>
-            <p>
-              Your GitHub repository, title, and demo will be locked. You currently have {readinessChecklist.completedCount} of {readinessChecklist.totalCount} verification items satisfied.
-            </p>
+            Your current entries (Title: "{form.title || "Untitled"}", Repo: {form.githubLink || "None"}) will be archived and presented to the assigned {selectedRound?.evaluatorType === "ai" ? "AI Evaluation Engine" : "Judge Panel"}.
           </div>
 
-          <div className="flex justify-end gap-3 pt-2">
-            <Button
-              variant="outline"
-              onClick={() => setConfirmSubmitOpen(false)}
-            >
-              Continue Editing
+          <div className="flex justify-end gap-2 pt-2">
+            <Button variant="outline" onClick={() => setConfirmSubmitOpen(false)}>
+              Back to Editing
             </Button>
             <Button
+              className="bg-[#FF6534] hover:bg-[#E55729] text-white font-bold"
+              disabled={submitMut.isPending}
               onClick={handleSubmitFinal}
-              loading={submitMut.isPending}
-              className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold"
             >
-              Confirm & Submit
+              {submitMut.isPending ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin mr-1.5" /> Submitting...
+                </>
+              ) : (
+                <>
+                  <Send className="h-4 w-4 mr-1.5" /> Confirm & Lock Submission
+                </>
+              )}
             </Button>
           </div>
         </div>
       </Dialog>
 
-      {/* Originality Modal */}
-      <OriginalityPreCheckModal
-        open={preCheckModalOpen}
-        onClose={() => setPreCheckModalOpen(false)}
-        result={preCheckResult}
-        loading={preCheckMut.isPending}
-      />
-
-      {/* Submission Version History Dialog */}
+      {/* Version Audit Modal */}
       <Dialog
         open={historyModalOpen}
         onClose={() => setHistoryModalOpen(false)}
-        title="Submission Version Audit History"
-        description="Historical snapshots for this team. Every version and evaluation is immutably archived."
+        title="Submission Version Audit Trail"
+        description="Every draft and submission is permanently archived with an immutable version number."
       >
-        <div className="space-y-4 pt-2 max-h-[60vh] overflow-y-auto">
-          {historyLoading ? (
-            <div className="py-6 flex justify-center">
-              <Loader2 className="h-6 w-6 animate-spin text-[var(--hackhub-orange)]" />
-            </div>
-          ) : submissionHistory.length > 0 ? (
-            <div className="space-y-2.5">
-              {submissionHistory.map((hist) => (
-                <div key={hist._id || hist.version} className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-1.5 text-xs">
-                  <div className="flex items-center justify-between">
-                    <span className="font-bold text-slate-800 text-sm">
-                      Version v{hist.version}
-                    </span>
-                    <span className="text-[10px] text-slate-500 font-mono">
-                      {new Date(hist.archivedAt).toLocaleString()}
-                    </span>
-                  </div>
-                  <p className="font-semibold text-slate-700">{hist.title}</p>
-                  <p className="text-[11px] text-slate-500 font-mono truncate">
-                    Repo: {hist.githubLink || "None"}
-                  </p>
-                  <div className="flex items-center gap-2 pt-1 border-t border-slate-200 text-[10px]">
-                    <span className="font-semibold text-slate-600">Status: {hist.status}</span>
-                    {hist.screeningResult && (
-                      <span className="text-purple-700 font-medium">
-                        Score: {hist.screeningResult.overallScore ?? "—"}/100
-                      </span>
-                    )}
-                  </div>
-                </div>
-              ))}
-            </div>
-          ) : (
-            <div className="text-center py-6 text-xs text-slate-400">
-              No previous archived versions yet. Current active submission is v{submission?.version || 1}.
+        <div className="space-y-3 max-h-96 overflow-y-auto pt-2">
+          {historyLoading && (
+            <div className="flex justify-center p-6">
+              <Loader2 className="h-6 w-6 animate-spin text-slate-500" />
             </div>
           )}
-
-          <div className="flex justify-end pt-2 border-t">
-            <Button size="sm" variant="outline" onClick={() => setHistoryModalOpen(false)}>
-              Close Audit Log
-            </Button>
-          </div>
+          {!historyLoading && submissionHistory.length === 0 && (
+            <p className="text-xs text-slate-500 text-center py-4">No previous versions archived yet.</p>
+          )}
+          {!historyLoading &&
+            submissionHistory.map((item) => (
+              <div
+                key={item._id}
+                className="p-3 rounded-xl border border-[var(--hackhub-ink)]/15 bg-slate-50 text-xs space-y-1"
+              >
+                <div className="flex justify-between items-center font-bold">
+                  <span className="text-[#FF6534]">Version v{item.version}</span>
+                  <span className="text-slate-500 font-mono text-[10px]">
+                    {new Date((item as any).submittedAt || (item as any).createdAt || Date.now()).toLocaleString()}
+                  </span>
+                </div>
+                <p className="text-slate-700 font-semibold">{(item as any).projectTitle || (item as any).title || "Untitled"}</p>
+                {item.githubLink && (
+                  <p className="text-slate-500 font-mono text-[11px] truncate">{item.githubLink}</p>
+                )}
+              </div>
+            ))}
         </div>
       </Dialog>
     </div>

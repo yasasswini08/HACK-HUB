@@ -12,6 +12,7 @@ import {
   X,
   CreditCard,
   AlertTriangle,
+  Calendar,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { Hackathon } from "@/types";
@@ -156,12 +157,12 @@ export function OrganizerWorkspaceSidebar({
         {/* Workspace Brand / Header */}
         <div className="flex items-center justify-between pb-3 border-b-2 border-[var(--hackhub-ink)]/10">
           <div className="flex items-center gap-2.5">
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl border-2 border-[var(--hackhub-ink)] bg-[#0284C7] text-white shadow-[2px_2px_0_var(--hackhub-ink)]">
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl border-2 border-[var(--hackhub-ink)] bg-[#FF6534] text-white shadow-[2px_2px_0_var(--hackhub-ink)]">
               <Layers className="h-5 w-5" />
             </div>
             <div>
-              <p className="text-xs font-bold uppercase tracking-wider text-[var(--hackhub-ink)]/50">Workspace Portal</p>
-              <p className="text-sm font-bold text-[var(--hackhub-ink)] font-[var(--font-display)]">Organizer Navigation</p>
+              <p className="text-xs font-bold uppercase tracking-wider text-[var(--hackhub-ink)]/50">ORGANIZER WORKSPACE</p>
+              <p className="text-sm font-bold text-[var(--hackhub-ink)] font-[var(--font-display)]">Control Center</p>
             </div>
           </div>
           {mobileOpen && (
@@ -191,15 +192,15 @@ export function OrganizerWorkspaceSidebar({
                 className={cn(
                   "flex w-full items-center justify-between rounded-xl px-3.5 py-2.5 text-left text-xs font-bold transition-all duration-150 select-none",
                   isActive
-                    ? "bg-[#E0F2FE] text-[#0284C7] border-2 border-[var(--hackhub-ink)] shadow-[2px_2px_0_var(--hackhub-ink)] -translate-y-0.5"
-                    : "text-[var(--hackhub-ink)]/75 hover:bg-[#F0F9FF] hover:text-[#0284C7]"
+                    ? "bg-[#FF6534] text-white border-2 border-[var(--hackhub-ink)] shadow-[2px_2px_0_var(--hackhub-ink)] -translate-y-0.5"
+                    : "text-[var(--hackhub-ink)]/75 hover:bg-orange-50/50 hover:text-[var(--hackhub-ink)]"
                 )}
               >
                 <div className="flex items-center gap-2.5 min-w-0">
                   <Icon
                     className={cn(
                       "h-4 w-4 shrink-0 transition-colors",
-                      isActive ? "text-[#0284C7]" : "text-[var(--hackhub-ink)]/60"
+                      isActive ? "text-white" : "text-[var(--hackhub-ink)]/60"
                     )}
                   />
                   <span className="truncate">{item.label}</span>
@@ -212,33 +213,33 @@ export function OrganizerWorkspaceSidebar({
       </div>
 
       {/* Bottom Progress Card */}
-      <div className="rounded-2xl border-2 border-[var(--hackhub-ink)] bg-[#F0F9FF] p-3.5 shadow-[2px_2px_0_var(--hackhub-ink)] space-y-2">
+      <div className="rounded-2xl border-2 border-[var(--hackhub-ink)] bg-white p-3.5 shadow-[2px_2px_0_var(--hackhub-ink)] space-y-2.5">
+        <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+          EVENT STATUS
+        </p>
         <div className="flex items-center justify-between text-xs font-bold text-[var(--hackhub-ink)]">
-          <span className="flex items-center gap-1.5">
-            <Users className="h-3.5 w-3.5 text-[#0284C7]" /> Registration Capacity
+          <span className="flex items-center gap-1.5 text-emerald-700">
+            <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" />
+            Registration Open
           </span>
-          <span className="font-mono text-[#0284C7] font-bold">
-            {hackathon.maxRegistrations
-              ? `${Math.min(100, Math.round((totalRegistrations / hackathon.maxRegistrations) * 100))}%`
-              : `${totalRegistrations} enrolled`}
+          <span className="font-mono text-slate-500 text-[11px]">
+            {totalTeams} / 100 teams
           </span>
         </div>
-        <div className="h-2 w-full rounded-full bg-white border border-[var(--hackhub-ink)]/20 overflow-hidden">
+        <div className="h-2 w-full rounded-full bg-slate-100 border border-[var(--hackhub-ink)]/20 overflow-hidden">
           <div
-            className="h-full bg-[#0284C7] rounded-full transition-all duration-500"
-            style={{
-              width: `${Math.min(
-                100,
-                hackathon.maxRegistrations
-                  ? Math.round((totalRegistrations / hackathon.maxRegistrations) * 100)
-                  : Math.min(100, totalRegistrations * 10)
-              )}%`,
-            }}
+            className="h-full bg-emerald-500 rounded-full transition-all duration-500"
+            style={{ width: `${Math.min(100, Math.max(15, totalTeams * 10))}%` }}
           />
         </div>
-        <div className="flex items-center justify-between text-[11px] font-bold text-[var(--hackhub-ink)]/70 pt-1 border-t border-[var(--hackhub-ink)]/10">
-          <span>Finalized Teams</span>
-          <span className="font-bold text-[#0284C7] font-mono">{totalTeams}</span>
+        <div className="pt-1.5 border-t border-[var(--hackhub-ink)]/10 text-[11px] text-[var(--hackhub-ink)]">
+          <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 block mb-0.5">
+            Event Timeline
+          </span>
+          <div className="flex items-center gap-1.5 font-semibold text-slate-700 text-xs">
+            <Calendar className="h-3.5 w-3.5 text-slate-500 shrink-0" />
+            <span className="truncate">May 10, 2025 – Jun 10, 2025</span>
+          </div>
         </div>
       </div>
     </div>

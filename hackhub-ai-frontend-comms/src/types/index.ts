@@ -79,6 +79,13 @@ export interface Hackathon {
   hackathonType?: "full_stack" | "frontend" | "model" | "other";
   deliveryMode?: "online" | "offline" | "hybrid";
   evaluationStrategy?: "manual" | "ai_assisted" | "hybrid";
+  venue?: string;
+  physicalEventDetails?: {
+    venueName?: string;
+    address?: string;
+    city?: string;
+    instructions?: string;
+  };
   evaluationStats?: {
     assignedTeamsCount: number;
     completedEvaluationsCount: number;
@@ -402,6 +409,8 @@ export interface ReviewRound {
   purpose?: string;
   description?: string;
   evaluatorType?: "judge" | "ai" | "hybrid";
+  roundMode?: "online" | "offline";
+  venueDetails?: string;
   roundType: RoundType;
   submissionType: SubmissionType;
   submissionStatus: "open" | "closed";
@@ -411,6 +420,12 @@ export interface ReviewRound {
   startAt?: string | null;
   endAt?: string | null;
   deadline: string | null;
+  durationHours?: number;
+  timezone?: string;
+  startDate?: string;
+  startTime?: string;
+  endDate?: string;
+  endTime?: string;
   submissionRequirements?: {
     github: boolean;
     demo: boolean;
@@ -758,26 +773,69 @@ export const HACKATHON_TYPE_CONFIGS: Record<
 > = {
   full_stack: {
     label: "Full-stack Development",
-    description: "Complete application development with problem understanding, AI evaluation, and UI review.",
+    description: "Complete application development spanning idea submission, core model development, and full-stack integration demo.",
     rounds: [
-      { roundNumber: 1, title: "Problem Understanding", evaluationMethod: "judge", submissionLabel: "Approach document / explanation", description: "Students explain their problem understanding, solution approach, and technical reasoning." },
-      { roundNumber: 2, title: "AI / Model Evaluation", evaluationMethod: "ai", submissionLabel: "Project ZIP / GitHub link", description: "AI evaluates the project implementation against configured criteria." },
-      { roundNumber: 3, title: "UI Evaluation", evaluationMethod: "judge", submissionLabel: "Screen recording / video", description: "Judges review the user interface, usability, and visual design." },
+      {
+        roundNumber: 1,
+        title: "Idea Submission",
+        evaluationMethod: "ai",
+        submissionLabel: "Approach document / presentation slides",
+        description: "Problem statement understanding, target user persona, solution architecture, feasibility roadmap, and expected impact.",
+      },
+      {
+        roundNumber: 2,
+        title: "Model Development",
+        evaluationMethod: "ai",
+        submissionLabel: "GitHub repository URL",
+        description: "Inspection of codebase, architecture, backend endpoints, APIs, tests, and progress against requirements.",
+      },
+      {
+        roundNumber: 3,
+        title: "Full-stack Integration & Final Demo",
+        evaluationMethod: "ai",
+        submissionLabel: "Live demo URL / video walkthrough",
+        description: "End-to-end integration, frontend-backend connectivity, persistence, error handling, and demonstration polish.",
+      },
     ],
   },
   frontend: {
     label: "Frontend Development",
-    description: "Frontend-focused evaluation with animations and UI review.",
+    description: "Frontend-focused hackathon emphasizing idea definition and comprehensive interactive prototype evaluation.",
     rounds: [
-      { roundNumber: 1, title: "UI Animations", evaluationMethod: "ai", submissionLabel: "Implementation / GitHub link", description: "AI evaluates animation smoothness, transitions, and interaction quality." },
-      { roundNumber: 2, title: "UI Evaluation", evaluationMethod: "judge", submissionLabel: "Video / screenshots", description: "Judges review visual design, usability, and responsiveness." },
+      {
+        roundNumber: 1,
+        title: "Idea Submission",
+        evaluationMethod: "ai",
+        submissionLabel: "Approach document / presentation slides",
+        description: "Problem statement understanding, user journey mapping, design concept, and component architecture roadmap.",
+      },
+      {
+        roundNumber: 2,
+        title: "Prototype Evaluation",
+        evaluationMethod: "ai",
+        submissionLabel: "Live prototype URL / video walkthrough / code",
+        description: "Dedicated prototype evaluation: user journeys, navigation flow, visual hierarchy, usability, accessibility, responsive breakpoints, and verified functional behavior.",
+      },
     ],
   },
   model: {
     label: "Model Development",
-    description: "AI/ML model development with automated evaluation.",
+    description: "AI/ML model hackathon combining problem formulation and complete model development & empirical validation.",
     rounds: [
-      { roundNumber: 1, title: "AI / Model Evaluation", evaluationMethod: "ai", submissionLabel: "Model artifact / project", description: "AI analyzes the model against domain-specific metrics and scoring criteria." },
+      {
+        roundNumber: 1,
+        title: "Idea Submission",
+        evaluationMethod: "ai",
+        submissionLabel: "Approach document / presentation slides",
+        description: "Problem formulation as ML/AI task, dataset strategy, ML architecture choice, and evaluation metrics roadmap.",
+      },
+      {
+        roundNumber: 2,
+        title: "Model Development & Validation",
+        evaluationMethod: "ai",
+        submissionLabel: "Source code repository & training/validation logs",
+        description: "Combined model development and empirical validation: dataset suitability, preprocessing, architecture, training logs, validation strategy, metric validity, and leakage avoidance.",
+      },
     ],
   },
 };

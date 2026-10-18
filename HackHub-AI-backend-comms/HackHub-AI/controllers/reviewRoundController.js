@@ -510,6 +510,28 @@ const finalizeQualification = async (req, res) => {
   }
 };
 
+const updateRoundSchedule = async (req, res) => {
+  try {
+    const { hackathonId, roundId } = req.params;
+    const round = await reviewRoundService.updateRoundSchedule(
+      roundId,
+      hackathonId,
+      req.user._id,
+      req.body
+    );
+    res.status(200).json({
+      success: true,
+      message: "Round schedule updated successfully",
+      round,
+    });
+  } catch (error) {
+    res.status(error.statusCode || 500).json({
+      success: false,
+      message: error.message,
+    });
+  }
+};
+
 const analyzeProblemCriteria = async (req, res) => {
   try {
     const { hackathonId, roundId } = req.params;
@@ -611,6 +633,41 @@ const approveRoundCriteria = async (req, res) => {
   }
 };
 
+// =============================================
+// @desc    Update delivery mode (Online/Offline) for a round
+// @route   PATCH /api/review-rounds/:hackathonId/:roundId/mode
+// @access  Organizer only
+// =============================================
+const updateRoundDeliveryMode = async (req, res, next) => {
+  try {
+    const { hackathonId, roundId } = req.params;
+    const { roundMode, venueDetails, confirmTransition } = req.body;
+
+    const round = await reviewRoundService.updateRoundDeliveryMode(
+      roundId,
+      hackathonId,
+      req.user._id,
+      { roundMode, venueDetails, confirmTransition }
+    );
+
+    res.status(200).json({
+      success: true,
+      message: `Round ${round.roundNumber} mode updated to ${round.roundMode} with evaluator ${round.evaluatorType}`,
+      round,
+    });
+  } catch (error) {
+    if (error.requiresConfirmation) {
+      return res.status(409).json({
+        success: false,
+        requiresConfirmation: true,
+        message: error.message,
+        existingDataCounts: error.existingDataCounts,
+      });
+    }
+    next(error);
+  }
+};
+
 // Export all controller functions
 module.exports = {
   createReviewRound,
@@ -630,8 +687,10 @@ module.exports = {
   explainWhyNotFinalist,
   recordAdvancementDecision,
   finalizeQualification,
+  updateRoundSchedule,
   publishRoundResults,
   analyzeProblemCriteria,
   approveRoundCriteria,
+  updateRoundDeliveryMode,
 };
 

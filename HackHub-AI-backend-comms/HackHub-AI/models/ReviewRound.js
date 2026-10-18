@@ -336,6 +336,24 @@ const reviewRoundSchema = new mongoose.Schema(
       default: "judge",
     },
 
+    // ------------------------------------------
+    // roundMode: Delivery mode for this specific round
+    //   "online"  → Submissions and automated AI evaluation occur online
+    //   "offline" → Conducted at physical venue with manual judge evaluation
+    // ------------------------------------------
+    roundMode: {
+      type: String,
+      enum: ["online", "offline"],
+      default: "online",
+    },
+
+    // Optional venue details specific to this offline round
+    venueDetails: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+
     submissionType: {
       type: String,
       enum: ["github", "video", "presentation", "live", "document", "zip", "text", "demo"],
@@ -433,6 +451,36 @@ const reviewRoundSchema = new mongoose.Schema(
     deadline: {
       type: Date,
       default: null,
+    },
+
+    durationHours: {
+      type: Number,
+      default: 48,
+    },
+
+    timezone: {
+      type: String,
+      default: "UTC",
+    },
+
+    startDate: {
+      type: String,
+      default: "",
+    },
+
+    startTime: {
+      type: String,
+      default: "",
+    },
+
+    endDate: {
+      type: String,
+      default: "",
+    },
+
+    endTime: {
+      type: String,
+      default: "",
     },
 
     submissionRequirements: {

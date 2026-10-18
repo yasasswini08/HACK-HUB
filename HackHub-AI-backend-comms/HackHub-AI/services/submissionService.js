@@ -146,6 +146,16 @@ const runGates = async (hackathonId, studentId, options = {}) => {
       err.statusCode = 400;
       throw err;
     }
+
+    // Round deadline enforcement
+    const deadline = targetRound.deadline || targetRound.endAt;
+    if (deadline && new Date() > new Date(deadline)) {
+      const err = new Error(
+        `Submissions for Round ${targetRound.roundNumber} ("${targetRound.title}") closed on ${new Date(deadline).toLocaleString()}. The deadline has passed.`
+      );
+      err.statusCode = 400;
+      throw err;
+    }
   }
 
   // ------------------------------------------

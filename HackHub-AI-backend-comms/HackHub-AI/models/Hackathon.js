@@ -254,6 +254,22 @@ const hackathonSchema = new mongoose.Schema(
       default: "ai_assisted",
     },
 
+    // ------------------------------------------
+    // venue / physicalEventDetails: Physical venue and instructions
+    // Stored and displayed for Offline and Hybrid hackathons
+    // ------------------------------------------
+    venue: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+    physicalEventDetails: {
+      venueName: { type: String, trim: true, default: "" },
+      address: { type: String, trim: true, default: "" },
+      city: { type: String, trim: true, default: "" },
+      instructions: { type: String, trim: true, default: "" },
+    },
+
 
     // ------------------------------------------
     // status: DEPRECATED coarse lifecycle marker kept

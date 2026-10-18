@@ -29,6 +29,7 @@ import { useJudgmentsForRound, useCreateJudgment, useUpdateJudgment, useFinalize
 import { useTeamAIReport } from "@/hooks/useAIReports";
 import { useReviewRounds } from "@/hooks/useReviewRounds";
 import { useToast } from "@/hooks/useToast";
+import { cn } from "@/lib/utils";
 import type { JudgmentDecision, JudgmentConfidence, ReviewRound, Team } from "@/types";
 
 interface JudgeScoringSectionProps {
@@ -187,13 +188,35 @@ export function JudgeScoringSection({
         </div>
 
         {activeRound && (
-          <div className="shrink-0 text-right">
+          <div className="shrink-0 flex items-center gap-2">
             <span className="font-mono text-xs font-bold text-purple-700 bg-purple-100 px-2.5 py-1 rounded-full border border-purple-200">
               Round {activeRound.roundNumber}: {activeRound.title}
+            </span>
+            <span
+              className={cn(
+                "text-xs font-bold uppercase tracking-wider px-2 py-0.5 rounded-full border",
+                (activeRound.roundMode || "online") === "online"
+                  ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                  : "bg-blue-50 text-blue-700 border-blue-200"
+              )}
+            >
+              {(activeRound.roundMode || "online")}
             </span>
           </div>
         )}
       </div>
+
+      {activeRound?.roundMode === "offline" && (
+        <div className="rounded-xl border-2 border-blue-300 bg-blue-50/70 p-4 text-xs font-medium text-blue-900 flex items-start gap-3 shadow-[1px_1px_0_#93C5FD]">
+          <Gavel className="h-5 w-5 text-blue-700 shrink-0 mt-0.5" />
+          <div>
+            <p className="font-bold text-sm">Offline Round — In-Person Judging Workflow</p>
+            <p className="mt-0.5 text-blue-800">
+              This round is conducted on-site. Evaluate the team's project, code, or demonstration in person and record your authoritative scores and advancement decisions directly below.
+            </p>
+          </div>
+        </div>
+      )}
 
       {/* Main Grid: Team Selector (4 cols) + Scoring Card (8 cols) */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">

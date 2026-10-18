@@ -245,6 +245,26 @@ const verifyActiveReviewRound = async (hackathon) => {
     throw err;
   }
 
+  // Delivery Mode and Evaluator Strategy Guards (Sections 1.2, 3, 7.1)
+  if (reviewRound.roundMode === "offline") {
+    const err = new Error(
+      `AI evaluation cannot be automatically executed for an Offline round. ` +
+      `Round ${reviewRound.roundNumber} ("${reviewRound.title}") is configured in Offline mode, ` +
+      `which uses physical event participation and manual judge evaluation.`
+    );
+    err.statusCode = 400;
+    throw err;
+  }
+
+  if (reviewRound.evaluatorType === "judge") {
+    const err = new Error(
+      `AI evaluation cannot be triggered for a judge-evaluated round. ` +
+      `Round ${reviewRound.roundNumber} is configured for manual human judge evaluation.`
+    );
+    err.statusCode = 400;
+    throw err;
+  }
+
   return reviewRound;
 };
 
@@ -489,12 +509,25 @@ const runEvaluationForTeam = async (team, submission, reviewRound) => {
 
   // 3. Attempt Autonomous AI Evaluation
   try {
+    let evaluationType = "fullstack";
+    const roundTitleLower = (reviewRound.title || "").toLowerCase();
+    if (reviewRound.roundNumber === 1 || reviewRound.roundType === "preliminary") {
+      evaluationType = "idea";
+    } else if (roundTitleLower.includes("prototype") || roundTitleLower.includes("frontend")) {
+      evaluationType = "prototype";
+    } else if (roundTitleLower.includes("model") || roundTitleLower.includes("validation")) {
+      evaluationType = "model";
+    }
+
     const autoReport = await pythonAiClient.runAutonomousEvaluation({
       hackathonId: String(reviewRound.hackathon),
       roundId: String(reviewRound._id),
       teamId: String(team._id),
       submissionId: String(submission._id),
       targetCommitSha,
+      evaluationType,
+      roundTitle: reviewRound.title,
+      roundNumber: reviewRound.roundNumber,
       submission: {
         title: submission.title,
         description: submission.description,

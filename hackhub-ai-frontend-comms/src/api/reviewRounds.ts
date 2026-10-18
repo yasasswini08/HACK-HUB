@@ -189,4 +189,39 @@ export const reviewRoundsApi = {
         eliminatedTeamIds: string[];
       }>(`/review-rounds/${hackathonId}/${roundId}/qualify`, data)
       .then((r) => r.data),
+
+  updateSchedule: (
+    hackathonId: string,
+    roundId: string,
+    data: {
+      startAt?: string;
+      endAt?: string;
+      startDate?: string;
+      startTime?: string;
+      endDate?: string;
+      endTime?: string;
+      durationHours?: number;
+      timezone?: string;
+      purpose?: string;
+      description?: string;
+    }
+  ) =>
+    apiClient
+      .patch<{ success: boolean; message: string; round: ReviewRound }>(
+        `/review-rounds/${hackathonId}/${roundId}/schedule`,
+        data
+      )
+      .then((r) => r.data),
+
+  updateMode: (
+    hackathonId: string,
+    roundId: string,
+    data: { roundMode: "online" | "offline"; venueDetails?: string; confirmTransition?: boolean }
+  ) =>
+    apiClient
+      .patch<{ success: boolean; message: string; round: ReviewRound }>(
+        `/review-rounds/${hackathonId}/${roundId}/mode`,
+        data
+      )
+      .then((r) => r.data),
 };

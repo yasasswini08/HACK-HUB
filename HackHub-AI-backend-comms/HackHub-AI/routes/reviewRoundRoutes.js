@@ -45,9 +45,11 @@ const {
   explainWhyNotFinalist,
   recordAdvancementDecision,
   finalizeQualification,
+  updateRoundSchedule,
   publishRoundResults,
   analyzeProblemCriteria,
   approveRoundCriteria,
+  updateRoundDeliveryMode,
 } = require("../controllers/reviewRoundController");
 
 // Import middleware
@@ -197,6 +199,43 @@ router.patch(
   protect,
   authorize("organizer"),
   updateRoundSubmissionStatus
+);
+
+router.patch(
+  "/:hackathonId/:roundId/schedule",
+  protect,
+  authorize("organizer"),
+  updateRoundSchedule
+);
+
+router.put(
+  "/:hackathonId/:roundId/schedule",
+  protect,
+  authorize("organizer"),
+  updateRoundSchedule
+);
+
+// =============================================
+// PATCH/PUT /api/review-rounds/:hackathonId/:roundId/mode
+// =============================================
+// Organizer configures round delivery mode (Online or Offline).
+router.patch(
+  "/:hackathonId/:roundId/mode",
+  protect,
+  authorize("organizer"),
+  updateRoundDeliveryMode
+);
+router.put(
+  "/:hackathonId/:roundId/mode",
+  protect,
+  authorize("organizer"),
+  updateRoundDeliveryMode
+);
+router.put(
+  "/:hackathonId/rounds/:roundId/mode",
+  protect,
+  authorize("organizer"),
+  updateRoundDeliveryMode
 );
 
 // =============================================

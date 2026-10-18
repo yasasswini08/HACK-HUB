@@ -99,6 +99,15 @@ export interface StudentWorkspaceData {
     submissionDeadline?: string;
     startDate?: string;
     endDate?: string;
+    deliveryMode?: "online" | "offline" | "hybrid";
+    hackathonType?: string;
+    venue?: string;
+    physicalEventDetails?: {
+      venueName?: string;
+      address?: string;
+      city?: string;
+      instructions?: string;
+    };
   };
   registration: {
     _id: string;

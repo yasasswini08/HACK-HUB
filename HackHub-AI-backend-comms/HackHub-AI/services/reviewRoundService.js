@@ -34,7 +34,12 @@
 const mongoose = require("mongoose");
 const Hackathon = require("../models/Hackathon");
 const ReviewRound = require("../models/ReviewRound");
-const { runInTransaction } = require("../utils/transactionHelper");
+const User = require("../models/User");
+const {
+  getTemplateForType,
+  resolveRoundsForHackathon,
+  getEffectiveRoundEvaluator,
+} = require("../config/hackathonTemplates");
 
 
 // =============================================
@@ -629,6 +634,118 @@ const completeReviewRound = async (roundId, hackathonId, organizerId) => {
 
 
 // =============================================
+// ensureHackathonRounds
+// =============================================
+// Authoritatively ensures that all rounds configured
+// for this hackathon type and delivery mode exist in MongoDB.
+// Idempotent and thread-safe.
+const ensureHackathonRounds = async (hackathonId, userId = null, options = {}) => {
+  const hackathon = await Hackathon.findById(hackathonId);
+  if (!hackathon) return [];
+
+  // Check if rounds already exist
+  const existingRounds = await ReviewRound.find({ hackathon: hackathonId })
+    .populate("createdBy", "name email")
+    .populate("assignedJudges", "name email")
+    .sort({ reviewOrder: 1 });
+
+  if (existingRounds && existingRounds.length > 0) {
+    // If existing rounds are missing roundMode, backfill based on hackathon deliveryMode
+    const needsModeUpdate = existingRounds.some((r) => !r.roundMode);
+    if (needsModeUpdate) {
+      for (const r of existingRounds) {
+        if (!r.roundMode) {
+          const rMode = hackathon.deliveryMode === "offline" ? "offline" : "online";
+          const evalType = getEffectiveRoundEvaluator(hackathon.deliveryMode, rMode);
+          await ReviewRound.findByIdAndUpdate(r._id, {
+            $set: { roundMode: rMode, evaluatorType: evalType },
+          });
+        }
+      }
+      return ReviewRound.find({ hackathon: hackathonId })
+        .populate("createdBy", "name email")
+        .populate("assignedJudges", "name email")
+        .sort({ reviewOrder: 1 });
+    }
+    return existingRounds;
+  }
+
+  // Resolve template and per-round configurations based on domain and delivery mode
+  const canonicalRounds = resolveRoundsForHackathon(
+    hackathon.hackathonType,
+    hackathon.deliveryMode,
+    options.roundModes || {}
+  );
+
+  if (!canonicalRounds || canonicalRounds.length === 0) {
+    return [];
+  }
+
+  const creatorId = userId || hackathon.organizer;
+  const now = new Date();
+  const hackStart = hackathon.hackathonStart ? new Date(hackathon.hackathonStart) : now;
+
+  for (let i = 0; i < canonicalRounds.length; i++) {
+    const r = canonicalRounds[i];
+    const roundDurationHours = 48;
+    const roundStart = new Date(hackStart.getTime() + i * (roundDurationHours / 2) * 3600 * 1000);
+    const roundEnd = new Date(roundStart.getTime() + roundDurationHours * 3600 * 1000);
+
+    const pad = (n) => String(n).padStart(2, "0");
+    const startDateStr = `${roundStart.getFullYear()}-${pad(roundStart.getMonth() + 1)}-${pad(roundStart.getDate())}`;
+    const endDateStr = `${roundEnd.getFullYear()}-${pad(roundEnd.getMonth() + 1)}-${pad(roundEnd.getDate())}`;
+
+    await ReviewRound.findOneAndUpdate(
+      { hackathon: hackathonId, roundNumber: r.roundNumber },
+      {
+        $setOnInsert: {
+          hackathon: hackathonId,
+          roundNumber: r.roundNumber,
+          reviewOrder: r.reviewOrder || r.roundNumber,
+          title: r.title,
+          purpose: r.purpose || "",
+          description: r.description || "",
+          roundMode: r.roundMode || (hackathon.deliveryMode === "offline" ? "offline" : "online"),
+          evaluatorType: r.evaluatorType,
+          roundType: r.roundType,
+          submissionType: r.submissionType,
+          submissionRequirements: r.submissionRequirements,
+          evaluationCriteria: r.evaluationCriteria,
+          status: "upcoming",
+          submissionStatus: "closed",
+          isPublished: false,
+          createdBy: creatorId,
+          startAt: roundStart,
+          endAt: roundEnd,
+          deadline: roundEnd,
+          durationHours: roundDurationHours,
+          timezone: "UTC",
+          startDate: startDateStr,
+          startTime: "09:00",
+          endDate: endDateStr,
+          endTime: "18:00",
+        },
+      },
+      { upsert: true, new: true, setDefaultsOnInsert: true }
+    );
+  }
+
+  // Sync hackathon document counters and type
+  await Hackathon.findByIdAndUpdate(hackathonId, {
+    $set: {
+      reviewRoundsCreated: canonicalRounds.length,
+      numberOfRounds: canonicalRounds.length,
+      hackathonType: hackathon.hackathonType,
+    },
+  });
+
+  return ReviewRound.find({ hackathon: hackathonId })
+    .populate("createdBy", "name email")
+    .populate("assignedJudges", "name email")
+    .sort({ reviewOrder: 1 });
+};
+
+// =============================================
 // 4. getReviewRounds
 // =============================================
 // @desc   Get all review rounds for a hackathon
@@ -642,10 +759,14 @@ const getReviewRounds = async (hackathonId, userId) => {
   // assigned judge can view rounds for this hackathon.
   await verifyReadAccess(hackathonId, userId);
 
-  const rounds = await ReviewRound.find({ hackathon: hackathonId })
+  let rounds = await ReviewRound.find({ hackathon: hackathonId })
     .populate("createdBy", "name email")
     .populate("assignedJudges", "name email")
     .sort({ reviewOrder: 1 }); // Sort by display order
+
+  if (!rounds || rounds.length === 0) {
+    rounds = await ensureHackathonRounds(hackathonId, userId);
+  }
 
   return rounds;
 };
@@ -682,6 +803,158 @@ const getCurrentReviewRound = async (hackathonId, userId) => {
   return activeRound;
 };
 
+// =============================================
+// 6. updateRoundSchedule
+// =============================================
+// @desc   Update schedule and timing window for a review round
+// @access Organizer only
+const updateRoundSchedule = async (roundId, hackathonId, organizerId, scheduleData) => {
+  const hackathon = await verifyOrganizerOwnership(hackathonId, organizerId);
+  const round = await verifyRoundBelongsToHackathon(roundId, hackathonId);
+
+  let {
+    startAt,
+    endAt,
+    startDate,
+    startTime,
+    endDate,
+    endTime,
+    durationHours,
+    timezone,
+    purpose,
+    description,
+  } = scheduleData || {};
+
+  // If startDate provided, populate round.startDate
+  if (startDate !== undefined) round.startDate = startDate;
+  if (startTime !== undefined) round.startTime = startTime;
+  if (endDate !== undefined) round.endDate = endDate;
+  if (endTime !== undefined) round.endTime = endTime;
+
+  // Synthesize ISO timestamps if not directly provided
+  if (!startAt && round.startDate) {
+    const timeStr = round.startTime ? round.startTime : "00:00";
+    startAt = `${round.startDate}T${timeStr}:00`;
+  }
+  if (!endAt && round.endDate) {
+    const timeStr = round.endTime ? round.endTime : "23:59";
+    endAt = `${round.endDate}T${timeStr}:00`;
+  }
+
+  if (startAt && endAt) {
+    const startDateObj = new Date(startAt);
+    const endDateObj = new Date(endAt);
+    if (isNaN(startDateObj.getTime()) || isNaN(endDateObj.getTime())) {
+      const err = new Error("Invalid start or end date format.");
+      err.statusCode = 400;
+      throw err;
+    }
+    if (endDateObj <= startDateObj) {
+      const err = new Error("Round end time must be after start time.");
+      err.statusCode = 400;
+      throw err;
+    }
+    round.startAt = startDateObj;
+    round.endAt = endDateObj;
+    round.deadline = endDateObj;
+  } else if (endAt) {
+    const endDateObj = new Date(endAt);
+    if (isNaN(endDateObj.getTime())) {
+      const err = new Error("Invalid end date format.");
+      err.statusCode = 400;
+      throw err;
+    }
+    round.endAt = endDateObj;
+    round.deadline = endDateObj;
+  } else if (startAt) {
+    const startDateObj = new Date(startAt);
+    if (isNaN(startDateObj.getTime())) {
+      const err = new Error("Invalid start date format.");
+      err.statusCode = 400;
+      throw err;
+    }
+    round.startAt = startDateObj;
+  }
+
+  if (durationHours !== undefined) {
+    round.durationHours = Number(durationHours) || 48;
+  }
+  if (timezone) {
+    round.timezone = timezone;
+  }
+  if (purpose !== undefined) {
+    round.purpose = purpose;
+  }
+  if (description !== undefined) {
+    round.description = description;
+  }
+
+  await round.save();
+  return round;
+};
+
+// =============================================
+// updateRoundDeliveryMode
+// =============================================
+// Allows organizer to configure round delivery mode (Online or Offline).
+// In Hybrid hackathons, Organizer has round-level control.
+// Changing roundMode strictly overrides the evaluator strategy:
+//   - "online"  → evaluatorType: "ai"
+//   - "offline" → evaluatorType: "judge"
+// Enforces transition safety: if submissions or evaluations exist,
+// explicit confirmation is required (confirmTransition: true).
+const updateRoundDeliveryMode = async (roundId, hackathonId, organizerId, modeData = {}) => {
+  await verifyOrganizerOwnership(hackathonId, organizerId);
+  const round = await verifyRoundBelongsToHackathon(roundId, hackathonId);
+
+  const newMode = (modeData.roundMode || "").toLowerCase();
+  if (!["online", "offline"].includes(newMode)) {
+    const err = new Error("Invalid roundMode. Must be 'online' or 'offline'");
+    err.statusCode = 400;
+    throw err;
+  }
+
+  // Safety checks if transitioning mode with existing data
+  if (round.roundMode !== newMode) {
+    const Submission = require("../models/Submission");
+    const AIReport = require("../models/AIReport");
+    const Judgment = require("../models/Judgment");
+
+    const [hasSubmissions, hasAiReports, hasJudgments] = await Promise.all([
+      Submission.countDocuments({ hackathon: hackathonId, roundNumber: round.roundNumber }),
+      AIReport.countDocuments({ hackathon: hackathonId, round: round._id }),
+      Judgment.countDocuments({ hackathon: hackathonId, round: round._id }),
+    ]);
+
+    const hasExistingData = hasSubmissions > 0 || hasAiReports > 0 || hasJudgments > 0;
+
+    if (hasExistingData && !modeData.confirmTransition) {
+      const err = new Error(
+        `Round ${round.roundNumber} already has ${hasSubmissions} submissions, ${hasAiReports} AI reports, and ${hasJudgments} judge evaluations. Changing delivery mode from ${round.roundMode.toUpperCase()} to ${newMode.toUpperCase()} requires explicit confirmation (confirmTransition: true).`
+      );
+      err.statusCode = 409;
+      err.requiresConfirmation = true;
+      err.existingDataCounts = {
+        submissions: hasSubmissions,
+        aiReports: hasAiReports,
+        judgments: hasJudgments,
+      };
+      throw err;
+    }
+  }
+
+  const hackathon = await Hackathon.findById(hackathonId);
+  const effectiveEvaluator = getEffectiveRoundEvaluator(hackathon.deliveryMode, newMode);
+
+  round.roundMode = newMode;
+  round.evaluatorType = effectiveEvaluator;
+  if (typeof modeData.venueDetails === "string") {
+    round.venueDetails = modeData.venueDetails;
+  }
+
+  await round.save();
+  return round;
+};
 
 // Export all service functions
 module.exports = {
@@ -690,4 +963,7 @@ module.exports = {
   completeReviewRound,
   getReviewRounds,
   getCurrentReviewRound,
+  updateRoundSchedule,
+  ensureHackathonRounds,
+  updateRoundDeliveryMode,
 };

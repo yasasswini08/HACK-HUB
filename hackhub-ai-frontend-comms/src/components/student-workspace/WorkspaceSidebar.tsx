@@ -149,10 +149,10 @@ export function WorkspaceSidebar({
   };
 
   const sidebarContent = (
-    <div className="flex h-full flex-col justify-between bg-[var(--hackhub-white)] p-3">
-      <div className="space-y-1">
-        <div className="px-3 py-2 text-[11px] font-bold uppercase tracking-wider text-[--color-muted]">
-          Workspace Navigation
+    <div className="flex h-full flex-col justify-between bg-[var(--hackhub-white)] p-3.5">
+      <div className="space-y-2">
+        <div className="px-3 py-2 text-xs font-bold uppercase tracking-wider text-slate-500">
+          STUDENT DASHBOARD
         </div>
         <nav className="space-y-1">
           {navItems.map((item) => {
@@ -163,9 +163,9 @@ export function WorkspaceSidebar({
                 key={item.id}
                 onClick={() => handleSelect(item.id)}
                 className={cn(
-                  "flex w-full items-center justify-between rounded-xl px-3 py-2.5 text-xs sm:text-sm font-semibold transition-all duration-150 text-left",
+                  "flex w-full items-center justify-between rounded-xl px-3 py-2.5 text-xs sm:text-sm font-bold transition-all duration-150 text-left",
                   isActive
-                    ? "border-2 border-[var(--hackhub-ink)] bg-[var(--hackhub-orange)] text-white shadow-[2px_2px_0_var(--hackhub-ink)]"
+                    ? "border-2 border-[var(--hackhub-ink)] bg-[#FF6534] text-white shadow-[2px_2px_0_var(--hackhub-ink)]"
                     : "text-[var(--hackhub-ink)] hover:bg-[var(--hackhub-cream)] hover:translate-x-0.5"
                 )}
               >
@@ -182,19 +182,30 @@ export function WorkspaceSidebar({
 
       {/* Mini status card at sidebar footer */}
       {workspaceData?.team && (
-        <div className="rounded-xl border-2 border-[var(--hackhub-ink)] bg-[var(--hackhub-cream)] p-3 shadow-[2px_2px_0_var(--hackhub-ink)]">
-          <p className="text-[10px] font-bold uppercase tracking-wide text-[--color-muted]">
-            Active Team
+        <div className="rounded-2xl border-2 border-[var(--hackhub-ink)] bg-white p-3.5 shadow-[2px_2px_0_var(--hackhub-ink)] space-y-2">
+          <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+            TEAM INFORMATION
           </p>
-          <p className="truncate text-xs font-bold text-[var(--hackhub-ink)] mt-0.5">
-            {workspaceData.team.teamName}
-          </p>
-          <div className="mt-1 flex items-center justify-between text-[11px] text-[--color-muted]">
-            <span>Members</span>
-            <span className="font-semibold text-[var(--hackhub-ink)]">
-              {(workspaceData.team.members?.length || 0) + (workspaceData.team.leader ? 1 : 0)}
-            </span>
+          <div className="flex items-center gap-2">
+            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-orange-100 text-[#FF6534]">
+              <Users className="h-4 w-4" />
+            </div>
+            <div className="min-w-0">
+              <p className="truncate text-xs font-bold text-[var(--hackhub-ink)]">
+                {workspaceData.team.teamName}
+              </p>
+              <p className="text-[11px] text-slate-500">
+                {(workspaceData.team.members?.length || 0) + (workspaceData.team.leader ? 1 : 0)} members
+              </p>
+            </div>
           </div>
+          <button
+            type="button"
+            onClick={() => handleSelect("team")}
+            className="w-full rounded-full border-2 border-[var(--hackhub-ink)] bg-white py-1.5 text-xs font-bold text-[var(--hackhub-ink)] shadow-[1px_1px_0_var(--hackhub-ink)] hover:bg-slate-50 transition-colors text-center mt-1"
+          >
+            View Team
+          </button>
         </div>
       )}
     </div>

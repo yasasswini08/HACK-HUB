@@ -725,8 +725,8 @@ const getMyResult = async (hackathonId, studentId) => {
   const Registration = require("../models/Registration");
   const registration = await Registration.findOne({
     hackathon: hackathonId,
-    student: studentId,    // ← Registration model uses "student", not "user"
-    status: "registered",  // ← Valid values: "registered" | "withdrawn" (no "approved")
+    student: studentId,
+    status: { $in: ["registered", "approved"] },
   }).select("team");
 
   if (!registration) {

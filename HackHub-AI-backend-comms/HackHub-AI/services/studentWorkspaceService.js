@@ -83,10 +83,16 @@ const getWorkspaceData = async (hackathonId, studentId) => {
   }
 
   // 3. Parallel fetch core entities
-  const [team, reviewRounds, assignedJudgesUsers, announcementThread] = await Promise.all([
+  let [team, reviewRounds, assignedJudgesUsers, announcementThread] = await Promise.all([
     Team.findOne({
       hackathon: hackathonId,
-      members: studentId,
+      $or: [
+        { members: studentId },
+        { "members._id": studentId },
+        { "members.user": studentId },
+        { createdBy: studentId },
+        { leader: studentId },
+      ],
     })
       .populate("members", "name email skills interests preferredDomain experienceLevel")
       .populate("assignedProblem")
@@ -102,6 +108,13 @@ const getWorkspaceData = async (hackathonId, studentId) => {
 
     Conversation.findOne({ hackathon: hackathonId, type: "announcement" }).lean(),
   ]);
+
+  // Self-healing: if no rounds exist yet, ensure canonical template rounds are generated
+  if (!reviewRounds || reviewRounds.length === 0) {
+    const { ensureHackathonRounds } = require("./reviewRoundService");
+    const seeded = await ensureHackathonRounds(hackathonId, hackathon.organizer);
+    reviewRounds = (seeded || []).map((r) => (r.toObject ? r.toObject() : r));
+  }
 
   // 4. Team-dependent queries
   let submission = null;
@@ -584,6 +597,15 @@ const getWorkspaceData = async (hackathonId, studentId) => {
         status: r.status,
         submissionStatus: r.submissionStatus,
         isPublished: r.isPublished || false,
+        deadline: r.deadline || r.endAt || null,
+        durationHours: r.durationHours || 48,
+        timezone: r.timezone || "UTC",
+        startDate: r.startDate || "",
+        startTime: r.startTime || "",
+        endDate: r.endDate || "",
+        endTime: r.endTime || "",
+        startAt: r.startAt || null,
+        endAt: r.endAt || null,
         evaluationCriteria: (r.evaluationCriteria || []).map((c) => ({
           key: c.key,
           name: c.name,

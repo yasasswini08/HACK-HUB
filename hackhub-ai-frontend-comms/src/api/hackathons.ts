@@ -33,6 +33,14 @@ export interface CreateHackathonPayload {
   hackathonType?: "full_stack" | "frontend" | "model" | "other";
   deliveryMode?: "online" | "offline" | "hybrid";
   evaluationStrategy?: "manual" | "ai_assisted" | "hybrid";
+  venue?: string;
+  physicalEventDetails?: {
+    venueName?: string;
+    address?: string;
+    city?: string;
+    instructions?: string;
+  };
+  roundModes?: Record<number, "online" | "offline">;
 }
 
 export interface UpdateHackathonPayload extends Partial<CreateHackathonPayload> {

@@ -143,6 +143,9 @@ const createHackathon = async (req, res, next) => {
       hackathonType,
       deliveryMode,
       evaluationStrategy,
+      venue,
+      physicalEventDetails,
+      roundModes,
     } = req.body;
 
     const template = getTemplateForType(hackathonType);
@@ -163,6 +166,8 @@ const createHackathon = async (req, res, next) => {
       hackathonType: template.type,
       deliveryMode: deliveryMode || "online",
       evaluationStrategy: evaluationStrategy || "ai_assisted",
+      venue: venue || "",
+      physicalEventDetails: physicalEventDetails || undefined,
       reviewRoundsCreated: roundCount,
       registrationFee: registrationFee || 0,
       paymentConfig: paymentConfig || undefined,
@@ -181,25 +186,10 @@ const createHackathon = async (req, res, next) => {
 
     // ------------------------------------------
     // Seed review rounds from the canonical template
+    // passing per-round mode overrides for hybrid mode
     // ------------------------------------------
-    if (template.rounds && template.rounds.length > 0) {
-      for (const r of template.rounds) {
-        await ReviewRound.create({
-          hackathon: hackathon._id,
-          roundNumber: r.roundNumber,
-          reviewOrder: r.reviewOrder || r.roundNumber,
-          title: r.title,
-          evaluatorType: r.evaluatorType || "judge",
-          roundType: r.roundType,
-          submissionType: r.submissionType,
-          submissionRequirements: r.submissionRequirements,
-          evaluationCriteria: r.evaluationCriteria,
-          status: "upcoming",
-          submissionStatus: "closed",
-          createdBy: req.user._id,
-        });
-      }
-    }
+    const { ensureHackathonRounds } = require("../services/reviewRoundService");
+    await ensureHackathonRounds(hackathon._id, req.user._id, { roundModes });
 
     // Compute the true opening status immediately (handles
     // the edge case where registrationStartAt is set to
