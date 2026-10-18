@@ -12,11 +12,14 @@ class Settings(BaseSettings):
     # Internal service auth token
     SERVICE_API_KEY: Optional[str] = None
     
-    # Optional LLM configurations (Gemini, OpenAI, Groq, Anthropic)
+    # Optional LLM configurations (Gemini, OpenAI, Groq, Anthropic, xAI Grok)
     GEMINI_API_KEY: Optional[str] = None
     OPENAI_API_KEY: Optional[str] = None
     GROQ_API_KEY: Optional[str] = None
     ANTHROPIC_API_KEY: Optional[str] = None
+    GROK_API_KEY: Optional[str] = None
+    XAI_API_KEY: Optional[str] = None
+    GEMINI_MODEL: str = "gemini-flash-latest"
     DEFAULT_LLM_PROVIDER: str = "gemini"
     
     # CORS Origins

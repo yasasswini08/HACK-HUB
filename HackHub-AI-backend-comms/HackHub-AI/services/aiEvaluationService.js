@@ -42,6 +42,7 @@ const ReviewRound = require("../models/ReviewRound");
 const Team       = require("../models/Team");
 const Submission = require("../models/Submission");
 const AIReport   = require("../models/AIReport");
+const EvaluationJob = require("../models/EvaluationJob");
 const Registration = require("../models/Registration");
 const ProblemStatement = require("../models/ProblemStatement");
 const repositoryProvider = require("./repositoryProvider");
@@ -507,7 +508,8 @@ const runEvaluationForTeam = async (team, submission, reviewRound) => {
     }
   }
 
-  // 3. Attempt Autonomous AI Evaluation
+  // 3. Attempt Multi-Agent AI Evaluation (new pipeline)
+  // Falls back to legacy Autonomous AI Evaluation if multi-agent is unavailable
   try {
     let evaluationType = "fullstack";
     const roundTitleLower = (reviewRound.title || "").toLowerCase();
@@ -519,88 +521,295 @@ const runEvaluationForTeam = async (team, submission, reviewRound) => {
       evaluationType = "model";
     }
 
-    const autoReport = await pythonAiClient.runAutonomousEvaluation({
-      hackathonId: String(reviewRound.hackathon),
-      roundId: String(reviewRound._id),
-      teamId: String(team._id),
-      submissionId: String(submission._id),
-      targetCommitSha,
-      evaluationType,
-      roundTitle: reviewRound.title,
-      roundNumber: reviewRound.roundNumber,
-      submission: {
-        title: submission.title,
-        description: submission.description,
-        githubLink: submission.githubLink || "",
-        demoLink: submission.demoLink || "",
-        presentationLink: submission.presentationLink || "",
-        videoLink: submission.videoLink || "",
-        readmeContent: submission.description || "",
-        files: repoFiles,
-      },
-      problemStatement: problemStatement ? {
-        _id: String(problemStatement._id || ""),
-        title: problemStatement.title,
-        description: problemStatement.description,
-        domain: problemStatement.domain || "general",
-      } : null,
-      criteria: reviewRound.evaluationCriteria.map((c) => ({
-        key: c.key || (c.name ? c.name.toLowerCase().replace(/[^a-z0-9]+/g, "_") : "criterion"),
-        name: c.name,
-        description: c.description || "",
-        maxScore: c.maxScore || 20,
-        passingScore: c.passingScore || 0,
-        mandatory: c.mandatory || false,
-      })),
-      validationMode: reviewRound.validationMode || "evaluate_all",
-    });
+    // Determine hackathon type and delivery mode for agent routing
+    const Hackathon = require("../models/Hackathon");
+    const hackathonDoc = await Hackathon.findById(reviewRound.hackathon);
+    const hackathonType = hackathonDoc?.hackathonType || "full_stack";
+    const deliveryMode = reviewRound.roundMode || hackathonDoc?.deliveryMode || "online";
 
-    if (autoReport && autoReport.status === "COMPLETED") {
-      const criterionScores = (autoReport.criteriaScores || []).map((cs) => ({
-        key: cs.key,
-        score: cs.score,
-        maxScore: cs.maxScore,
-        feedback: cs.feedback || "",
-        confidence: cs.confidence || 0.88,
-        evidence: [],
-        evidenceType: "VERIFIED",
-        strengths: [],
-        concerns: [],
-        missingRequirements: [],
-      }));
+    const submissionPayload = {
+      title: submission.title,
+      description: submission.description,
+      githubLink: submission.githubLink || "",
+      demoLink: submission.demoLink || "",
+      presentationLink: submission.presentationLink || "",
+      videoLink: submission.videoLink || "",
+      readmeContent: submission.description || "",
+      files: repoFiles,
+    };
 
-      const overallFeedback = autoReport.executiveSummary?.projectObjective
-        ? `Objective: ${autoReport.executiveSummary.projectObjective}\nVerified Capabilities: ${(autoReport.executiveSummary.verifiedCapabilities || []).join(", ") || "Confirmed"}.\nOverall Score: ${autoReport.totalScore}/${autoReport.maxTotalScore} (${autoReport.percentage}%). Recommendation: ${autoReport.recommendation}.`
-        : `Autonomous evaluation completed. Total Score: ${autoReport.totalScore}/${autoReport.maxTotalScore}. Recommendation: ${autoReport.recommendation}.`;
+    const criteriaPayload = reviewRound.evaluationCriteria.map((c) => ({
+      key: c.key || (c.name ? c.name.toLowerCase().replace(/[^a-z0-9]+/g, "_") : "criterion"),
+      name: c.name,
+      description: c.description || "",
+      maxScore: c.maxScore || 20,
+      passingScore: c.passingScore || 0,
+      mandatory: c.mandatory || false,
+    }));
 
-      return {
-        criterionScores,
-        totalScore: autoReport.totalScore,
-        recommendation: autoReport.recommendation || "needs_manual_review",
-        overallFeedback,
-        evaluationPrompt: "Autonomous Verification Pipeline",
-        providerResponseId: "python-autonomous-eval",
-        generationTimeMs: autoReport.executionTimeMs || (Date.now() - startTime),
-        retryCount: 0,
-        validationModeUsed: reviewRound.validationMode || "evaluate_all",
-        failedCriterion: null,
-        failureReason: null,
-        howToFix: null,
-        conflicts: [],
-        overallConfidence: autoReport.overallConfidence || 0.88,
-        evaluationTarget: autoReport.evaluationTarget || { commitSha: targetCommitSha, repositoryUrl: submission.githubLink || "" },
-        executiveSummary: autoReport.executiveSummary || {},
-        requirementsMatrix: autoReport.requirementsMatrix || [],
-        buildAndExecution: autoReport.buildAndExecution || {},
-        algorithmAndModel: autoReport.algorithmAndModel || {},
-        originality: autoReport.originality || {},
-        findings: autoReport.findings || [],
-        reproducibility: autoReport.reproducibility || {},
-        limitations: autoReport.limitations || [],
-      };
+    const problemPayload = problemStatement ? {
+      _id: String(problemStatement._id || ""),
+      title: problemStatement.title,
+      description: problemStatement.description,
+      domain: problemStatement.domain || "general",
+    } : null;
+
+    // ── Try Multi-Agent Pipeline First ──
+    let multiAgentUsed = false;
+    try {
+      const maReport = await pythonAiClient.runMultiAgentEvaluation({
+        hackathonId: String(reviewRound.hackathon),
+        roundId: String(reviewRound._id),
+        teamId: String(team._id),
+        submissionId: String(submission._id),
+        targetCommitSha,
+        hackathonType,
+        deliveryMode,
+        roundNumber: reviewRound.roundNumber,
+        roundTitle: reviewRound.title,
+        evaluationType,
+        submission: submissionPayload,
+        problemStatement: problemPayload,
+        criteria: criteriaPayload,
+      });
+
+      if (maReport && maReport.job_id) {
+        multiAgentUsed = true;
+
+        // Map multi-agent rubric_scores to criterion scores
+        const criterionScores = (maReport.rubric_scores || []).map((rs) => ({
+          key: rs.key,
+          score: rs.score !== undefined ? rs.score : (rs.recommended_marks !== undefined ? rs.recommended_marks : 0),
+          maxScore: rs.maxScore !== undefined ? rs.maxScore : (rs.max_marks !== undefined ? rs.max_marks : 20),
+          feedback: rs.feedback || rs.explanation || `Multi-agent evaluation — Agent contributions: ${JSON.stringify(rs.agentContributions || {})}`,
+          confidence: rs.confidence !== undefined ? rs.confidence : (maReport.overall_confidence || 0.85),
+          evidence: Array.isArray(rs.evidence) ? rs.evidence : (rs.evidence ? [rs.evidence] : []),
+          evidenceType: "VERIFIED",
+          strengths: rs.strengths || [],
+          concerns: rs.weaknesses || rs.concerns || [],
+          missingRequirements: rs.missing_info || rs.missingRequirements || [],
+        }));
+
+        // Build executive summary from multi-agent findings
+        const executiveSummary = {
+          projectObjective: maReport.problem_understanding?.problem_summary || submission.description?.slice(0, 200) || "Project submission",
+          verifiedCapabilities: maReport.key_strengths || [],
+          majorGaps: maReport.critical_weaknesses || [],
+          unverifiedClaims: maReport.unverified_claims || [],
+          overallLimitations: ["Automated evaluation is advisory — human judgment is authoritative."],
+        };
+
+        // Map multi-agent requirement checklist to requirements matrix
+        const requirementsMatrix = (maReport.problem_understanding?.alignment_findings || []).map((af) => ({
+          requirementId: af.requirement_id,
+          originalRequirement: af.explanation || "",
+          category: "core_functional",
+          status: af.alignment === "strong" ? "VERIFIED" : af.alignment === "partial" ? "PARTIALLY_VERIFIED" : af.alignment === "weak" ? "UNVERIFIED" : "FAILED",
+          sourceRefs: [],
+          verificationMethod: "MULTI_AGENT_ANALYSIS",
+          actualResult: af.evidence || "",
+          evidenceRefs: [],
+          suggestedScore: 0,
+          maxScore: 20,
+        }));
+
+        // Build build-and-execution from Agent B results
+        const buildAndExecution = {
+          overallStatus: maReport.model_code?.overall_build_status || "NOT_RUN",
+          commandsExecuted: (maReport.model_code?.build_results || []).map((br) => ({
+            command: br.command,
+            exitCode: br.exit_code,
+            durationMs: br.duration_ms,
+            stdoutSnippet: br.stdout_snippet || "",
+            stderrSnippet: br.stderr_snippet || "",
+            status: br.status || "PASSED",
+          })),
+          totalTests: 0,
+          testsPassed: 0,
+          testsFailed: 0,
+          testsSkipped: 0,
+          detectedFramework: maReport.model_code?.detected_frameworks?.[0] || null,
+          limitations: maReport.model_code?.limitations || [],
+        };
+
+        // Build algorithm/model section from Agent B ML metrics
+        const algorithmAndModel = {
+          algorithmsInspected: [],
+          modelsInspected: (maReport.model_code?.ml_metrics || []).map((m) => ({
+            name: m.model_name,
+            artifactFound: m.artifact_found,
+            artifactPath: m.artifact_path,
+            architectureType: m.architecture_type,
+            isMockOrHardcoded: m.is_mock,
+            mockEvidence: m.mock_evidence,
+            datasetReferenced: m.dataset_referenced,
+            independentMetrics: m.metrics || {},
+            verifiedAccuracy: m.verified_accuracy,
+            unverifiedClaims: m.unverified_claims || [],
+          })),
+          independentMetricsSummary: {},
+          limitations: [],
+        };
+
+        // Map originality from shared engine
+        const originality = {
+          similarityPercentage: maReport.originality?.max_similarity_score || 0,
+          riskLevel: (maReport.originality?.risk_level || "low").toUpperCase(),
+          matchedFilesCount: maReport.originality?.matches?.length || 0,
+          boilerplateDetected: (maReport.originality?.boilerplate_exclusions?.length || 0) > 0,
+          confidence: 0.88,
+          methodology: (maReport.originality?.methods_used || []).join(", ") || "Multi-method analysis",
+          limitations: maReport.originality?.limitations?.join("; ") || "",
+        };
+
+        // Map findings from critical weaknesses and security issues
+        const findings = [];
+        for (const weakness of (maReport.critical_weaknesses || []).slice(0, 5)) {
+          findings.push({
+            id: `FIND-MA-${findings.length + 1}`,
+            severity: "HIGH",
+            title: weakness.slice(0, 80),
+            description: weakness,
+            supportingEvidence: "Detected by multi-agent evaluation",
+            impact: "May affect overall project quality",
+            recommendedReview: "Judge should verify this finding manually",
+          });
+        }
+        for (const issue of (maReport.model_code?.security_issues || []).slice(0, 3)) {
+          findings.push({
+            id: `FIND-SEC-${findings.length + 1}`,
+            severity: "MEDIUM",
+            title: "Security Concern",
+            description: issue,
+            supportingEvidence: "Static code analysis",
+            impact: "Potential security vulnerability",
+            recommendedReview: "Judge should review code for security",
+          });
+        }
+
+        const overallFeedback = `Multi-Agent Evaluation: ${maReport.key_strengths?.length || 0} strength(s), ${maReport.critical_weaknesses?.length || 0} weakness(es). ` +
+          `Problem alignment: ${maReport.problem_understanding?.overall_alignment || "not_assessed"}. ` +
+          `Build: ${maReport.model_code?.overall_build_status || "not_run"}. ` +
+          `UI: ${maReport.ui_prototype?.has_frontend ? "frontend detected" : "no frontend"}. ` +
+          `Originality risk: ${maReport.originality?.risk_level || "low"}. ` +
+          `Score: ${maReport.total_score}/${maReport.max_total_score} (${maReport.percentage}%). Recommendation: ${maReport.recommendation}.`;
+
+        return {
+          criterionScores,
+          totalScore: maReport.total_score,
+          recommendation: maReport.recommendation || "needs_manual_review",
+          overallFeedback,
+          evaluationPrompt: "Multi-Agent Verification Pipeline",
+          providerResponseId: `multi-agent-${maReport.job_id}`,
+          generationTimeMs: maReport.execution_time_ms || (Date.now() - startTime),
+          retryCount: 0,
+          validationModeUsed: reviewRound.validationMode || "evaluate_all",
+          failedCriterion: null,
+          failureReason: null,
+          howToFix: null,
+          conflicts: [],
+          overallConfidence: maReport.overall_confidence || 0.85,
+          evaluationTarget: {
+            commitSha: targetCommitSha || "",
+            repositoryUrl: submission.githubLink || "",
+            sourceArchiveHash: maReport.submission_version_hash || "",
+            environment: "HackHub Multi-Agent Sandbox v2",
+          },
+          executiveSummary,
+          requirementsMatrix,
+          buildAndExecution,
+          algorithmAndModel,
+          originality,
+          findings,
+          reproducibility: { submissionVersionHash: maReport.submission_version_hash || "" },
+          limitations: [
+            ...(maReport.problem_understanding?.limitations || []),
+            ...(maReport.model_code?.limitations || []),
+          ],
+          // Multi-agent specific fields
+          multiAgentReport: {
+            jobId: maReport.job_id,
+            applicableAgents: maReport.applicable_agents || [],
+            agentScores: maReport.agent_scores || {},
+            problemUnderstanding: maReport.problem_understanding || {},
+            modelCode: maReport.model_code || {},
+            uiPrototype: maReport.ui_prototype || {},
+            sharedOriginality: maReport.originality || {},
+            testRun: maReport.test_run || {},
+            humanReviewAreas: maReport.human_review_areas || [],
+            requirementCoveragePct: maReport.requirement_coverage_pct || 0,
+            ideaEvaluation: maReport.idea_evaluation || null,
+          },
+        };
+      }
+    } catch (maErr) {
+      console.warn(`[aiEvaluationService] Multi-agent evaluation not available, falling back: ${maErr.message}`);
+    }
+
+    // ── Fallback: Legacy Autonomous AI Evaluation ──
+    if (!multiAgentUsed) {
+      const autoReport = await pythonAiClient.runAutonomousEvaluation({
+        hackathonId: String(reviewRound.hackathon),
+        roundId: String(reviewRound._id),
+        teamId: String(team._id),
+        submissionId: String(submission._id),
+        targetCommitSha,
+        evaluationType,
+        roundTitle: reviewRound.title,
+        roundNumber: reviewRound.roundNumber,
+        submission: submissionPayload,
+        problemStatement: problemPayload,
+        criteria: criteriaPayload,
+        validationMode: reviewRound.validationMode || "evaluate_all",
+      });
+
+      if (autoReport && autoReport.status === "COMPLETED") {
+        const criterionScores = (autoReport.criteriaScores || []).map((cs) => ({
+          key: cs.key,
+          score: cs.score,
+          maxScore: cs.maxScore,
+          feedback: cs.feedback || "",
+          confidence: cs.confidence || 0.88,
+          evidence: [],
+          evidenceType: "VERIFIED",
+          strengths: [],
+          concerns: [],
+          missingRequirements: [],
+        }));
+
+        const overallFeedback = autoReport.executiveSummary?.projectObjective
+          ? `Objective: ${autoReport.executiveSummary.projectObjective}\nVerified Capabilities: ${(autoReport.executiveSummary.verifiedCapabilities || []).join(", ") || "Confirmed"}.\nOverall Score: ${autoReport.totalScore}/${autoReport.maxTotalScore} (${autoReport.percentage}%). Recommendation: ${autoReport.recommendation}.`
+          : `Autonomous evaluation completed. Total Score: ${autoReport.totalScore}/${autoReport.maxTotalScore}. Recommendation: ${autoReport.recommendation}.`;
+
+        return {
+          criterionScores,
+          totalScore: autoReport.totalScore,
+          recommendation: autoReport.recommendation || "needs_manual_review",
+          overallFeedback,
+          evaluationPrompt: "Autonomous Verification Pipeline",
+          providerResponseId: "python-autonomous-eval",
+          generationTimeMs: autoReport.executionTimeMs || (Date.now() - startTime),
+          retryCount: 0,
+          validationModeUsed: reviewRound.validationMode || "evaluate_all",
+          failedCriterion: null,
+          failureReason: null,
+          howToFix: null,
+          conflicts: [],
+          overallConfidence: autoReport.overallConfidence || 0.88,
+          evaluationTarget: autoReport.evaluationTarget || { commitSha: targetCommitSha, repositoryUrl: submission.githubLink || "" },
+          executiveSummary: autoReport.executiveSummary || {},
+          requirementsMatrix: autoReport.requirementsMatrix || [],
+          buildAndExecution: autoReport.buildAndExecution || {},
+          algorithmAndModel: autoReport.algorithmAndModel || {},
+          originality: autoReport.originality || {},
+          findings: autoReport.findings || [],
+          reproducibility: autoReport.reproducibility || {},
+          limitations: autoReport.limitations || [],
+        };
+      }
     }
   } catch (pyErr) {
-    console.warn(`[aiEvaluationService] Autonomous evaluation call failed: ${pyErr.message}`);
+    console.warn(`[aiEvaluationService] Evaluation pipeline failed: ${pyErr.message}`);
   }
 
   // 4. Strict Failure Result — Zero Fabricated Scores
@@ -764,6 +973,23 @@ const generateAIReport = async (hackathonId, teamId, judgeId) => {
     });
   }
 
+  // Track evaluation job lifecycle
+  let evalJob = null;
+  try {
+    evalJob = await EvaluationJob.create({
+      jobId: `job-${reviewRound._id}-${teamId}-${Date.now()}`,
+      hackathon: hackathonId,
+      reviewRound: reviewRound._id,
+      team: teamId,
+      submission: submission._id,
+      status: "running",
+      startedAt: new Date(),
+      createdBy: judgeId,
+    });
+  } catch (jErr) {
+    console.warn(`[aiEvaluationService] EvaluationJob create note: ${jErr.message}`);
+  }
+
   // ──────────────────────────────────────────
   // Run the AI evaluation
   // ──────────────────────────────────────────
@@ -773,6 +999,9 @@ const generateAIReport = async (hackathonId, teamId, judgeId) => {
   try {
     evaluationResult = await runEvaluationForTeam(team, submission, reviewRound);
   } catch (evalError) {
+    if (evalJob) {
+      try { await evalJob.markFailed(evalError); } catch (_) {}
+    }
     // Catastrophic failure — update report and surface error
     await AIReport.findByIdAndUpdate(report._id, {
       status: "failed",
@@ -828,12 +1057,32 @@ const generateAIReport = async (hackathonId, teamId, judgeId) => {
         findings: evaluationResult.findings || [],
         reproducibility: evaluationResult.reproducibility || {},
         limitations: evaluationResult.limitations || [],
+        multiAgentReport: evaluationResult.multiAgentReport || null,
       },
     },
     { new: true }
   )
     .populate("team", "teamName teamNumber")
     .populate("submission", "title");
+
+  if (evalJob) {
+    try {
+      await evalJob.markCompleted(
+        {
+          totalScore: completedReport.totalScore,
+          percentage: completedReport.multiAgentReport?.percentage || null,
+          recommendation: completedReport.recommendation,
+          overallConfidence: completedReport.overallConfidence,
+          keyStrengthsCount: completedReport.executiveSummary?.verifiedCapabilities?.length || 0,
+          criticalWeaknessesCount: completedReport.executiveSummary?.majorGaps?.length || 0,
+        },
+        completedReport._id,
+        completedReport.generationTimeMs
+      );
+    } catch (jErr) {
+      console.warn(`[aiEvaluationService] EvaluationJob complete note: ${jErr.message}`);
+    }
+  }
 
   return completedReport;
 };
@@ -1009,10 +1258,29 @@ const regenerateAIReport = async (hackathonId, teamId, judgeId) => {
   );
 
   // Run the evaluation
+  let evalJob = null;
+  try {
+    evalJob = await EvaluationJob.create({
+      jobId: `job-regen-${reviewRound._id}-${teamId}-${Date.now()}`,
+      hackathon: hackathonId,
+      reviewRound: reviewRound._id,
+      team: teamId,
+      submission: submission._id,
+      status: "running",
+      startedAt: new Date(),
+      createdBy: judgeId,
+    });
+  } catch (jErr) {
+    console.warn(`[aiEvaluationService] EvaluationJob create note: ${jErr.message}`);
+  }
+
   let evaluationResult;
   try {
     evaluationResult = await runEvaluationForTeam(team, submission, reviewRound);
   } catch (evalError) {
+    if (evalJob) {
+      try { await evalJob.markFailed(evalError); } catch (_) {}
+    }
     await AIReport.findByIdAndUpdate(report._id, {
       status: "failed",
       recommendation: "needs_manual_review",
@@ -1055,12 +1323,32 @@ const regenerateAIReport = async (hackathonId, teamId, judgeId) => {
         findings: evaluationResult.findings || [],
         reproducibility: evaluationResult.reproducibility || {},
         limitations: evaluationResult.limitations || [],
+        multiAgentReport: evaluationResult.multiAgentReport || null,
       },
     },
     { new: true }
   )
     .populate("team", "teamName teamNumber")
     .populate("submission", "title");
+
+  if (evalJob) {
+    try {
+      await evalJob.markCompleted(
+        {
+          totalScore: completedReport.totalScore,
+          percentage: completedReport.multiAgentReport?.percentage || null,
+          recommendation: completedReport.recommendation,
+          overallConfidence: completedReport.overallConfidence,
+          keyStrengthsCount: completedReport.executiveSummary?.verifiedCapabilities?.length || 0,
+          criticalWeaknessesCount: completedReport.executiveSummary?.majorGaps?.length || 0,
+        },
+        completedReport._id,
+        completedReport.generationTimeMs
+      );
+    } catch (jErr) {
+      console.warn(`[aiEvaluationService] EvaluationJob complete note: ${jErr.message}`);
+    }
+  }
 
   return completedReport;
 };

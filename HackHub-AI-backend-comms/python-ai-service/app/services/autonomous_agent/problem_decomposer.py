@@ -95,17 +95,64 @@ class ProblemDecomposer:
                     "evidenceExpected": "Map components (Leaflet, Mapbox, Deck.gl, Cesium) or interactive UI tables",
                 }
             ]
+        # Clinical Telemetry & Vitals Monitoring Dashboard (Frontend / Web Application)
+        elif any(k in text_lower for k in ["vitals", "telemetry", "biometric"]) or (
+            any(k in text_lower for k in ["dashboard", "frontend", "web application"]) and
+            any(k in text_lower for k in ["patient", "clinical", "clinician", "biomarker"])
+        ):
+            requirements = [
+                {
+                    "id": "req-1-telemetry-monitoring",
+                    "category": "core_functional",
+                    "description": "Patient biometric telemetry and vitals monitoring interface with real-time data visualization.",
+                    "isMandatory": True,
+                    "expectedInputs": "Patient vital telemetry records (heart rate, blood pressure, oxygen)",
+                    "expectedOutputs": "Real-time vitals display, telemetry cards, and status indicators",
+                    "verificationMethod": "STATIC_ANALYSIS",
+                    "evidenceExpected": "Vitals cards, telemetry components, or real-time patient chart modules",
+                },
+                {
+                    "id": "req-2-alert-management",
+                    "category": "core_functional",
+                    "description": "Clinical alert trigger system and alert controls for abnormal vitals.",
+                    "isMandatory": True,
+                    "expectedInputs": "Abnormal vital signs thresholds",
+                    "expectedOutputs": "Alert banners, priority notifications, or triage indicators",
+                    "verificationMethod": "STATIC_ANALYSIS",
+                    "evidenceExpected": "Alert components, threshold listeners, or alert filtering controls",
+                },
+                {
+                    "id": "req-3-patient-search-history",
+                    "category": "core_functional",
+                    "description": "Patient search, filtering, and medical telemetry history tracking.",
+                    "isMandatory": True,
+                    "expectedInputs": "Patient search queries, filter criteria",
+                    "expectedOutputs": "Filtered patient lists and historical vitals telemetry records",
+                    "verificationMethod": "STATIC_ANALYSIS",
+                    "evidenceExpected": "Patient search inputs, filter controls, and medical record tables",
+                },
+                {
+                    "id": "req-4-accessible-ui",
+                    "category": "ui",
+                    "description": "Accessible, responsive clinician user interface with ARIA attributes and intuitive controls.",
+                    "isMandatory": False,
+                    "expectedInputs": "User interaction across viewports",
+                    "expectedOutputs": "Accessible DOM with semantic HTML, role attributes, and responsive layout",
+                    "verificationMethod": "STATIC_ANALYSIS",
+                    "evidenceExpected": "Accessible semantic components with ARIA labels and clean responsive layouts",
+                }
+            ]
         elif any(k in text_lower for k in ["cancer", "health", "medic", "patient", "disease", "scan", "clinical"]):
             requirements = [
                 {
                     "id": "req-1-data-preprocessing",
                     "category": "data_handling",
-                    "description": "Medical data ingestion, normalization, and handling of missing features or anonymization.",
+                    "description": "Medical data ingestion, normalization, and clinical biomarker feature preprocessing.",
                     "isMandatory": True,
                     "expectedInputs": "Patient records, clinical biomarkers, or imaging files",
                     "expectedOutputs": "Cleaned, standardized tensors or feature matrices",
                     "verificationMethod": "STATIC_ANALYSIS",
-                    "evidenceExpected": "Data cleansing pipelines, scaling functions, or image normalization modules",
+                    "evidenceExpected": "Data cleansing pipelines, scaling functions, or biomarker array modules",
                 },
                 {
                     "id": "req-2-diagnostic-inference",
@@ -121,7 +168,7 @@ class ProblemDecomposer:
                     "id": "req-3-independent-validation",
                     "category": "accuracy",
                     "description": "Reproducible benchmark evaluation metrics (Sensitivity, Specificity, AUC-ROC, F1-Score).",
-                    "isMandatory": True,
+                    "isMandatory": any(m in text_lower for m in ["benchmark", "metric", "sensitivity", "auc", "roc", "evaluation metrics"]),
                     "expectedInputs": "Held-out test dataset with true diagnostic labels",
                     "expectedOutputs": "Calculated confusion matrix, sensitivity, precision, and F1 metrics",
                     "verificationMethod": "METRIC_CALCULATION",
@@ -136,6 +183,49 @@ class ProblemDecomposer:
                     "expectedOutputs": "Key contributing biomarkers or image attention regions",
                     "verificationMethod": "STATIC_ANALYSIS",
                     "evidenceExpected": "Feature weight explanations, attention maps, or biomarker contribution lists",
+                }
+            ]
+        elif any(k in text_lower for k in ["checkout", "order tracking", "cart", "catalog", "ecommerce", "e-commerce"]):
+            requirements = [
+                {
+                    "id": "req-1-product-catalog",
+                    "category": "core_functional",
+                    "description": "Product catalog browsing, item view, and selection.",
+                    "isMandatory": True,
+                    "expectedInputs": "Product listings, catalog data",
+                    "expectedOutputs": "Catalog display, product cards, category navigation",
+                    "verificationMethod": "STATIC_ANALYSIS",
+                    "evidenceExpected": "Catalog views, product cards, item lists",
+                },
+                {
+                    "id": "req-2-checkout-flows",
+                    "category": "core_functional",
+                    "description": "Multi-step checkout flows and payment entry.",
+                    "isMandatory": True,
+                    "expectedInputs": "Cart contents, user shipping/payment input",
+                    "expectedOutputs": "Validated checkout state, payment submission",
+                    "verificationMethod": "STATIC_ANALYSIS",
+                    "evidenceExpected": "Checkout forms, payment entry components, order submission",
+                },
+                {
+                    "id": "req-3-order-tracking",
+                    "category": "core_functional",
+                    "description": "Order tracking, status communication, and confirmation.",
+                    "isMandatory": False,
+                    "expectedInputs": "Order ID, tracking details",
+                    "expectedOutputs": "Order status display, timeline tracking",
+                    "verificationMethod": "STATIC_ANALYSIS",
+                    "evidenceExpected": "Order confirmation screens, status indicators, tracking views",
+                },
+                {
+                    "id": "req-4-responsive-ui",
+                    "category": "ui",
+                    "description": "Intuitive, responsive user interface communicating status and results.",
+                    "isMandatory": False,
+                    "expectedInputs": "User interaction across viewports",
+                    "expectedOutputs": "Responsive layouts and clear visual status",
+                    "verificationMethod": "STATIC_ANALYSIS",
+                    "evidenceExpected": "Styled components, responsive styling, layout containers",
                 }
             ]
         elif any(k in text_lower for k in ["fintech", "payment", "fraud", "transaction", "bank", "credit"]):
@@ -163,7 +253,7 @@ class ProblemDecomposer:
                 {
                     "id": "req-3-security-compliance",
                     "category": "security",
-                    "description": "Data encryption, tamper-proof audit trails, and secure authentication tokens.",
+                    "description": "Data encryption, cryptographic signature verification, tamper-proof audit trails, and secure authentication tokens.",
                     "isMandatory": True,
                     "expectedInputs": "User credentials or API requests",
                     "expectedOutputs": "Signed JWT or HMAC token with verified cryptographic signature",

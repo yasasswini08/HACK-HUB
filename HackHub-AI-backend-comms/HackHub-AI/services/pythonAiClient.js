@@ -163,10 +163,64 @@ async function runAutonomousEvaluation({ hackathonId, roundId, teamId, submissio
 }
 
 /**
+ * Runs the multi-agent evaluation pipeline.
+ * Coordinates three specialized agents (Problem Understanding, Model & Code, UI & Prototype)
+ * plus a shared originality engine, returning a consolidated report.
+ */
+async function runMultiAgentEvaluation({
+  hackathonId, roundId, teamId, submissionId, targetCommitSha,
+  hackathonType, deliveryMode, roundNumber, roundTitle, evaluationType,
+  submission, problemStatement, criteria, corpusSubmissions, groundTruthSet
+}) {
+  return await callPythonAi("/api/v1/multi-agent-eval/run", {
+    hackathon_id: hackathonId,
+    round_id: roundId,
+    team_id: teamId,
+    submission_id: submissionId || "",
+    target_commit_sha: targetCommitSha || "",
+    hackathon_type: hackathonType || "full_stack",
+    delivery_mode: deliveryMode || "online",
+    round_number: roundNumber || 1,
+    round_title: roundTitle || "",
+    evaluation_type: evaluationType || hackathonType || "fullstack",
+    submission,
+    problem_statement: problemStatement || null,
+    criteria: criteria || [],
+    corpus_submissions: corpusSubmissions || null,
+    ground_truth_set: groundTruthSet || null,
+  }, 60000);
+}
+
+/**
  * Verifies controlled synthetic evaluation fixtures.
  */
 async function verifyEvaluationFixtures() {
   return await callPythonAi("/api/v1/autonomous-eval/verify-fixtures", {}, 30000);
+}
+
+/**
+ * Verifies multi-agent evaluation fixtures.
+ */
+async function verifyMultiAgentFixtures() {
+  return await callPythonAi("/api/v1/multi-agent-eval/verify-fixtures", {}, 45000);
+/**
+ * Evaluates an idea submission (PPT presentation or text pitch)
+ * using the specialized Agent A Idea Evaluation Engine.
+ */
+async function evaluateIdeaSubmission({
+  hackathonId, roundId, teamId, submissionId,
+  problemStatement, submission, criteria, submissionFormat
+}) {
+  return await callPythonAi("/api/v1/idea-eval/evaluate", {
+    hackathon_id: hackathonId,
+    round_id: roundId,
+    team_id: teamId,
+    submission_id: submissionId || "",
+    problem_statement: problemStatement || null,
+    submission,
+    criteria: criteria || null,
+    submission_format: submissionFormat || null,
+  }, 45000);
 }
 
 module.exports = {
@@ -178,5 +232,8 @@ module.exports = {
   rankCandidates,
   explainWhyNotFinalist,
   runAutonomousEvaluation,
+  runMultiAgentEvaluation,
+  evaluateIdeaSubmission,
   verifyEvaluationFixtures,
+  verifyMultiAgentFixtures,
 };

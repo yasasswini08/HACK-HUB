@@ -6,6 +6,7 @@ class RepoInspectionResult:
         self.total_files: int = 0
         self.code_files_count: int = 0
         self.languages_detected: Set[str] = set()
+        self.frameworks_detected: List[str] = []
         self.package_managers: Set[str] = set()
         self.lockfiles_found: List[str] = []
         self.entry_points: List[str] = []
@@ -60,11 +61,19 @@ class RepoInspector:
             if lower_path.endswith("package.json"):
                 result.package_managers.add("npm/yarn")
                 manifest_files["package.json"] = content
+                for fw in ["react", "vue", "angular", "next", "express", "fastify", "nest", "svelte"]:
+                    if fw in content.lower() and fw not in result.frameworks_detected:
+                        result.frameworks_detected.append(fw)
             elif lower_path.endswith("package-lock.json") or lower_path.endswith("yarn.lock") or lower_path.endswith("pnpm-lock.yaml"):
                 result.lockfiles_found.append(path)
             elif lower_path.endswith("requirements.txt") or lower_path.endswith("pyproject.toml") or lower_path.endswith("pipfile"):
                 result.package_managers.add("pip/poetry")
                 manifest_files["requirements.txt"] = content
+                for fw in ["fastapi", "flask", "django", "torch", "tensorflow", "keras", "transformers"]:
+                    if fw in content.lower():
+                        fw_name = "pytorch" if fw == "torch" else fw
+                        if fw_name not in result.frameworks_detected:
+                            result.frameworks_detected.append(fw_name)
             elif lower_path.endswith("poetry.lock") or lower_path.endswith("pipfile.lock"):
                 result.lockfiles_found.append(path)
             elif lower_path.endswith("pom.xml"):
@@ -129,6 +138,21 @@ class RepoInspector:
         if any(lib in content for lib in ["torch", "tensorflow", "keras", "sklearn", "transformers", "onnxruntime"]):
             result.has_ml_libraries = True
             
+        # Detect frameworks from code imports
+        for fw_pattern, fw_name in [
+            (r"\b(from\s+fastapi|import\s+fastapi)\b", "fastapi"),
+            (r"\b(from\s+flask|import\s+flask)\b", "flask"),
+            (r"\b(from\s+django|import\s+django)\b", "django"),
+            (r"\b(import\s+torch|from\s+torch)\b", "pytorch"),
+            (r"\b(import\s+tensorflow|from\s+tensorflow)\b", "tensorflow"),
+            (r"from\s+['\"]react['\"]|require\(['\"]react['\"]\)|import\s+React\b", "react"),
+            (r"from\s+['\"]express['\"]|require\(['\"]express['\"]\)", "express"),
+            (r"from\s+['\"]vue['\"]|require\(['\"]vue['\"]\)", "vue"),
+            (r"from\s+['\"]next['\"]|require\(['\"]next['\"]\)", "next.js"),
+        ]:
+            if re.search(fw_pattern, content) and fw_name not in result.frameworks_detected:
+                result.frameworks_detected.append(fw_name)
+
         # Model loading code detection
         for idx, line in enumerate(lines, 1):
             if re.search(r"\b(torch\.load|load_model|joblib\.load|pickle\.load|InferenceSession|from_pretrained)\b", line):
@@ -137,7 +161,7 @@ class RepoInspector:
                     "line": idx,
                     "snippet": line.strip()
                 })
-                
+
             # TODO / FIXME detection
             if re.search(r"\b(TODO|FIXME|HACK|XXX)\b\s*[:\-]?\s*(.*)", line, re.IGNORECASE):
                 match = re.search(r"\b(TODO|FIXME|HACK|XXX)\b\s*[:\-]?\s*(.*)", line, re.IGNORECASE)

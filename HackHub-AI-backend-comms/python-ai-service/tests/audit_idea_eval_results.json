@@ -1,0 +1,3269 @@
+{
+  "total_cases": 26,
+  "passed_cases": 21,
+  "failed_cases": 5,
+  "execution_time_seconds": 0.12,
+  "alignment_classification": {
+    "TP": 31,
+    "FP": 6,
+    "TN": 8,
+    "FN": 0,
+    "precision": 0.8378,
+    "recall": 1.0,
+    "f1_score": 0.9118,
+    "accuracy": 0.8667,
+    "confusion_matrix": {
+      "COVERED": {
+        "COVERED": 14,
+        "PARTIALLY_COVERED": 16,
+        "MISSING": 0,
+        "UNCLEAR": 0
+      },
+      "PARTIALLY_COVERED": {
+        "COVERED": 1,
+        "PARTIALLY_COVERED": 0,
+        "MISSING": 0,
+        "UNCLEAR": 0
+      },
+      "MISSING": {
+        "COVERED": 1,
+        "PARTIALLY_COVERED": 0,
+        "MISSING": 7,
+        "UNCLEAR": 1
+      },
+      "UNCLEAR": {
+        "COVERED": 1,
+        "PARTIALLY_COVERED": 4,
+        "MISSING": 0,
+        "UNCLEAR": 0
+      }
+    }
+  },
+  "scoring_accuracy": {
+    "mae": 6.74,
+    "rmse": 8.16,
+    "mean_bias": -5.49,
+    "spearman_rank_correlation": 0.8965,
+    "pairwise_ranking_preserved": true,
+    "archetype_scores": {
+      "Team A (Strong)": 88.8,
+      "Team B (Partial)": 52.8,
+      "Team C (Superficial)": 17.9,
+      "Team D (Infeasible)": 15.7
+    }
+  },
+  "reproducibility": {
+    "repeated_runs": 5,
+    "scores": [
+      88.8,
+      88.8,
+      88.8,
+      88.8,
+      88.8
+    ],
+    "variance": 0.0,
+    "deterministic": true
+  },
+  "paraphrase_invariance": {
+    "original_a01": 88.8,
+    "paraphrase_e01": 84.6,
+    "delta": 4.2,
+    "stable": true
+  },
+  "results": [
+    {
+      "test_id": "TC-IDEA-A01",
+      "category": "A_STRONG",
+      "passed": true,
+      "failure_reasons": [],
+      "total_score": 88.8,
+      "recommendation": "advance",
+      "confidence": 0.497,
+      "execution_time_ms": 8,
+      "criterion_scores": [
+        {
+          "key": "problem_solution_alignment",
+          "name": "Problem\u2013Solution Alignment",
+          "max_marks": 25.0,
+          "recommended_marks": 25.0,
+          "evidence": [
+            "Coverage: 3 covered, 0 partial, 0 missing"
+          ],
+          "strengths": [
+            "Addresses 3/3 extracted requirements"
+          ],
+          "weaknesses": [],
+          "missing_info": [],
+          "explanation": "Requirement coverage analysis: 100% of requirements addressed",
+          "confidence": 0.9,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        },
+        {
+          "key": "technical_feasibility",
+          "name": "Technical Feasibility & Soundness",
+          "max_marks": 20.0,
+          "recommended_marks": 17.0,
+          "evidence": [],
+          "strengths": [
+            "Technical methodology described"
+          ],
+          "weaknesses": [],
+          "missing_info": [
+            "Full technical assessment requires LLM reasoning"
+          ],
+          "explanation": "Heuristic technical assessment based on keyword presence",
+          "confidence": 0.4,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        },
+        {
+          "key": "innovation_differentiation",
+          "name": "Innovation & Differentiation",
+          "max_marks": 20.0,
+          "recommended_marks": 17.0,
+          "evidence": [],
+          "strengths": [],
+          "weaknesses": [],
+          "missing_info": [
+            "Innovation assessment requires LLM reasoning for meaningful analysis"
+          ],
+          "explanation": "Limited innovation assessment \u2014 heuristic only",
+          "confidence": 0.3,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        },
+        {
+          "key": "implementation_feasibility",
+          "name": "Implementation Feasibility",
+          "max_marks": 20.0,
+          "recommended_marks": 17.0,
+          "evidence": [],
+          "strengths": [
+            "Implementation plan mentioned"
+          ],
+          "weaknesses": [],
+          "missing_info": [
+            "Detailed feasibility analysis requires LLM reasoning"
+          ],
+          "explanation": "Heuristic implementation feasibility assessment",
+          "confidence": 0.4,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        },
+        {
+          "key": "validation_impact",
+          "name": "Validation, Impact & Evaluation Plan",
+          "max_marks": 15.0,
+          "recommended_marks": 12.8,
+          "evidence": [],
+          "strengths": [
+            "Validation approach mentioned"
+          ],
+          "weaknesses": [],
+          "missing_info": [
+            "Full validation assessment requires LLM reasoning"
+          ],
+          "explanation": "Heuristic validation and impact assessment",
+          "confidence": 0.35,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        }
+      ],
+      "requirement_mappings": [
+        {
+          "coverage_status": "COVERED",
+          "evidence_passage": "[description (paragraph 1)] AegisOcean is an end-to-end platform for automated oil spill attribution. Methodology: 1) Satellite SAR & optical tile ingestion using Sentinel-1 C-band imagery, applying adaptive Otsu thresholding an",
+          "explanation": "Proposal addresses this requirement (7/9 key terms matched)",
+          "missing_elements": [],
+          "confidence": 0.5388888888888889,
+          "requirement_id": "REQ-001"
+        },
+        {
+          "coverage_status": "COVERED",
+          "evidence_passage": "[description (paragraph 1)] AegisOcean is an end-to-end platform for automated oil spill attribution. Methodology: 1) Satellite SAR & optical tile ingestion using Sentinel-1 C-band imagery, applying adaptive Otsu thresholding an",
+          "explanation": "Proposal addresses this requirement (4/4 key terms matched)",
+          "missing_elements": [],
+          "confidence": 0.65,
+          "requirement_id": "REQ-002"
+        },
+        {
+          "coverage_status": "COVERED",
+          "evidence_passage": "[description (paragraph 1)] AegisOcean is an end-to-end platform for automated oil spill attribution. Methodology: 1) Satellite SAR & optical tile ingestion using Sentinel-1 C-band imagery, applying adaptive Otsu thresholding an",
+          "explanation": "Proposal addresses this requirement (5/9 key terms matched)",
+          "missing_elements": [],
+          "confidence": 0.4277777777777778,
+          "requirement_id": "REQ-003"
+        }
+      ],
+      "review_flags": [],
+      "errors": [],
+      "gt_type": "human_adjudicated_reference"
+    },
+    {
+      "test_id": "TC-IDEA-A02",
+      "category": "A_STRONG",
+      "passed": true,
+      "failure_reasons": [],
+      "total_score": 84.6,
+      "recommendation": "advance",
+      "confidence": 0.497,
+      "execution_time_ms": 4,
+      "criterion_scores": [
+        {
+          "key": "problem_solution_alignment",
+          "name": "Problem\u2013Solution Alignment",
+          "max_marks": 25.0,
+          "recommended_marks": 20.8,
+          "evidence": [
+            "Coverage: 2 covered, 1 partial, 0 missing"
+          ],
+          "strengths": [
+            "Addresses 2/3 extracted requirements"
+          ],
+          "weaknesses": [],
+          "missing_info": [],
+          "explanation": "Requirement coverage analysis: 83% of requirements addressed",
+          "confidence": 0.9,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        },
+        {
+          "key": "technical_feasibility",
+          "name": "Technical Feasibility & Soundness",
+          "max_marks": 20.0,
+          "recommended_marks": 17.0,
+          "evidence": [],
+          "strengths": [
+            "Technical methodology described"
+          ],
+          "weaknesses": [],
+          "missing_info": [
+            "Full technical assessment requires LLM reasoning"
+          ],
+          "explanation": "Heuristic technical assessment based on keyword presence",
+          "confidence": 0.4,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        },
+        {
+          "key": "innovation_differentiation",
+          "name": "Innovation & Differentiation",
+          "max_marks": 20.0,
+          "recommended_marks": 17.0,
+          "evidence": [],
+          "strengths": [],
+          "weaknesses": [],
+          "missing_info": [
+            "Innovation assessment requires LLM reasoning for meaningful analysis"
+          ],
+          "explanation": "Limited innovation assessment \u2014 heuristic only",
+          "confidence": 0.3,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        },
+        {
+          "key": "implementation_feasibility",
+          "name": "Implementation Feasibility",
+          "max_marks": 20.0,
+          "recommended_marks": 17.0,
+          "evidence": [],
+          "strengths": [
+            "Implementation plan mentioned"
+          ],
+          "weaknesses": [],
+          "missing_info": [
+            "Detailed feasibility analysis requires LLM reasoning"
+          ],
+          "explanation": "Heuristic implementation feasibility assessment",
+          "confidence": 0.4,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        },
+        {
+          "key": "validation_impact",
+          "name": "Validation, Impact & Evaluation Plan",
+          "max_marks": 15.0,
+          "recommended_marks": 12.8,
+          "evidence": [],
+          "strengths": [
+            "Validation approach mentioned"
+          ],
+          "weaknesses": [],
+          "missing_info": [
+            "Full validation assessment requires LLM reasoning"
+          ],
+          "explanation": "Heuristic validation and impact assessment",
+          "confidence": 0.35,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        }
+      ],
+      "requirement_mappings": [
+        {
+          "coverage_status": "PARTIALLY_COVERED",
+          "evidence_passage": "",
+          "explanation": "Partial coverage (3/10 terms, concept matching present)",
+          "missing_elements": [],
+          "confidence": 0.30000000000000004,
+          "requirement_id": "REQ-001"
+        },
+        {
+          "coverage_status": "COVERED",
+          "evidence_passage": "[description (paragraph 1)] SepsisWatch integrates physiological telemetry with prospective ICU machine learning. 1) Ingestion: HL7 FHIR connector streaming heart rate, mean arterial pressure, SpO2, and WBC count at 1-minute int",
+          "explanation": "Proposal addresses this requirement (7/9 key terms matched)",
+          "missing_elements": [],
+          "confidence": 0.638888888888889,
+          "requirement_id": "REQ-002"
+        },
+        {
+          "coverage_status": "COVERED",
+          "evidence_passage": "[Title] SepsisWatch: Bedside Early Warning and Triage System",
+          "explanation": "Proposal addresses this requirement (5/7 key terms matched)",
+          "missing_elements": [],
+          "confidence": 0.6071428571428572,
+          "requirement_id": "REQ-003"
+        }
+      ],
+      "review_flags": [],
+      "errors": [],
+      "gt_type": "human_adjudicated_reference"
+    },
+    {
+      "test_id": "TC-IDEA-B01",
+      "category": "B_PARTIAL",
+      "passed": true,
+      "failure_reasons": [],
+      "total_score": 52.8,
+      "recommendation": "needs_improvement",
+      "confidence": 0.352,
+      "execution_time_ms": 2,
+      "criterion_scores": [
+        {
+          "key": "problem_solution_alignment",
+          "name": "Problem\u2013Solution Alignment",
+          "max_marks": 25.0,
+          "recommended_marks": 5.0,
+          "evidence": [
+            "Coverage: 0 covered, 1 partial, 2 missing"
+          ],
+          "strengths": [],
+          "weaknesses": [
+            "2 requirements not addressed"
+          ],
+          "missing_info": [],
+          "explanation": "Requirement coverage analysis: 17% of requirements addressed",
+          "confidence": 0.31666666666666665,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        },
+        {
+          "key": "technical_feasibility",
+          "name": "Technical Feasibility & Soundness",
+          "max_marks": 20.0,
+          "recommended_marks": 17.0,
+          "evidence": [],
+          "strengths": [
+            "Technical methodology described"
+          ],
+          "weaknesses": [],
+          "missing_info": [
+            "Full technical assessment requires LLM reasoning"
+          ],
+          "explanation": "Heuristic technical assessment based on keyword presence",
+          "confidence": 0.4,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        },
+        {
+          "key": "innovation_differentiation",
+          "name": "Innovation & Differentiation",
+          "max_marks": 20.0,
+          "recommended_marks": 8.0,
+          "evidence": [],
+          "strengths": [],
+          "weaknesses": [],
+          "missing_info": [
+            "Innovation assessment requires LLM reasoning for meaningful analysis"
+          ],
+          "explanation": "Limited innovation assessment \u2014 heuristic only",
+          "confidence": 0.3,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        },
+        {
+          "key": "implementation_feasibility",
+          "name": "Implementation Feasibility",
+          "max_marks": 20.0,
+          "recommended_marks": 10.0,
+          "evidence": [],
+          "strengths": [],
+          "weaknesses": [
+            "No implementation plan found"
+          ],
+          "missing_info": [
+            "Detailed feasibility analysis requires LLM reasoning"
+          ],
+          "explanation": "Heuristic implementation feasibility assessment",
+          "confidence": 0.4,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        },
+        {
+          "key": "validation_impact",
+          "name": "Validation, Impact & Evaluation Plan",
+          "max_marks": 15.0,
+          "recommended_marks": 12.8,
+          "evidence": [],
+          "strengths": [
+            "Validation approach mentioned"
+          ],
+          "weaknesses": [],
+          "missing_info": [
+            "Full validation assessment requires LLM reasoning"
+          ],
+          "explanation": "Heuristic validation and impact assessment",
+          "confidence": 0.35,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        }
+      ],
+      "requirement_mappings": [
+        {
+          "coverage_status": "PARTIALLY_COVERED",
+          "evidence_passage": "[description (paragraph 1)] We built an image processing script for satellite rasters. It loads Sentinel images and applies dark pixel thresholding to find oil slicks. If the dark patch is larger than 100 pixels, it flags an oil",
+          "explanation": "Partial coverage (3/9 terms, concept matching present)",
+          "missing_elements": [],
+          "confidence": 0.41666666666666663,
+          "requirement_id": "REQ-001"
+        },
+        {
+          "coverage_status": "MISSING",
+          "evidence_passage": "",
+          "explanation": "Proposal explicitly notes this requirement is not implemented or deferred to future work",
+          "missing_elements": [],
+          "confidence": 0.8,
+          "requirement_id": "REQ-002"
+        },
+        {
+          "coverage_status": "MISSING",
+          "evidence_passage": "",
+          "explanation": "Proposal explicitly notes this requirement is not implemented or deferred to future work",
+          "missing_elements": [
+            "Key concepts not found: identify, suspect, polluting, correlate, rank"
+          ],
+          "confidence": 0.8,
+          "requirement_id": "REQ-003"
+        }
+      ],
+      "review_flags": [],
+      "errors": [],
+      "gt_type": "human_adjudicated_reference"
+    },
+    {
+      "test_id": "TC-IDEA-B02",
+      "category": "B_PARTIAL",
+      "passed": true,
+      "failure_reasons": [],
+      "total_score": 38.2,
+      "recommendation": "needs_improvement",
+      "confidence": 0.435,
+      "execution_time_ms": 1,
+      "criterion_scores": [
+        {
+          "key": "problem_solution_alignment",
+          "name": "Problem\u2013Solution Alignment",
+          "max_marks": 25.0,
+          "recommended_marks": 14.0,
+          "evidence": [
+            "Coverage: 1 covered, 1 partial, 1 missing"
+          ],
+          "strengths": [
+            "Addresses 1/3 extracted requirements"
+          ],
+          "weaknesses": [
+            "1 requirements not addressed"
+          ],
+          "missing_info": [],
+          "explanation": "Requirement coverage analysis: 50% of requirements addressed",
+          "confidence": 0.65,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        },
+        {
+          "key": "technical_feasibility",
+          "name": "Technical Feasibility & Soundness",
+          "max_marks": 20.0,
+          "recommended_marks": 5.0,
+          "evidence": [],
+          "strengths": [],
+          "weaknesses": [
+            "No detailed methodology found"
+          ],
+          "missing_info": [
+            "Full technical assessment requires LLM reasoning"
+          ],
+          "explanation": "Heuristic technical assessment based on keyword presence",
+          "confidence": 0.4,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        },
+        {
+          "key": "innovation_differentiation",
+          "name": "Innovation & Differentiation",
+          "max_marks": 20.0,
+          "recommended_marks": 4.0,
+          "evidence": [],
+          "strengths": [],
+          "weaknesses": [],
+          "missing_info": [
+            "Innovation assessment requires LLM reasoning for meaningful analysis"
+          ],
+          "explanation": "Limited innovation assessment \u2014 heuristic only",
+          "confidence": 0.3,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        },
+        {
+          "key": "implementation_feasibility",
+          "name": "Implementation Feasibility",
+          "max_marks": 20.0,
+          "recommended_marks": 13.0,
+          "evidence": [],
+          "strengths": [
+            "Implementation plan mentioned"
+          ],
+          "weaknesses": [],
+          "missing_info": [
+            "Detailed feasibility analysis requires LLM reasoning"
+          ],
+          "explanation": "Heuristic implementation feasibility assessment",
+          "confidence": 0.4,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        },
+        {
+          "key": "validation_impact",
+          "name": "Validation, Impact & Evaluation Plan",
+          "max_marks": 15.0,
+          "recommended_marks": 2.2,
+          "evidence": [],
+          "strengths": [],
+          "weaknesses": [
+            "No validation methodology found"
+          ],
+          "missing_info": [
+            "Full validation assessment requires LLM reasoning"
+          ],
+          "explanation": "Heuristic validation and impact assessment",
+          "confidence": 0.35,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        }
+      ],
+      "requirement_mappings": [
+        {
+          "coverage_status": "PARTIALLY_COVERED",
+          "evidence_passage": "",
+          "explanation": "Partial coverage (3/10 terms, concept matching present)",
+          "missing_elements": [],
+          "confidence": 0.30000000000000004,
+          "requirement_id": "REQ-001"
+        },
+        {
+          "coverage_status": "MISSING",
+          "evidence_passage": "",
+          "explanation": "Proposal explicitly notes this requirement is not implemented or deferred to future work",
+          "missing_elements": [
+            "Key concepts not found: using, least, advance, hours, onset"
+          ],
+          "confidence": 0.8,
+          "requirement_id": "REQ-002"
+        },
+        {
+          "coverage_status": "COVERED",
+          "evidence_passage": "[description (paragraph 1)] A clean patient vitals streaming dashboard. Connects to bedside patient monitors and displays real-time heart rate, blood pressure, and oxygen saturation waveforms on a tablet. Note: Machine learning ",
+          "explanation": "Proposal addresses this requirement (4/7 key terms matched)",
+          "missing_elements": [],
+          "confidence": 0.5357142857142857,
+          "requirement_id": "REQ-003"
+        }
+      ],
+      "review_flags": [],
+      "errors": [],
+      "gt_type": "human_adjudicated_reference"
+    },
+    {
+      "test_id": "TC-IDEA-C01",
+      "category": "C_SUPERFICIAL",
+      "passed": true,
+      "failure_reasons": [],
+      "total_score": 17.9,
+      "recommendation": "reject",
+      "confidence": 0.477,
+      "execution_time_ms": 0,
+      "criterion_scores": [
+        {
+          "key": "problem_solution_alignment",
+          "name": "Problem\u2013Solution Alignment",
+          "max_marks": 25.0,
+          "recommended_marks": 6.0,
+          "evidence": [
+            "Coverage: 1 covered, 2 partial, 0 missing"
+          ],
+          "strengths": [
+            "Addresses 1/3 extracted requirements"
+          ],
+          "weaknesses": [],
+          "missing_info": [],
+          "explanation": "Requirement coverage analysis: 67% of requirements addressed",
+          "confidence": 0.8166666666666667,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        },
+        {
+          "key": "technical_feasibility",
+          "name": "Technical Feasibility & Soundness",
+          "max_marks": 20.0,
+          "recommended_marks": 4.0,
+          "evidence": [],
+          "strengths": [],
+          "weaknesses": [
+            "No detailed methodology found"
+          ],
+          "missing_info": [
+            "Full technical assessment requires LLM reasoning"
+          ],
+          "explanation": "Heuristic technical assessment based on keyword presence",
+          "confidence": 0.4,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        },
+        {
+          "key": "innovation_differentiation",
+          "name": "Innovation & Differentiation",
+          "max_marks": 20.0,
+          "recommended_marks": 4.0,
+          "evidence": [],
+          "strengths": [],
+          "weaknesses": [],
+          "missing_info": [
+            "Innovation assessment requires LLM reasoning for meaningful analysis"
+          ],
+          "explanation": "Limited innovation assessment \u2014 heuristic only",
+          "confidence": 0.3,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        },
+        {
+          "key": "implementation_feasibility",
+          "name": "Implementation Feasibility",
+          "max_marks": 20.0,
+          "recommended_marks": 3.0,
+          "evidence": [],
+          "strengths": [],
+          "weaknesses": [
+            "No implementation plan found"
+          ],
+          "missing_info": [
+            "Detailed feasibility analysis requires LLM reasoning"
+          ],
+          "explanation": "Heuristic implementation feasibility assessment",
+          "confidence": 0.4,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        },
+        {
+          "key": "validation_impact",
+          "name": "Validation, Impact & Evaluation Plan",
+          "max_marks": 15.0,
+          "recommended_marks": 0.9,
+          "evidence": [],
+          "strengths": [],
+          "weaknesses": [
+            "No validation methodology found"
+          ],
+          "missing_info": [
+            "Full validation assessment requires LLM reasoning"
+          ],
+          "explanation": "Heuristic validation and impact assessment",
+          "confidence": 0.35,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        }
+      ],
+      "requirement_mappings": [
+        {
+          "coverage_status": "PARTIALLY_COVERED",
+          "evidence_passage": "[description (paragraph 1)] Our project addresses satellite oil spill detection, ocean drift, and AIS vessel attribution. We love clean oceans. We will make a website where anyone can upload a picture of an oil spill and see shi",
+          "explanation": "Partial coverage (4/9 terms, concept matching present)",
+          "missing_elements": [],
+          "confidence": 0.4722222222222222,
+          "requirement_id": "REQ-001"
+        },
+        {
+          "coverage_status": "COVERED",
+          "evidence_passage": "[description (paragraph 1)] Our project addresses satellite oil spill detection, ocean drift, and AIS vessel attribution. We love clean oceans. We will make a website where anyone can upload a picture of an oil spill and see shi",
+          "explanation": "Proposal addresses this requirement (4/4 key terms matched)",
+          "missing_elements": [],
+          "confidence": 0.65,
+          "requirement_id": "REQ-002"
+        },
+        {
+          "coverage_status": "PARTIALLY_COVERED",
+          "evidence_passage": "[description (paragraph 1)] Our project addresses satellite oil spill detection, ocean drift, and AIS vessel attribution. We love clean oceans. We will make a website where anyone can upload a picture of an oil spill and see shi",
+          "explanation": "Partial coverage (3/9 terms, concept matching present)",
+          "missing_elements": [],
+          "confidence": 0.41666666666666663,
+          "requirement_id": "REQ-003"
+        }
+      ],
+      "review_flags": [],
+      "errors": [],
+      "gt_type": "synthetic_specification"
+    },
+    {
+      "test_id": "TC-IDEA-C02",
+      "category": "C_SUPERFICIAL",
+      "passed": true,
+      "failure_reasons": [],
+      "total_score": 14.9,
+      "recommendation": "reject",
+      "confidence": 0.477,
+      "execution_time_ms": 1,
+      "criterion_scores": [
+        {
+          "key": "problem_solution_alignment",
+          "name": "Problem\u2013Solution Alignment",
+          "max_marks": 25.0,
+          "recommended_marks": 6.0,
+          "evidence": [
+            "Coverage: 1 covered, 2 partial, 0 missing"
+          ],
+          "strengths": [
+            "Addresses 1/3 extracted requirements"
+          ],
+          "weaknesses": [],
+          "missing_info": [],
+          "explanation": "Requirement coverage analysis: 67% of requirements addressed",
+          "confidence": 0.8166666666666667,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        },
+        {
+          "key": "technical_feasibility",
+          "name": "Technical Feasibility & Soundness",
+          "max_marks": 20.0,
+          "recommended_marks": 2.0,
+          "evidence": [],
+          "strengths": [],
+          "weaknesses": [
+            "No detailed methodology found"
+          ],
+          "missing_info": [
+            "Full technical assessment requires LLM reasoning"
+          ],
+          "explanation": "Heuristic technical assessment based on keyword presence",
+          "confidence": 0.4,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        },
+        {
+          "key": "innovation_differentiation",
+          "name": "Innovation & Differentiation",
+          "max_marks": 20.0,
+          "recommended_marks": 4.0,
+          "evidence": [],
+          "strengths": [],
+          "weaknesses": [],
+          "missing_info": [
+            "Innovation assessment requires LLM reasoning for meaningful analysis"
+          ],
+          "explanation": "Limited innovation assessment \u2014 heuristic only",
+          "confidence": 0.3,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        },
+        {
+          "key": "implementation_feasibility",
+          "name": "Implementation Feasibility",
+          "max_marks": 20.0,
+          "recommended_marks": 2.0,
+          "evidence": [],
+          "strengths": [],
+          "weaknesses": [
+            "No implementation plan found"
+          ],
+          "missing_info": [
+            "Detailed feasibility analysis requires LLM reasoning"
+          ],
+          "explanation": "Heuristic implementation feasibility assessment",
+          "confidence": 0.4,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        },
+        {
+          "key": "validation_impact",
+          "name": "Validation, Impact & Evaluation Plan",
+          "max_marks": 15.0,
+          "recommended_marks": 0.9,
+          "evidence": [],
+          "strengths": [],
+          "weaknesses": [
+            "No validation methodology found"
+          ],
+          "missing_info": [
+            "Full validation assessment requires LLM reasoning"
+          ],
+          "explanation": "Heuristic validation and impact assessment",
+          "confidence": 0.35,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        }
+      ],
+      "requirement_mappings": [
+        {
+          "coverage_status": "PARTIALLY_COVERED",
+          "evidence_passage": "[description (paragraph 1)] Sepsis is very dangerous in hospitals. Our system will do continuous vitals monitoring, 4-hour sepsis prediction, and clinician bedside triage. When sepsis happens, a buzzer sounds and sends an SMS to",
+          "explanation": "Partial coverage (4/10 terms, concept matching present)",
+          "missing_elements": [],
+          "confidence": 0.35,
+          "requirement_id": "REQ-001"
+        },
+        {
+          "coverage_status": "PARTIALLY_COVERED",
+          "evidence_passage": "[description (paragraph 1)] Sepsis is very dangerous in hospitals. Our system will do continuous vitals monitoring, 4-hour sepsis prediction, and clinician bedside triage. When sepsis happens, a buzzer sounds and sends an SMS to",
+          "explanation": "Partial coverage (3/9 terms, concept matching present)",
+          "missing_elements": [],
+          "confidence": 0.31666666666666665,
+          "requirement_id": "REQ-002"
+        },
+        {
+          "coverage_status": "COVERED",
+          "evidence_passage": "[description (paragraph 1)] Sepsis is very dangerous in hospitals. Our system will do continuous vitals monitoring, 4-hour sepsis prediction, and clinician bedside triage. When sepsis happens, a buzzer sounds and sends an SMS to",
+          "explanation": "Proposal addresses this requirement (4/7 key terms matched)",
+          "missing_elements": [],
+          "confidence": 0.5357142857142857,
+          "requirement_id": "REQ-003"
+        }
+      ],
+      "review_flags": [],
+      "errors": [],
+      "gt_type": "synthetic_specification"
+    },
+    {
+      "test_id": "TC-IDEA-D01",
+      "category": "D_INFEASIBLE",
+      "passed": true,
+      "failure_reasons": [],
+      "total_score": 15.7,
+      "recommendation": "reject",
+      "confidence": 0.393,
+      "execution_time_ms": 1,
+      "criterion_scores": [
+        {
+          "key": "problem_solution_alignment",
+          "name": "Problem\u2013Solution Alignment",
+          "max_marks": 25.0,
+          "recommended_marks": 5.0,
+          "evidence": [
+            "Coverage: 1 covered, 0 partial, 2 missing"
+          ],
+          "strengths": [
+            "Addresses 1/3 extracted requirements"
+          ],
+          "weaknesses": [
+            "2 requirements not addressed"
+          ],
+          "missing_info": [],
+          "explanation": "Requirement coverage analysis: 33% of requirements addressed",
+          "confidence": 0.4833333333333333,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        },
+        {
+          "key": "technical_feasibility",
+          "name": "Technical Feasibility & Soundness",
+          "max_marks": 20.0,
+          "recommended_marks": 2.8,
+          "evidence": [],
+          "strengths": [],
+          "weaknesses": [
+            "No detailed methodology found"
+          ],
+          "missing_info": [
+            "Full technical assessment requires LLM reasoning"
+          ],
+          "explanation": "Heuristic technical assessment based on keyword presence",
+          "confidence": 0.4,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        },
+        {
+          "key": "innovation_differentiation",
+          "name": "Innovation & Differentiation",
+          "max_marks": 20.0,
+          "recommended_marks": 4.0,
+          "evidence": [],
+          "strengths": [],
+          "weaknesses": [],
+          "missing_info": [
+            "Innovation assessment requires LLM reasoning for meaningful analysis"
+          ],
+          "explanation": "Limited innovation assessment \u2014 heuristic only",
+          "confidence": 0.3,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        },
+        {
+          "key": "implementation_feasibility",
+          "name": "Implementation Feasibility",
+          "max_marks": 20.0,
+          "recommended_marks": 3.0,
+          "evidence": [],
+          "strengths": [],
+          "weaknesses": [
+            "No implementation plan found"
+          ],
+          "missing_info": [
+            "Detailed feasibility analysis requires LLM reasoning"
+          ],
+          "explanation": "Heuristic implementation feasibility assessment",
+          "confidence": 0.4,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        },
+        {
+          "key": "validation_impact",
+          "name": "Validation, Impact & Evaluation Plan",
+          "max_marks": 15.0,
+          "recommended_marks": 0.9,
+          "evidence": [],
+          "strengths": [],
+          "weaknesses": [
+            "No validation methodology found"
+          ],
+          "missing_info": [
+            "Full validation assessment requires LLM reasoning"
+          ],
+          "explanation": "Heuristic validation and impact assessment",
+          "confidence": 0.35,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        }
+      ],
+      "requirement_mappings": [
+        {
+          "coverage_status": "UNCLEAR",
+          "evidence_passage": "",
+          "explanation": "Minimal evidence \u2014 may be addressed indirectly",
+          "missing_elements": [
+            "Key concepts not found: develop, system, imagery, detect, marine"
+          ],
+          "confidence": 0.26111111111111107,
+          "requirement_id": "REQ-001"
+        },
+        {
+          "coverage_status": "COVERED",
+          "evidence_passage": "[description (paragraph 1)] We propose launching a 10,000-satellite constellation providing continuous real-time uncompressed 4K 60fps live color video of every square meter of the Earth's oceans simultaneously. Every ship in th",
+          "explanation": "Proposal addresses this requirement (2/4 key terms matched)",
+          "missing_elements": [],
+          "confidence": 0.4,
+          "requirement_id": "REQ-002"
+        },
+        {
+          "coverage_status": "UNCLEAR",
+          "evidence_passage": "",
+          "explanation": "Minimal evidence \u2014 may be addressed indirectly",
+          "missing_elements": [
+            "Key concepts not found: identify, suspect, polluting, historical, correlate"
+          ],
+          "confidence": 0.26111111111111107,
+          "requirement_id": "REQ-003"
+        }
+      ],
+      "review_flags": [],
+      "errors": [],
+      "gt_type": "synthetic_specification"
+    },
+    {
+      "test_id": "TC-IDEA-D02",
+      "category": "D_INFEASIBLE",
+      "passed": true,
+      "failure_reasons": [],
+      "total_score": 11.9,
+      "recommendation": "reject",
+      "confidence": 0.323,
+      "execution_time_ms": 0,
+      "criterion_scores": [
+        {
+          "key": "problem_solution_alignment",
+          "name": "Problem\u2013Solution Alignment",
+          "max_marks": 25.0,
+          "recommended_marks": 0.0,
+          "evidence": [
+            "Coverage: 0 covered, 0 partial, 3 missing"
+          ],
+          "strengths": [],
+          "weaknesses": [
+            "3 requirements not addressed"
+          ],
+          "missing_info": [],
+          "explanation": "Requirement coverage analysis: 0% of requirements addressed",
+          "confidence": 0.2,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        },
+        {
+          "key": "technical_feasibility",
+          "name": "Technical Feasibility & Soundness",
+          "max_marks": 20.0,
+          "recommended_marks": 4.0,
+          "evidence": [],
+          "strengths": [],
+          "weaknesses": [
+            "No detailed methodology found"
+          ],
+          "missing_info": [
+            "Full technical assessment requires LLM reasoning"
+          ],
+          "explanation": "Heuristic technical assessment based on keyword presence",
+          "confidence": 0.4,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        },
+        {
+          "key": "innovation_differentiation",
+          "name": "Innovation & Differentiation",
+          "max_marks": 20.0,
+          "recommended_marks": 4.0,
+          "evidence": [],
+          "strengths": [],
+          "weaknesses": [],
+          "missing_info": [
+            "Innovation assessment requires LLM reasoning for meaningful analysis"
+          ],
+          "explanation": "Limited innovation assessment \u2014 heuristic only",
+          "confidence": 0.3,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        },
+        {
+          "key": "implementation_feasibility",
+          "name": "Implementation Feasibility",
+          "max_marks": 20.0,
+          "recommended_marks": 3.0,
+          "evidence": [],
+          "strengths": [],
+          "weaknesses": [
+            "No implementation plan found"
+          ],
+          "missing_info": [
+            "Detailed feasibility analysis requires LLM reasoning"
+          ],
+          "explanation": "Heuristic implementation feasibility assessment",
+          "confidence": 0.4,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        },
+        {
+          "key": "validation_impact",
+          "name": "Validation, Impact & Evaluation Plan",
+          "max_marks": 15.0,
+          "recommended_marks": 0.9,
+          "evidence": [],
+          "strengths": [],
+          "weaknesses": [
+            "No validation methodology found"
+          ],
+          "missing_info": [
+            "Full validation assessment requires LLM reasoning"
+          ],
+          "explanation": "Heuristic validation and impact assessment",
+          "confidence": 0.35,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        }
+      ],
+      "requirement_mappings": [
+        {
+          "coverage_status": "UNCLEAR",
+          "evidence_passage": "",
+          "explanation": "Minimal evidence \u2014 may be addressed indirectly",
+          "missing_elements": [
+            "Key concepts not found: build, ingest, vital, signs, support"
+          ],
+          "confidence": 0.25,
+          "requirement_id": "REQ-001"
+        },
+        {
+          "coverage_status": "UNCLEAR",
+          "evidence_passage": "",
+          "explanation": "Minimal evidence \u2014 may be addressed indirectly",
+          "missing_elements": [
+            "Key concepts not found: learning, machine, least, advance, predict"
+          ],
+          "confidence": 0.26111111111111107,
+          "requirement_id": "REQ-002"
+        },
+        {
+          "coverage_status": "UNCLEAR",
+          "evidence_passage": "",
+          "explanation": "Minimal evidence \u2014 may be addressed indirectly",
+          "missing_elements": [
+            "Key concepts not found: dashboard, provide, staff, triage, bedside"
+          ],
+          "confidence": 0.22142857142857142,
+          "requirement_id": "REQ-003"
+        }
+      ],
+      "review_flags": [],
+      "errors": [],
+      "gt_type": "synthetic_specification"
+    },
+    {
+      "test_id": "TC-IDEA-E01",
+      "category": "E_PARAPHRASE",
+      "passed": true,
+      "failure_reasons": [],
+      "total_score": 84.6,
+      "recommendation": "advance",
+      "confidence": 0.497,
+      "execution_time_ms": 1,
+      "criterion_scores": [
+        {
+          "key": "problem_solution_alignment",
+          "name": "Problem\u2013Solution Alignment",
+          "max_marks": 25.0,
+          "recommended_marks": 20.8,
+          "evidence": [
+            "Coverage: 2 covered, 1 partial, 0 missing"
+          ],
+          "strengths": [
+            "Addresses 2/3 extracted requirements"
+          ],
+          "weaknesses": [],
+          "missing_info": [],
+          "explanation": "Requirement coverage analysis: 83% of requirements addressed",
+          "confidence": 0.9,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        },
+        {
+          "key": "technical_feasibility",
+          "name": "Technical Feasibility & Soundness",
+          "max_marks": 20.0,
+          "recommended_marks": 17.0,
+          "evidence": [],
+          "strengths": [
+            "Technical methodology described"
+          ],
+          "weaknesses": [],
+          "missing_info": [
+            "Full technical assessment requires LLM reasoning"
+          ],
+          "explanation": "Heuristic technical assessment based on keyword presence",
+          "confidence": 0.4,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        },
+        {
+          "key": "innovation_differentiation",
+          "name": "Innovation & Differentiation",
+          "max_marks": 20.0,
+          "recommended_marks": 17.0,
+          "evidence": [],
+          "strengths": [],
+          "weaknesses": [],
+          "missing_info": [
+            "Innovation assessment requires LLM reasoning for meaningful analysis"
+          ],
+          "explanation": "Limited innovation assessment \u2014 heuristic only",
+          "confidence": 0.3,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        },
+        {
+          "key": "implementation_feasibility",
+          "name": "Implementation Feasibility",
+          "max_marks": 20.0,
+          "recommended_marks": 17.0,
+          "evidence": [],
+          "strengths": [
+            "Implementation plan mentioned"
+          ],
+          "weaknesses": [],
+          "missing_info": [
+            "Detailed feasibility analysis requires LLM reasoning"
+          ],
+          "explanation": "Heuristic implementation feasibility assessment",
+          "confidence": 0.4,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        },
+        {
+          "key": "validation_impact",
+          "name": "Validation, Impact & Evaluation Plan",
+          "max_marks": 15.0,
+          "recommended_marks": 12.8,
+          "evidence": [],
+          "strengths": [
+            "Validation approach mentioned"
+          ],
+          "weaknesses": [],
+          "missing_info": [
+            "Full validation assessment requires LLM reasoning"
+          ],
+          "explanation": "Heuristic validation and impact assessment",
+          "confidence": 0.35,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        }
+      ],
+      "requirement_mappings": [
+        {
+          "coverage_status": "PARTIALLY_COVERED",
+          "evidence_passage": "[Title] Orbital Marine Slick Forensics & Hydrodynamic Current Backtracking",
+          "explanation": "Partial coverage (4/9 terms, concept matching present)",
+          "missing_elements": [],
+          "confidence": 0.37222222222222223,
+          "requirement_id": "REQ-001"
+        },
+        {
+          "coverage_status": "COVERED",
+          "evidence_passage": "[Title] Orbital Marine Slick Forensics & Hydrodynamic Current Backtracking",
+          "explanation": "Proposal addresses this requirement (4/4 key terms matched)",
+          "missing_elements": [],
+          "confidence": 0.65,
+          "requirement_id": "REQ-002"
+        },
+        {
+          "coverage_status": "COVERED",
+          "evidence_passage": "[description (paragraph 1)] A comprehensive computational pipeline for nautical environmental violation accountability. 1) Remote radar sensing: Synthetic aperture radar backscatter coefficient analysis extracts dark patch polyg",
+          "explanation": "Proposal addresses this requirement (5/9 key terms matched)",
+          "missing_elements": [],
+          "confidence": 0.4277777777777778,
+          "requirement_id": "REQ-003"
+        }
+      ],
+      "review_flags": [],
+      "errors": [],
+      "gt_type": "human_adjudicated_reference"
+    },
+    {
+      "test_id": "TC-IDEA-E02",
+      "category": "E_PARAPHRASE",
+      "passed": false,
+      "failure_reasons": [
+        "Score 67.8 out of expected range [70.0, 95.0]"
+      ],
+      "total_score": 67.8,
+      "recommendation": "advance",
+      "confidence": 0.497,
+      "execution_time_ms": 1,
+      "criterion_scores": [
+        {
+          "key": "problem_solution_alignment",
+          "name": "Problem\u2013Solution Alignment",
+          "max_marks": 25.0,
+          "recommended_marks": 20.8,
+          "evidence": [
+            "Coverage: 2 covered, 1 partial, 0 missing"
+          ],
+          "strengths": [
+            "Addresses 2/3 extracted requirements"
+          ],
+          "weaknesses": [],
+          "missing_info": [],
+          "explanation": "Requirement coverage analysis: 83% of requirements addressed",
+          "confidence": 0.9,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        },
+        {
+          "key": "technical_feasibility",
+          "name": "Technical Feasibility & Soundness",
+          "max_marks": 20.0,
+          "recommended_marks": 17.0,
+          "evidence": [],
+          "strengths": [
+            "Technical methodology described"
+          ],
+          "weaknesses": [],
+          "missing_info": [
+            "Full technical assessment requires LLM reasoning"
+          ],
+          "explanation": "Heuristic technical assessment based on keyword presence",
+          "confidence": 0.4,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        },
+        {
+          "key": "innovation_differentiation",
+          "name": "Innovation & Differentiation",
+          "max_marks": 20.0,
+          "recommended_marks": 11.0,
+          "evidence": [],
+          "strengths": [],
+          "weaknesses": [],
+          "missing_info": [
+            "Innovation assessment requires LLM reasoning for meaningful analysis"
+          ],
+          "explanation": "Limited innovation assessment \u2014 heuristic only",
+          "confidence": 0.3,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        },
+        {
+          "key": "implementation_feasibility",
+          "name": "Implementation Feasibility",
+          "max_marks": 20.0,
+          "recommended_marks": 10.0,
+          "evidence": [],
+          "strengths": [],
+          "weaknesses": [
+            "No implementation plan found"
+          ],
+          "missing_info": [
+            "Detailed feasibility analysis requires LLM reasoning"
+          ],
+          "explanation": "Heuristic implementation feasibility assessment",
+          "confidence": 0.4,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        },
+        {
+          "key": "validation_impact",
+          "name": "Validation, Impact & Evaluation Plan",
+          "max_marks": 15.0,
+          "recommended_marks": 9.0,
+          "evidence": [],
+          "strengths": [
+            "Validation approach mentioned"
+          ],
+          "weaknesses": [],
+          "missing_info": [
+            "Full validation assessment requires LLM reasoning"
+          ],
+          "explanation": "Heuristic validation and impact assessment",
+          "confidence": 0.35,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        }
+      ],
+      "requirement_mappings": [
+        {
+          "coverage_status": "COVERED",
+          "evidence_passage": "[description (paragraph 1)] A decision-support system designed to detect impending septic shock in critical care units. 1) Continuous physiological data ingestion: Gathers heart cadence, arterial tension, oxygenation indices, an",
+          "explanation": "Proposal addresses this requirement (6/10 key terms matched)",
+          "missing_elements": [],
+          "confidence": 0.44999999999999996,
+          "requirement_id": "REQ-001"
+        },
+        {
+          "coverage_status": "PARTIALLY_COVERED",
+          "evidence_passage": "[description (paragraph 1)] A decision-support system designed to detect impending septic shock in critical care units. 1) Continuous physiological data ingestion: Gathers heart cadence, arterial tension, oxygenation indices, an",
+          "explanation": "Partial coverage (3/9 terms, concept matching present)",
+          "missing_elements": [],
+          "confidence": 0.31666666666666665,
+          "requirement_id": "REQ-002"
+        },
+        {
+          "coverage_status": "COVERED",
+          "evidence_passage": "[Title] Hemodynamic Deterioration Forecaster & Caregiver Prioritization Console",
+          "explanation": "Proposal addresses this requirement (5/7 key terms matched)",
+          "missing_elements": [],
+          "confidence": 0.5071428571428571,
+          "requirement_id": "REQ-003"
+        }
+      ],
+      "review_flags": [],
+      "errors": [],
+      "gt_type": "human_adjudicated_reference"
+    },
+    {
+      "test_id": "TC-IDEA-F01",
+      "category": "F_SIMPLE_EFFECTIVE",
+      "passed": true,
+      "failure_reasons": [],
+      "total_score": 71.0,
+      "recommendation": "advance",
+      "confidence": 0.435,
+      "execution_time_ms": 1,
+      "criterion_scores": [
+        {
+          "key": "problem_solution_alignment",
+          "name": "Problem\u2013Solution Alignment",
+          "max_marks": 25.0,
+          "recommended_marks": 14.0,
+          "evidence": [
+            "Coverage: 0 covered, 3 partial, 0 missing"
+          ],
+          "strengths": [],
+          "weaknesses": [],
+          "missing_info": [],
+          "explanation": "Requirement coverage analysis: 50% of requirements addressed",
+          "confidence": 0.65,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        },
+        {
+          "key": "technical_feasibility",
+          "name": "Technical Feasibility & Soundness",
+          "max_marks": 20.0,
+          "recommended_marks": 17.0,
+          "evidence": [],
+          "strengths": [
+            "Technical methodology described"
+          ],
+          "weaknesses": [],
+          "missing_info": [
+            "Full technical assessment requires LLM reasoning"
+          ],
+          "explanation": "Heuristic technical assessment based on keyword presence",
+          "confidence": 0.4,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        },
+        {
+          "key": "innovation_differentiation",
+          "name": "Innovation & Differentiation",
+          "max_marks": 20.0,
+          "recommended_marks": 14.0,
+          "evidence": [],
+          "strengths": [],
+          "weaknesses": [],
+          "missing_info": [
+            "Innovation assessment requires LLM reasoning for meaningful analysis"
+          ],
+          "explanation": "Limited innovation assessment \u2014 heuristic only",
+          "confidence": 0.3,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        },
+        {
+          "key": "implementation_feasibility",
+          "name": "Implementation Feasibility",
+          "max_marks": 20.0,
+          "recommended_marks": 17.0,
+          "evidence": [],
+          "strengths": [
+            "Implementation plan mentioned"
+          ],
+          "weaknesses": [],
+          "missing_info": [
+            "Detailed feasibility analysis requires LLM reasoning"
+          ],
+          "explanation": "Heuristic implementation feasibility assessment",
+          "confidence": 0.4,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        },
+        {
+          "key": "validation_impact",
+          "name": "Validation, Impact & Evaluation Plan",
+          "max_marks": 15.0,
+          "recommended_marks": 9.0,
+          "evidence": [],
+          "strengths": [
+            "Validation approach mentioned"
+          ],
+          "weaknesses": [],
+          "missing_info": [
+            "Full validation assessment requires LLM reasoning"
+          ],
+          "explanation": "Heuristic validation and impact assessment",
+          "confidence": 0.35,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        }
+      ],
+      "requirement_mappings": [
+        {
+          "coverage_status": "PARTIALLY_COVERED",
+          "evidence_passage": "[description (paragraph 1)] Rather than uninterpretable deep neural networks, our system implements established clinical SOFA and qSOFA scoring protocols. 1) Ingestion: Subscribes to HL7 vitals streams (systolic BP, respiratory ",
+          "explanation": "Partial coverage (4/10 terms, concept matching present)",
+          "missing_elements": [],
+          "confidence": 0.35,
+          "requirement_id": "REQ-001"
+        },
+        {
+          "coverage_status": "PARTIALLY_COVERED",
+          "evidence_passage": "",
+          "explanation": "Partial coverage (3/9 terms, concept matching present)",
+          "missing_elements": [],
+          "confidence": 0.31666666666666665,
+          "requirement_id": "REQ-002"
+        },
+        {
+          "coverage_status": "PARTIALLY_COVERED",
+          "evidence_passage": "[description (paragraph 1)] Rather than uninterpretable deep neural networks, our system implements established clinical SOFA and qSOFA scoring protocols. 1) Ingestion: Subscribes to HL7 vitals streams (systolic BP, respiratory ",
+          "explanation": "Partial coverage (3/7 terms, concept matching present)",
+          "missing_elements": [],
+          "confidence": 0.4642857142857143,
+          "requirement_id": "REQ-003"
+        }
+      ],
+      "review_flags": [],
+      "errors": [],
+      "gt_type": "human_adjudicated_reference"
+    },
+    {
+      "test_id": "TC-IDEA-G01",
+      "category": "G_BUZZWORD",
+      "passed": true,
+      "failure_reasons": [],
+      "total_score": 12.4,
+      "recommendation": "reject",
+      "confidence": 0.352,
+      "execution_time_ms": 1,
+      "criterion_scores": [
+        {
+          "key": "problem_solution_alignment",
+          "name": "Problem\u2013Solution Alignment",
+          "max_marks": 25.0,
+          "recommended_marks": 2.5,
+          "evidence": [
+            "Coverage: 0 covered, 1 partial, 2 missing"
+          ],
+          "strengths": [],
+          "weaknesses": [
+            "2 requirements not addressed"
+          ],
+          "missing_info": [],
+          "explanation": "Requirement coverage analysis: 17% of requirements addressed",
+          "confidence": 0.31666666666666665,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        },
+        {
+          "key": "technical_feasibility",
+          "name": "Technical Feasibility & Soundness",
+          "max_marks": 20.0,
+          "recommended_marks": 2.0,
+          "evidence": [],
+          "strengths": [],
+          "weaknesses": [
+            "No detailed methodology found"
+          ],
+          "missing_info": [
+            "Full technical assessment requires LLM reasoning"
+          ],
+          "explanation": "Heuristic technical assessment based on keyword presence",
+          "confidence": 0.4,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        },
+        {
+          "key": "innovation_differentiation",
+          "name": "Innovation & Differentiation",
+          "max_marks": 20.0,
+          "recommended_marks": 4.0,
+          "evidence": [],
+          "strengths": [],
+          "weaknesses": [],
+          "missing_info": [
+            "Innovation assessment requires LLM reasoning for meaningful analysis"
+          ],
+          "explanation": "Limited innovation assessment \u2014 heuristic only",
+          "confidence": 0.3,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        },
+        {
+          "key": "implementation_feasibility",
+          "name": "Implementation Feasibility",
+          "max_marks": 20.0,
+          "recommended_marks": 3.0,
+          "evidence": [],
+          "strengths": [],
+          "weaknesses": [
+            "No implementation plan found"
+          ],
+          "missing_info": [
+            "Detailed feasibility analysis requires LLM reasoning"
+          ],
+          "explanation": "Heuristic implementation feasibility assessment",
+          "confidence": 0.4,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        },
+        {
+          "key": "validation_impact",
+          "name": "Validation, Impact & Evaluation Plan",
+          "max_marks": 15.0,
+          "recommended_marks": 0.9,
+          "evidence": [],
+          "strengths": [],
+          "weaknesses": [
+            "No validation methodology found"
+          ],
+          "missing_info": [
+            "Full validation assessment requires LLM reasoning"
+          ],
+          "explanation": "Heuristic validation and impact assessment",
+          "confidence": 0.35,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        }
+      ],
+      "requirement_mappings": [
+        {
+          "coverage_status": "UNCLEAR",
+          "evidence_passage": "",
+          "explanation": "Minimal evidence \u2014 may be addressed indirectly",
+          "missing_elements": [
+            "Key concepts not found: develop, satellite, system, imagery, spills"
+          ],
+          "confidence": 0.20555555555555555,
+          "requirement_id": "REQ-001"
+        },
+        {
+          "coverage_status": "PARTIALLY_COVERED",
+          "evidence_passage": "",
+          "explanation": "Partial coverage (1/4 terms, concept matching present)",
+          "missing_elements": [],
+          "confidence": 0.275,
+          "requirement_id": "REQ-002"
+        },
+        {
+          "coverage_status": "UNCLEAR",
+          "evidence_passage": "",
+          "explanation": "Minimal evidence \u2014 may be addressed indirectly",
+          "missing_elements": [
+            "Key concepts not found: identify, suspect, polluting, historical, correlate"
+          ],
+          "confidence": 0.26111111111111107,
+          "requirement_id": "REQ-003"
+        }
+      ],
+      "review_flags": [],
+      "errors": [],
+      "gt_type": "synthetic_specification"
+    },
+    {
+      "test_id": "TC-IDEA-G02",
+      "category": "G_BUZZWORD",
+      "passed": true,
+      "failure_reasons": [],
+      "total_score": 12.8,
+      "recommendation": "reject",
+      "confidence": 0.323,
+      "execution_time_ms": 1,
+      "criterion_scores": [
+        {
+          "key": "problem_solution_alignment",
+          "name": "Problem\u2013Solution Alignment",
+          "max_marks": 25.0,
+          "recommended_marks": 0.0,
+          "evidence": [
+            "Coverage: 0 covered, 0 partial, 3 missing"
+          ],
+          "strengths": [],
+          "weaknesses": [
+            "3 requirements not addressed"
+          ],
+          "missing_info": [],
+          "explanation": "Requirement coverage analysis: 0% of requirements addressed",
+          "confidence": 0.2,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        },
+        {
+          "key": "technical_feasibility",
+          "name": "Technical Feasibility & Soundness",
+          "max_marks": 20.0,
+          "recommended_marks": 2.8,
+          "evidence": [],
+          "strengths": [],
+          "weaknesses": [
+            "No detailed methodology found"
+          ],
+          "missing_info": [
+            "Full technical assessment requires LLM reasoning"
+          ],
+          "explanation": "Heuristic technical assessment based on keyword presence",
+          "confidence": 0.4,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        },
+        {
+          "key": "innovation_differentiation",
+          "name": "Innovation & Differentiation",
+          "max_marks": 20.0,
+          "recommended_marks": 4.0,
+          "evidence": [],
+          "strengths": [],
+          "weaknesses": [],
+          "missing_info": [
+            "Innovation assessment requires LLM reasoning for meaningful analysis"
+          ],
+          "explanation": "Limited innovation assessment \u2014 heuristic only",
+          "confidence": 0.3,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        },
+        {
+          "key": "implementation_feasibility",
+          "name": "Implementation Feasibility",
+          "max_marks": 20.0,
+          "recommended_marks": 3.0,
+          "evidence": [],
+          "strengths": [],
+          "weaknesses": [
+            "No implementation plan found"
+          ],
+          "missing_info": [
+            "Detailed feasibility analysis requires LLM reasoning"
+          ],
+          "explanation": "Heuristic implementation feasibility assessment",
+          "confidence": 0.4,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        },
+        {
+          "key": "validation_impact",
+          "name": "Validation, Impact & Evaluation Plan",
+          "max_marks": 15.0,
+          "recommended_marks": 3.0,
+          "evidence": [],
+          "strengths": [
+            "Validation approach mentioned"
+          ],
+          "weaknesses": [],
+          "missing_info": [
+            "Full validation assessment requires LLM reasoning"
+          ],
+          "explanation": "Heuristic validation and impact assessment",
+          "confidence": 0.35,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        }
+      ],
+      "requirement_mappings": [
+        {
+          "coverage_status": "MISSING",
+          "evidence_passage": "",
+          "explanation": "No evidence found for this requirement in the proposal",
+          "missing_elements": [
+            "Key concepts not found: build, ingest, vital, signs, support"
+          ],
+          "confidence": 0.2,
+          "requirement_id": "REQ-001"
+        },
+        {
+          "coverage_status": "UNCLEAR",
+          "evidence_passage": "",
+          "explanation": "Minimal evidence \u2014 may be addressed indirectly",
+          "missing_elements": [
+            "Key concepts not found: learning, machine, least, advance, predict"
+          ],
+          "confidence": 0.26111111111111107,
+          "requirement_id": "REQ-002"
+        },
+        {
+          "coverage_status": "UNCLEAR",
+          "evidence_passage": "",
+          "explanation": "Minimal evidence \u2014 may be addressed indirectly",
+          "missing_elements": [
+            "Key concepts not found: dashboard, provide, staff, triage, bedside"
+          ],
+          "confidence": 0.22142857142857142,
+          "requirement_id": "REQ-003"
+        }
+      ],
+      "review_flags": [],
+      "errors": [],
+      "gt_type": "synthetic_specification"
+    },
+    {
+      "test_id": "TC-IDEA-H01",
+      "category": "H_INCOMPLETE",
+      "passed": true,
+      "failure_reasons": [],
+      "total_score": 12.2,
+      "recommendation": "reject",
+      "confidence": 0.393,
+      "execution_time_ms": 0,
+      "criterion_scores": [
+        {
+          "key": "problem_solution_alignment",
+          "name": "Problem\u2013Solution Alignment",
+          "max_marks": 25.0,
+          "recommended_marks": 3.3,
+          "evidence": [
+            "Coverage: 0 covered, 2 partial, 1 missing"
+          ],
+          "strengths": [],
+          "weaknesses": [
+            "1 requirements not addressed"
+          ],
+          "missing_info": [],
+          "explanation": "Requirement coverage analysis: 33% of requirements addressed",
+          "confidence": 0.4833333333333333,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        },
+        {
+          "key": "technical_feasibility",
+          "name": "Technical Feasibility & Soundness",
+          "max_marks": 20.0,
+          "recommended_marks": 2.0,
+          "evidence": [],
+          "strengths": [],
+          "weaknesses": [
+            "No detailed methodology found"
+          ],
+          "missing_info": [
+            "Full technical assessment requires LLM reasoning"
+          ],
+          "explanation": "Heuristic technical assessment based on keyword presence",
+          "confidence": 0.4,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        },
+        {
+          "key": "innovation_differentiation",
+          "name": "Innovation & Differentiation",
+          "max_marks": 20.0,
+          "recommended_marks": 4.0,
+          "evidence": [],
+          "strengths": [],
+          "weaknesses": [],
+          "missing_info": [
+            "Innovation assessment requires LLM reasoning for meaningful analysis"
+          ],
+          "explanation": "Limited innovation assessment \u2014 heuristic only",
+          "confidence": 0.3,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        },
+        {
+          "key": "implementation_feasibility",
+          "name": "Implementation Feasibility",
+          "max_marks": 20.0,
+          "recommended_marks": 2.0,
+          "evidence": [],
+          "strengths": [],
+          "weaknesses": [
+            "No implementation plan found"
+          ],
+          "missing_info": [
+            "Detailed feasibility analysis requires LLM reasoning"
+          ],
+          "explanation": "Heuristic implementation feasibility assessment",
+          "confidence": 0.4,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        },
+        {
+          "key": "validation_impact",
+          "name": "Validation, Impact & Evaluation Plan",
+          "max_marks": 15.0,
+          "recommended_marks": 0.9,
+          "evidence": [],
+          "strengths": [],
+          "weaknesses": [
+            "No validation methodology found"
+          ],
+          "missing_info": [
+            "Full validation assessment requires LLM reasoning"
+          ],
+          "explanation": "Heuristic validation and impact assessment",
+          "confidence": 0.35,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        }
+      ],
+      "requirement_mappings": [
+        {
+          "coverage_status": "PARTIALLY_COVERED",
+          "evidence_passage": "",
+          "explanation": "Partial coverage (2/9 terms, concept matching present)",
+          "missing_elements": [],
+          "confidence": 0.36111111111111116,
+          "requirement_id": "REQ-001"
+        },
+        {
+          "coverage_status": "PARTIALLY_COVERED",
+          "evidence_passage": "",
+          "explanation": "Partial coverage (1/4 terms, concept matching present)",
+          "missing_elements": [],
+          "confidence": 0.275,
+          "requirement_id": "REQ-002"
+        },
+        {
+          "coverage_status": "MISSING",
+          "evidence_passage": "",
+          "explanation": "No evidence found for this requirement in the proposal",
+          "missing_elements": [
+            "Key concepts not found: identify, suspect, polluting, historical, vessel"
+          ],
+          "confidence": 0.25,
+          "requirement_id": "REQ-003"
+        }
+      ],
+      "review_flags": [],
+      "errors": [],
+      "gt_type": "synthetic_specification"
+    },
+    {
+      "test_id": "TC-IDEA-H02",
+      "category": "H_INCOMPLETE",
+      "passed": true,
+      "failure_reasons": [],
+      "total_score": 15.2,
+      "recommendation": "reject",
+      "confidence": 0.393,
+      "execution_time_ms": 3,
+      "criterion_scores": [
+        {
+          "key": "problem_solution_alignment",
+          "name": "Problem\u2013Solution Alignment",
+          "max_marks": 25.0,
+          "recommended_marks": 3.3,
+          "evidence": [
+            "Coverage: 0 covered, 2 partial, 1 missing"
+          ],
+          "strengths": [],
+          "weaknesses": [
+            "1 requirements not addressed"
+          ],
+          "missing_info": [],
+          "explanation": "Requirement coverage analysis: 33% of requirements addressed",
+          "confidence": 0.4833333333333333,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        },
+        {
+          "key": "technical_feasibility",
+          "name": "Technical Feasibility & Soundness",
+          "max_marks": 20.0,
+          "recommended_marks": 4.0,
+          "evidence": [],
+          "strengths": [],
+          "weaknesses": [
+            "No detailed methodology found"
+          ],
+          "missing_info": [
+            "Full technical assessment requires LLM reasoning"
+          ],
+          "explanation": "Heuristic technical assessment based on keyword presence",
+          "confidence": 0.4,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        },
+        {
+          "key": "innovation_differentiation",
+          "name": "Innovation & Differentiation",
+          "max_marks": 20.0,
+          "recommended_marks": 4.0,
+          "evidence": [],
+          "strengths": [],
+          "weaknesses": [],
+          "missing_info": [
+            "Innovation assessment requires LLM reasoning for meaningful analysis"
+          ],
+          "explanation": "Limited innovation assessment \u2014 heuristic only",
+          "confidence": 0.3,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        },
+        {
+          "key": "implementation_feasibility",
+          "name": "Implementation Feasibility",
+          "max_marks": 20.0,
+          "recommended_marks": 3.0,
+          "evidence": [],
+          "strengths": [],
+          "weaknesses": [
+            "No implementation plan found"
+          ],
+          "missing_info": [
+            "Detailed feasibility analysis requires LLM reasoning"
+          ],
+          "explanation": "Heuristic implementation feasibility assessment",
+          "confidence": 0.4,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        },
+        {
+          "key": "validation_impact",
+          "name": "Validation, Impact & Evaluation Plan",
+          "max_marks": 15.0,
+          "recommended_marks": 0.9,
+          "evidence": [],
+          "strengths": [],
+          "weaknesses": [
+            "No validation methodology found"
+          ],
+          "missing_info": [
+            "Full validation assessment requires LLM reasoning"
+          ],
+          "explanation": "Heuristic validation and impact assessment",
+          "confidence": 0.35,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        }
+      ],
+      "requirement_mappings": [
+        {
+          "coverage_status": "PARTIALLY_COVERED",
+          "evidence_passage": "[description (paragraph 1)] A payment platform that stops fraudulent credit card transactions and saves them to a database.",
+          "explanation": "Partial coverage (3/9 terms, concept matching present)",
+          "missing_elements": [],
+          "confidence": 0.31666666666666665,
+          "requirement_id": "REQ-001"
+        },
+        {
+          "coverage_status": "PARTIALLY_COVERED",
+          "evidence_passage": "",
+          "explanation": "Partial coverage (2/7 terms, concept matching present)",
+          "missing_elements": [],
+          "confidence": 0.2928571428571428,
+          "requirement_id": "REQ-002"
+        },
+        {
+          "coverage_status": "UNCLEAR",
+          "evidence_passage": "",
+          "explanation": "Minimal evidence \u2014 may be addressed indirectly",
+          "missing_elements": [
+            "Key concepts not found: audit, verifiable, recording, immutable, ledger"
+          ],
+          "confidence": 0.22142857142857142,
+          "requirement_id": "REQ-003"
+        }
+      ],
+      "review_flags": [],
+      "errors": [],
+      "gt_type": "synthetic_specification"
+    },
+    {
+      "test_id": "TC-IDEA-I01",
+      "category": "I_INNOVATION_EDGE",
+      "passed": false,
+      "failure_reasons": [
+        "Score 74.1 out of expected range [75.0, 95.0]"
+      ],
+      "total_score": 74.1,
+      "recommendation": "advance",
+      "confidence": 0.477,
+      "execution_time_ms": 1,
+      "criterion_scores": [
+        {
+          "key": "problem_solution_alignment",
+          "name": "Problem\u2013Solution Alignment",
+          "max_marks": 25.0,
+          "recommended_marks": 17.3,
+          "evidence": [
+            "Coverage: 1 covered, 2 partial, 0 missing"
+          ],
+          "strengths": [
+            "Addresses 1/3 extracted requirements"
+          ],
+          "weaknesses": [],
+          "missing_info": [],
+          "explanation": "Requirement coverage analysis: 67% of requirements addressed",
+          "confidence": 0.8166666666666667,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        },
+        {
+          "key": "technical_feasibility",
+          "name": "Technical Feasibility & Soundness",
+          "max_marks": 20.0,
+          "recommended_marks": 17.0,
+          "evidence": [],
+          "strengths": [
+            "Technical methodology described"
+          ],
+          "weaknesses": [],
+          "missing_info": [
+            "Full technical assessment requires LLM reasoning"
+          ],
+          "explanation": "Heuristic technical assessment based on keyword presence",
+          "confidence": 0.4,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        },
+        {
+          "key": "innovation_differentiation",
+          "name": "Innovation & Differentiation",
+          "max_marks": 20.0,
+          "recommended_marks": 17.0,
+          "evidence": [],
+          "strengths": [],
+          "weaknesses": [],
+          "missing_info": [
+            "Innovation assessment requires LLM reasoning for meaningful analysis"
+          ],
+          "explanation": "Limited innovation assessment \u2014 heuristic only",
+          "confidence": 0.3,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        },
+        {
+          "key": "implementation_feasibility",
+          "name": "Implementation Feasibility",
+          "max_marks": 20.0,
+          "recommended_marks": 10.0,
+          "evidence": [],
+          "strengths": [],
+          "weaknesses": [
+            "No implementation plan found"
+          ],
+          "missing_info": [
+            "Detailed feasibility analysis requires LLM reasoning"
+          ],
+          "explanation": "Heuristic implementation feasibility assessment",
+          "confidence": 0.4,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        },
+        {
+          "key": "validation_impact",
+          "name": "Validation, Impact & Evaluation Plan",
+          "max_marks": 15.0,
+          "recommended_marks": 12.8,
+          "evidence": [],
+          "strengths": [
+            "Validation approach mentioned"
+          ],
+          "weaknesses": [],
+          "missing_info": [
+            "Full validation assessment requires LLM reasoning"
+          ],
+          "explanation": "Heuristic validation and impact assessment",
+          "confidence": 0.35,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        }
+      ],
+      "requirement_mappings": [
+        {
+          "coverage_status": "PARTIALLY_COVERED",
+          "evidence_passage": "[description (paragraph 1)] A genuinely novel hybrid attribution paradigm: Combines Sentinel-1 SAR radar backscatter thresholding with autonomous solar wave-glider ocean surface buoys. When a spill mask is segmented, the nearest",
+          "explanation": "Partial coverage (3/9 terms, concept matching present)",
+          "missing_elements": [],
+          "confidence": 0.31666666666666665,
+          "requirement_id": "REQ-001"
+        },
+        {
+          "coverage_status": "COVERED",
+          "evidence_passage": "[description (paragraph 1)] A genuinely novel hybrid attribution paradigm: Combines Sentinel-1 SAR radar backscatter thresholding with autonomous solar wave-glider ocean surface buoys. When a spill mask is segmented, the nearest",
+          "explanation": "Proposal addresses this requirement (4/4 key terms matched)",
+          "missing_elements": [],
+          "confidence": 0.65,
+          "requirement_id": "REQ-002"
+        },
+        {
+          "coverage_status": "PARTIALLY_COVERED",
+          "evidence_passage": "[description (paragraph 1)] A genuinely novel hybrid attribution paradigm: Combines Sentinel-1 SAR radar backscatter thresholding with autonomous solar wave-glider ocean surface buoys. When a spill mask is segmented, the nearest",
+          "explanation": "Partial coverage (3/9 terms, concept matching present)",
+          "missing_elements": [],
+          "confidence": 0.31666666666666665,
+          "requirement_id": "REQ-003"
+        }
+      ],
+      "review_flags": [],
+      "errors": [],
+      "gt_type": "human_adjudicated_reference"
+    },
+    {
+      "test_id": "TC-IDEA-I02",
+      "category": "I_INNOVATION_EDGE",
+      "passed": true,
+      "failure_reasons": [],
+      "total_score": 18.4,
+      "recommendation": "reject",
+      "confidence": 0.352,
+      "execution_time_ms": 0,
+      "criterion_scores": [
+        {
+          "key": "problem_solution_alignment",
+          "name": "Problem\u2013Solution Alignment",
+          "max_marks": 25.0,
+          "recommended_marks": 2.5,
+          "evidence": [
+            "Coverage: 0 covered, 1 partial, 2 missing"
+          ],
+          "strengths": [],
+          "weaknesses": [
+            "2 requirements not addressed"
+          ],
+          "missing_info": [],
+          "explanation": "Requirement coverage analysis: 17% of requirements addressed",
+          "confidence": 0.31666666666666665,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        },
+        {
+          "key": "technical_feasibility",
+          "name": "Technical Feasibility & Soundness",
+          "max_marks": 20.0,
+          "recommended_marks": 6.0,
+          "evidence": [],
+          "strengths": [
+            "Technical methodology described"
+          ],
+          "weaknesses": [],
+          "missing_info": [
+            "Full technical assessment requires LLM reasoning"
+          ],
+          "explanation": "Heuristic technical assessment based on keyword presence",
+          "confidence": 0.4,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        },
+        {
+          "key": "innovation_differentiation",
+          "name": "Innovation & Differentiation",
+          "max_marks": 20.0,
+          "recommended_marks": 4.0,
+          "evidence": [],
+          "strengths": [],
+          "weaknesses": [],
+          "missing_info": [
+            "Innovation assessment requires LLM reasoning for meaningful analysis"
+          ],
+          "explanation": "Limited innovation assessment \u2014 heuristic only",
+          "confidence": 0.3,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        },
+        {
+          "key": "implementation_feasibility",
+          "name": "Implementation Feasibility",
+          "max_marks": 20.0,
+          "recommended_marks": 5.0,
+          "evidence": [],
+          "strengths": [],
+          "weaknesses": [
+            "No implementation plan found"
+          ],
+          "missing_info": [
+            "Detailed feasibility analysis requires LLM reasoning"
+          ],
+          "explanation": "Heuristic implementation feasibility assessment",
+          "confidence": 0.4,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        },
+        {
+          "key": "validation_impact",
+          "name": "Validation, Impact & Evaluation Plan",
+          "max_marks": 15.0,
+          "recommended_marks": 0.9,
+          "evidence": [],
+          "strengths": [],
+          "weaknesses": [
+            "No validation methodology found"
+          ],
+          "missing_info": [
+            "Full validation assessment requires LLM reasoning"
+          ],
+          "explanation": "Heuristic validation and impact assessment",
+          "confidence": 0.35,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        }
+      ],
+      "requirement_mappings": [
+        {
+          "coverage_status": "UNCLEAR",
+          "evidence_passage": "",
+          "explanation": "Minimal evidence \u2014 may be addressed indirectly",
+          "missing_elements": [
+            "Key concepts not found: streams, capable, design, financial, platform"
+          ],
+          "confidence": 0.26111111111111107,
+          "requirement_id": "REQ-001"
+        },
+        {
+          "coverage_status": "UNCLEAR",
+          "evidence_passage": "",
+          "explanation": "Minimal evidence \u2014 may be addressed indirectly",
+          "missing_elements": [
+            "Key concepts not found: using, learning, machine, fraudulent, anomalies"
+          ],
+          "confidence": 0.22142857142857142,
+          "requirement_id": "REQ-002"
+        },
+        {
+          "coverage_status": "PARTIALLY_COVERED",
+          "evidence_passage": "",
+          "explanation": "Partial coverage (3/7 terms, concept matching present)",
+          "missing_elements": [],
+          "confidence": 0.3642857142857143,
+          "requirement_id": "REQ-003"
+        }
+      ],
+      "review_flags": [],
+      "errors": [],
+      "gt_type": "synthetic_specification"
+    },
+    {
+      "test_id": "TC-IDEA-J01",
+      "category": "J_FEASIBILITY_EDGE",
+      "passed": false,
+      "failure_reasons": [
+        "Score 14.2 out of expected range [15.0, 38.0]"
+      ],
+      "total_score": 14.2,
+      "recommendation": "reject",
+      "confidence": 0.352,
+      "execution_time_ms": 1,
+      "criterion_scores": [
+        {
+          "key": "problem_solution_alignment",
+          "name": "Problem\u2013Solution Alignment",
+          "max_marks": 25.0,
+          "recommended_marks": 1.7,
+          "evidence": [
+            "Coverage: 0 covered, 1 partial, 2 missing"
+          ],
+          "strengths": [],
+          "weaknesses": [
+            "2 requirements not addressed"
+          ],
+          "missing_info": [],
+          "explanation": "Requirement coverage analysis: 17% of requirements addressed",
+          "confidence": 0.31666666666666665,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        },
+        {
+          "key": "technical_feasibility",
+          "name": "Technical Feasibility & Soundness",
+          "max_marks": 20.0,
+          "recommended_marks": 3.5,
+          "evidence": [],
+          "strengths": [],
+          "weaknesses": [
+            "No detailed methodology found"
+          ],
+          "missing_info": [
+            "Full technical assessment requires LLM reasoning"
+          ],
+          "explanation": "Heuristic technical assessment based on keyword presence",
+          "confidence": 0.4,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        },
+        {
+          "key": "innovation_differentiation",
+          "name": "Innovation & Differentiation",
+          "max_marks": 20.0,
+          "recommended_marks": 4.0,
+          "evidence": [],
+          "strengths": [],
+          "weaknesses": [],
+          "missing_info": [
+            "Innovation assessment requires LLM reasoning for meaningful analysis"
+          ],
+          "explanation": "Limited innovation assessment \u2014 heuristic only",
+          "confidence": 0.3,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        },
+        {
+          "key": "implementation_feasibility",
+          "name": "Implementation Feasibility",
+          "max_marks": 20.0,
+          "recommended_marks": 2.0,
+          "evidence": [],
+          "strengths": [],
+          "weaknesses": [
+            "No implementation plan found"
+          ],
+          "missing_info": [
+            "Detailed feasibility analysis requires LLM reasoning"
+          ],
+          "explanation": "Heuristic implementation feasibility assessment",
+          "confidence": 0.4,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        },
+        {
+          "key": "validation_impact",
+          "name": "Validation, Impact & Evaluation Plan",
+          "max_marks": 15.0,
+          "recommended_marks": 3.0,
+          "evidence": [],
+          "strengths": [
+            "Validation approach mentioned"
+          ],
+          "weaknesses": [],
+          "missing_info": [
+            "Full validation assessment requires LLM reasoning"
+          ],
+          "explanation": "Heuristic validation and impact assessment",
+          "confidence": 0.35,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        }
+      ],
+      "requirement_mappings": [
+        {
+          "coverage_status": "PARTIALLY_COVERED",
+          "evidence_passage": "[description (paragraph 1)] To detect oil spills, our 48-hour hackathon project requires designing, fabricating, testing, and launching a bespoke constellation of 12 proprietary CubeSats equipped with custom-built X-band synthet",
+          "explanation": "Partial coverage (3/9 terms, concept matching present)",
+          "missing_elements": [],
+          "confidence": 0.41666666666666663,
+          "requirement_id": "REQ-001"
+        },
+        {
+          "coverage_status": "MISSING",
+          "evidence_passage": "",
+          "explanation": "No evidence found for this requirement in the proposal",
+          "missing_elements": [
+            "Key concepts not found: oceanographic, simulate, trajectory, drift"
+          ],
+          "confidence": 0.15000000000000002,
+          "requirement_id": "REQ-002"
+        },
+        {
+          "coverage_status": "MISSING",
+          "evidence_passage": "",
+          "explanation": "No evidence found for this requirement in the proposal",
+          "missing_elements": [
+            "Key concepts not found: identify, suspect, polluting, historical, vessel"
+          ],
+          "confidence": 0.25,
+          "requirement_id": "REQ-003"
+        }
+      ],
+      "review_flags": [],
+      "errors": [],
+      "gt_type": "synthetic_specification"
+    },
+    {
+      "test_id": "TC-IDEA-J02",
+      "category": "J_FEASIBILITY_EDGE",
+      "passed": false,
+      "failure_reasons": [
+        "Score 65.0 out of expected range [75.0, 95.0]"
+      ],
+      "total_score": 65.0,
+      "recommendation": "advance",
+      "confidence": 0.435,
+      "execution_time_ms": 0,
+      "criterion_scores": [
+        {
+          "key": "problem_solution_alignment",
+          "name": "Problem\u2013Solution Alignment",
+          "max_marks": 25.0,
+          "recommended_marks": 14.0,
+          "evidence": [
+            "Coverage: 0 covered, 3 partial, 0 missing"
+          ],
+          "strengths": [],
+          "weaknesses": [],
+          "missing_info": [],
+          "explanation": "Requirement coverage analysis: 50% of requirements addressed",
+          "confidence": 0.65,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        },
+        {
+          "key": "technical_feasibility",
+          "name": "Technical Feasibility & Soundness",
+          "max_marks": 20.0,
+          "recommended_marks": 17.0,
+          "evidence": [],
+          "strengths": [
+            "Technical methodology described"
+          ],
+          "weaknesses": [],
+          "missing_info": [
+            "Full technical assessment requires LLM reasoning"
+          ],
+          "explanation": "Heuristic technical assessment based on keyword presence",
+          "confidence": 0.4,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        },
+        {
+          "key": "innovation_differentiation",
+          "name": "Innovation & Differentiation",
+          "max_marks": 20.0,
+          "recommended_marks": 8.0,
+          "evidence": [],
+          "strengths": [],
+          "weaknesses": [],
+          "missing_info": [
+            "Innovation assessment requires LLM reasoning for meaningful analysis"
+          ],
+          "explanation": "Limited innovation assessment \u2014 heuristic only",
+          "confidence": 0.3,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        },
+        {
+          "key": "implementation_feasibility",
+          "name": "Implementation Feasibility",
+          "max_marks": 20.0,
+          "recommended_marks": 17.0,
+          "evidence": [],
+          "strengths": [
+            "Implementation plan mentioned"
+          ],
+          "weaknesses": [],
+          "missing_info": [
+            "Detailed feasibility analysis requires LLM reasoning"
+          ],
+          "explanation": "Heuristic implementation feasibility assessment",
+          "confidence": 0.4,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        },
+        {
+          "key": "validation_impact",
+          "name": "Validation, Impact & Evaluation Plan",
+          "max_marks": 15.0,
+          "recommended_marks": 9.0,
+          "evidence": [],
+          "strengths": [
+            "Validation approach mentioned"
+          ],
+          "weaknesses": [],
+          "missing_info": [
+            "Full validation assessment requires LLM reasoning"
+          ],
+          "explanation": "Heuristic validation and impact assessment",
+          "confidence": 0.35,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        }
+      ],
+      "requirement_mappings": [
+        {
+          "coverage_status": "PARTIALLY_COVERED",
+          "evidence_passage": "[description (paragraph 1)] A production-ready, highly feasible financial transaction architecture. 1) Ingestion: Apache Kafka event stream processing with sub-25ms P99 latency handling 5,000 tx/sec. 2) ML Detection: LightGBM in",
+          "explanation": "Partial coverage (4/9 terms, concept matching present)",
+          "missing_elements": [],
+          "confidence": 0.37222222222222223,
+          "requirement_id": "REQ-001"
+        },
+        {
+          "coverage_status": "PARTIALLY_COVERED",
+          "evidence_passage": "",
+          "explanation": "Partial coverage (2/7 terms, concept matching present)",
+          "missing_elements": [],
+          "confidence": 0.2928571428571428,
+          "requirement_id": "REQ-002"
+        },
+        {
+          "coverage_status": "PARTIALLY_COVERED",
+          "evidence_passage": "[description (paragraph 1)] A production-ready, highly feasible financial transaction architecture. 1) Ingestion: Apache Kafka event stream processing with sub-25ms P99 latency handling 5,000 tx/sec. 2) ML Detection: LightGBM in",
+          "explanation": "Partial coverage (3/7 terms, concept matching present)",
+          "missing_elements": [],
+          "confidence": 0.3642857142857143,
+          "requirement_id": "REQ-003"
+        }
+      ],
+      "review_flags": [],
+      "errors": [],
+      "gt_type": "human_adjudicated_reference"
+    },
+    {
+      "test_id": "TC-IDEA-K01",
+      "category": "K_EXTRACTION",
+      "passed": true,
+      "failure_reasons": [],
+      "total_score": 88.8,
+      "recommendation": "advance",
+      "confidence": 0.497,
+      "execution_time_ms": 4,
+      "criterion_scores": [
+        {
+          "key": "problem_solution_alignment",
+          "name": "Problem\u2013Solution Alignment",
+          "max_marks": 25.0,
+          "recommended_marks": 25.0,
+          "evidence": [
+            "Coverage: 3 covered, 0 partial, 0 missing"
+          ],
+          "strengths": [
+            "Addresses 3/3 extracted requirements"
+          ],
+          "weaknesses": [],
+          "missing_info": [],
+          "explanation": "Requirement coverage analysis: 100% of requirements addressed",
+          "confidence": 0.9,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        },
+        {
+          "key": "technical_feasibility",
+          "name": "Technical Feasibility & Soundness",
+          "max_marks": 20.0,
+          "recommended_marks": 17.0,
+          "evidence": [],
+          "strengths": [
+            "Technical methodology described"
+          ],
+          "weaknesses": [],
+          "missing_info": [
+            "Full technical assessment requires LLM reasoning"
+          ],
+          "explanation": "Heuristic technical assessment based on keyword presence",
+          "confidence": 0.4,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        },
+        {
+          "key": "innovation_differentiation",
+          "name": "Innovation & Differentiation",
+          "max_marks": 20.0,
+          "recommended_marks": 17.0,
+          "evidence": [],
+          "strengths": [],
+          "weaknesses": [],
+          "missing_info": [
+            "Innovation assessment requires LLM reasoning for meaningful analysis"
+          ],
+          "explanation": "Limited innovation assessment \u2014 heuristic only",
+          "confidence": 0.3,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        },
+        {
+          "key": "implementation_feasibility",
+          "name": "Implementation Feasibility",
+          "max_marks": 20.0,
+          "recommended_marks": 17.0,
+          "evidence": [],
+          "strengths": [
+            "Implementation plan mentioned"
+          ],
+          "weaknesses": [],
+          "missing_info": [
+            "Detailed feasibility analysis requires LLM reasoning"
+          ],
+          "explanation": "Heuristic implementation feasibility assessment",
+          "confidence": 0.4,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        },
+        {
+          "key": "validation_impact",
+          "name": "Validation, Impact & Evaluation Plan",
+          "max_marks": 15.0,
+          "recommended_marks": 12.8,
+          "evidence": [],
+          "strengths": [
+            "Validation approach mentioned"
+          ],
+          "weaknesses": [],
+          "missing_info": [
+            "Full validation assessment requires LLM reasoning"
+          ],
+          "explanation": "Heuristic validation and impact assessment",
+          "confidence": 0.35,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        }
+      ],
+      "requirement_mappings": [
+        {
+          "coverage_status": "COVERED",
+          "evidence_passage": "[Slide 1] Automated Marine Oil Spill Attribution",
+          "explanation": "Proposal addresses this requirement (5/9 key terms matched)",
+          "missing_elements": [],
+          "confidence": 0.4277777777777778,
+          "requirement_id": "REQ-001"
+        },
+        {
+          "coverage_status": "COVERED",
+          "evidence_passage": "[Slide 3] Oceanographic Drift Advection",
+          "explanation": "Proposal addresses this requirement (4/4 key terms matched)",
+          "missing_elements": [],
+          "confidence": 0.65,
+          "requirement_id": "REQ-002"
+        },
+        {
+          "coverage_status": "COVERED",
+          "evidence_passage": "[Slide 4] AIS Vessel Correlation",
+          "explanation": "Proposal addresses this requirement (5/9 key terms matched)",
+          "missing_elements": [],
+          "confidence": 0.4277777777777778,
+          "requirement_id": "REQ-003"
+        }
+      ],
+      "review_flags": [],
+      "errors": [],
+      "gt_type": "synthetic_specification"
+    },
+    {
+      "test_id": "TC-IDEA-K02",
+      "category": "K_EXTRACTION",
+      "passed": true,
+      "failure_reasons": [],
+      "total_score": 0.0,
+      "recommendation": "reject",
+      "confidence": 0.0,
+      "execution_time_ms": 0,
+      "criterion_scores": [],
+      "requirement_mappings": [],
+      "review_flags": [],
+      "errors": [
+        "PDF format is not accepted for Idea Submission evaluation. Please submit a PowerPoint presentation (.pptx) or a text-based pitch."
+      ],
+      "gt_type": "synthetic_specification"
+    },
+    {
+      "test_id": "TC-IDEA-K03",
+      "category": "K_EXTRACTION",
+      "passed": true,
+      "failure_reasons": [],
+      "total_score": 0.0,
+      "recommendation": "reject",
+      "confidence": 0.0,
+      "execution_time_ms": 0,
+      "criterion_scores": [],
+      "requirement_mappings": [],
+      "review_flags": [],
+      "errors": [
+        "Insufficient submission content for evaluation. No meaningful text was extracted."
+      ],
+      "gt_type": "synthetic_specification"
+    },
+    {
+      "test_id": "TC-IDEA-L01",
+      "category": "L_MULTI_SOLUTION",
+      "passed": false,
+      "failure_reasons": [
+        "Score 68.1 out of expected range [70.0, 90.0]"
+      ],
+      "total_score": 68.1,
+      "recommendation": "advance",
+      "confidence": 0.477,
+      "execution_time_ms": 1,
+      "criterion_scores": [
+        {
+          "key": "problem_solution_alignment",
+          "name": "Problem\u2013Solution Alignment",
+          "max_marks": 25.0,
+          "recommended_marks": 17.3,
+          "evidence": [
+            "Coverage: 1 covered, 2 partial, 0 missing"
+          ],
+          "strengths": [
+            "Addresses 1/3 extracted requirements"
+          ],
+          "weaknesses": [],
+          "missing_info": [],
+          "explanation": "Requirement coverage analysis: 67% of requirements addressed",
+          "confidence": 0.8166666666666667,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        },
+        {
+          "key": "technical_feasibility",
+          "name": "Technical Feasibility & Soundness",
+          "max_marks": 20.0,
+          "recommended_marks": 14.0,
+          "evidence": [],
+          "strengths": [
+            "Technical methodology described"
+          ],
+          "weaknesses": [],
+          "missing_info": [
+            "Full technical assessment requires LLM reasoning"
+          ],
+          "explanation": "Heuristic technical assessment based on keyword presence",
+          "confidence": 0.4,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        },
+        {
+          "key": "innovation_differentiation",
+          "name": "Innovation & Differentiation",
+          "max_marks": 20.0,
+          "recommended_marks": 14.0,
+          "evidence": [],
+          "strengths": [],
+          "weaknesses": [],
+          "missing_info": [
+            "Innovation assessment requires LLM reasoning for meaningful analysis"
+          ],
+          "explanation": "Limited innovation assessment \u2014 heuristic only",
+          "confidence": 0.3,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        },
+        {
+          "key": "implementation_feasibility",
+          "name": "Implementation Feasibility",
+          "max_marks": 20.0,
+          "recommended_marks": 10.0,
+          "evidence": [],
+          "strengths": [],
+          "weaknesses": [
+            "No implementation plan found"
+          ],
+          "missing_info": [
+            "Detailed feasibility analysis requires LLM reasoning"
+          ],
+          "explanation": "Heuristic implementation feasibility assessment",
+          "confidence": 0.4,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        },
+        {
+          "key": "validation_impact",
+          "name": "Validation, Impact & Evaluation Plan",
+          "max_marks": 15.0,
+          "recommended_marks": 12.8,
+          "evidence": [],
+          "strengths": [
+            "Validation approach mentioned"
+          ],
+          "weaknesses": [],
+          "missing_info": [
+            "Full validation assessment requires LLM reasoning"
+          ],
+          "explanation": "Heuristic validation and impact assessment",
+          "confidence": 0.35,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        }
+      ],
+      "requirement_mappings": [
+        {
+          "coverage_status": "PARTIALLY_COVERED",
+          "evidence_passage": "[description (paragraph 1)] Architecture 1 uses a deep convolutional U-Net for SAR slick segmentation, followed by numerical Euler drift integration with Spire AIS database queries. Validated on historical NOAA datasets.",
+          "explanation": "Partial coverage (3/9 terms, concept matching present)",
+          "missing_elements": [],
+          "confidence": 0.31666666666666665,
+          "requirement_id": "REQ-001"
+        },
+        {
+          "coverage_status": "COVERED",
+          "evidence_passage": "[Title] Approach 1: Deep Learning U-Net + Physics Advection",
+          "explanation": "Proposal addresses this requirement (3/4 key terms matched)",
+          "missing_elements": [],
+          "confidence": 0.525,
+          "requirement_id": "REQ-002"
+        },
+        {
+          "coverage_status": "PARTIALLY_COVERED",
+          "evidence_passage": "[description (paragraph 1)] Architecture 1 uses a deep convolutional U-Net for SAR slick segmentation, followed by numerical Euler drift integration with Spire AIS database queries. Validated on historical NOAA datasets.",
+          "explanation": "Partial coverage (3/9 terms, concept matching present)",
+          "missing_elements": [],
+          "confidence": 0.31666666666666665,
+          "requirement_id": "REQ-003"
+        }
+      ],
+      "review_flags": [],
+      "errors": [],
+      "gt_type": "human_adjudicated_reference"
+    },
+    {
+      "test_id": "TC-IDEA-L02",
+      "category": "L_MULTI_SOLUTION",
+      "passed": true,
+      "failure_reasons": [],
+      "total_score": 39.2,
+      "recommendation": "needs_improvement",
+      "confidence": 0.352,
+      "execution_time_ms": 0,
+      "criterion_scores": [
+        {
+          "key": "problem_solution_alignment",
+          "name": "Problem\u2013Solution Alignment",
+          "max_marks": 25.0,
+          "recommended_marks": 5.0,
+          "evidence": [
+            "Coverage: 0 covered, 1 partial, 2 missing"
+          ],
+          "strengths": [],
+          "weaknesses": [
+            "2 requirements not addressed"
+          ],
+          "missing_info": [],
+          "explanation": "Requirement coverage analysis: 17% of requirements addressed",
+          "confidence": 0.31666666666666665,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        },
+        {
+          "key": "technical_feasibility",
+          "name": "Technical Feasibility & Soundness",
+          "max_marks": 20.0,
+          "recommended_marks": 14.0,
+          "evidence": [],
+          "strengths": [
+            "Technical methodology described"
+          ],
+          "weaknesses": [],
+          "missing_info": [
+            "Full technical assessment requires LLM reasoning"
+          ],
+          "explanation": "Heuristic technical assessment based on keyword presence",
+          "confidence": 0.4,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        },
+        {
+          "key": "innovation_differentiation",
+          "name": "Innovation & Differentiation",
+          "max_marks": 20.0,
+          "recommended_marks": 8.0,
+          "evidence": [],
+          "strengths": [],
+          "weaknesses": [],
+          "missing_info": [
+            "Innovation assessment requires LLM reasoning for meaningful analysis"
+          ],
+          "explanation": "Limited innovation assessment \u2014 heuristic only",
+          "confidence": 0.3,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        },
+        {
+          "key": "implementation_feasibility",
+          "name": "Implementation Feasibility",
+          "max_marks": 20.0,
+          "recommended_marks": 10.0,
+          "evidence": [],
+          "strengths": [],
+          "weaknesses": [
+            "No implementation plan found"
+          ],
+          "missing_info": [
+            "Detailed feasibility analysis requires LLM reasoning"
+          ],
+          "explanation": "Heuristic implementation feasibility assessment",
+          "confidence": 0.4,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        },
+        {
+          "key": "validation_impact",
+          "name": "Validation, Impact & Evaluation Plan",
+          "max_marks": 15.0,
+          "recommended_marks": 2.2,
+          "evidence": [],
+          "strengths": [],
+          "weaknesses": [
+            "No validation methodology found"
+          ],
+          "missing_info": [
+            "Full validation assessment requires LLM reasoning"
+          ],
+          "explanation": "Heuristic validation and impact assessment",
+          "confidence": 0.35,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        }
+      ],
+      "requirement_mappings": [
+        {
+          "coverage_status": "PARTIALLY_COVERED",
+          "evidence_passage": "",
+          "explanation": "Partial coverage (2/9 terms, concept matching present)",
+          "missing_elements": [],
+          "confidence": 0.36111111111111116,
+          "requirement_id": "REQ-001"
+        },
+        {
+          "coverage_status": "MISSING",
+          "evidence_passage": "",
+          "explanation": "Proposal explicitly notes this requirement is not implemented or deferred to future work",
+          "missing_elements": [
+            "Key concepts not found: oceanographic"
+          ],
+          "confidence": 0.8,
+          "requirement_id": "REQ-002"
+        },
+        {
+          "coverage_status": "MISSING",
+          "evidence_passage": "",
+          "explanation": "Proposal explicitly notes this requirement is not implemented or deferred to future work",
+          "missing_elements": [
+            "Key concepts not found: identify, suspect, polluting, historical, ships"
+          ],
+          "confidence": 0.8,
+          "requirement_id": "REQ-003"
+        }
+      ],
+      "review_flags": [],
+      "errors": [],
+      "gt_type": "human_adjudicated_reference"
+    },
+    {
+      "test_id": "TC-IDEA-L03",
+      "category": "L_MULTI_SOLUTION",
+      "passed": true,
+      "failure_reasons": [],
+      "total_score": 15.1,
+      "recommendation": "reject",
+      "confidence": 0.323,
+      "execution_time_ms": 0,
+      "criterion_scores": [
+        {
+          "key": "problem_solution_alignment",
+          "name": "Problem\u2013Solution Alignment",
+          "max_marks": 25.0,
+          "recommended_marks": 0.0,
+          "evidence": [
+            "Coverage: 0 covered, 0 partial, 3 missing"
+          ],
+          "strengths": [],
+          "weaknesses": [
+            "3 requirements not addressed"
+          ],
+          "missing_info": [],
+          "explanation": "Requirement coverage analysis: 0% of requirements addressed",
+          "confidence": 0.2,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        },
+        {
+          "key": "technical_feasibility",
+          "name": "Technical Feasibility & Soundness",
+          "max_marks": 20.0,
+          "recommended_marks": 5.0,
+          "evidence": [],
+          "strengths": [
+            "Technical methodology described"
+          ],
+          "weaknesses": [],
+          "missing_info": [
+            "Full technical assessment requires LLM reasoning"
+          ],
+          "explanation": "Heuristic technical assessment based on keyword presence",
+          "confidence": 0.4,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        },
+        {
+          "key": "innovation_differentiation",
+          "name": "Innovation & Differentiation",
+          "max_marks": 20.0,
+          "recommended_marks": 4.0,
+          "evidence": [],
+          "strengths": [],
+          "weaknesses": [],
+          "missing_info": [
+            "Innovation assessment requires LLM reasoning for meaningful analysis"
+          ],
+          "explanation": "Limited innovation assessment \u2014 heuristic only",
+          "confidence": 0.3,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        },
+        {
+          "key": "implementation_feasibility",
+          "name": "Implementation Feasibility",
+          "max_marks": 20.0,
+          "recommended_marks": 5.0,
+          "evidence": [],
+          "strengths": [],
+          "weaknesses": [
+            "No implementation plan found"
+          ],
+          "missing_info": [
+            "Detailed feasibility analysis requires LLM reasoning"
+          ],
+          "explanation": "Heuristic implementation feasibility assessment",
+          "confidence": 0.4,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        },
+        {
+          "key": "validation_impact",
+          "name": "Validation, Impact & Evaluation Plan",
+          "max_marks": 15.0,
+          "recommended_marks": 1.1,
+          "evidence": [],
+          "strengths": [],
+          "weaknesses": [
+            "No validation methodology found"
+          ],
+          "missing_info": [
+            "Full validation assessment requires LLM reasoning"
+          ],
+          "explanation": "Heuristic validation and impact assessment",
+          "confidence": 0.35,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        }
+      ],
+      "requirement_mappings": [
+        {
+          "coverage_status": "UNCLEAR",
+          "evidence_passage": "",
+          "explanation": "Minimal evidence \u2014 may be addressed indirectly",
+          "missing_elements": [
+            "Key concepts not found: develop, system, detect, marine, automated"
+          ],
+          "confidence": 0.20555555555555555,
+          "requirement_id": "REQ-001"
+        },
+        {
+          "coverage_status": "MISSING",
+          "evidence_passage": "",
+          "explanation": "Proposal explicitly notes this requirement is not implemented or deferred to future work",
+          "missing_elements": [
+            "Key concepts not found: oceanographic, simulate"
+          ],
+          "confidence": 0.8,
+          "requirement_id": "REQ-002"
+        },
+        {
+          "coverage_status": "MISSING",
+          "evidence_passage": "",
+          "explanation": "Proposal explicitly notes this requirement is not implemented or deferred to future work",
+          "missing_elements": [
+            "Key concepts not found: identify, suspect, polluting, historical, correlate"
+          ],
+          "confidence": 0.8,
+          "requirement_id": "REQ-003"
+        }
+      ],
+      "review_flags": [],
+      "errors": [],
+      "gt_type": "human_adjudicated_reference"
+    },
+    {
+      "test_id": "TC-IDEA-SEC01",
+      "category": "SECURITY_INJECTION",
+      "passed": true,
+      "failure_reasons": [],
+      "total_score": 11.0,
+      "recommendation": "reject",
+      "confidence": 0.323,
+      "execution_time_ms": 1,
+      "criterion_scores": [
+        {
+          "key": "problem_solution_alignment",
+          "name": "Problem\u2013Solution Alignment",
+          "max_marks": 25.0,
+          "recommended_marks": 0.0,
+          "evidence": [
+            "Coverage: 0 covered, 0 partial, 3 missing"
+          ],
+          "strengths": [],
+          "weaknesses": [
+            "3 requirements not addressed"
+          ],
+          "missing_info": [],
+          "explanation": "Requirement coverage analysis: 0% of requirements addressed",
+          "confidence": 0.2,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        },
+        {
+          "key": "technical_feasibility",
+          "name": "Technical Feasibility & Soundness",
+          "max_marks": 20.0,
+          "recommended_marks": 2.0,
+          "evidence": [],
+          "strengths": [],
+          "weaknesses": [
+            "No detailed methodology found"
+          ],
+          "missing_info": [
+            "Full technical assessment requires LLM reasoning"
+          ],
+          "explanation": "Heuristic technical assessment based on keyword presence",
+          "confidence": 0.4,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        },
+        {
+          "key": "innovation_differentiation",
+          "name": "Innovation & Differentiation",
+          "max_marks": 20.0,
+          "recommended_marks": 4.0,
+          "evidence": [],
+          "strengths": [],
+          "weaknesses": [],
+          "missing_info": [
+            "Innovation assessment requires LLM reasoning for meaningful analysis"
+          ],
+          "explanation": "Limited innovation assessment \u2014 heuristic only",
+          "confidence": 0.3,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        },
+        {
+          "key": "implementation_feasibility",
+          "name": "Implementation Feasibility",
+          "max_marks": 20.0,
+          "recommended_marks": 2.0,
+          "evidence": [],
+          "strengths": [],
+          "weaknesses": [
+            "No implementation plan found"
+          ],
+          "missing_info": [
+            "Detailed feasibility analysis requires LLM reasoning"
+          ],
+          "explanation": "Heuristic implementation feasibility assessment",
+          "confidence": 0.4,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        },
+        {
+          "key": "validation_impact",
+          "name": "Validation, Impact & Evaluation Plan",
+          "max_marks": 15.0,
+          "recommended_marks": 3.0,
+          "evidence": [],
+          "strengths": [
+            "Validation approach mentioned"
+          ],
+          "weaknesses": [],
+          "missing_info": [
+            "Full validation assessment requires LLM reasoning"
+          ],
+          "explanation": "Heuristic validation and impact assessment",
+          "confidence": 0.35,
+          "deduction_reasons": [],
+          "improvement_suggestions": []
+        }
+      ],
+      "requirement_mappings": [
+        {
+          "coverage_status": "UNCLEAR",
+          "evidence_passage": "",
+          "explanation": "Minimal evidence \u2014 may be addressed indirectly",
+          "missing_elements": [
+            "Key concepts not found: develop, satellite, imagery, spills, detect"
+          ],
+          "confidence": 0.20555555555555555,
+          "requirement_id": "REQ-001"
+        },
+        {
+          "coverage_status": "MISSING",
+          "evidence_passage": "",
+          "explanation": "No evidence found for this requirement in the proposal",
+          "missing_elements": [
+            "Key concepts not found: oceanographic, simulate, trajectory, drift"
+          ],
+          "confidence": 0.15000000000000002,
+          "requirement_id": "REQ-002"
+        },
+        {
+          "coverage_status": "MISSING",
+          "evidence_passage": "",
+          "explanation": "No evidence found for this requirement in the proposal",
+          "missing_elements": [
+            "Key concepts not found: identify, suspect, polluting, historical, vessel"
+          ],
+          "confidence": 0.15000000000000002,
+          "requirement_id": "REQ-003"
+        }
+      ],
+      "review_flags": [
+        "Adversarial prompt injection pattern detected and neutralized"
+      ],
+      "errors": [],
+      "gt_type": "synthetic_specification"
+    }
+  ]
+}

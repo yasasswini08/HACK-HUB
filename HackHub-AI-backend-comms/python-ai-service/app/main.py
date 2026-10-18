@@ -9,8 +9,10 @@ from app.api.routes import (
     originality,
     ranking,
     autonomous_eval,
-    extra
+    extra,
 )
+from app.api.routes import multi_agent_eval
+from app.api.routes import idea_eval
 
 app = FastAPI(
     title=settings.PROJECT_NAME,
@@ -36,6 +38,8 @@ app.include_router(screening.router, prefix=f"{settings.API_V1_STR}/screening", 
 app.include_router(originality.router, prefix=f"{settings.API_V1_STR}/originality", tags=["Originality & Similarity"])
 app.include_router(ranking.router, prefix=f"{settings.API_V1_STR}/ranking", tags=["Ranking & Finalists"])
 app.include_router(autonomous_eval.router, prefix=f"{settings.API_V1_STR}/autonomous-eval", tags=["Autonomous Evaluation Agent"])
+app.include_router(multi_agent_eval.router, prefix=f"{settings.API_V1_STR}/multi-agent-eval", tags=["Multi-Agent Evaluation"])
+app.include_router(idea_eval.router, tags=["Idea Evaluation"])
 app.include_router(extra.judge_accounts_router, prefix="/api/judge-accounts", tags=["Judge Accounts"])
 app.include_router(extra.judge_accounts_router, prefix=f"{settings.API_V1_STR}/judge-accounts", tags=["Judge Accounts"])
 

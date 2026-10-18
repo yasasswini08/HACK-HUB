@@ -1,4 +1,5 @@
 from fastapi import APIRouter, HTTPException, Depends
+from app.core.security import verify_internal_token
 from typing import Dict, Any, List
 from app.schemas.autonomous_eval import (
     AutonomousEvaluationRequest,
@@ -8,7 +9,7 @@ from app.services.autonomous_agent.orchestrator import autonomous_orchestrator
 
 router = APIRouter()
 
-@router.post("/run", response_model=AutonomousEvaluationReport)
+@router.post("/run", response_model=AutonomousEvaluationReport, dependencies=[Depends(verify_internal_token)])
 async def run_autonomous_evaluation(request: AutonomousEvaluationRequest):
     """
     Executes the autonomous AI project verification and evaluation agent workflow.
@@ -21,7 +22,7 @@ async def run_autonomous_evaluation(request: AutonomousEvaluationRequest):
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Autonomous evaluation execution failed: {str(e)}")
 
-@router.post("/verify-fixtures")
+@router.post("/verify-fixtures", dependencies=[Depends(verify_internal_token)])
 async def verify_controlled_fixtures():
     """
     Runs controlled synthetic test fixtures to verify agent behavior across:

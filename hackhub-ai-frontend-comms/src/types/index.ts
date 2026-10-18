@@ -599,10 +599,154 @@ export interface AIReport {
     reproducibleSteps?: string[];
   };
   limitations?: string[];
+  multiAgentReport?: {
+    jobId?: string;
+    hackathonId?: string;
+    teamId?: string;
+    submissionId?: string;
+    submissionVersionHash?: string;
+    problemUnderstanding?: {
+      agent_status: string;
+      execution_time_ms: number;
+      problem_summary: string;
+      target_users: string[];
+      required_features: string[];
+      requirement_checklist: Array<{
+        id: string;
+        description: string;
+        category: string;
+        is_mandatory: boolean;
+      }>;
+      alignment_findings: Array<{
+        requirement_id: string;
+        alignment: string;
+        evidence: string;
+        explanation: string;
+        confidence: number;
+      }>;
+      overall_alignment: string;
+      missing_requirements: string[];
+      unsupported_claims: string[];
+      confidence: number;
+      limitations: string[];
+      recommendations: string[];
+      judge_questions: string[];
+    };
+    modelCode?: {
+      agent_status: string;
+      execution_time_ms: number;
+      technical_summary: string;
+      detected_languages: string[];
+      detected_frameworks: string[];
+      code_files_count: number;
+      static_findings: Array<{
+        file_path: string;
+        finding_type: string;
+        severity: string;
+        description: string;
+        evidence: string;
+      }>;
+      verified_features: Array<{
+        feature: string;
+        status: string;
+        evidence: string;
+        source_ref: string;
+      }>;
+      build_results: Array<{
+        command: string;
+        exit_code: number;
+        status: string;
+        tests_passed: number;
+        tests_failed: number;
+      }>;
+      overall_build_status: string;
+      ml_metrics: Array<{
+        model_name: string;
+        artifact_found: boolean;
+        is_mock: boolean;
+        mock_evidence?: string;
+      }>;
+      security_issues: string[];
+      confidence: number;
+      limitations: string[];
+      recommendations: string[];
+    };
+    uiPrototype?: {
+      agent_status: string;
+      execution_time_ms: number;
+      ui_summary: string;
+      has_frontend: boolean;
+      frontend_framework: string;
+      demo_url?: string;
+      ui_findings: Array<{
+        criterion: string;
+        status: string;
+        description: string;
+      }>;
+      browser_tests: Array<{
+        test_name: string;
+        status: string;
+        url_tested: string;
+        details?: string;
+        duration_ms: number;
+      }>;
+      browser_test_status: string;
+      missing_user_flows: string[];
+      accessibility_findings: string[];
+      confidence: number;
+      limitations: string[];
+      recommendations: string[];
+    };
+    originality?: {
+      status: string;
+      sources_checked: Array<{ type: string; name: string; status: string }>;
+      methods_used: string[];
+      matches: Array<{
+        source_file: string;
+        matched_source: string;
+        similarity_score: number;
+        method: string;
+        is_boilerplate: boolean;
+        evidence_excerpt: string;
+      }>;
+      max_similarity_score: number;
+      risk_level: string;
+      risk_explanation: string;
+      git_history_observations: string[];
+      limitations: string[];
+      judge_questions: string[];
+    };
+    testRun?: {
+      status: string;
+      detected_runtime: string;
+      commands_executed: Array<{
+        command: string;
+        exit_code: number;
+        status: string;
+      }>;
+      build_status: string;
+      blocked_reasons: string[];
+    };
+    keyStrengths?: string[];
+    criticalWeaknesses?: string[];
+    unverifiedClaims?: string[];
+    humanReviewAreas?: string[];
+    requirementCoveragePct?: number;
+    totalScore?: number;
+    maxTotalScore?: number;
+    percentage?: number;
+    recommendation?: string;
+    overallConfidence?: number;
+    applicableAgents?: string[];
+    executionTimeMs?: number;
+    timestamp?: string;
+    [key: string]: any;
+  } | null;
   generatedAt: string | null;
   createdAt: string;
   updatedAt: string;
 }
+
 
 export interface RoundTimerState {
   roundId: string;

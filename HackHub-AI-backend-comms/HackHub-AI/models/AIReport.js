@@ -622,6 +622,21 @@ const aiReportSchema = new mongoose.Schema(
     },
 
     // ------------------------------------------
+    // multiAgentReport: Stores the full multi-agent
+    // evaluation data when the new pipeline is used.
+    // Contains per-agent sections (Problem Understanding,
+    // Model & Code, UI & Prototype), shared originality
+    // analysis, test run results, and consolidated
+    // scoring details.
+    //
+    // null/empty when using the legacy single-agent pipeline.
+    // ------------------------------------------
+    multiAgentReport: {
+      type: mongoose.Schema.Types.Mixed,
+      default: null,
+    },
+
+    // ------------------------------------------
     // generatedAt: The exact timestamp when the
     // AI evaluation completed successfully.
     // ------------------------------------------
