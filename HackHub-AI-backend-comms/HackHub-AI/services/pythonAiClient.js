@@ -203,6 +203,8 @@ async function verifyEvaluationFixtures() {
  */
 async function verifyMultiAgentFixtures() {
   return await callPythonAi("/api/v1/multi-agent-eval/verify-fixtures", {}, 45000);
+}
+
 /**
  * Evaluates an idea submission (PPT presentation or text pitch)
  * using the specialized Agent A Idea Evaluation Engine.
