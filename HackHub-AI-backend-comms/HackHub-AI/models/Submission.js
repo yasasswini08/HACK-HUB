@@ -118,6 +118,42 @@ const submissionSchema = new mongoose.Schema(
           type: String,
           default: "",
         },
+        problemStatementText: {
+          type: String,
+          default: "",
+        },
+        proposedSolution: {
+          type: String,
+          default: "",
+        },
+        coreInnovation: {
+          type: String,
+          default: "",
+        },
+        pitchDeckUrl: {
+          type: String,
+          default: "",
+        },
+        ideaDocumentUrl: {
+          type: String,
+          default: "",
+        },
+        architectureDocumentUrl: {
+          type: String,
+          default: "",
+        },
+        implementationApproach: {
+          type: String,
+          default: "",
+        },
+        techStack: {
+          type: [String],
+          default: [],
+        },
+        modelDetails: {
+          type: String,
+          default: "",
+        },
         attachments: [
           {
             name: { type: String, trim: true },
@@ -274,6 +310,62 @@ const submissionSchema = new mongoose.Schema(
         },
       },
     ],
+
+    // ------------------------------------------
+    // Round 1 Idea Submission & Extended Fields
+    // ------------------------------------------
+    problemStatementText: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+
+    proposedSolution: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+
+    coreInnovation: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+
+    pitchDeckUrl: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+
+    ideaDocumentUrl: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+
+    architectureDocumentUrl: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+
+    implementationApproach: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+
+    techStack: {
+      type: [String],
+      default: [],
+    },
+
+    modelDetails: {
+      type: String,
+      trim: true,
+      default: "",
+    },
 
     // ------------------------------------------
     // status: The current state of this submission.

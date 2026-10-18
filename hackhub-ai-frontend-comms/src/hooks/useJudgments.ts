@@ -1,10 +1,14 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { judgmentsApi, type CreateJudgmentPayload, type UpdateJudgmentPayload } from "@/api/judgments";
 
-export function useJudgmentsForRound(hackathonId: string | undefined) {
+export function useJudgmentsForRound(
+  hackathonId: string | undefined,
+  roundId?: string,
+  roundNumber?: number
+) {
   return useQuery({
-    queryKey: ["judgments", hackathonId],
-    queryFn: () => judgmentsApi.getForRound(hackathonId as string),
+    queryKey: ["judgments", hackathonId, roundId, roundNumber],
+    queryFn: () => judgmentsApi.getForRound(hackathonId as string, roundId, roundNumber),
     enabled: !!hackathonId,
   });
 }

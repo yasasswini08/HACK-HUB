@@ -397,28 +397,63 @@ interface StudentReadinessChecklistCardProps {
     description: string;
     githubLink: string;
     demoLink: string;
+    problemStatementText?: string;
+    proposedSolution?: string;
+    coreInnovation?: string;
   };
+  selectedRoundNumber?: number;
 }
 
 export function StudentReadinessChecklistCard({
   team,
   submission,
   form,
+  selectedRoundNumber = 1,
 }: StudentReadinessChecklistCardProps) {
   const memberCount = (team?.members?.length || 0) + ((team as any)?.leader ? 1 : 0);
   const isTeamFormed = !!team && memberCount >= 1;
-  const hasProblemStatement = !!team?.assignedProblem;
-  const hasTitle = !!form.title.trim() || !!(submission as any)?.title || !!(submission as any)?.projectTitle;
-  const hasDescription = !!form.description.trim() || !!submission?.description;
-  const hasRepo = !!form.githubLink.trim() || !!submission?.githubLink;
+  const hasProblemStatement =
+    !!team?.assignedProblem ||
+    !!form.problemStatementText?.trim() ||
+    !!(submission as any)?.problemStatementText;
+  const hasTitle =
+    !!form.title?.trim() || !!(submission as any)?.title || !!(submission as any)?.projectTitle;
+  const hasDescription = !!form.description?.trim() || !!submission?.description;
+  const hasSolution =
+    !!form.proposedSolution?.trim() ||
+    !!(submission as any)?.proposedSolution ||
+    hasDescription;
+  const hasInnovation =
+    !!form.coreInnovation?.trim() ||
+    !!(submission as any)?.coreInnovation ||
+    hasDescription;
+  const hasRepo = !!form.githubLink?.trim() || !!submission?.githubLink;
+  const hasDemo = !!form.demoLink?.trim() || !!submission?.demoLink;
 
-  const checklist = [
-    { label: "Team Formed", value: `${memberCount} members`, completed: isTeamFormed },
-    { label: "Problem Statement Reviewed", value: "", completed: hasProblemStatement },
-    { label: "Project Title", value: hasTitle ? "Completed" : "Pending", completed: hasTitle },
-    { label: "Project Description", value: hasDescription ? "Completed" : "Pending", completed: hasDescription },
-    { label: "Repository Link", value: hasRepo ? "Completed" : "Pending", completed: hasRepo },
-  ];
+  // Round 1 Checklist is idea-focused, later rounds include technical deliverables
+  const checklist =
+    selectedRoundNumber === 1
+      ? [
+          { label: "Team Formed", value: `${memberCount} members`, completed: isTeamFormed },
+          { label: "Problem Statement Reviewed", value: "", completed: hasProblemStatement },
+          { label: "Project Title", value: hasTitle ? "Ready" : "Pending", completed: hasTitle },
+          { label: "Idea Summary & Proposed Solution", value: hasSolution ? "Ready" : "Pending", completed: hasSolution },
+          { label: "Core Innovation & Expected Impact", value: hasInnovation ? "Ready" : "Pending", completed: hasInnovation },
+        ]
+      : selectedRoundNumber === 2
+      ? [
+          { label: "Team Qualified", value: "Round 2", completed: (team?.currentQualifiedRound || 1) >= 2 },
+          { label: "Project Title", value: hasTitle ? "Ready" : "Pending", completed: hasTitle },
+          { label: "Model Architecture & Description", value: hasDescription ? "Ready" : "Pending", completed: hasDescription },
+          { label: "GitHub Code Repository", value: hasRepo ? "Ready" : "Required", completed: hasRepo },
+        ]
+      : [
+          { label: "Team Qualified", value: "Round 3 Finalist", completed: (team?.currentQualifiedRound || 1) >= 3 },
+          { label: "Project Title", value: hasTitle ? "Ready" : "Pending", completed: hasTitle },
+          { label: "Full Integration Description", value: hasDescription ? "Ready" : "Pending", completed: hasDescription },
+          { label: "GitHub Code Repository", value: hasRepo ? "Ready" : "Required", completed: hasRepo },
+          { label: "Live Demo / Working App URL", value: hasDemo ? "Ready" : "Required", completed: hasDemo },
+        ];
 
   const completedCount = checklist.filter((c) => c.completed).length;
   const totalCount = checklist.length;
@@ -430,7 +465,7 @@ export function StudentReadinessChecklistCard({
         <div className="flex items-center gap-2 mb-1">
           <CheckSquare className="h-5 w-5 text-[#FF6534]" />
           <h3 className="font-extrabold text-base text-[var(--hackhub-ink)] font-[var(--font-display)]">
-            Readiness Checklist
+            {selectedRoundNumber === 1 ? "Round 1 Idea Readiness" : `Round ${selectedRoundNumber} Deliverables`}
           </h3>
         </div>
         <p className="text-xs text-slate-500">

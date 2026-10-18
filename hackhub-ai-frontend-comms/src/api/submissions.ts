@@ -8,6 +8,15 @@ export interface SubmissionDraftPayload {
   demoLink?: string;
   presentationLink?: string;
   videoLink?: string;
+  problemStatementText?: string;
+  proposedSolution?: string;
+  coreInnovation?: string;
+  pitchDeckUrl?: string;
+  ideaDocumentUrl?: string;
+  architectureDocumentUrl?: string;
+  implementationApproach?: string;
+  techStack?: string[] | string;
+  modelDetails?: string;
   attachments?: SubmissionAttachment[];
   roundNumber?: number;
   roundId?: string;

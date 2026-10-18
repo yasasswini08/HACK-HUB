@@ -153,11 +153,13 @@ const finalizeJudgment = async (req, res, next) => {
 const getJudgment = async (req, res, next) => {
   try {
     const { hackathonId, teamId } = req.params;
+    const { roundId, roundNumber } = req.query;
 
     const judgment = await judgmentService.getJudgment(
       hackathonId,
       teamId,
-      req.user._id
+      req.user._id,
+      { roundId, roundNumber: roundNumber ? parseInt(roundNumber, 10) : undefined }
     );
 
     if (!judgment) {
@@ -179,32 +181,26 @@ const getJudgment = async (req, res, next) => {
 
 
 // =============================================
-// @desc    Get all judgments for the active review round
+// @desc    Get all judgments for the specified/active review round
 // @route   GET /api/judgments/:hackathonId
 // @access  Private — Judge only (must be assigned)
 // =============================================
-// Returns all judgments (draft + finalized) for the
-// currently active review round with a progress summary:
-//   {
-//     reviewRound,
-//     summary: { total, finalized, draft, overridden },
-//     judgments: [...]
-//   }
-//
-// Sorted: finalized first, then draft.
-// Within each group, alphabetical by team name.
 const getJudgmentsForRound = async (req, res, next) => {
   try {
     const { hackathonId } = req.params;
+    const { roundId, roundNumber } = req.query;
 
     const result = await judgmentService.getJudgmentsForRound(
       hackathonId,
-      req.user._id
+      req.user._id,
+      { roundId, roundNumber: roundNumber ? parseInt(roundNumber, 10) : undefined }
     );
 
     res.status(200).json({
       success: true,
       reviewRound: result.reviewRound,
+      roundNumber: result.roundNumber,
+      roundTitle: result.roundTitle,
       summary: result.summary,
       judgments: result.judgments,
     });

@@ -81,26 +81,28 @@ const verifyJudgeAssignment = async (hackathonId, judgeId) => {
 //
 // Judgments can only be created or updated during
 // an active round — this enforces that invariant.
-const verifyActiveReviewRound = async (hackathon) => {
-  if (!hackathon.currentReviewRound) {
-    const err = new Error(
-      "No review round is currently active. " +
-      "Activate a review round before creating judgments."
-    );
-    err.statusCode = 400;
-    throw err;
+// Returns the ReviewRound document on success.
+//
+// If options.roundId or options.roundNumber is specified, resolves that round.
+// Otherwise falls back to currentReviewRound or active round or round 1.
+const verifyActiveReviewRound = async (hackathon, options = {}) => {
+  let reviewRound = null;
+
+  if (options.roundId) {
+    reviewRound = await ReviewRound.findOne({ _id: options.roundId, hackathon: hackathon._id });
+  } else if (options.roundNumber) {
+    reviewRound = await ReviewRound.findOne({ roundNumber: options.roundNumber, hackathon: hackathon._id });
+  } else if (hackathon.currentReviewRound) {
+    reviewRound = await ReviewRound.findById(hackathon.currentReviewRound);
+  } else {
+    reviewRound =
+      (await ReviewRound.findOne({ hackathon: hackathon._id, status: "active" })) ||
+      (await ReviewRound.findOne({ hackathon: hackathon._id, roundNumber: 1 }));
   }
 
-  const reviewRound = await ReviewRound.findById(
-    hackathon.currentReviewRound
-  );
-
-  if (!reviewRound || reviewRound.status !== "active") {
-    const err = new Error(
-      "The current review round is not active. " +
-      "Only active review rounds accept judgments."
-    );
-    err.statusCode = 400;
+  if (!reviewRound) {
+    const err = new Error("Review round not found for this hackathon.");
+    err.statusCode = 404;
     throw err;
   }
 
@@ -112,12 +114,8 @@ const verifyActiveReviewRound = async (hackathon) => {
 // PRIVATE HELPER: verifyTeamAndSubmission
 // =============================================
 // Verifies the team exists in this hackathon and
-// has a submitted (not draft) submission.
-//
-// Returns { team, submission } on success.
-// Judgments cannot be created without a submission —
-// the Judge needs content to evaluate.
-const verifyTeamAndSubmission = async (hackathonId, teamId) => {
+// has a submission, and is qualified for the target round.
+const verifyTeamAndSubmission = async (hackathonId, teamId, targetRound = null) => {
   const team = await Team.findOne({ _id: teamId, hackathon: hackathonId });
 
   if (!team) {
@@ -127,28 +125,30 @@ const verifyTeamAndSubmission = async (hackathonId, teamId) => {
   }
 
   if (team.status === "eliminated") {
-    const err = new Error("This team has been eliminated during screening and cannot be evaluated.");
+    const err = new Error("This team has been eliminated and cannot be evaluated.");
     err.statusCode = 400;
+    throw err;
+  }
+
+  // Round progression enforcement: Team must have qualified for this round
+  if (targetRound && targetRound.roundNumber > (team.currentQualifiedRound || 1)) {
+    const err = new Error(
+      `Team ${team.teamName || team.teamNumber} is not qualified for Round ${targetRound.roundNumber}. They must complete and qualify from Round ${targetRound.roundNumber - 1} first.`
+    );
+    err.statusCode = 403;
     throw err;
   }
 
   const submission = await Submission.findOne({
     team: teamId,
     hackathon: hackathonId,
-    status: { $in: ["advanced_to_judging", "submitted", "judge_review", "evaluated"] },
   });
 
   if (!submission) {
     const err = new Error(
-      "No eligible submission found for this team. " +
-      "The team must have an active advanced submission before a judgment can be created."
+      "No submission found for this team. " +
+      "The team must have saved or submitted their project before a judgment can be created."
     );
-    err.statusCode = 400;
-    throw err;
-  }
-
-  if (submission.status === "eliminated") {
-    const err = new Error("This submission has been eliminated during screening and cannot be evaluated.");
     err.statusCode = 400;
     throw err;
   }
@@ -290,14 +290,9 @@ const createDraftJudgment = async (hackathonId, data, judgeId) => {
   const hackathon = await verifyJudgeAssignment(hackathonId, judgeId);
 
   // ──────────────────────────────────────────
-  // GUARD 2: Active review round
+  // GUARD 2: Target review round
   // ──────────────────────────────────────────
-  const reviewRound = await verifyActiveReviewRound(hackathon);
-
-  // ──────────────────────────────────────────
-  // GUARD 3: Team exists + submitted submission
-  // ──────────────────────────────────────────
-  const { teamId, decision, notes, internalComments, decisionConfidence } = data;
+  const { teamId, decision, notes, internalComments, decisionConfidence, roundId, roundNumber, criterionScores, totalScore } = data;
 
   if (!teamId || !decision) {
     const err = new Error("teamId and decision are required.");
@@ -305,34 +300,58 @@ const createDraftJudgment = async (hackathonId, data, judgeId) => {
     throw err;
   }
 
+  const reviewRound = await verifyActiveReviewRound(hackathon, { roundId, roundNumber });
+
+  // Verify round-specific judge assignment if configured
+  if (reviewRound.assignedJudges && reviewRound.assignedJudges.length > 0) {
+    const isAssigned = reviewRound.assignedJudges.some((j) => j.toString() === judgeId.toString());
+    if (!isAssigned) {
+      const err = new Error("You are not assigned to evaluate this specific round.");
+      err.statusCode = 403;
+      throw err;
+    }
+  }
+
+  // ──────────────────────────────────────────
+  // GUARD 3: Team exists + eligible submission + qualification
+  // ──────────────────────────────────────────
   const { team, submission } = await verifyTeamAndSubmission(
     hackathonId,
-    teamId
+    teamId,
+    reviewRound
   );
 
   // ──────────────────────────────────────────
-  // GUARD 4: No existing judgment for this round
+  // GUARD 4: Existing judgment for this round
   // ──────────────────────────────────────────
-  const existing = await Judgment.findOne({
+  let existing = await Judgment.findOne({
     reviewRound: reviewRound._id,
     team: teamId,
   });
 
   if (existing) {
-    const err = new Error(
-      `A judgment already exists for this team in this round (status: "${existing.status}"). ` +
-      `Use updateDraftJudgment() to modify a draft, or view the finalized judgment.`
-    );
-    err.statusCode = 400;
-    throw err;
+    if (existing.status === "finalized") {
+      const err = new Error(
+        `A finalized evaluation already exists for this team in Round ${reviewRound.roundNumber}. Finalized judgments cannot be overwritten.`
+      );
+      err.statusCode = 400;
+      throw err;
+    }
+
+    // Update existing draft
+    existing.decision = decision;
+    if (notes !== undefined) existing.notes = notes;
+    if (internalComments !== undefined) existing.internalComments = internalComments;
+    if (decisionConfidence !== undefined) existing.decisionConfidence = decisionConfidence;
+    if (criterionScores !== undefined) existing.criterionScores = criterionScores;
+    if (totalScore !== undefined) existing.totalScore = totalScore;
+    await existing.save();
+    return existing;
   }
 
   // ──────────────────────────────────────────
   // Snapshot the AI recommendation (if available)
   // ──────────────────────────────────────────
-  // Look up the completed AI report for this team.
-  // Even if no report exists, the judgment is valid —
-  // the judge is evaluating manually.
   const aiReport = await verifyAIReport(reviewRound._id, teamId);
   const aiRecommendationAtDecision = aiReport
     ? aiReport.recommendation
@@ -341,10 +360,6 @@ const createDraftJudgment = async (hackathonId, data, judgeId) => {
   // ──────────────────────────────────────────
   // Create the draft judgment
   // ──────────────────────────────────────────
-  // overridden is NOT set yet — it will be computed
-  // when the judgment is finalized. This allows the
-  // judge to change their decision before finalizing
-  // without creating misleading override flags.
   const judgment = await Judgment.create({
     hackathon: hackathonId,
     reviewRound: reviewRound._id,
@@ -356,8 +371,9 @@ const createDraftJudgment = async (hackathonId, data, judgeId) => {
     notes: notes || "",
     internalComments: internalComments || "",
     decisionConfidence: decisionConfidence || "high",
+    criterionScores: Array.isArray(criterionScores) ? criterionScores : [],
+    totalScore: typeof totalScore === "number" ? totalScore : null,
     status: "draft",
-    // overridden and overrideReason set on finalization
   });
 
   return judgment;
@@ -377,7 +393,8 @@ const createDraftJudgment = async (hackathonId, data, judgeId) => {
 //
 // Updatable fields:
 //   decision, notes, internalComments,
-//   decisionConfidence, overrideReason
+//   decisionConfidence, overrideReason,
+//   criterionScores, totalScore
 //
 // Non-updatable fields (ignored silently):
 //   team, reviewRound, hackathon, submission,
@@ -425,6 +442,8 @@ const updateDraftJudgment = async (
     "internalComments",
     "decisionConfidence",
     "overrideReason",
+    "criterionScores",
+    "totalScore",
   ];
 
   allowedUpdates.forEach((field) => {
@@ -559,78 +578,55 @@ const finalizeJudgment = async (hackathonId, judgmentId, judgeId) => {
 // Uses hackathon.currentReviewRound to scope the query.
 // Returns null if no judgment exists yet
 // (controller returns a friendly message).
-const getJudgment = async (hackathonId, teamId, judgeId) => {
+const getJudgment = async (hackathonId, teamId, judgeId, options = {}) => {
   // GUARD 1: Hackathon + assignment
   const hackathon = await verifyJudgeAssignment(hackathonId, judgeId);
-
-  if (!hackathon.currentReviewRound) {
-    const err = new Error(
-      "No active review round. Cannot retrieve judgment."
-    );
-    err.statusCode = 400;
-    throw err;
-  }
+  const reviewRound = await verifyActiveReviewRound(hackathon, options);
 
   const judgment = await Judgment.findOne({
     hackathon: hackathonId,
-    reviewRound: hackathon.currentReviewRound,
+    reviewRound: reviewRound._id,
     team: teamId,
   })
-    .populate("team", "teamName teamNumber members")
-    .populate("submission", "title status submittedAt")
+    .populate("team", "teamName teamNumber members currentQualifiedRound status")
+    .populate("submission", "title status submittedAt roundSubmissions problemStatementText proposedSolution coreInnovation pitchDeckUrl ideaDocumentUrl architectureDocumentUrl implementationApproach techStack")
     .populate("aiReport", "totalScore recommendation criterionScores")
     .populate("decidedBy", "name email");
 
-  return judgment; // null if not yet created — controller handles message
+  return judgment;
 };
 
 
 // =============================================
 // 5. getJudgmentsForRound
 // =============================================
-// @desc   Return ALL judgments for the active review round
+// @desc   Return ALL judgments for the specified/active review round
 // @access Judge only (assigned to hackathon)
-//
-// Returns all judgments regardless of status
-// (draft + finalized) so the judge can see
-// their progress through the round.
-//
-// Sorted by:
-//   1. finalized first (status: "finalized")
-//   2. then draft
-//   3. within each group, alphabetical by teamName
-const getJudgmentsForRound = async (hackathonId, judgeId) => {
+const getJudgmentsForRound = async (hackathonId, judgeId, options = {}) => {
   // GUARD 1: Hackathon + assignment
   const hackathon = await verifyJudgeAssignment(hackathonId, judgeId);
-
-  if (!hackathon.currentReviewRound) {
-    const err = new Error(
-      "No active review round. Cannot retrieve judgments."
-    );
-    err.statusCode = 400;
-    throw err;
-  }
+  const reviewRound = await verifyActiveReviewRound(hackathon, options);
 
   const judgments = await Judgment.find({
     hackathon: hackathonId,
-    reviewRound: hackathon.currentReviewRound,
+    reviewRound: reviewRound._id,
   })
-    .populate("team", "teamName teamNumber")
-    .populate("submission", "title status")
+    .populate("team", "teamName teamNumber currentQualifiedRound status")
+    .populate("submission", "title status submittedAt roundSubmissions")
     .populate("aiReport", "totalScore recommendation")
     .populate("decidedBy", "name email")
     .sort({ status: -1, "team.teamName": 1 });
-  // "finalized" > "draft" alphabetically → finalized come first
-  // Within each group, alphabetical team name
 
   // Build a summary alongside the judgments array
-  const total    = judgments.length;
+  const total = judgments.length;
   const finalized = judgments.filter((j) => j.status === "finalized").length;
-  const draft    = judgments.filter((j) => j.status === "draft").length;
+  const draft = judgments.filter((j) => j.status === "draft").length;
   const overridden = judgments.filter((j) => j.overridden).length;
 
   return {
-    reviewRound: hackathon.currentReviewRound,
+    reviewRound: reviewRound._id,
+    roundNumber: reviewRound.roundNumber,
+    roundTitle: reviewRound.title,
     summary: { total, finalized, draft, overridden },
     judgments,
   };

@@ -77,6 +77,50 @@ const submissionVersionSchema = new mongoose.Schema(
         url: { type: String, trim: true },
       },
     ],
+    problemStatementText: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+    proposedSolution: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+    coreInnovation: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+    pitchDeckUrl: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+    ideaDocumentUrl: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+    architectureDocumentUrl: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+    implementationApproach: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+    techStack: {
+      type: [String],
+      default: [],
+    },
+    modelDetails: {
+      type: String,
+      trim: true,
+      default: "",
+    },
     commitSha: {
       type: String,
       trim: true,

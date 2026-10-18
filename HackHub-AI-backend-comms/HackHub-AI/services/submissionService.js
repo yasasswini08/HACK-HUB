@@ -280,6 +280,15 @@ const createOrUpdateDraft = async (hackathonId, studentId, data = {}) => {
     presentationLink,
     videoLink,
     attachments,
+    problemStatementText,
+    proposedSolution,
+    coreInnovation,
+    pitchDeckUrl,
+    ideaDocumentUrl,
+    architectureDocumentUrl,
+    implementationApproach,
+    techStack,
+    modelDetails,
   } = data;
 
   const existingSubmission = await Submission.findOne({
@@ -290,25 +299,61 @@ const createOrUpdateDraft = async (hackathonId, studentId, data = {}) => {
   const roundNum = targetRound ? targetRound.roundNumber : 1;
   const roundObjId = targetRound ? targetRound._id : null;
 
+  // Helper for normalizing string inputs
+  const norm = (v) => (typeof v === "string" ? v.trim() : "");
+  const normStack = (v) => {
+    if (Array.isArray(v)) return v.map((s) => String(s).trim()).filter(Boolean);
+    if (typeof v === "string") return v.split(",").map((s) => s.trim()).filter(Boolean);
+    return [];
+  };
+
+  // Synthesize description if not explicitly provided but idea fields are
+  let resolvedDescription = norm(description);
+  const pText = norm(problemStatementText);
+  const pSol = norm(proposedSolution);
+  const pInnov = norm(coreInnovation);
+  if (!resolvedDescription && (pSol || pText)) {
+    const parts = [];
+    if (pText) parts.push(`Problem Statement: ${pText}`);
+    if (pSol) parts.push(`Proposed Solution: ${pSol}`);
+    if (pInnov) parts.push(`Core Innovation & Expected Impact: ${pInnov}`);
+    resolvedDescription = parts.join("\n\n");
+  }
+
+  // Cross-populate pitchDeckUrl and presentationLink
+  const resolvedPitchDeck = norm(pitchDeckUrl) || norm(presentationLink);
+  const resolvedPresentation = norm(presentationLink) || norm(pitchDeckUrl);
+
   // ------------------------------------------
   // CREATE: No submission exists yet
   // ------------------------------------------
   if (!existingSubmission) {
-    if (!title) {
+    if (!title && !data?.projectTitle) {
       const err = new Error("Project title is required to create a draft.");
       err.statusCode = 400;
       throw err;
     }
 
+    const resolvedTitle = norm(title || data?.projectTitle);
+
     const roundEntry = {
       round: roundObjId,
       roundNumber: roundNum,
-      title: title || "",
-      description: description || "",
-      githubLink: githubLink || "",
-      demoLink: demoLink || "",
-      presentationLink: presentationLink || "",
-      videoLink: videoLink || "",
+      title: resolvedTitle,
+      description: resolvedDescription,
+      githubLink: norm(githubLink),
+      demoLink: norm(demoLink),
+      presentationLink: resolvedPresentation,
+      videoLink: norm(videoLink),
+      problemStatementText: pText,
+      proposedSolution: pSol,
+      coreInnovation: pInnov,
+      pitchDeckUrl: resolvedPitchDeck,
+      ideaDocumentUrl: norm(ideaDocumentUrl),
+      architectureDocumentUrl: norm(architectureDocumentUrl),
+      implementationApproach: norm(implementationApproach),
+      techStack: normStack(techStack),
+      modelDetails: norm(modelDetails),
       attachments: attachments || [],
       status: "draft",
       qualificationStatus: "pending",
@@ -323,12 +368,21 @@ const createOrUpdateDraft = async (hackathonId, studentId, data = {}) => {
       round: roundObjId,
       roundNumber: roundNum,
       submittedBy: studentId,
-      title,
-      description: description || "",
-      githubLink: githubLink || "",
-      demoLink: demoLink || "",
-      presentationLink: presentationLink || "",
-      videoLink: videoLink || "",
+      title: resolvedTitle,
+      description: resolvedDescription,
+      githubLink: norm(githubLink),
+      demoLink: norm(demoLink),
+      presentationLink: resolvedPresentation,
+      videoLink: norm(videoLink),
+      problemStatementText: pText,
+      proposedSolution: pSol,
+      coreInnovation: pInnov,
+      pitchDeckUrl: resolvedPitchDeck,
+      ideaDocumentUrl: norm(ideaDocumentUrl),
+      architectureDocumentUrl: norm(architectureDocumentUrl),
+      implementationApproach: norm(implementationApproach),
+      techStack: normStack(techStack),
+      modelDetails: norm(modelDetails),
       attachments: attachments || [],
       status: "draft",
       version: 1,
@@ -348,20 +402,34 @@ const createOrUpdateDraft = async (hackathonId, studentId, data = {}) => {
   const existingRoundIdx = roundSubmissions.findIndex(
     (rs) => rs.roundNumber === roundNum
   );
+  const prevRound = existingRoundIdx >= 0 ? roundSubmissions[existingRoundIdx] : null;
+
+  const resolvedTitle = title !== undefined ? norm(title) : (prevRound ? prevRound.title : existingSubmission.title);
 
   const updatedRoundEntry = {
     round: roundObjId,
     roundNumber: roundNum,
-    title: title !== undefined ? title : (existingRoundIdx >= 0 ? roundSubmissions[existingRoundIdx].title : existingSubmission.title),
-    description: description !== undefined ? description : (existingRoundIdx >= 0 ? roundSubmissions[existingRoundIdx].description : existingSubmission.description),
-    githubLink: githubLink !== undefined ? githubLink : (existingRoundIdx >= 0 ? roundSubmissions[existingRoundIdx].githubLink : existingSubmission.githubLink),
-    demoLink: demoLink !== undefined ? demoLink : (existingRoundIdx >= 0 ? roundSubmissions[existingRoundIdx].demoLink : existingSubmission.demoLink),
-    presentationLink: presentationLink !== undefined ? presentationLink : (existingRoundIdx >= 0 ? roundSubmissions[existingRoundIdx].presentationLink : existingSubmission.presentationLink),
-    videoLink: videoLink !== undefined ? videoLink : (existingRoundIdx >= 0 ? roundSubmissions[existingRoundIdx].videoLink : existingSubmission.videoLink),
-    attachments: attachments !== undefined ? attachments : (existingRoundIdx >= 0 ? roundSubmissions[existingRoundIdx].attachments : existingSubmission.attachments),
+    title: resolvedTitle,
+    description: description !== undefined || pSol || pText
+      ? (resolvedDescription || (prevRound ? prevRound.description : existingSubmission.description))
+      : (prevRound ? prevRound.description : existingSubmission.description),
+    githubLink: githubLink !== undefined ? norm(githubLink) : (prevRound ? prevRound.githubLink : existingSubmission.githubLink),
+    demoLink: demoLink !== undefined ? norm(demoLink) : (prevRound ? prevRound.demoLink : existingSubmission.demoLink),
+    presentationLink: presentationLink !== undefined ? resolvedPresentation : (prevRound ? prevRound.presentationLink : existingSubmission.presentationLink),
+    videoLink: videoLink !== undefined ? norm(videoLink) : (prevRound ? prevRound.videoLink : existingSubmission.videoLink),
+    problemStatementText: problemStatementText !== undefined ? pText : (prevRound?.problemStatementText || existingSubmission.problemStatementText || ""),
+    proposedSolution: proposedSolution !== undefined ? pSol : (prevRound?.proposedSolution || existingSubmission.proposedSolution || ""),
+    coreInnovation: coreInnovation !== undefined ? pInnov : (prevRound?.coreInnovation || existingSubmission.coreInnovation || ""),
+    pitchDeckUrl: pitchDeckUrl !== undefined ? resolvedPitchDeck : (prevRound?.pitchDeckUrl || existingSubmission.pitchDeckUrl || ""),
+    ideaDocumentUrl: ideaDocumentUrl !== undefined ? norm(ideaDocumentUrl) : (prevRound?.ideaDocumentUrl || existingSubmission.ideaDocumentUrl || ""),
+    architectureDocumentUrl: architectureDocumentUrl !== undefined ? norm(architectureDocumentUrl) : (prevRound?.architectureDocumentUrl || existingSubmission.architectureDocumentUrl || ""),
+    implementationApproach: implementationApproach !== undefined ? norm(implementationApproach) : (prevRound?.implementationApproach || existingSubmission.implementationApproach || ""),
+    techStack: techStack !== undefined ? normStack(techStack) : (prevRound?.techStack || existingSubmission.techStack || []),
+    modelDetails: modelDetails !== undefined ? norm(modelDetails) : (prevRound?.modelDetails || existingSubmission.modelDetails || ""),
+    attachments: attachments !== undefined ? attachments : (prevRound ? prevRound.attachments : existingSubmission.attachments),
     status: "draft",
-    qualificationStatus: existingRoundIdx >= 0 ? roundSubmissions[existingRoundIdx].qualificationStatus : "pending",
-    version: existingRoundIdx >= 0 ? (roundSubmissions[existingRoundIdx].version || 1) + 1 : 1,
+    qualificationStatus: prevRound ? prevRound.qualificationStatus : "pending",
+    version: prevRound ? (prevRound.version || 1) + 1 : 1,
     submittedBy: studentId,
     submittedAt: null,
   };
@@ -379,12 +447,23 @@ const createOrUpdateDraft = async (hackathonId, studentId, data = {}) => {
     status: "draft",
     roundSubmissions,
   };
-  if (title !== undefined) updates.title = title;
-  if (description !== undefined) updates.description = description;
-  if (githubLink !== undefined) updates.githubLink = githubLink;
-  if (demoLink !== undefined) updates.demoLink = demoLink;
-  if (presentationLink !== undefined) updates.presentationLink = presentationLink;
-  if (videoLink !== undefined) updates.videoLink = videoLink;
+  if (title !== undefined) updates.title = updatedRoundEntry.title;
+  if (description !== undefined || pSol || pText) updates.description = updatedRoundEntry.description;
+  if (githubLink !== undefined) updates.githubLink = updatedRoundEntry.githubLink;
+  if (demoLink !== undefined) updates.demoLink = updatedRoundEntry.demoLink;
+  if (presentationLink !== undefined || pitchDeckUrl !== undefined) {
+    updates.presentationLink = updatedRoundEntry.presentationLink;
+    updates.pitchDeckUrl = updatedRoundEntry.pitchDeckUrl;
+  }
+  if (videoLink !== undefined) updates.videoLink = updatedRoundEntry.videoLink;
+  if (problemStatementText !== undefined) updates.problemStatementText = updatedRoundEntry.problemStatementText;
+  if (proposedSolution !== undefined) updates.proposedSolution = updatedRoundEntry.proposedSolution;
+  if (coreInnovation !== undefined) updates.coreInnovation = updatedRoundEntry.coreInnovation;
+  if (ideaDocumentUrl !== undefined) updates.ideaDocumentUrl = updatedRoundEntry.ideaDocumentUrl;
+  if (architectureDocumentUrl !== undefined) updates.architectureDocumentUrl = updatedRoundEntry.architectureDocumentUrl;
+  if (implementationApproach !== undefined) updates.implementationApproach = updatedRoundEntry.implementationApproach;
+  if (techStack !== undefined) updates.techStack = updatedRoundEntry.techStack;
+  if (modelDetails !== undefined) updates.modelDetails = updatedRoundEntry.modelDetails;
   if (attachments !== undefined) updates.attachments = attachments;
 
   const updatedSubmission = await Submission.findByIdAndUpdate(
@@ -431,42 +510,97 @@ const submitProject = async (hackathonId, studentId, data = {}) => {
   const roundNum = targetRound ? targetRound.roundNumber : 1;
   const roundObjId = targetRound ? targetRound._id : null;
 
-  // Validate core requirements
+  // Title is universally required
   if (!submission.title || !submission.title.trim()) {
     const err = new Error("Project title is required before submitting.");
     err.statusCode = 400;
     throw err;
   }
 
-  if (!submission.description || !submission.description.trim()) {
-    const err = new Error("Project description is required before submitting.");
-    err.statusCode = 400;
-    throw err;
-  }
+  // ------------------------------------------
+  // ROUND-AWARE VALIDATION
+  // ------------------------------------------
+  if (roundNum === 1) {
+    // Round 1 is an IDEA SUBMISSION round.
+    // Required fields:
+    //   - Project title (validated above)
+    //   - Problem statement / problem being solved
+    //   - Proposed solution / idea summary
+    //   - Core innovation and expected impact
+    // Optional: Pitch deck, idea doc, architecture doc, tech stack, repo, demo.
+    // GitHub and live demo URLs MUST NOT be required for Round 1.
+    const hasProblem =
+      (submission.problemStatementText && submission.problemStatementText.trim()) ||
+      (data?.problemStatementText && data.problemStatementText.trim()) ||
+      (!submission.proposedSolution && !submission.coreInnovation && submission.description && submission.description.trim());
+    const hasSolution =
+      (submission.proposedSolution && submission.proposedSolution.trim()) ||
+      (data?.proposedSolution && data.proposedSolution.trim());
+    const hasInnovation =
+      (submission.coreInnovation && submission.coreInnovation.trim()) ||
+      (data?.coreInnovation && data.coreInnovation.trim());
 
-  // Validate round-specific submission requirements if present
-  if (targetRound && targetRound.submissionRequirements) {
-    const reqs = targetRound.submissionRequirements;
-    if (reqs.presentation && !submission.presentationLink && !data?.presentationLink) {
+    if (!hasProblem) {
       const err = new Error(
-        `Presentation link / approach document is required for Round ${roundNum} ("${targetRound.title}").`
+        "Problem statement / problem description is required for Round 1 Idea Submission."
       );
       err.statusCode = 400;
       throw err;
     }
-    if (reqs.github && !submission.githubLink && !data?.githubLink) {
+    if (!hasSolution) {
       const err = new Error(
-        `GitHub repository link is required for Round ${roundNum} ("${targetRound.title}").`
+        "Idea summary and proposed solution is required for Round 1 Idea Submission."
       );
       err.statusCode = 400;
       throw err;
     }
-    if (reqs.video && !submission.videoLink && !data?.videoLink && !submission.demoLink && !data?.demoLink) {
+    if (!hasInnovation) {
       const err = new Error(
-        `Demo video or live presentation is required for Round ${roundNum} ("${targetRound.title}").`
+        "Core innovation and expected impact is required for Round 1 Idea Submission."
       );
       err.statusCode = 400;
       throw err;
+    }
+  } else {
+    // Subsequent rounds (Round 2 Model Dev, Round 3 Integration/Demo)
+    // Enforce description
+    if (!submission.description || !submission.description.trim()) {
+      const err = new Error("Project description is required before submitting.");
+      err.statusCode = 400;
+      throw err;
+    }
+
+    // Validate round-specific submission requirements
+    if (targetRound && targetRound.submissionRequirements) {
+      const reqs = targetRound.submissionRequirements;
+      if (reqs.presentation && !submission.presentationLink && !data?.presentationLink && !submission.pitchDeckUrl) {
+        const err = new Error(
+          `Presentation link / approach document is required for Round ${roundNum} ("${targetRound.title}").`
+        );
+        err.statusCode = 400;
+        throw err;
+      }
+      if (reqs.github && !submission.githubLink && !data?.githubLink) {
+        const err = new Error(
+          `GitHub repository link is required for Round ${roundNum} ("${targetRound.title}").`
+        );
+        err.statusCode = 400;
+        throw err;
+      }
+      if (reqs.video && !submission.videoLink && !data?.videoLink && !submission.demoLink && !data?.demoLink) {
+        const err = new Error(
+          `Demo video or live presentation is required for Round ${roundNum} ("${targetRound.title}").`
+        );
+        err.statusCode = 400;
+        throw err;
+      }
+      if (reqs.demo && !submission.demoLink && !data?.demoLink) {
+        const err = new Error(
+          `Live demo URL is required for Round ${roundNum} ("${targetRound.title}").`
+        );
+        err.statusCode = 400;
+        throw err;
+      }
     }
   }
 
@@ -482,11 +616,20 @@ const submitProject = async (hackathonId, studentId, data = {}) => {
     roundNumber: roundNum,
     title: submission.title,
     description: submission.description,
-    githubLink: submission.githubLink,
-    demoLink: submission.demoLink,
-    presentationLink: submission.presentationLink,
-    videoLink: submission.videoLink,
-    attachments: submission.attachments,
+    githubLink: submission.githubLink || "",
+    demoLink: submission.demoLink || "",
+    presentationLink: submission.presentationLink || "",
+    videoLink: submission.videoLink || "",
+    problemStatementText: submission.problemStatementText || "",
+    proposedSolution: submission.proposedSolution || "",
+    coreInnovation: submission.coreInnovation || "",
+    pitchDeckUrl: submission.pitchDeckUrl || "",
+    ideaDocumentUrl: submission.ideaDocumentUrl || "",
+    architectureDocumentUrl: submission.architectureDocumentUrl || "",
+    implementationApproach: submission.implementationApproach || "",
+    techStack: submission.techStack || [],
+    modelDetails: submission.modelDetails || "",
+    attachments: submission.attachments || [],
     status: "submitted",
     qualificationStatus: "pending",
     version: existingRoundIdx >= 0 ? (roundSubmissions[existingRoundIdx].version || 1) + 1 : 1,
@@ -509,11 +652,20 @@ const submitProject = async (hackathonId, studentId, data = {}) => {
     versionNumber: versionCount + 1,
     title: submission.title,
     description: submission.description,
-    githubLink: submission.githubLink,
-    demoLink: submission.demoLink,
-    presentationLink: submission.presentationLink,
-    videoLink: submission.videoLink,
-    attachments: submission.attachments,
+    githubLink: submission.githubLink || "",
+    demoLink: submission.demoLink || "",
+    presentationLink: submission.presentationLink || "",
+    videoLink: submission.videoLink || "",
+    problemStatementText: submission.problemStatementText || "",
+    proposedSolution: submission.proposedSolution || "",
+    coreInnovation: submission.coreInnovation || "",
+    pitchDeckUrl: submission.pitchDeckUrl || "",
+    ideaDocumentUrl: submission.ideaDocumentUrl || "",
+    architectureDocumentUrl: submission.architectureDocumentUrl || "",
+    implementationApproach: submission.implementationApproach || "",
+    techStack: submission.techStack || [],
+    modelDetails: submission.modelDetails || "",
+    attachments: submission.attachments || [],
     submittedBy: studentId,
     submittedAt: now,
   });

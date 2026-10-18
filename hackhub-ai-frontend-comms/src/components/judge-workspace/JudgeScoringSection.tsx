@@ -11,6 +11,12 @@ import {
   Sparkles,
   Save,
   Lock,
+  FileText,
+  Presentation,
+  Layers,
+  Code,
+  Lightbulb,
+  BookOpen,
 } from "lucide-react";
 import { Card } from "@/components/ui/Card";
 import { Button } from "@/components/ui/Button";
@@ -34,12 +40,16 @@ import type { JudgmentDecision, JudgmentConfidence, ReviewRound, Team } from "@/
 
 interface JudgeScoringSectionProps {
   hackathonId: string;
+  selectedRoundNumber?: number;
+  selectedRound?: any;
   selectedTeamId?: string | null;
   onSelectTeam: (teamId: string) => void;
 }
 
 export function JudgeScoringSection({
   hackathonId,
+  selectedRoundNumber = 1,
+  selectedRound = null,
   selectedTeamId,
   onSelectTeam,
 }: JudgeScoringSectionProps) {
@@ -47,13 +57,25 @@ export function JudgeScoringSection({
 
   const { data: teamsData, isLoading: teamsLoading } = useHackathonTeams(hackathonId);
   const { data: roundsData } = useReviewRounds(hackathonId);
-  const { data: judgmentsData, refetch: refetchJudgments } = useJudgmentsForRound(hackathonId);
+  const { data: judgmentsData, refetch: refetchJudgments } = useJudgmentsForRound(
+    hackathonId,
+    selectedRound?._id,
+    selectedRoundNumber
+  );
 
-  const teams = teamsData?.teams || [];
+  const allTeams = teamsData?.teams || [];
+  // Round qualification gate
+  const teams = allTeams.filter((t) => {
+    if (t.status === "eliminated") return false;
+    return (t.currentQualifiedRound || 1) >= selectedRoundNumber;
+  });
+
   const activeTeamId = selectedTeamId || (teams.length > 0 ? teams[0]._id : null);
   const activeTeam = teams.find((t) => t._id === activeTeamId);
 
-  const activeRound = (roundsData?.reviewRounds || []).find((r) => r.status === "active") ||
+  const activeRound = selectedRound ||
+    (roundsData?.reviewRounds || []).find((r) => r.roundNumber === selectedRoundNumber) ||
+    (roundsData?.reviewRounds || []).find((r) => r.status === "active") ||
     roundsData?.reviewRounds?.[0];
 
   // Specific team data
@@ -65,7 +87,7 @@ export function JudgeScoringSection({
   const updateMut = useUpdateJudgment(hackathonId);
   const finalizeMut = useFinalizeJudgment(hackathonId);
 
-  // Current judgment for this team
+  // Current judgment for this team in this round
   const existingJudgment = (judgmentsData?.judgments || []).find((j) => {
     const tid = typeof j.team === "string" ? j.team : j.team?._id;
     return tid === activeTeamId;
@@ -79,7 +101,39 @@ export function JudgeScoringSection({
   const [internalComments, setInternalComments] = useState("");
   const [confidence, setConfidence] = useState<JudgmentConfidence>("high");
   const [overrideReason, setOverrideReason] = useState("");
+  const [criterionScores, setCriterionScores] = useState<Record<string, number>>({});
   const [confirmFinalizeOpen, setConfirmFinalizeOpen] = useState(false);
+
+  // Default Round Rubrics
+  const defaultRound1Criteria = [
+    { key: "problem_relevance", name: "Problem Understanding & Relevance", maxScore: 25, description: "Clear articulation of the real-world problem and alignment with target problem statement." },
+    { key: "novelty_innovation", name: "Novelty & Core Innovation", maxScore: 25, description: "Originality and distinctiveness of the proposed solution compared to existing market solutions." },
+    { key: "feasibility", name: "Technical Feasibility & Viability", maxScore: 25, description: "Plausibility of execution, realistic architecture, and sound implementation approach." },
+    { key: "impact_clarity", name: "Expected Impact & Solution Clarity", maxScore: 25, description: "Scale of potential benefit, practical utility, and clarity of the idea submission." },
+  ];
+
+  const defaultRound2Criteria = [
+    { key: "model_architecture", name: "Model / Prototype Architecture", maxScore: 25, description: "Technical depth, algorithm/model selection, data flow, and pipeline soundness." },
+    { key: "technical_implementation", name: "Technical Implementation & Code", maxScore: 25, description: "Code structure, modularity, functioning prototype logic, and error handling." },
+    { key: "performance_metrics", name: "Performance & Feasibility", maxScore: 25, description: "Empirical results, evaluation metrics, and system responsiveness." },
+    { key: "deliverables_quality", name: "Technical Deliverables", maxScore: 25, description: "Repository quality, technical documentation, and setup clarity." },
+  ];
+
+  const defaultRound3Criteria = [
+    { key: "full_stack_integration", name: "Full-Stack Integration & Functionality", maxScore: 30, description: "End-to-end integration across frontend, backend, database, and APIs." },
+    { key: "demo_presentation", name: "Live Demonstration Quality", maxScore: 25, description: "Live execution, UX polish, responsiveness, and resilience under inspection." },
+    { key: "problem_solving", name: "Problem-Solving Effectiveness", maxScore: 25, description: "How thoroughly the deployed software solves the declared problem." },
+    { key: "production_readiness", name: "Code Quality & Engineering", maxScore: 20, description: "Maintainability, test coverage, deployment stability, and documentation." },
+  ];
+
+  const activeRubric =
+    activeRound?.evaluationCriteria && activeRound.evaluationCriteria.length > 0
+      ? activeRound.evaluationCriteria
+      : selectedRoundNumber === 1
+      ? defaultRound1Criteria
+      : selectedRoundNumber === 2
+      ? defaultRound2Criteria
+      : defaultRound3Criteria;
 
   // Sync form when active team or judgment changes
   useEffect(() => {
@@ -89,12 +143,22 @@ export function JudgeScoringSection({
       setInternalComments(existingJudgment.internalComments || "");
       setConfidence(existingJudgment.decisionConfidence || "high");
       setOverrideReason(existingJudgment.overrideReason || "");
+      if (existingJudgment.criterionScores && Array.isArray(existingJudgment.criterionScores)) {
+        const scoreMap: Record<string, number> = {};
+        existingJudgment.criterionScores.forEach((cs) => {
+          scoreMap[cs.criterionKey] = cs.score;
+        });
+        setCriterionScores(scoreMap);
+      } else {
+        setCriterionScores({});
+      }
     } else {
       setDecision("advance");
       setNotes("");
       setInternalComments("");
       setConfidence("high");
       setOverrideReason("");
+      setCriterionScores({});
     }
   }, [activeTeamId, existingJudgment?._id]);
 
@@ -105,15 +169,32 @@ export function JudgeScoringSection({
     ((aiRecommendation === "eliminate" && decision === "advance") ||
       (aiRecommendation === "advance" && decision === "eliminate"));
 
+  // Build criterion scores payload
+  const formattedCriterionScores = activeRubric.map((c: any) => ({
+    criterionKey: c.key,
+    criterionName: c.name,
+    score: criterionScores[c.key] ?? 0,
+    maxScore: c.maxScore,
+  }));
+  const totalScore = formattedCriterionScores.reduce((acc: number, curr: any) => acc + curr.score, 0);
+
   const handleSaveDraft = async () => {
     if (!activeTeamId) return;
     try {
       if (existingJudgment) {
         await updateMut.mutateAsync({
           judgmentId: existingJudgment._id,
-          data: { decision, notes, internalComments, decisionConfidence: confidence, overrideReason },
+          data: {
+            decision,
+            notes,
+            internalComments,
+            decisionConfidence: confidence,
+            overrideReason,
+            criterionScores: formattedCriterionScores,
+            totalScore,
+          },
         });
-        toast("Draft evaluation updated successfully", "success");
+        toast(`Round ${selectedRoundNumber} draft evaluation updated successfully`, "success");
       } else {
         await createMut.mutateAsync({
           teamId: activeTeamId,
@@ -121,8 +202,12 @@ export function JudgeScoringSection({
           notes,
           internalComments,
           decisionConfidence: confidence,
+          roundId: activeRound?._id,
+          roundNumber: selectedRoundNumber,
+          criterionScores: formattedCriterionScores,
+          totalScore,
         });
-        toast("Draft evaluation created successfully", "success");
+        toast(`Round ${selectedRoundNumber} draft evaluation created successfully`, "success");
       }
       refetchJudgments();
     } catch (e) {
@@ -141,17 +226,29 @@ export function JudgeScoringSection({
           notes,
           internalComments,
           decisionConfidence: confidence,
+          roundId: activeRound?._id,
+          roundNumber: selectedRoundNumber,
+          criterionScores: formattedCriterionScores,
+          totalScore,
         });
         judgmentId = created.judgment._id;
       } else {
         await updateMut.mutateAsync({
           judgmentId,
-          data: { decision, notes, internalComments, decisionConfidence: confidence, overrideReason },
+          data: {
+            decision,
+            notes,
+            internalComments,
+            decisionConfidence: confidence,
+            overrideReason,
+            criterionScores: formattedCriterionScores,
+            totalScore,
+          },
         });
       }
 
       await finalizeMut.mutateAsync(judgmentId);
-      toast("Evaluation finalized and locked successfully!", "success");
+      toast(`Round ${selectedRoundNumber} evaluation finalized and locked successfully!`, "success");
       setConfirmFinalizeOpen(false);
       refetchJudgments();
     } catch (e) {
@@ -313,52 +410,342 @@ export function JudgeScoringSection({
                 )}
               </div>
 
-              {/* Submission Details Links */}
-              {subData?.submission && (
-                <div className="rounded-xl border-2 border-[var(--hackhub-ink)]/15 bg-slate-50 p-3.5 flex flex-wrap items-center gap-4 text-xs">
-                  <span className="font-bold text-[var(--hackhub-ink)]">Project Links:</span>
-                  {subData.submission.githubLink && (
-                    <a
-                      href={subData.submission.githubLink}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="flex items-center gap-1 font-semibold text-blue-600 hover:underline"
-                    >
-                      <GitBranch className="h-3.5 w-3.5" /> Repository <ExternalLink className="h-3 w-3" />
-                    </a>
+              {/* Round-Specific Submission Artifacts Showcase */}
+              {subData?.submission ? (
+                <div className="space-y-4">
+                  {selectedRoundNumber === 1 && (
+                    <div className="rounded-2xl border-2 border-[var(--hackhub-ink)]/20 bg-slate-50/70 p-4 space-y-4">
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-2 border-[var(--hackhub-ink)]/10">
+                        <div className="flex items-center gap-1.5 font-bold text-xs uppercase tracking-wider text-[var(--hackhub-ink)]">
+                          <Lightbulb className="h-4 w-4 text-purple-600" />
+                          <span>Round 1 Idea Submission Evidence</span>
+                        </div>
+                        <Badge tone="primary" className="text-[11px]">
+                          Idea Stage Review
+                        </Badge>
+                      </div>
+
+                      {/* Project Title & Problem Statement */}
+                      <div className="grid gap-3 sm:grid-cols-2">
+                        <div className="space-y-1">
+                          <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--hackhub-ink)]/60">
+                            Project Title
+                          </span>
+                          <p className="text-sm font-semibold text-[var(--hackhub-ink)]">
+                            {subData.submission.title || "Untitled Project"}
+                          </p>
+                        </div>
+
+                        <div className="space-y-1">
+                          <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--hackhub-ink)]/60">
+                            Problem Statement / Context
+                          </span>
+                          <p className="text-xs text-[var(--hackhub-ink)]/80 leading-relaxed whitespace-pre-wrap">
+                            {subData.submission.problemStatementText || subData.submission.description || "No specific problem text provided."}
+                          </p>
+                        </div>
+                      </div>
+
+                      {/* Proposed Solution & Core Innovation */}
+                      <div className="grid gap-3 sm:grid-cols-2 pt-2 border-t border-[var(--hackhub-ink)]/10">
+                        <div className="space-y-1">
+                          <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--hackhub-ink)]/60">
+                            Proposed Solution & Concept
+                          </span>
+                          <p className="text-xs text-[var(--hackhub-ink)]/80 leading-relaxed whitespace-pre-wrap">
+                            {subData.submission.proposedSolution || subData.submission.description || "No proposed solution text provided."}
+                          </p>
+                        </div>
+
+                        <div className="space-y-1">
+                          <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--hackhub-ink)]/60">
+                            Core Innovation & Expected Impact
+                          </span>
+                          <p className="text-xs text-[var(--hackhub-ink)]/80 leading-relaxed whitespace-pre-wrap">
+                            {subData.submission.coreInnovation || "No innovation statement provided."}
+                          </p>
+                        </div>
+                      </div>
+
+                      {/* Supporting Documents (Optional) */}
+                      <div className="pt-2 border-t border-[var(--hackhub-ink)]/10 space-y-1.5">
+                        <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--hackhub-ink)]/60 block">
+                          Supporting Materials (Optional)
+                        </span>
+                        <div className="flex flex-wrap items-center gap-3 text-xs">
+                          {subData.submission.pitchDeckUrl ? (
+                            <a
+                              href={subData.submission.pitchDeckUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 font-semibold text-purple-700 bg-purple-50 px-2.5 py-1 rounded-lg border border-purple-200 hover:bg-purple-100"
+                            >
+                              <Presentation className="h-3.5 w-3.5" /> Pitch Deck <ExternalLink className="h-3 w-3" />
+                            </a>
+                          ) : (
+                            <span className="text-slate-400 text-xs">Pitch Deck: Not provided (Optional)</span>
+                          )}
+
+                          {subData.submission.ideaDocumentUrl ? (
+                            <a
+                              href={subData.submission.ideaDocumentUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 font-semibold text-blue-700 bg-blue-50 px-2.5 py-1 rounded-lg border border-blue-200 hover:bg-blue-100"
+                            >
+                              <FileText className="h-3.5 w-3.5" /> Idea Proposal Doc <ExternalLink className="h-3 w-3" />
+                            </a>
+                          ) : (
+                            <span className="text-slate-400 text-xs">Proposal Doc: Not provided (Optional)</span>
+                          )}
+
+                          {subData.submission.architectureDocumentUrl ? (
+                            <a
+                              href={subData.submission.architectureDocumentUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 font-semibold text-indigo-700 bg-indigo-50 px-2.5 py-1 rounded-lg border border-indigo-200 hover:bg-indigo-100"
+                            >
+                              <Layers className="h-3.5 w-3.5" /> Architecture Doc <ExternalLink className="h-3 w-3" />
+                            </a>
+                          ) : (
+                            <span className="text-slate-400 text-xs">Architecture Doc: Not provided (Optional)</span>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Technical Deliverables & Status */}
+                      <div className="pt-2 border-t border-[var(--hackhub-ink)]/10 flex flex-wrap items-center gap-4 text-xs">
+                        <span className="font-bold text-[var(--hackhub-ink)]">Technical Artifacts:</span>
+                        {subData.submission.githubLink ? (
+                          <a
+                            href={subData.submission.githubLink}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="flex items-center gap-1 font-semibold text-blue-600 hover:underline"
+                          >
+                            <GitBranch className="h-3.5 w-3.5" /> Repository <ExternalLink className="h-3 w-3" />
+                          </a>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500 bg-slate-100 px-2 py-0.5 rounded border border-slate-200">
+                            GitHub: Not required for Round 1
+                          </span>
+                        )}
+
+                        {subData.submission.demoLink ? (
+                          <a
+                            href={subData.submission.demoLink}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="flex items-center gap-1 font-semibold text-emerald-600 hover:underline"
+                          >
+                            <ExternalLink className="h-3.5 w-3.5" /> Live Demo
+                          </a>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500 bg-slate-100 px-2 py-0.5 rounded border border-slate-200">
+                            Live Demo: Not required for Round 1
+                          </span>
+                        )}
+
+                        {subData.submission.techStack && (
+                          <span className="text-xs text-[var(--hackhub-ink)]/70">
+                            <strong>Proposed Tech:</strong> {subData.submission.techStack}
+                          </span>
+                        )}
+                      </div>
+                    </div>
                   )}
-                  {subData.submission.demoLink && (
-                    <a
-                      href={subData.submission.demoLink}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="flex items-center gap-1 font-semibold text-emerald-600 hover:underline"
-                    >
-                      <ExternalLink className="h-3.5 w-3.5" /> Live Demo
-                    </a>
+
+                  {selectedRoundNumber === 2 && (
+                    <div className="rounded-2xl border-2 border-[var(--hackhub-ink)]/20 bg-slate-50/70 p-4 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-2 border-[var(--hackhub-ink)]/10">
+                        <div className="flex items-center gap-1.5 font-bold text-xs uppercase tracking-wider text-[var(--hackhub-ink)]">
+                          <Layers className="h-4 w-4 text-blue-600" />
+                          <span>Round 2 Model & Prototype Evidence</span>
+                        </div>
+                        <Badge tone="muted" className="text-[11px]">
+                          Technical Implementation Review
+                        </Badge>
+                      </div>
+
+                      <div className="grid gap-3 sm:grid-cols-2 text-xs">
+                        <div>
+                          <span className="font-bold text-[var(--hackhub-ink)]/60 block">Project / Model Title:</span>
+                          <p className="font-semibold text-sm text-[var(--hackhub-ink)] mt-0.5">
+                            {subData.submission.title || "Untitled"}
+                          </p>
+                        </div>
+                        <div>
+                          <span className="font-bold text-[var(--hackhub-ink)]/60 block">Tech Stack:</span>
+                          <p className="text-[var(--hackhub-ink)]/80 mt-0.5">
+                            {subData.submission.techStack || "Not specified"}
+                          </p>
+                        </div>
+                      </div>
+
+                      {subData.submission.modelDetails && (
+                        <div className="pt-2 border-t border-[var(--hackhub-ink)]/10 text-xs">
+                          <span className="font-bold text-[var(--hackhub-ink)]/60 block">Model & Architecture Details:</span>
+                          <p className="text-[var(--hackhub-ink)]/80 mt-0.5 leading-relaxed whitespace-pre-wrap">
+                            {subData.submission.modelDetails}
+                          </p>
+                        </div>
+                      )}
+
+                      <div className="pt-2 border-t border-[var(--hackhub-ink)]/10 flex flex-wrap items-center gap-4 text-xs">
+                        <span className="font-bold text-[var(--hackhub-ink)]">Deliverable Links:</span>
+                        {subData.submission.githubLink ? (
+                          <a
+                            href={subData.submission.githubLink}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="flex items-center gap-1 font-semibold text-blue-600 hover:underline"
+                          >
+                            <GitBranch className="h-3.5 w-3.5" /> Repository <ExternalLink className="h-3 w-3" />
+                          </a>
+                        ) : (
+                          <span className="text-slate-400">Repository: Not provided</span>
+                        )}
+                        {subData.submission.demoLink ? (
+                          <a
+                            href={subData.submission.demoLink}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="flex items-center gap-1 font-semibold text-emerald-600 hover:underline"
+                          >
+                            <ExternalLink className="h-3.5 w-3.5" /> Demo / Prototype
+                          </a>
+                        ) : (
+                          <span className="text-slate-400">Demo: Not provided</span>
+                        )}
+                      </div>
+                    </div>
                   )}
+
+                  {selectedRoundNumber === 3 && (
+                    <div className="rounded-2xl border-2 border-[var(--hackhub-ink)]/20 bg-slate-50/70 p-4 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-2 border-[var(--hackhub-ink)]/10">
+                        <div className="flex items-center gap-1.5 font-bold text-xs uppercase tracking-wider text-[var(--hackhub-ink)]">
+                          <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+                          <span>Round 3 Final Integration & Demo Deliverables</span>
+                        </div>
+                        <Badge tone="success" className="text-[11px]">
+                          Final Deliverables Review
+                        </Badge>
+                      </div>
+
+                      <div className="text-xs space-y-1">
+                        <span className="font-bold text-[var(--hackhub-ink)]/60 block">Final Project Title:</span>
+                        <p className="font-bold text-base text-[var(--hackhub-ink)]">
+                          {subData.submission.title || "Untitled Project"}
+                        </p>
+                        <p className="text-[var(--hackhub-ink)]/80 leading-relaxed mt-1">
+                          {subData.submission.description}
+                        </p>
+                      </div>
+
+                      <div className="pt-2 border-t border-[var(--hackhub-ink)]/10 flex flex-wrap items-center gap-4 text-xs">
+                        <span className="font-bold text-[var(--hackhub-ink)]">Final Artifacts:</span>
+                        {subData.submission.githubLink ? (
+                          <a
+                            href={subData.submission.githubLink}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="flex items-center gap-1 font-bold text-blue-600 hover:underline bg-blue-50 px-2.5 py-1 rounded-lg border border-blue-200"
+                          >
+                            <GitBranch className="h-3.5 w-3.5" /> Final Repository <ExternalLink className="h-3 w-3" />
+                          </a>
+                        ) : (
+                          <span className="text-rose-600 font-semibold">Missing GitHub Repository</span>
+                        )}
+
+                        {subData.submission.demoLink ? (
+                          <a
+                            href={subData.submission.demoLink}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="flex items-center gap-1 font-bold text-emerald-700 hover:underline bg-emerald-50 px-2.5 py-1 rounded-lg border border-emerald-200"
+                          >
+                            <ExternalLink className="h-3.5 w-3.5" /> Live Deployed Demo <ExternalLink className="h-3 w-3" />
+                          </a>
+                        ) : (
+                          <span className="text-rose-600 font-semibold">Missing Live Demo URL</span>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className="rounded-xl border-2 border-dashed border-[var(--hackhub-ink)]/20 p-4 text-center text-xs text-[var(--hackhub-ink)]/60">
+                  No submission artifact record loaded for this team yet.
                 </div>
               )}
 
-              {/* Round Rubric Display */}
-              {activeRound?.evaluationCriteria && (
-                <div className="space-y-3">
-                  <p className="text-xs font-bold uppercase tracking-wider text-[var(--hackhub-ink)]/60">
-                    Evaluation Criteria Rubric
+              {/* Round Rubric Display & Criterion Scoring */}
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-xs font-bold uppercase tracking-wider text-[var(--hackhub-ink)]/70">
+                    Round {selectedRoundNumber} Scoring Rubric & Evaluation Criteria
                   </p>
-                  <div className="grid gap-2 sm:grid-cols-2">
-                    {activeRound.evaluationCriteria.map((c) => (
-                      <div key={c.key} className="rounded-xl border border-[var(--hackhub-ink)]/15 bg-slate-50/50 p-3 text-xs">
-                        <div className="flex justify-between font-bold text-[var(--hackhub-ink)]">
-                          <span>{c.name}</span>
-                          <span className="font-mono text-purple-700">Max {c.maxScore} pts</span>
-                        </div>
-                        {c.description && <p className="mt-1 text-[var(--hackhub-ink)]/60">{c.description}</p>}
-                      </div>
-                    ))}
-                  </div>
+                  <span className="font-mono text-xs font-bold text-purple-700 bg-purple-50 px-2.5 py-1 rounded-full border border-purple-200">
+                    Total Score: <strong>{totalScore}</strong> / {activeRubric.reduce((acc: number, c: any) => acc + (c.maxScore || 25), 0)} pts
+                  </span>
                 </div>
-              )}
+
+                <div className="grid gap-3 sm:grid-cols-2">
+                  {activeRubric.map((c: any) => {
+                    const currentVal = criterionScores[c.key] ?? 0;
+                    return (
+                      <div
+                        key={c.key}
+                        className="rounded-xl border-2 border-[var(--hackhub-ink)]/15 bg-slate-50/70 p-3.5 space-y-2 text-xs"
+                      >
+                        <div className="flex justify-between items-center font-bold text-[var(--hackhub-ink)]">
+                          <span>{c.name}</span>
+                          <span className="font-mono text-purple-700 bg-purple-100/70 px-2 py-0.5 rounded">
+                            {currentVal} / {c.maxScore} pts
+                          </span>
+                        </div>
+                        {c.description && (
+                          <p className="text-[11px] text-[var(--hackhub-ink)]/60 leading-relaxed">
+                            {c.description}
+                          </p>
+                        )}
+                        {!isFinalized ? (
+                          <div className="flex items-center gap-3 pt-1">
+                            <input
+                              type="range"
+                              min="0"
+                              max={c.maxScore}
+                              value={currentVal}
+                              onChange={(e) => {
+                                const val = Number(e.target.value);
+                                setCriterionScores((prev) => ({ ...prev, [c.key]: val }));
+                              }}
+                              className="flex-1 accent-purple-600"
+                            />
+                            <Input
+                              type="number"
+                              min="0"
+                              max={c.maxScore}
+                              value={currentVal}
+                              onChange={(e) => {
+                                const val = Math.max(0, Math.min(c.maxScore, Number(e.target.value) || 0));
+                                setCriterionScores((prev) => ({ ...prev, [c.key]: val }));
+                              }}
+                              className="w-16 h-8 text-center font-mono font-bold text-xs"
+                            />
+                          </div>
+                        ) : (
+                          <div className="font-mono font-bold text-xs text-purple-800">
+                            Score Recorded: {currentVal} pts
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
 
               {/* Decision & Score Entry Form */}
               <div className="space-y-4 pt-2 border-t-2 border-[var(--hackhub-ink)]/10">

@@ -35,6 +35,8 @@ import type { Hackathon, Team, Judgment, LeaderboardEntry, AIReport } from "@/ty
 
 interface JudgeSubmissionsSectionProps {
   hackathonId: string;
+  selectedRoundNumber?: number;
+  selectedRound?: any;
   onSelectTeamForScoring: (team: any) => void;
   onSelectTeamForAI: (team: any) => void;
   onOpenScreeningModal: (team: any) => void;
@@ -42,6 +44,8 @@ interface JudgeSubmissionsSectionProps {
 
 export function JudgeSubmissionsSection({
   hackathonId,
+  selectedRoundNumber = 1,
+  selectedRound = null,
   onSelectTeamForScoring,
   onSelectTeamForAI,
   onOpenScreeningModal,
@@ -51,7 +55,11 @@ export function JudgeSubmissionsSection({
   const { user } = useAuth();
 
   const { data: teamsData, isLoading: teamsLoading } = useHackathonTeams(hackathonId);
-  const { data: judgmentsData, isLoading: judgmentsLoading } = useJudgmentsForRound(hackathonId);
+  const { data: judgmentsData, isLoading: judgmentsLoading } = useJudgmentsForRound(
+    hackathonId,
+    selectedRound?._id,
+    selectedRoundNumber
+  );
   const { data: leaderboardData, isLoading: leaderboardLoading } = useLeaderboard(hackathonId);
   const { judgeTeam: messageTeamMut } = useOpenThread();
 
@@ -59,7 +67,15 @@ export function JudgeSubmissionsSection({
   const [statusFilter, setStatusFilter] = useState<"all" | "pending" | "draft" | "finalized" | "ai_ready">("all");
   const [sortBy, setSortBy] = useState<"teamNumber" | "teamName" | "score">("teamNumber");
 
-  const teams = teamsData?.teams || [];
+  const allTeams = teamsData?.teams || [];
+  // Round qualification gate: team must have qualified for this round
+  const teams = useMemo(() => {
+    return allTeams.filter((t) => {
+      if (t.status === "eliminated") return false;
+      return (t.currentQualifiedRound || 1) >= selectedRoundNumber;
+    });
+  }, [allTeams, selectedRoundNumber]);
+
   const judgments = judgmentsData?.judgments || [];
   const rankings = leaderboardData?.rankings || [];
 
@@ -135,15 +151,19 @@ export function JudgeSubmissionsSection({
   const isLoading = teamsLoading || judgmentsLoading;
 
   if (isLoading) {
-    return <Spinner label="Loading assigned teams & submissions..." />;
+    return <Spinner label={`Loading Round ${selectedRoundNumber} assigned teams & submissions...`} />;
   }
 
   if (teams.length === 0) {
     return (
       <EmptyState
-        icon={<Users className="h-8 w-8 text-[var(--hackhub-ink)]" />}
-        title="No Assigned Teams or Submissions Yet"
-        description="Eligible teams and submissions will appear here once teams are finalized by the organizer."
+        icon={<Layers className="h-8 w-8 text-[var(--hackhub-ink)]" />}
+        title={`No eligible Round ${selectedRoundNumber} submissions are available for your assignments yet.`}
+        description={
+          selectedRoundNumber === 1
+            ? "Assigned teams and idea submissions will appear here once registered."
+            : `Teams must complete and qualify from Round ${selectedRoundNumber - 1} before advancing to Round ${selectedRoundNumber}.`
+        }
       />
     );
   }
@@ -272,6 +292,37 @@ export function JudgeSubmissionsSection({
                       </Badge>
                     ))}
                   </div>
+
+                  {/* Round-Specific Deliverables & Artifacts Preview */}
+                  {selectedRoundNumber === 1 && (
+                    <div className="flex flex-wrap items-center gap-2 pt-1 text-xs">
+                      <span className="inline-flex items-center gap-1 font-semibold text-purple-700 bg-purple-50 px-2 py-0.5 rounded border border-purple-200">
+                        <Sparkles className="h-3 w-3" /> Round 1 Idea Evaluation
+                      </span>
+                      <span className="text-[11px] text-[var(--hackhub-ink)]/60 bg-slate-100 px-2 py-0.5 rounded border border-slate-200">
+                        Repo: Not required for Round 1
+                      </span>
+                      <span className="text-[11px] text-[var(--hackhub-ink)]/60 bg-slate-100 px-2 py-0.5 rounded border border-slate-200">
+                        Demo: Not required for Round 1
+                      </span>
+                    </div>
+                  )}
+
+                  {selectedRoundNumber === 2 && (
+                    <div className="flex flex-wrap items-center gap-2 pt-1 text-xs">
+                      <span className="inline-flex items-center gap-1 font-semibold text-blue-700 bg-blue-50 px-2 py-0.5 rounded border border-blue-200">
+                        <Layers className="h-3 w-3" /> Round 2 Model & Prototype
+                      </span>
+                    </div>
+                  )}
+
+                  {selectedRoundNumber === 3 && (
+                    <div className="flex flex-wrap items-center gap-2 pt-1 text-xs">
+                      <span className="inline-flex items-center gap-1 font-semibold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">
+                        <CheckCircle2 className="h-3 w-3" /> Round 3 Full-Stack Demo
+                      </span>
+                    </div>
+                  )}
                 </div>
 
                 {/* Actions Group */}
@@ -283,7 +334,15 @@ export function JudgeSubmissionsSection({
                     onClick={() => onSelectTeamForScoring(team)}
                   >
                     <Gavel className="h-3.5 w-3.5 mr-1" />
-                    {isEvaluated ? "View / Edit Evaluation" : isDraft ? "Resume Draft" : "Evaluate Team"}
+                    {isEvaluated
+                      ? "View / Edit Evaluation"
+                      : isDraft
+                      ? "Resume Draft"
+                      : selectedRoundNumber === 1
+                      ? "Evaluate Idea"
+                      : selectedRoundNumber === 2
+                      ? "Evaluate Model Development"
+                      : "Evaluate Final Demo"}
                   </Button>
 
                   {/* Run AI Evaluation */}

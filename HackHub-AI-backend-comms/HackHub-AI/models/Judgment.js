@@ -335,6 +335,26 @@ const judgmentSchema = new mongoose.Schema(
       default: "",
     },
 
+    // ------------------------------------------
+    // criterionScores & totalScore: Round-specific
+    // rubric scoring breakdown by criterion.
+    // ------------------------------------------
+    criterionScores: [
+      {
+        criterionKey: { type: String, trim: true },
+        criterionName: { type: String, trim: true },
+        score: { type: Number, min: 0 },
+        maxScore: { type: Number, min: 0 },
+        feedback: { type: String, trim: true, default: "" },
+      },
+    ],
+
+    totalScore: {
+      type: Number,
+      min: 0,
+      default: null,
+    },
+
     //
     //   "draft"     → Judge is reviewing the AI report
     //                 and composing the decision.

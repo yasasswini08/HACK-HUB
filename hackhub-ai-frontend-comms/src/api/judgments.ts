@@ -7,6 +7,10 @@ export interface CreateJudgmentPayload {
   notes?: string;
   internalComments?: string;
   decisionConfidence?: JudgmentConfidence;
+  roundId?: string;
+  roundNumber?: number;
+  criterionScores?: { criterionKey: string; criterionName: string; score: number; maxScore: number; feedback?: string }[];
+  totalScore?: number | null;
 }
 
 export interface UpdateJudgmentPayload {
@@ -15,6 +19,8 @@ export interface UpdateJudgmentPayload {
   internalComments?: string;
   decisionConfidence?: JudgmentConfidence;
   overrideReason?: string;
+  criterionScores?: { criterionKey: string; criterionName: string; score: number; maxScore: number; feedback?: string }[];
+  totalScore?: number | null;
 }
 
 export const judgmentsApi = {
@@ -38,20 +44,23 @@ export const judgmentsApi = {
       )
       .then((r) => r.data),
 
-  getForTeam: (hackathonId: string, teamId: string) =>
+  getForTeam: (hackathonId: string, teamId: string, roundId?: string, roundNumber?: number) =>
     apiClient
       .get<{ success: boolean; message?: string; judgment: Judgment | null }>(
-        `/judgments/${hackathonId}/team/${teamId}`
+        `/judgments/${hackathonId}/team/${teamId}`,
+        { params: { roundId, roundNumber } }
       )
       .then((r) => r.data),
 
-  getForRound: (hackathonId: string) =>
+  getForRound: (hackathonId: string, roundId?: string, roundNumber?: number) =>
     apiClient
       .get<{
         success: boolean;
         reviewRound: unknown;
+        roundNumber?: number;
+        roundTitle?: string;
         summary: { total: number; finalized: number; draft: number; overridden: number };
         judgments: Judgment[];
-      }>(`/judgments/${hackathonId}`)
+      }>(`/judgments/${hackathonId}`, { params: { roundId, roundNumber } })
       .then((r) => r.data),
 };

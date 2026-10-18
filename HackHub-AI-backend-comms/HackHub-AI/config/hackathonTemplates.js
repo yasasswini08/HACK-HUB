@@ -26,11 +26,11 @@ const HACKATHON_TEMPLATES = {
         description: "Teams explain problem understanding, target user persona, solution approach, and execution roadmap.",
         submissionRequirements: {
           description: true,
-          presentation: true,
+          presentation: false,
           github: false,
           demo: false,
           video: false,
-          instructions: "Approach document or presentation slides (PDF/slides link) explaining problem understanding, target users, solution architecture, and feasibility roadmap.",
+          instructions: "Idea summary, problem description, proposed solution, and innovation impact. Pitch deck / slides or architecture documents are optional supporting materials.",
         },
         evaluationCriteria: [
           {
@@ -204,11 +204,11 @@ const HACKATHON_TEMPLATES = {
         description: "Teams explain problem understanding, target personas, design concept, and component architecture roadmap.",
         submissionRequirements: {
           description: true,
-          presentation: true,
+          presentation: false,
           github: false,
           demo: false,
           video: false,
-          instructions: "Approach document or presentation slides explaining problem domain, user journey mapping, design rationale, and component architecture.",
+          instructions: "Idea summary, problem domain description, proposed user journey, and innovation. Slides/documents are optional supporting materials.",
         },
         evaluationCriteria: [
           {
@@ -334,11 +334,11 @@ const HACKATHON_TEMPLATES = {
         description: "Teams explain problem formulation, dataset identification, ML architecture choice, and evaluation metrics strategy.",
         submissionRequirements: {
           description: true,
-          presentation: true,
+          presentation: false,
           github: false,
           demo: false,
           video: false,
-          instructions: "Approach document or presentation slides explaining the machine learning problem formulation, proposed algorithm/model approach, dataset strategy, and metric goals.",
+          instructions: "Problem formulation, proposed solution/model approach, dataset strategy, and expected impact. Slide decks or documents are optional.",
         },
         evaluationCriteria: [
           {
