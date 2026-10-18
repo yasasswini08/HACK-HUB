@@ -47,7 +47,7 @@ export function JudgeHackathonWorkspace() {
   const initialSection: JudgeWorkspaceSection =
     section && validSections.includes(section as JudgeWorkspaceSection)
       ? (section as JudgeWorkspaceSection)
-      : "overview";
+      : "scoring";
 
   const [activeSection, setActiveSection] = useState<JudgeWorkspaceSection>(initialSection);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -249,7 +249,7 @@ export function JudgeHackathonWorkspace() {
     roundNavigationOptions.find((r) => r.roundNumber === selectedRoundNumber) || roundNavigationOptions[0];
 
   return (
-    <div className="min-h-screen flex flex-col bg-[var(--hackhub-cream)]">
+    <div className="min-h-screen flex flex-col bg-[#fbf9f5]">
       {/* 1. Persistent Top Navbar */}
       <JudgeWorkspaceNavbar
         hackathon={hackathon}
@@ -259,92 +259,8 @@ export function JudgeHackathonWorkspace() {
         isMessagingOrganizer={messageOrgMut.isPending}
       />
 
-      {/* 2. Prominent Round Selector Bar */}
-      <div className="bg-white border-b-3 border-[var(--hackhub-ink)] px-4 sm:px-8 py-3.5 shadow-sm">
-        <div className="mx-auto max-w-6xl">
-          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-            <div className="flex items-center gap-2">
-              <span className="text-xs font-black uppercase tracking-wider text-[var(--hackhub-ink)] bg-amber-200 border-2 border-[var(--hackhub-ink)] px-2.5 py-1 rounded-lg shadow-[1px_1px_0_var(--hackhub-ink)]">
-                Round-Wise Evaluation
-              </span>
-            </div>
-
-            {/* 3 Prominent Round Navigation Tabs */}
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 flex-1 lg:max-w-3xl">
-              {roundNavigationOptions.map((round) => {
-                const isSelected = selectedRoundNumber === round.roundNumber;
-                const isRoundActive = round.status === "active";
-                const isRoundCompleted = round.status === "completed";
-
-                return (
-                  <button
-                    key={round.roundNumber}
-                    onClick={() => setSelectedRoundNumber(round.roundNumber)}
-                    className={`flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl border-3 font-bold text-xs sm:text-sm transition-all text-left ${
-                      isSelected
-                        ? "bg-[var(--hackhub-ink)] text-white border-[var(--hackhub-ink)] shadow-[3px_3px_0_var(--hackhub-orange)] -translate-y-0.5"
-                        : "bg-white text-[var(--hackhub-ink)] border-[var(--hackhub-ink)]/20 hover:border-[var(--hackhub-ink)] hover:bg-slate-50"
-                    }`}
-                  >
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span
-                        className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-lg font-mono text-xs font-bold border-2 ${
-                          isSelected
-                            ? "bg-[var(--hackhub-orange)] text-white border-white"
-                            : "bg-slate-100 text-[var(--hackhub-ink)] border-[var(--hackhub-ink)]/20"
-                        }`}
-                      >
-                        {round.badgeText}
-                      </span>
-                      <span className="truncate">{round.shortTitle}</span>
-                    </div>
-
-                    <span
-                      className={`shrink-0 px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider border ${
-                        isSelected
-                          ? "bg-white/20 text-white border-white/40"
-                          : isRoundActive
-                          ? "bg-emerald-100 text-emerald-800 border-emerald-300"
-                          : isRoundCompleted
-                          ? "bg-blue-100 text-blue-800 border-blue-300"
-                          : "bg-slate-100 text-slate-600 border-slate-300"
-                      }`}
-                    >
-                      {round.statusLabel}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* Current Round Description & Metrics Strip */}
-          <div className="mt-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-3 rounded-xl bg-[var(--hackhub-cream)]/70 border-2 border-[var(--hackhub-ink)]/15 text-xs">
-            <div className="flex items-center gap-2">
-              <strong className="text-[var(--hackhub-ink)] font-semibold">
-                {currentRoundOption.title}:
-              </strong>
-              <span className="text-[var(--hackhub-ink)]/75 text-xs hidden md:inline">
-                {currentRoundOption.description}
-              </span>
-            </div>
-            <div className="flex items-center gap-3 font-mono text-[11px] text-[var(--hackhub-ink)] font-semibold shrink-0">
-              <span className="bg-white px-2 py-0.5 rounded border border-[var(--hackhub-ink)]/15">
-                Eligible: <strong>{eligibleCount}</strong>
-              </span>
-              <span className="bg-amber-50 text-amber-800 px-2 py-0.5 rounded border border-amber-300">
-                Pending: <strong>{counts.pendingJudgments}</strong>
-              </span>
-              <span className="bg-emerald-50 text-emerald-800 px-2 py-0.5 rounded border border-emerald-300">
-                Evaluated: <strong>{counts.finalizedJudgments}</strong>
-              </span>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      {/* 3. Main Workspace Layout */}
-      <div className="flex flex-1 overflow-hidden">
+      {/* 2. Main Workspace Layout with Left Sidebar and Right Content */}
+      <div className="flex flex-1 overflow-hidden bg-[#fbf9f5]">
         {/* Persistent Left Sidebar */}
         <JudgeWorkspaceSidebar
           activeSection={activeSection}
@@ -356,8 +272,8 @@ export function JudgeHackathonWorkspace() {
         />
 
         {/* Dynamic Workspace Content */}
-        <main className="flex-1 overflow-y-auto p-4 sm:p-6 lg:p-8">
-          <div className="mx-auto max-w-6xl">
+        <main className="flex-1 overflow-y-auto p-3.5 sm:p-5 lg:p-6 bg-[#fbf9f5]">
+          <div className="mx-auto max-w-7xl">
             {activeSection === "overview" && (
               <JudgeOverviewSection
                 hackathon={hackathon}
@@ -400,6 +316,7 @@ export function JudgeHackathonWorkspace() {
               <JudgeScoringSection
                 hackathonId={hackathon._id}
                 selectedRoundNumber={selectedRoundNumber}
+                onSelectRoundNumber={(rNum) => setSelectedRoundNumber(rNum)}
                 selectedRound={selectedRound}
                 selectedTeamId={selectedTeamId}
                 onSelectTeam={(tId) => setSelectedTeamId(tId)}
