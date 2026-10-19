@@ -18,8 +18,40 @@ export interface User {
   interests: string[];
   preferredDomain: string;
   experienceLevel: ExperienceLevel;
+  githubId?: string | null;
+  githubUsername?: string;
+  githubProfileUrl?: string;
+  githubAvatarUrl?: string;
+  githubVerified?: boolean;
+  githubVerifiedAt?: string;
   createdAt?: string;
   updatedAt?: string;
+}
+
+export interface GithubChangeRequest {
+  _id: string;
+  student: string | { _id: string; name: string; email: string; role: Role; githubUsername?: string; githubId?: string };
+  currentGithub: {
+    id: string;
+    username: string;
+    profileUrl: string;
+    avatarUrl: string;
+  };
+  proposedGithub: {
+    id: string;
+    username: string;
+    profileUrl: string;
+    avatarUrl: string;
+    verifiedAt: string;
+  };
+  reason: string;
+  status: "pending" | "approved" | "rejected" | "cancelled";
+  reviewedBy?: string | { _id: string; name: string; email: string } | null;
+  reviewedAt?: string | null;
+  decisionReason?: string;
+  duplicateWarnings?: string[];
+  createdAt: string;
+  updatedAt: string;
 }
 
 export type HackathonStatus = "upcoming" | "open" | "ongoing" | "reviewing" | "completed";

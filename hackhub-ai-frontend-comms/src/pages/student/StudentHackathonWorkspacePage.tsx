@@ -24,7 +24,6 @@ export function StudentHackathonWorkspacePage() {
   const navigate = useNavigate();
   const location = useLocation();
 
-  // Validate valid section or fallback to 'overview'
   const validSections: WorkspaceSection[] = [
     "overview",
     "timeline",
@@ -37,18 +36,27 @@ export function StudentHackathonWorkspacePage() {
     "results",
   ];
 
-  const initialSection: WorkspaceSection =
-    section && validSections.includes(section as WorkspaceSection)
-      ? (section as WorkspaceSection)
-      : "overview";
+  const normalizeSection = (rawSection?: string): WorkspaceSection => {
+    if (!rawSection) return "overview";
+    const lower = rawSection.toLowerCase();
+    if (["base", "submit", "submission", "round-1", "round1", "idea"].includes(lower)) {
+      return "base";
+    }
+    if (validSections.includes(lower as WorkspaceSection)) {
+      return lower as WorkspaceSection;
+    }
+    return "overview";
+  };
+
+  const initialSection: WorkspaceSection = normalizeSection(section);
 
   const [activeSection, setActiveSection] = useState<WorkspaceSection>(initialSection);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   // Sync state if section in URL changes
   useEffect(() => {
-    if (section && validSections.includes(section as WorkspaceSection)) {
-      setActiveSection(section as WorkspaceSection);
+    if (section) {
+      setActiveSection(normalizeSection(section));
     }
   }, [section]);
 

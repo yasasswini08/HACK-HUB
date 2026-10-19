@@ -197,9 +197,9 @@ const verifyRoundBelongsToHackathon = async (roundId, hackathonId) => {
 // Returns: { canActivate: true } on success
 // Throws:  Error with .statusCode on failure
 const canActivateNextRound = async (hackathon, reviewRound) => {
-  // Rule 1: Hackathon must be in "ongoing" or "reviewing" phase (or teams formed)
+  // Rule 1: Hackathon must be in "ongoing" or "reviewing" phase (or transitioning from open/upcoming/teamsFormed)
   if (!["ongoing", "reviewing"].includes(hackathon.status)) {
-    if (hackathon.teamsFormed) {
+    if (hackathon.teamsFormed || ["open", "upcoming"].includes(hackathon.status)) {
       hackathon.status = "ongoing";
       await hackathon.save();
     } else {
@@ -531,6 +531,7 @@ const activateReviewRound = async (roundId, hackathonId, organizerId) => {
 
     const updateFields = {
       status: "active",
+      submissionStatus: "open",
       activatedAt: now,
     };
     if (!round.startAt) {
@@ -545,19 +546,29 @@ const activateReviewRound = async (roundId, hackathonId, organizerId) => {
       updateFields.deadline = computedEnd;
     }
 
-    // Mark the round as active
+    // Mark the round as active and open for submissions
     const updatedRound = await ReviewRound.findByIdAndUpdate(
       roundId,
       { $set: updateFields },
       updateOpts
     );
 
-    // Point the hackathon at the now-active round
+    // Point the hackathon at the now-active round and sync submissionStatus
     const hackOpts = session ? { session } : {};
     try {
+      const hackUpdate = {
+        currentReviewRound: roundId,
+        submissionStatus: "open",
+      };
+      if (hackathon.status !== "completed") {
+        hackUpdate.status = "ongoing";
+      }
+      if (hackathon.lifecycleStage !== "completed") {
+        hackUpdate.lifecycleStage = round.roundNumber === 1 ? "hackathon_active" : "evaluation";
+      }
       await Hackathon.findByIdAndUpdate(
         hackathonId,
-        { $set: { currentReviewRound: roundId } },
+        { $set: hackUpdate },
         hackOpts
       );
     } catch (hackErr) {
@@ -566,6 +577,7 @@ const activateReviewRound = async (roundId, hackathonId, organizerId) => {
         await ReviewRound.findByIdAndUpdate(roundId, {
           $set: {
             status: round.status || "upcoming",
+            submissionStatus: round.submissionStatus || "closed",
             activatedAt: round.activatedAt || null,
           },
         });

@@ -62,6 +62,9 @@ async function main() {
       email: `student-${runId}@test.hackhub.io`,
       password: "TestPassword123!",
       role: "student",
+      githubId: `sim_student_${runId}`,
+      githubUsername: `student_${runId}`,
+      githubVerified: true,
     });
 
     // Create Hackathon
@@ -242,6 +245,9 @@ async function main() {
       email: `student2-${runId}@test.hackhub.io`,
       password: "TestPassword123!",
       role: "student",
+      githubId: `sim_student2_${runId}`,
+      githubUsername: `student2_${runId}`,
+      githubVerified: true,
     });
 
     const testTeam2 = await Team.create({

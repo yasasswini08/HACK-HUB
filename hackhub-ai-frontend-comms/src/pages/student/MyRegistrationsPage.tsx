@@ -122,7 +122,7 @@ export function MyRegistrationsPage() {
                 {/* Footer */}
                 <div className="mt-6 border-t border-[--color-border] pt-4">
                   <Link
-                    to={`/student/hackathons/${hackathonId}`}
+                    to={reg.status === "registered" ? `/student/hackathons/${hackathonId}/base` : `/student/hackathons/${hackathonId}`}
                     className={buttonVariants({
                       variant: reg.status === "registered" ? "primary" : "outline",
                       size: "sm",
@@ -130,7 +130,7 @@ export function MyRegistrationsPage() {
                         "w-full justify-between font-bold",
                     })}
                   >
-                    {reg.status === "registered" ? "Open Hackathon" : "View Hackathon"}
+                    {reg.status === "registered" ? "Open Workspace & Submit" : "View Hackathon"}
                     <ArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-1" />
                   </Link>
                 </div>

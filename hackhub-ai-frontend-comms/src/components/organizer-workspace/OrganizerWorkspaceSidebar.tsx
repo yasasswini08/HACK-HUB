@@ -13,6 +13,7 @@ import {
   CreditCard,
   AlertTriangle,
   Calendar,
+  GitBranch,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { Hackathon } from "@/types";
@@ -27,7 +28,8 @@ export type OrganizerWorkspaceSection =
   | "judges"
   | "evaluation-config"
   | "ai-reports"
-  | "results";
+  | "results"
+  | "github-requests";
 
 interface OrganizerWorkspaceSidebarProps {
   activeSection: OrganizerWorkspaceSection;
@@ -147,6 +149,12 @@ export function OrganizerWorkspaceSidebar({
       id: "results" as OrganizerWorkspaceSection,
       label: "Results & Finalists",
       icon: Trophy,
+      badge: null,
+    },
+    {
+      id: "github-requests" as OrganizerWorkspaceSection,
+      label: "GitHub Account Requests",
+      icon: GitBranch,
       badge: null,
     },
   ];

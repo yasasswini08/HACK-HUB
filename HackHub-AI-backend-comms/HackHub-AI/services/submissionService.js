@@ -72,26 +72,59 @@ const runGates = async (hackathonId, studentId, options = {}) => {
   }
 
   // ------------------------------------------
-  // GATE 2: Teams must be formed
+  // GATE 1b: Student GitHub Verification check
+  // ------------------------------------------
+  const User = require("../models/User");
+  const student = await User.findById(studentId);
+  if (!student) {
+    const err = new Error("Student account not found");
+    err.statusCode = 404;
+    throw err;
+  }
+  if (student.role === "student" && !student.githubVerified && !student.githubId) {
+    const err = new Error(
+      "GitHub account verification is required before submitting. Please connect and verify your GitHub account in Settings."
+    );
+    err.statusCode = 403;
+    throw err;
+  }
+
+  // ------------------------------------------
+  // GATE 2: Teams must be formed or round active
   // ------------------------------------------
   if (!hackathon.teamsFormed) {
-    const err = new Error(
-      "Submissions are not yet open. Teams have not been formed for this hackathon."
-    );
-    err.statusCode = 400;
-    throw err;
+    // If the hackathon or review round is active with open submissions, teams are permitted
+    if (
+      hackathon.status === "ongoing" ||
+      hackathon.status === "reviewing" ||
+      hackathon.submissionStatus === "open" ||
+      (!hackathon.minTeamSize || hackathon.minTeamSize <= 1)
+    ) {
+      hackathon.teamsFormed = true;
+      await hackathon.save();
+    } else {
+      const err = new Error(
+        "Submissions are not yet open. Teams have not been formed for this hackathon."
+      );
+      err.statusCode = 400;
+      throw err;
+    }
   }
 
   // ------------------------------------------
   // GATE 3: Hackathon status check
   // ------------------------------------------
-  if (!["ongoing", "reviewing"].includes(hackathon.status)) {
+  if (!["open", "ongoing", "reviewing"].includes(hackathon.status)) {
     const err = new Error(
-      `Submissions are only accepted when hackathon status is "ongoing" or "reviewing". ` +
+      `Submissions are only accepted when hackathon status is "open", "ongoing", or "reviewing". ` +
       `Current status: "${hackathon.status}".`
     );
     err.statusCode = 400;
     throw err;
+  }
+  if (hackathon.status === "open") {
+    hackathon.status = "ongoing";
+    await hackathon.save();
   }
 
   // ------------------------------------------
@@ -188,11 +221,29 @@ const runGates = async (hackathonId, studentId, options = {}) => {
   }
 
   if (!registration.team) {
-    const err = new Error(
-      "You have not been assigned to a team yet. Team formation may still be in progress."
-    );
-    err.statusCode = 400;
-    throw err;
+    if (!hackathon.minTeamSize || hackathon.minTeamSize <= 1) {
+      const student = await User.findById(studentId);
+      const teamCount = await Team.countDocuments({ hackathon: hackathonId });
+      const autoTeam = await Team.create({
+        hackathon: hackathonId,
+        teamNumber: teamCount + 1,
+        teamName: `${student?.name || "Student"} (Solo)`,
+        members: [studentId],
+        formationMode: "manual",
+        formedByAI: false,
+        createdBy: studentId,
+        status: "active",
+        currentQualifiedRound: 1,
+      });
+      registration.team = autoTeam;
+      await Registration.findByIdAndUpdate(registration._id, { team: autoTeam._id });
+    } else {
+      const err = new Error(
+        "You have not been assigned to a team yet. Team formation may still be in progress."
+      );
+      err.statusCode = 400;
+      throw err;
+    }
   }
 
   // ------------------------------------------

@@ -9,7 +9,8 @@ interface AuthContextValue {
   isLoading: boolean;
   isAuthenticated: boolean;
   login: (email: string, password: string) => Promise<User>;
-  register: (name: string, email: string, password: string) => Promise<User>;
+  register: (name: string, email: string, password: string, githubVerificationTicket?: string) => Promise<User>;
+  refreshUser: () => Promise<User | null>;
   logout: () => void;
 }
 
@@ -36,6 +37,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setUser(null);
   }, []);
 
+  const refreshUser = useCallback(async () => {
+    try {
+      const res = await authApi.me();
+      setUser(res.user);
+      localStorage.setItem(USER_KEY, JSON.stringify(res.user));
+      return res.user;
+    } catch {
+      return null;
+    }
+  }, []);
+
   useEffect(() => {
     registerUnauthorizedHandler(() => setUser(null));
   }, []);
@@ -47,58 +59,30 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setIsLoading(false);
       return;
     }
-    authApi
-      .me()
-      .then((res) => {
-        setUser(res.user);
-        localStorage.setItem(USER_KEY, JSON.stringify(res.user));
-      })
-      .catch(() => {
-        logout();
-      })
-      .finally(() => setIsLoading(false));
+    refreshUser().finally(() => setIsLoading(false));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const login = useCallback(async (email: string, password: string) => {
     const res = await authApi.login({ email, password });
-    const loggedInUser: User = {
-      ...res.user,
-      id: res.user.id,
-      skills: [],
-      interests: [],
-      preferredDomain: "",
-      experienceLevel: "beginner",
-    };
     localStorage.setItem(TOKEN_KEY, res.token);
-    localStorage.setItem(USER_KEY, JSON.stringify(loggedInUser));
-    setUser(loggedInUser);
+    localStorage.setItem(USER_KEY, JSON.stringify(res.user));
+    setUser(res.user);
     // Fetch the full profile in the background (skills, interests, etc.)
-    authApi
-      .me()
-      .then((full) => {
-        setUser(full.user);
-        localStorage.setItem(USER_KEY, JSON.stringify(full.user));
-      })
-      .catch(() => {});
-    return loggedInUser;
-  }, []);
+    refreshUser();
+    return res.user;
+  }, [refreshUser]);
 
-  const register = useCallback(async (name: string, email: string, password: string) => {
-    const res = await authApi.register({ name, email, password });
-    const registeredUser: User = {
-      ...res.user,
-      id: res.user.id,
-      skills: [],
-      interests: [],
-      preferredDomain: "",
-      experienceLevel: "beginner",
-    };
-    localStorage.setItem(TOKEN_KEY, res.token);
-    localStorage.setItem(USER_KEY, JSON.stringify(registeredUser));
-    setUser(registeredUser);
-    return registeredUser;
-  }, []);
+  const register = useCallback(
+    async (name: string, email: string, password: string, githubVerificationTicket = "") => {
+      const res = await authApi.register({ name, email, password, githubVerificationTicket });
+      localStorage.setItem(TOKEN_KEY, res.token);
+      localStorage.setItem(USER_KEY, JSON.stringify(res.user));
+      setUser(res.user);
+      return res.user;
+    },
+    []
+  );
 
   const value = useMemo<AuthContextValue>(
     () => ({
@@ -108,9 +92,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       isAuthenticated: !!user,
       login,
       register,
+      refreshUser,
       logout,
     }),
-    [user, isLoading, login, register, logout]
+    [user, isLoading, login, register, refreshUser, logout]
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

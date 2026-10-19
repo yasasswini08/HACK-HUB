@@ -3,7 +3,7 @@ import { useParams, Link, useNavigate } from "react-router-dom";
 import {
   Calendar, Users, Layers, ArrowLeft, UserCheck, LogOut as WithdrawIcon,
   ListChecks, FileText, Trophy, Code2, Video, Presentation, Link as LinkIcon, MessageSquare, Info,
-  Sparkles, ShieldCheck, CheckCircle2, AlertTriangle
+  Sparkles, ShieldCheck, CheckCircle2, AlertTriangle, Rocket
 } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/Card";
 import { Button } from "@/components/ui/Button";
@@ -235,7 +235,16 @@ export function StudentHackathonDetailPage() {
                   <UserCheck className="h-4 w-4" /> Continue registration
                 </Button>
               )}
-              {myRegistration && !canWithdraw && <Badge tone="success">You're registered</Badge>}
+              {myRegistration && (
+                <div className="flex flex-col gap-2 w-full">
+                  <Badge tone="success" className="justify-center">You're registered</Badge>
+                  <Link to={`/student/hackathons/${h._id}/base`} className="w-full">
+                    <Button className="w-full gap-2 bg-[var(--hackhub-orange)] hover:bg-[#e05324] text-white font-bold shadow-[2px_2px_0_var(--hackhub-ink)]">
+                      <Rocket className="h-4 w-4" /> Open Workspace
+                    </Button>
+                  </Link>
+                </div>
+              )}
               {canWithdraw && (
                 <Button variant="outline" onClick={handleWithdraw} loading={withdrawMut.isPending}>
                   <WithdrawIcon className="h-4 w-4" /> Withdraw
@@ -376,14 +385,14 @@ export function StudentHackathonDetailPage() {
           )}
 
           {/* 7. Submission Section */}
-          {hasStarted && team && (
+          {(hasStarted || h.status === "ongoing" || h.status === "reviewing" || h.submissionStatus === "open") && myRegistration && (
             <Card className="border-3 border-[var(--hackhub-ink)]">
               <CardHeader className="bg-[var(--hackhub-cream)]/30 border-b border-[var(--hackhub-ink)]">
                 <div className="flex justify-between items-start">
                   <div>
                     <CardTitle className="flex items-center gap-2 font-[var(--font-display)] text-xl"><FileText className="h-5 w-5 text-[var(--hackhub-orange)]" /> Submission</CardTitle>
                     <CardDescription>
-                      {currentRound ? `Current Round: ${currentRound.title}` : "No active review round."}
+                      {currentRound ? `Current Round: ${currentRound.title}` : "Round 1 Idea Submission"}
                     </CardDescription>
                   </div>
                   {h.submissionStatus === "closed" && <Badge tone="danger">Closed</Badge>}
@@ -391,6 +400,17 @@ export function StudentHackathonDetailPage() {
                 </div>
               </CardHeader>
               <CardContent className="space-y-4 pt-6">
+                <div className="flex items-center justify-between p-4 bg-orange-50 border-2 border-[var(--hackhub-ink)]/15 rounded-2xl">
+                  <div>
+                    <h4 className="font-bold text-sm text-[var(--hackhub-ink)]">Ready to submit your idea or project deliverables?</h4>
+                    <p className="text-xs text-[var(--hackhub-ink)]/70">Access the full submission workspace and interactive editor.</p>
+                  </div>
+                  <Link to={`/student/hackathons/${h._id}/base`}>
+                    <Button className="gap-2 bg-[var(--hackhub-orange)] hover:bg-[#e05324] text-white font-bold">
+                      <Rocket className="h-4 w-4" /> Go to Submission Form
+                    </Button>
+                  </Link>
+                </div>
                 {h.submissionStatus === "closed" && submission?.status !== "submitted" ? (
                   <p className="text-sm text-[--color-muted]">
                     {currentRound

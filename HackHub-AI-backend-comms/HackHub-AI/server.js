@@ -359,6 +359,10 @@ app.use("/api/judge-accounts", judgeAccountRoutes);
 const githubRoutes = require("./routes/githubRoutes");
 app.use("/api/github", githubRoutes);
 
+// GitHub Account Change Requests (student requests, organizer review)
+const githubChangeRequestRoutes = require("./routes/githubChangeRequestRoutes");
+app.use("/api/github-change-requests", githubChangeRequestRoutes);
+
 // Originality / plagiarism screening
 const originalityRoutes = require("./routes/originalityRoutes");
 app.use("/api/originality", originalityRoutes);

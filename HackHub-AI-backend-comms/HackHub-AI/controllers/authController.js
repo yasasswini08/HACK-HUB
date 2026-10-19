@@ -23,6 +23,9 @@ const jwt = require("jsonwebtoken");
 // crypto — to hash activation tokens for secure storage
 const crypto = require("crypto");
 
+// githubOAuthService — to verify GitHub OAuth tickets
+const { verifyVerificationTicket } = require("../services/githubOAuthService");
+
 
 // ---------------------------------------------
 // HELPER FUNCTION: Generate JWT Token
@@ -63,7 +66,7 @@ const register = async (req, res, next) => {
   // Step 1: Extract the data sent by the user
   // req.body contains the JSON data from the request.
   // express.json() in server.js makes this possible.
-  const { name, email, password, role } = req.body;
+  const { name, email, password, role, githubVerificationTicket } = req.body;
 
   try {
     // Step 2: Validate — check all required fields are present
@@ -74,8 +77,25 @@ const register = async (req, res, next) => {
       });
     }
 
+    // Step 2b: Mandatory GitHub OAuth verification check for students
+    if (!githubVerificationTicket) {
+      return res.status(400).json({
+        success: false,
+        message: "Mandatory GitHub account verification is required for registration. Please connect and verify your GitHub account.",
+      });
+    }
+
+    let verifiedGithub;
+    try {
+      verifiedGithub = verifyVerificationTicket(githubVerificationTicket);
+    } catch (ticketErr) {
+      return res.status(400).json({
+        success: false,
+        message: ticketErr.message || "Invalid or expired GitHub verification ticket. Please reconnect your GitHub account.",
+      });
+    }
+
     // Step 3: Check if a user with this email already exists
-    // findOne searches the "users" collection for a match
     const existingUser = await User.findOne({ email });
 
     if (existingUser) {
@@ -85,57 +105,64 @@ const register = async (req, res, next) => {
       });
     }
 
-    // Step 4: Hash the password before saving to database
-    // bcrypt.genSalt(10) creates a "salt" — random data
-    // added to the password before hashing to make it unique.
-    // 10 is the "salt rounds" — higher = more secure but slower.
-    // 10 is a good balance for most applications.
-    const salt = await bcrypt.genSalt(10);
+    // Step 3b: Enforce uniqueness on the verified GitHub identity
+    const existingGithub = await User.findOne({ githubId: verifiedGithub.githubId });
+    if (existingGithub) {
+      return res.status(409).json({
+        success: false,
+        message: `This GitHub account (@${verifiedGithub.githubUsername}) is already linked to another HackHub account. Each GitHub identity can only be linked to a single account.`,
+      });
+    }
 
-    // bcrypt.hash() combines the plain password + salt
-    // and produces a secure hash string like:
-    // "$2a$10$N9qo8uLOickgx2ZMRZoMye..."
+    // Step 4: Hash the password before saving to database
+    const salt = await bcrypt.genSalt(10);
     const hashedPassword = await bcrypt.hash(password, salt);
 
-    // Step 5: Force the role to "student"
-    // -----------------------------------------------
-    // This is a critical security rule.
-    // Public registration is for STUDENTS ONLY.
-    //
-    // Even if the client sends { role: "judge" } or
-    // { role: "organizer" } in the request body,
-    // we COMPLETELY IGNORE it and always set "student".
-    //
-    // Judge accounts  → Admin creates via /api/admin/judges
-    // Organizer accounts → Admin creates via /api/admin/organizers
-    // -----------------------------------------------
-    const userRole = "student"; // Always. No exceptions on public register.
+    // Step 5: Force role to "student"
+    const userRole = "student";
 
-    // Step 6: Create and save the new user in MongoDB
+    // Step 6: Create and save the new user in MongoDB with verified GitHub identity
     const user = await User.create({
       name,
       email,
-      password: hashedPassword, // Save hashed password, NOT the plain one
+      password: hashedPassword,
       role: userRole,
+      githubId: String(verifiedGithub.githubId),
+      githubUsername: verifiedGithub.githubUsername,
+      githubProfileUrl: verifiedGithub.githubProfileUrl || `https://github.com/${verifiedGithub.githubUsername}`,
+      githubAvatarUrl: verifiedGithub.githubAvatarUrl || "",
+      githubVerified: true,
+      githubVerifiedAt: verifiedGithub.verifiedAt ? new Date(verifiedGithub.verifiedAt) : new Date(),
     });
 
     // Step 7: Generate a JWT token for the new user
     const token = generateToken(user._id, user.role);
 
     // Step 8: Send the response back
-    // Status 201 = "Created" — a new resource was successfully created
     res.status(201).json({
       success: true,
-      message: "User registered successfully",
-      token,             // Send token so user is logged in immediately
+      message: "User registered and GitHub account verified successfully",
+      token,
       user: {
         id: user._id,
         name: user.name,
         email: user.email,
         role: user.role,
+        githubId: user.githubId,
+        githubUsername: user.githubUsername,
+        githubProfileUrl: user.githubProfileUrl,
+        githubAvatarUrl: user.githubAvatarUrl,
+        githubVerified: user.githubVerified,
+        githubVerifiedAt: user.githubVerifiedAt,
       },
     });
   } catch (error) {
+    if (error.code === 11000 && error.keyPattern && error.keyPattern.githubId) {
+      return res.status(409).json({
+        success: false,
+        message: "This GitHub identity is already linked to an existing HackHub account.",
+      });
+    }
     next(error);
   }
 };
@@ -370,5 +397,97 @@ const activateAccount = async (req, res, next) => {
 };
 
 
+// =============================================
+// @desc    Update authenticated user profile
+// @route   PUT /api/auth/profile
+// @access  Private
+// =============================================
+// Allows students and users to update permitted profile fields
+// (name, skills, interests, preferences).
+//
+// SECURITY:
+//   Students cannot silently replace or alter their verified GitHub
+//   identity via this endpoint. Any attempt to supply githubId,
+//   githubVerified, or githubUsername is rejected.
+// =============================================
+const updateProfile = async (req, res, next) => {
+  try {
+    const {
+      name,
+      skills,
+      interests,
+      preferredDomain,
+      experienceLevel,
+      technologyPreferences,
+      githubId,
+      githubVerified,
+      githubVerifiedAt,
+      githubUsername,
+      githubAvatarUrl,
+      githubProfileUrl,
+      role,
+      email,
+    } = req.body;
+
+    // Detect illegal direct GitHub identity tampering
+    if (
+      githubId !== undefined ||
+      githubVerified !== undefined ||
+      githubVerifiedAt !== undefined ||
+      githubUsername !== undefined
+    ) {
+      return res.status(403).json({
+        success: false,
+        message:
+          "Direct modification of verified GitHub identity is prohibited. " +
+          "To change your verified GitHub account, please submit a GitHub Account Change Request for organizer review.",
+      });
+    }
+
+    const user = await User.findById(req.user.id);
+    if (!user) {
+      return res.status(404).json({ success: false, message: "User not found" });
+    }
+
+    if (name && typeof name === "string" && name.trim()) {
+      user.name = name.trim();
+    }
+    if (Array.isArray(skills)) {
+      user.skills = skills.map((s) => String(s).trim()).filter(Boolean);
+    }
+    if (Array.isArray(interests)) {
+      user.interests = interests.map((i) => String(i).trim()).filter(Boolean);
+    }
+    if (Array.isArray(technologyPreferences)) {
+      user.technologyPreferences = technologyPreferences.map((t) => String(t).trim()).filter(Boolean);
+    }
+    if (preferredDomain !== undefined && typeof preferredDomain === "string") {
+      user.preferredDomain = preferredDomain.trim();
+    }
+    if (experienceLevel && ["beginner", "intermediate", "advanced"].includes(experienceLevel)) {
+      user.experienceLevel = experienceLevel;
+    }
+
+    await user.save();
+
+    const updatedUser = await User.findById(user._id).select("-password");
+
+    res.status(200).json({
+      success: true,
+      message: "Profile updated successfully",
+      user: updatedUser,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
 // Export all functions so authRoutes.js can use them
-module.exports = { register, login, getMe, validateActivationToken, activateAccount };
+module.exports = {
+  register,
+  login,
+  getMe,
+  updateProfile,
+  validateActivationToken,
+  activateAccount,
+};

@@ -109,6 +109,28 @@ const getWorkspaceData = async (hackathonId, studentId) => {
     Conversation.findOne({ hackathon: hackathonId, type: "announcement" }).lean(),
   ]);
 
+  // Auto-provision solo team for registered students when team size allows solo
+  if (!team && registration && registration.status === "registered" && (!hackathon.minTeamSize || hackathon.minTeamSize <= 1)) {
+    const studentUser = await User.findById(studentId);
+    const teamCount = await Team.countDocuments({ hackathon: hackathonId });
+    const autoTeam = await Team.create({
+      hackathon: hackathonId,
+      teamNumber: teamCount + 1,
+      teamName: `${studentUser?.name || "Student"} (Solo)`,
+      members: [studentId],
+      formationMode: "manual",
+      formedByAI: false,
+      createdBy: studentId,
+      status: "active",
+      currentQualifiedRound: 1,
+    });
+    await Registration.findByIdAndUpdate(registration._id, { team: autoTeam._id });
+    team = await Team.findById(autoTeam._id)
+      .populate("members", "name email skills interests preferredDomain experienceLevel")
+      .populate("assignedProblem")
+      .lean();
+  }
+
   // Self-healing: if no rounds exist yet, ensure canonical template rounds are generated
   if (!reviewRounds || reviewRounds.length === 0) {
     const { ensureHackathonRounds } = require("./reviewRoundService");
@@ -338,6 +360,11 @@ const getWorkspaceData = async (hackathonId, studentId) => {
   };
 
   // 8. Compute "Your Next Action"
+  const activeRound = (reviewRounds || []).find((r) => r.status === "active");
+  const round1 = (reviewRounds || []).find((r) => r.roundNumber === 1);
+  const targetActiveRound = activeRound || (round1?.status === "active" ? round1 : null);
+  const hasSubmittedTargetRound = targetActiveRound && submission?.roundSubmissions?.some((rs) => rs.roundNumber === targetActiveRound.roundNumber);
+
   let nextAction = {
     title: "Explore Hackathon",
     description: "Check your team, problem statement, and workspace resources.",
@@ -345,14 +372,23 @@ const getWorkspaceData = async (hackathonId, studentId) => {
     actionButton: "View Workspace",
   };
 
-  if (!team) {
+  if (targetActiveRound && (!submission || submission.status === "draft" || !hasSubmittedTargetRound)) {
+    nextAction = {
+      title: targetActiveRound.roundNumber === 1 ? "Submit Idea for Round 1" : `Submit Round ${targetActiveRound.roundNumber} Deliverables`,
+      description: targetActiveRound.roundNumber === 1
+        ? "Round 1 Idea Submissions are open! Complete your problem definition and proposed solution."
+        : `Round ${targetActiveRound.roundNumber} is active! Submit your project deliverables before the deadline.`,
+      linkSection: "base",
+      actionButton: targetActiveRound.roundNumber === 1 ? "Submit Idea" : "Submit Deliverables",
+    };
+  } else if (!team) {
     nextAction = {
       title: "Complete Team Formation",
       description: "You are not assigned to a team yet. Wait for AI formation or finalize your team.",
       linkSection: "team",
       actionButton: "View Team Details",
     };
-  } else if (!assignedProblem) {
+  } else if (!assignedProblem && (!targetActiveRound || targetActiveRound.roundNumber > 1)) {
     nextAction = {
       title: "Await Problem Allocation",
       description: "Your team is set! Problem statements will appear once the organizer confirms allocation.",

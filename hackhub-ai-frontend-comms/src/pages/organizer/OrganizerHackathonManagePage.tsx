@@ -61,6 +61,7 @@ import {
 import { OrganizerEvaluationConfigSection } from "@/components/organizer-workspace/OrganizerEvaluationConfigSection";
 import { OrganizerAIReportsSection } from "@/components/organizer-workspace/OrganizerAIReportsSection";
 import { OrganizerSubmissionsSection } from "@/components/organizer-workspace/OrganizerSubmissionsSection";
+import { OrganizerGithubRequestsSection } from "@/components/organizer-workspace/OrganizerGithubRequestsSection";
 
 
 // Mirrors backend/HackHub-AI/services/lifecycleService.js
@@ -287,6 +288,10 @@ export function OrganizerHackathonManagePage() {
 
             {activeSection === "results" && (
               <ResultsTab hackathonId={h._id} toast={toast} />
+            )}
+
+            {activeSection === "github-requests" && (
+              <OrganizerGithubRequestsSection />
             )}
           </div>
         </main>

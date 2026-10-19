@@ -211,17 +211,65 @@ const userSchema = new mongoose.Schema(
       enum: ["beginner", "intermediate", "advanced"],
       default: "beginner",
     },
+
+    // ------------------------------------------
+    // Verified GitHub Identity (Mandatory OAuth)
+    // ------------------------------------------
+    // githubId: Stable numeric GitHub account ID
+    // (e.g. "583231"). Stable primary key for identity,
+    // not mutable usernames. Enforced unique for non-empty string values.
+    githubId: {
+      type: String,
+      trim: true,
+    },
+
+    // githubUsername: GitHub login handle (e.g. "octocat")
+    githubUsername: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+
+    // githubProfileUrl: Canonical profile link
+    githubProfileUrl: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+
+    // githubAvatarUrl: Profile picture URL from GitHub
+    githubAvatarUrl: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+
+    // githubVerified: Confirmed ownership via OAuth
+    githubVerified: {
+      type: Boolean,
+      default: false,
+    },
+
+    // githubVerifiedAt: Timestamp when OAuth completed
+    githubVerifiedAt: {
+      type: Date,
+    },
   },
 
   // ---------------------------------------------
   // Schema Options: Timestamps
   // ---------------------------------------------
-  // By adding { timestamps: true }, Mongoose
-  // automatically adds two fields to every document:
-  //   createdAt → when the user registered
-  //   updatedAt → when the user was last updated
-  // You do NOT need to define them manually.
   { timestamps: true }
+);
+
+// Enforce database-level uniqueness on verified GitHub IDs.
+// Partial filter ensures unverified accounts (organizers, judges, legacy users) without githubId never conflict.
+userSchema.index(
+  { githubId: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { githubId: { $type: "string" } },
+  }
 );
 
 // ---------------------------------------------

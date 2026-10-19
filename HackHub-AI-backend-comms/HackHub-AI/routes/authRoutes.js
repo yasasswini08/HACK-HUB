@@ -27,12 +27,21 @@ const {
   register,
   login,
   getMe,
+  updateProfile,
   validateActivationToken,
   activateAccount,
 } = require("../controllers/authController");
+const {
+  getGithubAuthUrl,
+  handleGithubCallback,
+} = require("../controllers/githubChangeRequestController");
 const { protect } = require("../middleware/authMiddleware");
 
-// POST /api/auth/register — Public (students only)
+// GitHub OAuth Endpoints
+router.get("/github/url", getGithubAuthUrl);
+router.post("/github/callback", handleGithubCallback);
+
+// POST /api/auth/register — Public (students only, requires verified GitHub ticket)
 router.post("/register", register);
 
 // POST /api/auth/login — Public
@@ -40,6 +49,9 @@ router.post("/login", login);
 
 // GET /api/auth/me — Private (requires JWT)
 router.get("/me", protect, getMe);
+
+// PUT /api/auth/profile — Private (updates permitted profile fields, prevents GitHub tampering)
+router.put("/profile", protect, updateProfile);
 
 // GET /api/auth/activate/:token — Public (validate activation token)
 router.get("/activate/:token", validateActivationToken);

@@ -177,12 +177,17 @@ async function startRound(hackathonId, roundId, organizerId) {
   }
   await round.save();
 
-  // Update hackathon currentReviewRound
-  await Hackathon.findByIdAndUpdate(hackathonId, {
+  // Update hackathon currentReviewRound, submissionStatus, status, and lifecycleStage
+  const hackathon = await Hackathon.findById(hackathonId);
+  const hackUpdate = {
     currentReviewRound: round._id,
     submissionStatus: "open",
-    lifecycleStage: "evaluation",
-  });
+    lifecycleStage: round.roundNumber === 1 ? "hackathon_active" : "evaluation",
+  };
+  if (hackathon && hackathon.status !== "completed") {
+    hackUpdate.status = "ongoing";
+  }
+  await Hackathon.findByIdAndUpdate(hackathonId, { $set: hackUpdate });
 
   // Record AuditLog
   await AuditLog.create({

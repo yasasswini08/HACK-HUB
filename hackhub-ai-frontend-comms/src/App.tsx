@@ -8,6 +8,7 @@ import { LoginPage } from "@/pages/auth/LoginPage";
 import { RegisterPage } from "@/pages/auth/RegisterPage";
 import { ForgotPasswordPage } from "@/pages/auth/ForgotPasswordPage";
 import { JudgeActivationPage } from "@/pages/auth/JudgeActivationPage";
+import { GithubOAuthCallbackPage } from "@/pages/auth/GithubOAuthCallbackPage";
 import { NotFoundPage } from "@/pages/misc/NotFoundPage";
 import { SettingsPage } from "@/pages/shared/SettingsPage";
 import { NotificationsPage } from "@/pages/shared/NotificationsPage";
@@ -50,6 +51,7 @@ function App() {
       </Route>
       <Route path="/login" element={<LoginPage />} />
       <Route path="/register" element={<RegisterPage />} />
+      <Route path="/github/callback" element={<GithubOAuthCallbackPage />} />
       <Route path="/forgot-password" element={<ForgotPasswordPage />} />
       <Route path="/activate/:token" element={<JudgeActivationPage />} />
 

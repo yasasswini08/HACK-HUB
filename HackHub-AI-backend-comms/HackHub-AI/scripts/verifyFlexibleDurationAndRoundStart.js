@@ -55,12 +55,15 @@ async function run() {
     role: "organizer",
   });
 
-  // Create test student
+  // Create test student (with verified GitHub identity)
   const student = await User.create({
     name: `Student Test ${timestamp}`,
     email: `student_${timestamp}@test.com`,
     password: "Password123!",
     role: "student",
+    githubId: `sim_student_${timestamp}`,
+    githubUsername: `student_${timestamp}`,
+    githubVerified: true,
   });
 
   // Create test hackathon
