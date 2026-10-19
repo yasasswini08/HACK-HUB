@@ -50,7 +50,12 @@ interface HackathonBaseSectionProps {
   data: StudentWorkspaceData;
 }
 
-function useCountdownTimer(targetDeadline: string | Date | null | undefined) {
+function useCountdownTimer(
+  targetDeadline: string | Date | null | undefined,
+  roundStatus?: string,
+  submissionStatus?: string,
+  startAt?: string | Date | null
+) {
   const [timeLeft, setTimeLeft] = useState<{
     days: number;
     hours: number;
@@ -68,6 +73,30 @@ function useCountdownTimer(targetDeadline: string | Date | null | undefined) {
   });
 
   useEffect(() => {
+    if (roundStatus === "completed") {
+      setTimeLeft({
+        days: 0,
+        hours: 0,
+        minutes: 0,
+        seconds: 0,
+        formatted: "Round Completed",
+        isExpired: true,
+      });
+      return;
+    }
+
+    if (submissionStatus === "closed") {
+      setTimeLeft({
+        days: 0,
+        hours: 0,
+        minutes: 0,
+        seconds: 0,
+        formatted: "Submissions Closed",
+        isExpired: true,
+      });
+      return;
+    }
+
     if (!targetDeadline) {
       setTimeLeft({
         days: 0,
@@ -82,6 +111,27 @@ function useCountdownTimer(targetDeadline: string | Date | null | undefined) {
 
     const calc = () => {
       const now = new Date().getTime();
+
+      // Check if startAt is in the future
+      if (startAt) {
+        const startTime = new Date(startAt).getTime();
+        if (now < startTime) {
+          const startDiff = startTime - now;
+          const startHours = Math.floor(startDiff / (1000 * 60 * 60));
+          const startMins = Math.floor((startDiff % (1000 * 60 * 60)) / (1000 * 60));
+          const startSecs = Math.floor((startDiff % (1000 * 60)) / 1000);
+          setTimeLeft({
+            days: Math.floor(startDiff / (1000 * 60 * 60 * 24)),
+            hours: startHours,
+            minutes: startMins,
+            seconds: startSecs,
+            formatted: `Window opens in ${startHours > 0 ? `${startHours}h ` : ""}${startMins}m ${startSecs}s`,
+            isExpired: false,
+          });
+          return;
+        }
+      }
+
       const target = new Date(targetDeadline).getTime();
       const diff = target - now;
 
@@ -113,7 +163,7 @@ function useCountdownTimer(targetDeadline: string | Date | null | undefined) {
     calc();
     const interval = setInterval(calc, 1000);
     return () => clearInterval(interval);
-  }, [targetDeadline]);
+  }, [targetDeadline, roundStatus, submissionStatus, startAt]);
 
   return timeLeft;
 }
@@ -182,7 +232,12 @@ export function HackathonBaseSection({ data }: HackathonBaseSectionProps) {
 
   // Countdown timer derived from persisted deadline or end date
   const roundDeadline = selectedRound?.deadline || selectedRound?.endAt || hackathon?.submissionDeadline;
-  const countdown = useCountdownTimer(roundDeadline);
+  const countdown = useCountdownTimer(
+    roundDeadline,
+    selectedRound?.status,
+    selectedRound?.submissionStatus,
+    selectedRound?.startAt
+  );
 
   // Form state for project info (round-aware)
   const [form, setForm] = useState({

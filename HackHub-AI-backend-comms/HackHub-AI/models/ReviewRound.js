@@ -458,6 +458,11 @@ const reviewRoundSchema = new mongoose.Schema(
       default: 48,
     },
 
+    durationMinutes: {
+      type: Number,
+      default: 2880,
+    },
+
     timezone: {
       type: String,
       default: "UTC",

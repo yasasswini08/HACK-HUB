@@ -154,6 +154,7 @@ export function useUpdateRoundSchedule(hackathonId: string) {
         endDate?: string;
         endTime?: string;
         durationHours?: number;
+        durationMinutes?: number;
         timezone?: string;
         purpose?: string;
         description?: string;

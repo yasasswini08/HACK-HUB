@@ -7,6 +7,8 @@ import {
   Shield,
   Layers,
   Sparkles,
+  Check,
+  Lock,
 } from "lucide-react";
 import { useAuth } from "@/hooks/useAuth";
 import { NotificationBell } from "@/components/notifications/NotificationBell";
@@ -36,9 +38,27 @@ export function OrganizerWorkspaceNavbar({
   }, []);
 
   const computeDeadlineStatus = () => {
+    if (activeRound) {
+      if (activeRound.status === "completed") {
+        return {
+          text: `Round ${activeRound.roundNumber} Completed`,
+          icon: <Check className="h-4 w-4 text-emerald-500" />,
+          isUrgent: false,
+        };
+      }
+      if (activeRound.submissionStatus === "closed") {
+        return {
+          text: `Round ${activeRound.roundNumber} Submissions Closed`,
+          icon: <Lock className="h-4 w-4 text-slate-500" />,
+          isUrgent: false,
+        };
+      }
+    }
+
     const deadlineStr =
-      hackathon.submissionDeadline ||
+      activeRound?.endAt ||
       activeRound?.deadline ||
+      hackathon.submissionDeadline ||
       hackathon.registrationDeadline;
       
     if (!deadlineStr) {

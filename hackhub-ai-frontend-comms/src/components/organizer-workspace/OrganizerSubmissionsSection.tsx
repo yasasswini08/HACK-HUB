@@ -53,6 +53,44 @@ import { useToast } from "@/hooks/useToast";
 import { formatDate, cn } from "@/lib/utils";
 import type { Hackathon, ReviewRound } from "@/types";
 
+function formatLocalDate(d: Date): string {
+  const year = d.getFullYear();
+  const month = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
+function formatLocalTime(d: Date): string {
+  const hours = String(d.getHours()).padStart(2, "0");
+  const minutes = String(d.getMinutes()).padStart(2, "0");
+  return `${hours}:${minutes}`;
+}
+
+function parseLocalDateTime(dateStr: string, timeStr: string): Date | null {
+  if (!dateStr) return null;
+  const parts = dateStr.split("-").map(Number);
+  if (parts.length < 3 || isNaN(parts[0]) || isNaN(parts[1]) || isNaN(parts[2])) return null;
+  const timeParts = (timeStr || "00:00").split(":").map(Number);
+  const hours = isNaN(timeParts[0]) ? 0 : timeParts[0];
+  const minutes = isNaN(timeParts[1]) ? 0 : timeParts[1];
+  const d = new Date(parts[0], parts[1] - 1, parts[2], hours, minutes, 0, 0);
+  return isNaN(d.getTime()) ? null : d;
+}
+
+const DURATION_PRESETS: { label: string; value: number; unit: "minutes" | "hours" | "days" }[] = [
+  { label: "1m", value: 1, unit: "minutes" },
+  { label: "5m", value: 5, unit: "minutes" },
+  { label: "10m", value: 10, unit: "minutes" },
+  { label: "30m", value: 30, unit: "minutes" },
+  { label: "45m", value: 45, unit: "minutes" },
+  { label: "1h", value: 1, unit: "hours" },
+  { label: "2h", value: 2, unit: "hours" },
+  { label: "12h", value: 12, unit: "hours" },
+  { label: "1d", value: 1, unit: "days" },
+  { label: "3d", value: 3, unit: "days" },
+  { label: "7d", value: 7, unit: "days" },
+];
+
 interface OrganizerSubmissionsSectionProps {
   hackathon: Hackathon;
   onNavigateToScreening?: (teamId: string) => void;
@@ -110,11 +148,56 @@ export function OrganizerSubmissionsSection({
     startTime: "10:00",
     endDate: "",
     endTime: "10:00",
+    durationMinutes: 2880,
     durationHours: 48,
-    timezone: (hackathon as any)?.timezone || "UTC",
+    timezone: (hackathon as any)?.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
     purpose: "",
     description: "",
   });
+
+  const [durationValue, setDurationValue] = useState<string>("48");
+  const [durationUnit, setDurationUnit] = useState<"minutes" | "hours" | "days">("hours");
+  const [durationError, setDurationError] = useState<string | null>(null);
+  const [now, setNow] = useState(Date.now());
+
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+
+  // Active round live countdown string
+  const activeRoundCountdown = useMemo(() => {
+    if (!currentRound || currentRound.status !== "active") return null;
+    if (currentRound.submissionStatus === "closed") {
+      return { text: "Submissions Closed", isClosed: true, isExpired: false };
+    }
+    const deadline = currentRound.endAt || currentRound.deadline;
+    if (!deadline) return { text: "No deadline configured", isClosed: false, isExpired: false };
+
+    const target = new Date(deadline).getTime();
+    if (isNaN(target)) return null;
+
+    const diff = target - now;
+    if (diff <= 0) {
+      return { text: "Deadline Passed", isClosed: false, isExpired: true };
+    }
+
+    const totalSeconds = Math.floor(diff / 1000);
+    const days = Math.floor(totalSeconds / 86400);
+    const remSecs = totalSeconds % 86400;
+    const hrs = Math.floor(remSecs / 3600);
+    const mins = Math.floor((remSecs % 3600) / 60);
+    const secs = remSecs % 60;
+
+    let text = "";
+    if (days > 0) {
+      text = `${days}d ${hrs}h ${mins}m ${secs}s remaining`;
+    } else {
+      text = `${String(hrs).padStart(2, "0")}:${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")} remaining`;
+    }
+
+    return { text, isClosed: false, isExpired: false };
+  }, [currentRound, now]);
 
   // Sync schedule form when current round changes
   useEffect(() => {
@@ -128,121 +211,272 @@ export function OrganizerSubmissionsSection({
       const start = parseSafeDate(currentRound.startAt);
       const end = parseSafeDate(currentRound.endAt || currentRound.deadline);
 
-      const startDateStr =
-        currentRound.startDate || (start ? start.toISOString().split("T")[0] : "");
-      const startTimeStr =
-        currentRound.startTime ||
-        (start
-          ? `${String(start.getHours()).padStart(2, "0")}:${String(start.getMinutes()).padStart(2, "0")}`
-          : "10:00");
+      const currentTime = new Date();
+      const defaultStart = start || currentTime;
+      const startDateStr = currentRound.startDate || formatLocalDate(defaultStart);
+      const startTimeStr = currentRound.startTime || formatLocalTime(defaultStart);
 
-      const endDateStr =
-        currentRound.endDate || (end ? end.toISOString().split("T")[0] : "");
-      const endTimeStr =
-        currentRound.endTime ||
-        (end
-          ? `${String(end.getHours()).padStart(2, "0")}:${String(end.getMinutes()).padStart(2, "0")}`
-          : "10:00");
+      // Determine initial duration in minutes
+      let totalMinutes = 2880; // default 48h
+      if (typeof currentRound.durationMinutes === "number" && currentRound.durationMinutes > 0) {
+        totalMinutes = currentRound.durationMinutes;
+      } else if (typeof currentRound.durationHours === "number" && currentRound.durationHours > 0) {
+        totalMinutes = Math.round(currentRound.durationHours * 60);
+      } else if (start && end && end.getTime() > start.getTime()) {
+        totalMinutes = Math.round((end.getTime() - start.getTime()) / 60000);
+      }
+
+      // Calculate initial end date and time
+      const calculatedEnd = end || new Date(defaultStart.getTime() + totalMinutes * 60000);
+      const endDateStr = currentRound.endDate || formatLocalDate(calculatedEnd);
+      const endTimeStr = currentRound.endTime || formatLocalTime(calculatedEnd);
+
+      // Break totalMinutes down into value and unit
+      let unit: "minutes" | "hours" | "days" = "hours";
+      let val = "48";
+      if (totalMinutes % 1440 === 0 && totalMinutes >= 1440) {
+        unit = "days";
+        val = String(totalMinutes / 1440);
+      } else if (totalMinutes % 60 === 0 && totalMinutes >= 60) {
+        unit = "hours";
+        val = String(totalMinutes / 60);
+      } else if (totalMinutes < 60) {
+        unit = "minutes";
+        val = String(totalMinutes);
+      } else {
+        if (totalMinutes < 120) {
+          unit = "minutes";
+          val = String(totalMinutes);
+        } else {
+          unit = "hours";
+          val = String(Number((totalMinutes / 60).toFixed(2)));
+        }
+      }
+
+      setDurationValue(val);
+      setDurationUnit(unit);
+      setDurationError(null);
 
       setScheduleForm({
         startDate: startDateStr,
         startTime: startTimeStr,
         endDate: endDateStr,
         endTime: endTimeStr,
-        durationHours: currentRound.durationHours || 48,
-        timezone: currentRound.timezone || (hackathon as any)?.timezone || "UTC",
+        durationMinutes: totalMinutes,
+        durationHours: Number((totalMinutes / 60).toFixed(2)),
+        timezone: currentRound.timezone || (hackathon as any)?.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
         purpose: currentRound.purpose || "",
         description: currentRound.description || "",
       });
     }
   }, [currentRound, (hackathon as any)?.timezone]);
 
-  // Handle duration dropdown change -> auto recalculate end date/time
-  const handleDurationChange = (hours: number) => {
+  // Handle duration input change -> auto recalculate end date/time
+  const handleDurationInputChange = (valStr: string, unit: "minutes" | "hours" | "days") => {
+    setDurationValue(valStr);
+    setDurationUnit(unit);
+
+    if (valStr.trim() === "") {
+      setDurationError("Duration is required.");
+      return;
+    }
+    const num = Number(valStr);
+    if (!Number.isFinite(num)) {
+      setDurationError("Duration must be a valid number.");
+      return;
+    }
+    if (num <= 0) {
+      setDurationError("Duration must be greater than zero.");
+      return;
+    }
+
+    setDurationError(null);
+
+    const mult = unit === "minutes" ? 60000 : unit === "hours" ? 3600000 : 86400000;
+    const durationMs = Math.round(num * mult);
+    const durationMinutes = Math.round(durationMs / 60000);
+    const durationHours = Number((durationMs / 3600000).toFixed(4));
+
+    const start = parseLocalDateTime(scheduleForm.startDate, scheduleForm.startTime) || new Date();
+    const calculatedEnd = new Date(start.getTime() + durationMs);
+
+    setScheduleForm((prev) => ({
+      ...prev,
+      durationMinutes,
+      durationHours,
+      endDate: formatLocalDate(calculatedEnd),
+      endTime: formatLocalTime(calculatedEnd),
+    }));
+  };
+
+  // Handle Start Date or Start Time change -> auto recalculate end date/time using current duration
+  const handleStartDateOrTimeChange = (newDate: string, newTime: string) => {
     setScheduleForm((prev) => {
-      if (hours <= 0) return { ...prev, durationHours: hours };
-      const startBase = prev.startDate ? new Date(`${prev.startDate}T${prev.startTime || "10:00"}`) : new Date();
-      if (!isNaN(startBase.getTime())) {
-        const calculatedEnd = new Date(startBase.getTime() + hours * 3600 * 1000);
-        const endDateStr = calculatedEnd.toISOString().split("T")[0];
-        const endTimeStr = `${String(calculatedEnd.getHours()).padStart(2, "0")}:${String(calculatedEnd.getMinutes()).padStart(2, "0")}`;
-        return {
-          ...prev,
-          durationHours: hours,
-          endDate: endDateStr,
-          endTime: endTimeStr,
-        };
+      const next = { ...prev, startDate: newDate, startTime: newTime };
+      const start = parseLocalDateTime(newDate, newTime);
+      const num = Number(durationValue);
+      if (start && Number.isFinite(num) && num > 0) {
+        const mult = durationUnit === "minutes" ? 60000 : durationUnit === "hours" ? 3600000 : 86400000;
+        const durationMs = Math.round(num * mult);
+        const calculatedEnd = new Date(start.getTime() + durationMs);
+        next.endDate = formatLocalDate(calculatedEnd);
+        next.endTime = formatLocalTime(calculatedEnd);
+        setDurationError(null);
       }
-      return { ...prev, durationHours: hours };
+      return next;
+    });
+  };
+
+  // Handle manual End Date or End Time change -> calculate effective duration and update input
+  const handleEndDateOrTimeChange = (newEndDate: string, newEndTime: string) => {
+    setScheduleForm((prev) => {
+      const next = { ...prev, endDate: newEndDate, endTime: newEndTime };
+      const start = parseLocalDateTime(prev.startDate, prev.startTime);
+      const end = parseLocalDateTime(newEndDate, newEndTime);
+
+      if (start && end) {
+        const diffMs = end.getTime() - start.getTime();
+        if (diffMs <= 0) {
+          setDurationError("End date and time must be strictly after the start date and time.");
+        } else {
+          setDurationError(null);
+          const totalMin = Math.round(diffMs / 60000);
+          next.durationMinutes = totalMin;
+          next.durationHours = Number((totalMin / 60).toFixed(4));
+
+          // Sync duration input value and unit
+          if (totalMin % 1440 === 0 && totalMin >= 1440) {
+            setDurationUnit("days");
+            setDurationValue(String(totalMin / 1440));
+          } else if (totalMin % 60 === 0 && totalMin >= 60) {
+            setDurationUnit("hours");
+            setDurationValue(String(totalMin / 60));
+          } else if (totalMin < 60) {
+            setDurationUnit("minutes");
+            setDurationValue(String(totalMin));
+          } else {
+            if (totalMin < 120) {
+              setDurationUnit("minutes");
+              setDurationValue(String(totalMin));
+            } else {
+              setDurationUnit("hours");
+              setDurationValue(String(Number((totalMin / 60).toFixed(2))));
+            }
+          }
+        }
+      }
+      return next;
     });
   };
 
   // Live Time Window Preview calculation
   const timeWindowPreview = useMemo(() => {
-    if (!scheduleForm.startDate || !scheduleForm.endDate) {
-      const h = scheduleForm.durationHours || 48;
+    const start = parseLocalDateTime(scheduleForm.startDate, scheduleForm.startTime);
+    const end = parseLocalDateTime(scheduleForm.endDate, scheduleForm.endTime);
+
+    if (!start || !end) {
       return {
-        display: `${String(h).padStart(2, "0")}:00:00`,
-        hours: h,
-        minutes: 0,
-        seconds: 0,
+        display: "--:--:--",
+        subtitle: "Awaiting valid start and end dates",
+        isShort: true,
+        isInvalid: false,
       };
     }
-    const start = new Date(`${scheduleForm.startDate}T${scheduleForm.startTime || "00:00"}`);
-    const end = new Date(`${scheduleForm.endDate}T${scheduleForm.endTime || "00:00"}`);
+
     const diffMs = end.getTime() - start.getTime();
-    if (isNaN(diffMs) || diffMs <= 0) {
-      return { display: "00:00:00", hours: 0, minutes: 0, seconds: 0 };
+    if (diffMs <= 0) {
+      return {
+        display: "00:00:00",
+        subtitle: "Invalid: End time is before or equal to start time",
+        isShort: true,
+        isInvalid: true,
+      };
     }
-    const totalSecs = Math.floor(diffMs / 1000);
-    const hrs = Math.floor(totalSecs / 3600);
-    const mins = Math.floor((totalSecs % 3600) / 60);
-    const secs = totalSecs % 60;
-    return {
-      display: `${String(hrs).padStart(2, "0")}:${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`,
-      hours: hrs,
-      minutes: mins,
-      seconds: secs,
-    };
-  }, [scheduleForm.startDate, scheduleForm.startTime, scheduleForm.endDate, scheduleForm.endTime, scheduleForm.durationHours]);
+
+    const totalSeconds = Math.floor(diffMs / 1000);
+    const isShort = totalSeconds < 86400; // Less than 24 hours
+
+    if (isShort) {
+      const hrs = Math.floor(totalSeconds / 3600);
+      const mins = Math.floor((totalSeconds % 3600) / 60);
+      const secs = totalSeconds % 60;
+      const display = `${String(hrs).padStart(2, "0")}:${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+
+      const parts: string[] = [];
+      if (hrs > 0) parts.push(`${hrs} hr${hrs > 1 ? "s" : ""}`);
+      if (mins > 0) parts.push(`${mins} min${mins > 1 ? "s" : ""}`);
+      if (secs > 0 && hrs === 0) parts.push(`${secs} sec${secs > 1 ? "s" : ""}`);
+
+      return {
+        display,
+        subtitle: parts.length > 0 ? parts.join(" ") : "0s",
+        isShort: true,
+        isInvalid: false,
+      };
+    } else {
+      const days = Math.floor(totalSeconds / 86400);
+      const remSecs = totalSeconds % 86400;
+      const hrs = Math.floor(remSecs / 3600);
+      const mins = Math.floor((remSecs % 3600) / 60);
+
+      let display = "";
+      if (hrs === 0 && mins === 0) {
+        display = `${days} Day${days > 1 ? "s" : ""}`;
+      } else if (mins === 0) {
+        display = `${days}d ${hrs}h`;
+      } else {
+        display = `${days}d ${hrs}h ${mins}m`;
+      }
+
+      const totalHours = Math.floor(totalSeconds / 3600);
+      return {
+        display,
+        subtitle: `${totalHours} Total Hours (${days} day${days > 1 ? "s" : ""} ${hrs}h)`,
+        isShort: false,
+        isInvalid: false,
+      };
+    }
+  }, [scheduleForm.startDate, scheduleForm.startTime, scheduleForm.endDate, scheduleForm.endTime]);
 
   // Handle Save Schedule
   const handleSaveSchedule = async () => {
     if (!currentRound) return;
+    const durationNum = Number(durationValue);
+    if (!Number.isFinite(durationNum) || durationNum <= 0) {
+      toast("Please provide a valid submission duration greater than zero.", "error");
+      return;
+    }
+    const start = parseLocalDateTime(scheduleForm.startDate, scheduleForm.startTime);
+    const end = parseLocalDateTime(scheduleForm.endDate, scheduleForm.endTime);
+    if (!start || !end) {
+      toast("Please provide valid start and end dates/times.", "error");
+      return;
+    }
+    if (end.getTime() <= start.getTime()) {
+      toast("Round end date/time must be strictly after the start date/time.", "error");
+      return;
+    }
+
     try {
-      let startAtIso: string | undefined = undefined;
-      let endAtIso: string | undefined = undefined;
-
-      if (scheduleForm.startDate) {
-        const s = new Date(`${scheduleForm.startDate}T${scheduleForm.startTime || "00:00"}`);
-        if (!isNaN(s.getTime())) startAtIso = s.toISOString();
-      }
-      if (scheduleForm.endDate) {
-        const e = new Date(`${scheduleForm.endDate}T${scheduleForm.endTime || "00:00"}`);
-        if (!isNaN(e.getTime())) endAtIso = e.toISOString();
-      }
-
-      if (startAtIso && endAtIso && new Date(endAtIso) <= new Date(startAtIso)) {
-        toast("Round end date/time must be strictly after the start date/time.", "error");
-        return;
-      }
-
+      const totalMinutes = Math.round((end.getTime() - start.getTime()) / 60000);
       await updateScheduleMut.mutateAsync({
         roundId: currentRound._id,
         data: {
-          startAt: startAtIso,
-          endAt: endAtIso,
+          startAt: start.toISOString(),
+          endAt: end.toISOString(),
           startDate: scheduleForm.startDate,
           startTime: scheduleForm.startTime,
           endDate: scheduleForm.endDate,
           endTime: scheduleForm.endTime,
-          durationHours: scheduleForm.durationHours,
+          durationMinutes: totalMinutes,
+          durationHours: Number((totalMinutes / 60).toFixed(4)),
           timezone: scheduleForm.timezone,
           purpose: scheduleForm.purpose,
           description: scheduleForm.description,
         },
       });
       toast(`Schedule saved successfully for Round ${currentRound.roundNumber}!`, "success");
+      await refetchRounds();
     } catch (e) {
       toast(e instanceof Error ? e.message : "Failed to save schedule", "error");
     }
@@ -256,6 +490,7 @@ export function OrganizerSubmissionsSection({
         `Submissions for Round ${currentRound?.roundNumber || ""} are now ${targetStatus.toUpperCase()}`,
         "success"
       );
+      await refetchRounds();
     } catch (e) {
       toast(e instanceof Error ? e.message : "Failed to update submission status", "error");
     }
@@ -263,9 +498,50 @@ export function OrganizerSubmissionsSection({
 
   // Activate Round
   const handleActivateRound = async (roundId: string, title: string) => {
+    const durationNum = Number(durationValue);
+    if (!Number.isFinite(durationNum) || durationNum <= 0) {
+      toast("Please provide a valid submission duration greater than zero.", "error");
+      return;
+    }
+    const start = parseLocalDateTime(scheduleForm.startDate, scheduleForm.startTime);
+    const end = parseLocalDateTime(scheduleForm.endDate, scheduleForm.endTime);
+    if (!start || !end) {
+      toast("Please provide valid start and end dates/times.", "error");
+      return;
+    }
+    if (end.getTime() <= start.getTime()) {
+      toast("Round end date/time must be strictly after the start date/time.", "error");
+      return;
+    }
+    if (end.getTime() <= Date.now()) {
+      toast("Round deadline has already passed. Please set a future end date and time before starting.", "error");
+      return;
+    }
+
     try {
+      // 1. Persist schedule configuration first to ensure saved schedule and duration agree
+      const totalMinutes = Math.round((end.getTime() - start.getTime()) / 60000);
+      await updateScheduleMut.mutateAsync({
+        roundId,
+        data: {
+          startAt: start.toISOString(),
+          endAt: end.toISOString(),
+          startDate: scheduleForm.startDate,
+          startTime: scheduleForm.startTime,
+          endDate: scheduleForm.endDate,
+          endTime: scheduleForm.endTime,
+          durationMinutes: totalMinutes,
+          durationHours: Number((totalMinutes / 60).toFixed(4)),
+          timezone: scheduleForm.timezone,
+          purpose: scheduleForm.purpose,
+          description: scheduleForm.description,
+        },
+      });
+
+      // 2. Activate round
       await activateMut.mutateAsync(roundId);
       toast(`Round "${title}" started and activated! You can now open submissions.`, "success");
+      await refetchRounds();
     } catch (e) {
       toast(e instanceof Error ? e.message : "Failed to activate round", "error");
     }
@@ -629,6 +905,12 @@ export function OrganizerSubmissionsSection({
                 Round Status:{" "}
                 {currentRound.status.charAt(0).toUpperCase() + currentRound.status.slice(1)}
               </span>
+              {currentRound.status === "active" && (
+                <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-mono font-bold bg-[#F0F9FF] text-[#0284C7] border border-sky-300 shadow-2xs">
+                  <Clock className="h-3.5 w-3.5 animate-pulse" />
+                  {activeRoundCountdown?.text || "Active"}
+                </span>
+              )}
             </div>
           </div>
 
@@ -666,7 +948,7 @@ export function OrganizerSubmissionsSection({
                   type="date"
                   value={scheduleForm.startDate}
                   onChange={(e) =>
-                    setScheduleForm({ ...scheduleForm, startDate: e.target.value })
+                    handleStartDateOrTimeChange(e.target.value, scheduleForm.startTime)
                   }
                   className="text-xs mt-1 border-2 border-[var(--hackhub-ink)]/30 rounded-xl"
                 />
@@ -679,7 +961,7 @@ export function OrganizerSubmissionsSection({
                   type="time"
                   value={scheduleForm.startTime}
                   onChange={(e) =>
-                    setScheduleForm({ ...scheduleForm, startTime: e.target.value })
+                    handleStartDateOrTimeChange(scheduleForm.startDate, e.target.value)
                   }
                   className="text-xs mt-1 border-2 border-[var(--hackhub-ink)]/30 rounded-xl"
                 />
@@ -692,7 +974,7 @@ export function OrganizerSubmissionsSection({
                   type="date"
                   value={scheduleForm.endDate}
                   onChange={(e) =>
-                    setScheduleForm({ ...scheduleForm, endDate: e.target.value })
+                    handleEndDateOrTimeChange(e.target.value, scheduleForm.endTime)
                   }
                   className="text-xs mt-1 border-2 border-[var(--hackhub-ink)]/30 rounded-xl"
                 />
@@ -705,37 +987,96 @@ export function OrganizerSubmissionsSection({
                   type="time"
                   value={scheduleForm.endTime}
                   onChange={(e) =>
-                    setScheduleForm({ ...scheduleForm, endTime: e.target.value })
+                    handleEndDateOrTimeChange(scheduleForm.endDate, e.target.value)
                   }
                   className="text-xs mt-1 border-2 border-[var(--hackhub-ink)]/30 rounded-xl"
                 />
               </div>
             </div>
 
-            {/* Duration Dropdown & Time Window Preview */}
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-center pt-1">
-              <div>
-                <Label className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
-                  Submission Window Duration
+            {/* Flexible Duration Controls & Time Window Preview */}
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-start pt-1">
+              <div className="space-y-2">
+                <Label htmlFor="submission-duration-input" className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                  Submission Duration
                 </Label>
-                <select
-                  value={scheduleForm.durationHours}
-                  onChange={(e) => handleDurationChange(Number(e.target.value))}
-                  className="w-full text-xs font-semibold mt-1 px-3 py-2 border-2 border-[var(--hackhub-ink)]/30 rounded-xl bg-white text-[var(--hackhub-ink)]"
-                >
-                  <option value={12}>12 hours</option>
-                  <option value={24}>24 hours</option>
-                  <option value={48}>48 hours</option>
-                  <option value={72}>72 hours</option>
-                  <option value={168}>1 week (168 hours)</option>
-                  <option value={0}>Custom (calculated from dates)</option>
-                </select>
+                <div className="flex items-center gap-2">
+                  <Input
+                    id="submission-duration-input"
+                    type="number"
+                    min="1"
+                    step="1"
+                    value={durationValue}
+                    onChange={(e) => handleDurationInputChange(e.target.value, durationUnit)}
+                    className="w-28 text-xs font-semibold border-2 border-[var(--hackhub-ink)]/30 rounded-xl"
+                    placeholder="e.g. 10"
+                  />
+                  <select
+                    id="submission-duration-unit"
+                    value={durationUnit}
+                    onChange={(e) =>
+                      handleDurationInputChange(durationValue, e.target.value as "minutes" | "hours" | "days")
+                    }
+                    className="px-3 py-2 border-2 border-[var(--hackhub-ink)]/30 rounded-xl bg-white text-[var(--hackhub-ink)] text-xs font-semibold focus:outline-hidden"
+                  >
+                    <option value="minutes">Minutes</option>
+                    <option value="hours">Hours</option>
+                    <option value="days">Days</option>
+                  </select>
+                </div>
+
+                {/* Duration Presets Shortcuts */}
+                <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 mr-1">
+                    Presets:
+                  </span>
+                  {DURATION_PRESETS.map((p) => {
+                    const isSelected =
+                      durationValue === String(p.value) && durationUnit === p.unit;
+                    return (
+                      <button
+                        key={`${p.value}-${p.unit}`}
+                        type="button"
+                        onClick={() => handleDurationInputChange(String(p.value), p.unit)}
+                        className={cn(
+                          "px-2 py-0.5 rounded-lg text-[10px] font-bold border transition-all cursor-pointer",
+                          isSelected
+                            ? "bg-[#FF6534] text-white border-[var(--hackhub-ink)] shadow-[1px_1px_0_var(--hackhub-ink)]"
+                            : "bg-slate-50 hover:bg-slate-100 text-slate-600 border-slate-200"
+                        )}
+                      >
+                        {p.label}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {durationError && (
+                  <p className="text-xs font-semibold text-rose-600 flex items-center gap-1 mt-1">
+                    <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+                    <span>{durationError}</span>
+                  </p>
+                )}
               </div>
 
               {/* Time Window Preview Card */}
-              <div className="rounded-xl border-2 border-[var(--hackhub-ink)]/20 bg-slate-50 p-3.5 flex items-center justify-between">
+              <div
+                className={cn(
+                  "rounded-xl border-2 p-3.5 flex items-center justify-between transition-colors",
+                  timeWindowPreview.isInvalid
+                    ? "border-rose-300 bg-rose-50/70"
+                    : "border-[var(--hackhub-ink)]/20 bg-slate-50"
+                )}
+              >
                 <div className="flex items-center gap-2">
-                  <div className="flex h-8 w-8 items-center justify-center rounded-full bg-orange-100 text-[#FF6534]">
+                  <div
+                    className={cn(
+                      "flex h-8 w-8 items-center justify-center rounded-full",
+                      timeWindowPreview.isInvalid
+                        ? "bg-rose-100 text-rose-600"
+                        : "bg-orange-100 text-[#FF6534]"
+                    )}
+                  >
                     <Clock className="h-4 w-4" />
                   </div>
                   <div>
@@ -748,11 +1089,18 @@ export function OrganizerSubmissionsSection({
                   </div>
                 </div>
                 <div className="text-right">
-                  <div className="font-mono text-lg font-extrabold text-[var(--hackhub-ink)] tracking-wider">
+                  <div
+                    className={cn(
+                      "font-mono text-lg font-extrabold tracking-wider",
+                      timeWindowPreview.isInvalid
+                        ? "text-rose-600"
+                        : "text-[var(--hackhub-ink)]"
+                    )}
+                  >
                     {timeWindowPreview.display}
                   </div>
                   <div className="text-[9px] font-bold uppercase tracking-widest text-slate-400">
-                    Hours : Minutes : Seconds
+                    {timeWindowPreview.subtitle}
                   </div>
                 </div>
               </div>

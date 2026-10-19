@@ -201,6 +201,7 @@ export const reviewRoundsApi = {
       endDate?: string;
       endTime?: string;
       durationHours?: number;
+      durationMinutes?: number;
       timezone?: string;
       purpose?: string;
       description?: string;

@@ -33,8 +33,9 @@ const activeTimers = new Map();
 // Returns milliseconds remaining until the round
 // deadline, or 0 if expired. Uses server time only.
 const getTimeRemaining = (round) => {
-  if (!round || !round.endAt) return null;
-  const remaining = new Date(round.endAt).getTime() - Date.now();
+  const deadline = round?.endAt || round?.deadline;
+  if (!round || !deadline) return null;
+  const remaining = new Date(deadline).getTime() - Date.now();
   return Math.max(0, remaining);
 };
 
@@ -43,8 +44,9 @@ const getTimeRemaining = (round) => {
 // isRoundExpired(round)
 // =============================================
 const isRoundExpired = (round) => {
-  if (!round || !round.endAt) return false;
-  return Date.now() >= new Date(round.endAt).getTime();
+  const deadline = round?.endAt || round?.deadline;
+  if (!round || !deadline) return false;
+  return Date.now() >= new Date(deadline).getTime();
 };
 
 
@@ -58,7 +60,7 @@ const getRoundTimerInfo = (round) => {
 
   const now = Date.now();
   const startAt = round.startAt ? new Date(round.startAt).getTime() : null;
-  const endAt = round.endAt ? new Date(round.endAt).getTime() : null;
+  const endAt = round.endAt || round.deadline ? new Date(round.endAt || round.deadline).getTime() : null;
   const activatedAt = round.activatedAt ? new Date(round.activatedAt).getTime() : null;
 
   let timerState = "not_configured";
@@ -102,7 +104,7 @@ const getRoundTimerInfo = (round) => {
     elapsedMs,
     percentComplete,
     startAt: round.startAt || null,
-    endAt: round.endAt || null,
+    endAt: round.endAt || round.deadline || null,
     serverTime: new Date().toISOString(),
   };
 };
@@ -126,19 +128,21 @@ const autoCompleteExpiredRound = async (roundId) => {
       return false;
     }
 
-    // Auto-complete the round
+    // Auto-complete the round and close submissions
     round.status = "completed";
+    round.submissionStatus = "closed";
     round.completedAt = new Date();
     await round.save();
 
-    // Clear hackathon.currentReviewRound
+    // Clear hackathon.currentReviewRound and close global submissionStatus
     await Hackathon.findByIdAndUpdate(round.hackathon, {
       currentReviewRound: null,
+      submissionStatus: "closed",
     });
 
     console.log(
       `[RoundTimer] Auto-completed round ${roundId} ` +
-      `(deadline was ${round.endAt.toISOString()})`
+      `(deadline was ${(round.endAt || round.deadline).toISOString()})`
     );
 
     // If preliminary round (or round 1), trigger automatic preliminary evaluation pipeline
@@ -210,7 +214,7 @@ const restoreActiveTimers = async () => {
   try {
     const activeRounds = await ReviewRound.find({
       status: "active",
-      endAt: { $ne: null },
+      $or: [{ endAt: { $ne: null } }, { deadline: { $ne: null } }],
     });
 
     for (const round of activeRounds) {

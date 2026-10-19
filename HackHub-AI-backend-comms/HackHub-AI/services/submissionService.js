@@ -147,9 +147,23 @@ const runGates = async (hackathonId, studentId, options = {}) => {
       throw err;
     }
 
+    // Round start time gate: cannot submit before submission window opens
+    if (targetRound.startAt && new Date() < new Date(targetRound.startAt)) {
+      const err = new Error(
+        `Submissions for Round ${targetRound.roundNumber} ("${targetRound.title}") have not opened yet. Window opens on ${new Date(targetRound.startAt).toLocaleString()}.`
+      );
+      err.statusCode = 400;
+      throw err;
+    }
+
     // Round deadline enforcement
     const deadline = targetRound.deadline || targetRound.endAt;
     if (deadline && new Date() > new Date(deadline)) {
+      try {
+        const { autoCompleteExpiredRound } = require("./roundTimerService");
+        autoCompleteExpiredRound(targetRound._id).catch(() => {});
+      } catch (_) {}
+
       const err = new Error(
         `Submissions for Round ${targetRound.roundNumber} ("${targetRound.title}") closed on ${new Date(deadline).toLocaleString()}. The deadline has passed.`
       );
@@ -740,5 +754,6 @@ module.exports = {
   submitProject,
   getSubmission,
   getSubmissionHistory,
+  runGates,
 };
 

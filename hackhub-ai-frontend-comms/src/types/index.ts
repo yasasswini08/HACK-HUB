@@ -439,6 +439,7 @@ export interface ReviewRound {
   endAt?: string | null;
   deadline: string | null;
   durationHours?: number;
+  durationMinutes?: number;
   timezone?: string;
   startDate?: string;
   startTime?: string;

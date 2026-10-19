@@ -40,6 +40,7 @@ const {
   resolveRoundsForHackathon,
   getEffectiveRoundEvaluator,
 } = require("../config/hackathonTemplates");
+const { runInTransaction } = require("../utils/transactionHelper");
 
 
 // =============================================
@@ -239,8 +240,9 @@ const canActivateNextRound = async (hackathon, reviewRound) => {
   // Rule 4: The round itself must be in "pending" or "upcoming" state
   if (!["pending", "upcoming"].includes(reviewRound.status)) {
     const err = new Error(
-      `Cannot activate a round with status "${reviewRound.status}". ` +
-      `Only "upcoming" or "pending" rounds can be activated.`
+      reviewRound.status === "active"
+        ? `Round "${reviewRound.title}" is already active.`
+        : `Cannot activate a round with status "${reviewRound.status}". Only "upcoming" or "pending" rounds can be activated.`
     );
     err.statusCode = 400;
     throw err;
@@ -446,6 +448,8 @@ const createReviewRound = async (hackathonId, organizerId, data) => {
           humanWeightPercent: humanWeight,
           aiWeightPercent: aiWeight,
           createdBy: organizerId,
+          durationHours: data.durationHours || 48,
+          durationMinutes: data.durationMinutes || (data.durationHours ? Math.round(data.durationHours * 60) : 2880),
           // status defaults to "pending" (schema default)
           // activatedAt and completedAt default to null
         },
@@ -455,11 +459,18 @@ const createReviewRound = async (hackathonId, organizerId, data) => {
 
     // Increment reviewRoundsCreated atomically.
     const updateOpts = session ? { session } : {};
-    await Hackathon.findByIdAndUpdate(
-      hackathonId,
-      { $inc: { reviewRoundsCreated: 1 } },
-      updateOpts
-    );
+    try {
+      await Hackathon.findByIdAndUpdate(
+        hackathonId,
+        { $inc: { reviewRoundsCreated: 1 } },
+        updateOpts
+      );
+    } catch (hackErr) {
+      if (!session && round?._id) {
+        await ReviewRound.findByIdAndDelete(round._id);
+      }
+      throw hackErr;
+    }
 
     return round;
   });
@@ -518,27 +529,51 @@ const activateReviewRound = async (roundId, hackathonId, organizerId) => {
     const now = new Date();
     const updateOpts = session ? { new: true, session } : { new: true };
 
+    const updateFields = {
+      status: "active",
+      activatedAt: now,
+    };
+    if (!round.startAt) {
+      updateFields.startAt = now;
+    }
+    if (!round.endAt) {
+      const durMinutes = round.durationMinutes
+        ? round.durationMinutes
+        : (round.durationHours || 48) * 60;
+      const computedEnd = new Date((updateFields.startAt || round.startAt).getTime() + durMinutes * 60000);
+      updateFields.endAt = computedEnd;
+      updateFields.deadline = computedEnd;
+    }
+
     // Mark the round as active
-    const round = await ReviewRound.findByIdAndUpdate(
+    const updatedRound = await ReviewRound.findByIdAndUpdate(
       roundId,
-      {
-        $set: {
-          status: "active",
-          activatedAt: now,
-        },
-      },
+      { $set: updateFields },
       updateOpts
     );
 
     // Point the hackathon at the now-active round
     const hackOpts = session ? { session } : {};
-    await Hackathon.findByIdAndUpdate(
-      hackathonId,
-      { $set: { currentReviewRound: roundId } },
-      hackOpts
-    );
+    try {
+      await Hackathon.findByIdAndUpdate(
+        hackathonId,
+        { $set: { currentReviewRound: roundId } },
+        hackOpts
+      );
+    } catch (hackErr) {
+      if (!session) {
+        // Rollback round status if hackathon update fails in non-transactional mode
+        await ReviewRound.findByIdAndUpdate(roundId, {
+          $set: {
+            status: round.status || "upcoming",
+            activatedAt: round.activatedAt || null,
+          },
+        });
+      }
+      throw hackErr;
+    }
 
-    return round;
+    return updatedRound;
   });
 
   // Start the server-side timer enforcement if
@@ -606,7 +641,7 @@ const completeReviewRound = async (roundId, hackathonId, organizerId) => {
     const updateOpts = session ? { new: true, session } : { new: true };
 
     // Mark the round as completed and close submissions
-    const round = await ReviewRound.findByIdAndUpdate(
+    const updatedRound = await ReviewRound.findByIdAndUpdate(
       roundId,
       {
         $set: {
@@ -620,13 +655,27 @@ const completeReviewRound = async (roundId, hackathonId, organizerId) => {
 
     // Clear the active round pointer on the hackathon and close submissionStatus
     const hackOpts = session ? { session } : {};
-    await Hackathon.findByIdAndUpdate(
-      hackathonId,
-      { $set: { currentReviewRound: null, submissionStatus: "closed" } },
-      hackOpts
-    );
+    try {
+      await Hackathon.findByIdAndUpdate(
+        hackathonId,
+        { $set: { currentReviewRound: null, submissionStatus: "closed" } },
+        hackOpts
+      );
+    } catch (hackErr) {
+      if (!session) {
+        // Rollback round status if hackathon update fails
+        await ReviewRound.findByIdAndUpdate(roundId, {
+          $set: {
+            status: round.status || "active",
+            submissionStatus: round.submissionStatus || "open",
+            completedAt: round.completedAt || null,
+          },
+        });
+      }
+      throw hackErr;
+    }
 
-    return round;
+    return updatedRound;
   });
 
   return completedRound;
@@ -719,6 +768,7 @@ const ensureHackathonRounds = async (hackathonId, userId = null, options = {}) =
           endAt: roundEnd,
           deadline: roundEnd,
           durationHours: roundDurationHours,
+          durationMinutes: roundDurationHours * 60,
           timezone: "UTC",
           startDate: startDateStr,
           startTime: "09:00",
@@ -819,66 +869,135 @@ const updateRoundSchedule = async (roundId, hackathonId, organizerId, scheduleDa
     startTime,
     endDate,
     endTime,
+    durationMinutes,
     durationHours,
     timezone,
     purpose,
     description,
   } = scheduleData || {};
 
-  // If startDate provided, populate round.startDate
-  if (startDate !== undefined) round.startDate = startDate;
-  if (startTime !== undefined) round.startTime = startTime;
-  if (endDate !== undefined) round.endDate = endDate;
-  if (endTime !== undefined) round.endTime = endTime;
-
-  // Synthesize ISO timestamps if not directly provided
-  if (!startAt && round.startDate) {
-    const timeStr = round.startTime ? round.startTime : "00:00";
-    startAt = `${round.startDate}T${timeStr}:00`;
+  // Validate duration if explicitly provided
+  let effectiveDurationMinutes = null;
+  if (durationMinutes !== undefined && durationMinutes !== null && durationMinutes !== "") {
+    const parsedMin = Number(durationMinutes);
+    if (!Number.isFinite(parsedMin) || parsedMin <= 0) {
+      const err = new Error("Submission duration must be a valid number greater than zero.");
+      err.statusCode = 400;
+      throw err;
+    }
+    effectiveDurationMinutes = parsedMin;
+    round.durationMinutes = parsedMin;
+    round.durationHours = Number((parsedMin / 60).toFixed(4));
+  } else if (durationHours !== undefined && durationHours !== null && durationHours !== "") {
+    const parsedHours = Number(durationHours);
+    if (!Number.isFinite(parsedHours) || parsedHours <= 0) {
+      const err = new Error("Submission duration must be a valid number greater than zero.");
+      err.statusCode = 400;
+      throw err;
+    }
+    round.durationHours = parsedHours;
+    effectiveDurationMinutes = Math.round(parsedHours * 60);
+    round.durationMinutes = effectiveDurationMinutes;
   }
-  if (!endAt && round.endDate) {
-    const timeStr = round.endTime ? round.endTime : "23:59";
-    endAt = `${round.endDate}T${timeStr}:00`;
-  }
 
-  if (startAt && endAt) {
-    const startDateObj = new Date(startAt);
-    const endDateObj = new Date(endAt);
-    if (isNaN(startDateObj.getTime()) || isNaN(endDateObj.getTime())) {
-      const err = new Error("Invalid start or end date format.");
-      err.statusCode = 400;
-      throw err;
+  const pad = (n) => String(n).padStart(2, "0");
+  const toDateStr = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  const toTimeStr = (d) => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+
+  const hasExplicitEnd = (scheduleData && (scheduleData.endAt !== undefined || scheduleData.endDate !== undefined));
+
+  if (effectiveDurationMinutes && !hasExplicitEnd) {
+    // Duration was explicitly provided, and no explicit end date/time was sent:
+    // Compute endAt strictly from startAt + effectiveDurationMinutes
+    let startDateObj;
+    if (startAt) {
+      startDateObj = new Date(startAt);
+    } else if (startDate) {
+      const timeStr = startTime || round.startTime || "00:00";
+      startDateObj = new Date(`${startDate}T${timeStr}:00`);
+    } else if (round.startAt) {
+      startDateObj = new Date(round.startAt);
+    } else {
+      startDateObj = new Date();
     }
-    if (endDateObj <= startDateObj) {
-      const err = new Error("Round end time must be after start time.");
-      err.statusCode = 400;
-      throw err;
-    }
-    round.startAt = startDateObj;
-    round.endAt = endDateObj;
-    round.deadline = endDateObj;
-  } else if (endAt) {
-    const endDateObj = new Date(endAt);
-    if (isNaN(endDateObj.getTime())) {
-      const err = new Error("Invalid end date format.");
-      err.statusCode = 400;
-      throw err;
-    }
-    round.endAt = endDateObj;
-    round.deadline = endDateObj;
-  } else if (startAt) {
-    const startDateObj = new Date(startAt);
+
     if (isNaN(startDateObj.getTime())) {
       const err = new Error("Invalid start date format.");
       err.statusCode = 400;
       throw err;
     }
+
+    const computedEnd = new Date(startDateObj.getTime() + effectiveDurationMinutes * 60000);
     round.startAt = startDateObj;
+    round.endAt = computedEnd;
+    round.deadline = computedEnd;
+    round.startDate = toDateStr(startDateObj);
+    round.startTime = toTimeStr(startDateObj);
+    round.endDate = toDateStr(computedEnd);
+    round.endTime = toTimeStr(computedEnd);
+  } else {
+    // Explicit end date/time was provided or neither was provided
+    if (startDate !== undefined) round.startDate = startDate;
+    if (startTime !== undefined) round.startTime = startTime;
+    if (endDate !== undefined) round.endDate = endDate;
+    if (endTime !== undefined) round.endTime = endTime;
+
+    if (!startAt && round.startDate) {
+      const timeStr = round.startTime ? round.startTime : "00:00";
+      startAt = `${round.startDate}T${timeStr}:00`;
+    }
+    if (!endAt && round.endDate) {
+      const timeStr = round.endTime ? round.endTime : "23:59";
+      endAt = `${round.endDate}T${timeStr}:00`;
+    }
+
+    if (startAt && endAt) {
+      const startDateObj = new Date(startAt);
+      const endDateObj = new Date(endAt);
+      if (isNaN(startDateObj.getTime()) || isNaN(endDateObj.getTime())) {
+        const err = new Error("Invalid start or end date format.");
+        err.statusCode = 400;
+        throw err;
+      }
+      if (endDateObj <= startDateObj) {
+        const err = new Error("Round end time must be after start time.");
+        err.statusCode = 400;
+        throw err;
+      }
+      round.startAt = startDateObj;
+      round.endAt = endDateObj;
+      round.deadline = endDateObj;
+      round.startDate = toDateStr(startDateObj);
+      round.startTime = toTimeStr(startDateObj);
+      round.endDate = toDateStr(endDateObj);
+      round.endTime = toTimeStr(endDateObj);
+
+      if (!effectiveDurationMinutes) {
+        const diffMinutes = Math.round((endDateObj.getTime() - startDateObj.getTime()) / 60000);
+        if (diffMinutes > 0) {
+          round.durationMinutes = diffMinutes;
+          round.durationHours = Number((diffMinutes / 60).toFixed(4));
+        }
+      }
+    } else if (startAt) {
+      const startDateObj = new Date(startAt);
+      if (isNaN(startDateObj.getTime())) {
+        const err = new Error("Invalid start date format.");
+        err.statusCode = 400;
+        throw err;
+      }
+      const dur = round.durationMinutes || (round.durationHours ? round.durationHours * 60 : 2880);
+      const computedEnd = new Date(startDateObj.getTime() + dur * 60000);
+      round.startAt = startDateObj;
+      round.endAt = computedEnd;
+      round.deadline = computedEnd;
+      round.startDate = toDateStr(startDateObj);
+      round.startTime = toTimeStr(startDateObj);
+      round.endDate = toDateStr(computedEnd);
+      round.endTime = toTimeStr(computedEnd);
+    }
   }
 
-  if (durationHours !== undefined) {
-    round.durationHours = Number(durationHours) || 48;
-  }
   if (timezone) {
     round.timezone = timezone;
   }
@@ -890,6 +1009,15 @@ const updateRoundSchedule = async (roundId, hackathonId, organizerId, scheduleDa
   }
 
   await round.save();
+
+  // If round is active, restart server timer with updated deadline
+  if (round.status === "active" && round.endAt) {
+    try {
+      const { startTimerCheck } = require("./roundTimerService");
+      startTimerCheck(round._id);
+    } catch (_) {}
+  }
+
   return round;
 };
 
