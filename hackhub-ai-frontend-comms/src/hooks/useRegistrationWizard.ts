@@ -52,8 +52,21 @@ export function useSetMembers(hackathonId: string) {
 export function useSetSkills(hackathonId: string) {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (payload: { skills: string[]; technologyPreferences: string[]; domainInterests: string[] }) =>
-      registrationWizardApi.setSkills(hackathonId, payload),
+    mutationFn: (payload: {
+      skills: string[];
+      technologyPreferences?: string[];
+      domainInterests?: string[];
+      preferredDomain?: string;
+      experienceLevel?: string;
+    }) => registrationWizardApi.setSkills(hackathonId, payload),
+    onSuccess: () => qc.invalidateQueries({ queryKey: wizardKey(hackathonId) }),
+  });
+}
+
+export function useSetWizardStep(hackathonId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (step: import("@/types").RegistrationStep) => registrationWizardApi.setWizardStep(hackathonId, step),
     onSuccess: () => qc.invalidateQueries({ queryKey: wizardKey(hackathonId) }),
   });
 }

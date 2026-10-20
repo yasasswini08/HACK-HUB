@@ -57,6 +57,8 @@ const notificationSchema = new mongoose.Schema(
         "results_published",
         "round_deadline_reminder",
         "round_started",
+        "leader_transferred",
+        "team_update",
       ],
       required: [true, "Notification type is required"],
     },

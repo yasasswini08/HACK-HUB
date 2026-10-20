@@ -93,6 +93,8 @@ export interface StudentWorkspaceData {
     lifecycleStage: string;
     evaluationCriteria?: Array<{ name: string; weight: number; description?: string }>;
     resources?: HackathonResource[];
+    minTeamSize?: number;
+    maxTeamSize?: number;
     numberOfRounds?: number;
     reviewRoundsCreated?: number;
     registrationDeadline?: string;
@@ -123,6 +125,11 @@ export interface StudentWorkspaceData {
     status: string;
     currentQualifiedRound?: number;
     roundStatus?: import("@/types").TeamRoundStatus[];
+    isLeader?: boolean;
+    isFinalized?: boolean;
+    finalizedAt?: string | null;
+    isPaid?: boolean;
+    payment?: string | null;
     leader: {
       _id: string;
       name: string;
@@ -241,6 +248,7 @@ export interface StudentWorkspaceData {
   readinessChecklist: ReadinessChecklist;
   activityStream: WorkspaceActivityItem[];
   lifecycleStages: WorkspaceLifecycleStage[];
+  isLeader?: boolean;
 }
 
 export interface AssistantResponse {

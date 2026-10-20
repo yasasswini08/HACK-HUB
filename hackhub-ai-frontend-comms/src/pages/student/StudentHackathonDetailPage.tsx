@@ -3,7 +3,7 @@ import { useParams, Link, useNavigate } from "react-router-dom";
 import {
   Calendar, Users, Layers, ArrowLeft, UserCheck, LogOut as WithdrawIcon,
   ListChecks, FileText, Trophy, Code2, Video, Presentation, Link as LinkIcon, MessageSquare, Info,
-  Sparkles, ShieldCheck, CheckCircle2, AlertTriangle, Rocket
+  Sparkles, ShieldCheck, CheckCircle2, AlertTriangle, Rocket, Lock
 } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/Card";
 import { Button } from "@/components/ui/Button";
@@ -35,6 +35,7 @@ import { useStudentPreCheck, useMyTeamOriginalityReport } from "@/hooks/useOrigi
 import { PreCheckResult } from "@/api/originality";
 import { NotificationBell } from "@/components/notifications/NotificationBell";
 import { ProfileDropdown } from "@/components/layout/ProfileDropdown";
+import { useAuth } from "@/hooks/useAuth";
 
 export function StudentHackathonDetailPage() {
   const { id } = useParams<{ id: string }>();
@@ -152,8 +153,18 @@ export function StudentHackathonDetailPage() {
   
   const canWithdraw = myRegistration && !h.teamsFormed && new Date() < new Date(h.registrationDeadline);
   const canRegister = h.registrationStatus === "open" && !myRegistration && !inProgressRegistration;
-  const canEditSubmission = team && h.submissionStatus === "open" && submission?.status !== "submitted";
-  const canSubmitFinal = team && submission?.status === "draft" && h.submissionStatus === "open";
+
+  const { user } = useAuth();
+  const leaderId = team?.leader && typeof team.leader === "object" ? team.leader._id : (typeof team?.leader === "string" ? team.leader : null);
+  const isLeader = (myTeamData as any)?.isLeader !== undefined
+    ? Boolean((myTeamData as any).isLeader)
+    : team?.isLeader !== undefined
+    ? Boolean(team.isLeader)
+    : Boolean(leaderId && user?._id && leaderId.toString() === user._id.toString());
+  const leaderName = (team?.leader && typeof team.leader === "object" && "name" in team.leader ? team.leader.name : "Team Leader");
+
+  const canEditSubmission = isLeader && team && h.submissionStatus === "open" && submission?.status !== "submitted";
+  const canSubmitFinal = isLeader && team && submission?.status === "draft" && h.submissionStatus === "open";
 
   const isBeforeHackathonStart = ["draft", "published", "registration"].includes(h.lifecycleStage);
   const hasStarted = !isBeforeHackathonStart;
@@ -181,6 +192,10 @@ export function StudentHackathonDetailPage() {
   };
 
   const handleSaveDraft = async () => {
+    if (!isLeader) {
+      toast(`Only your Team Leader (${leaderName}) can edit or save draft deliverables.`, "error");
+      return;
+    }
     try {
       await saveDraftMut.mutateAsync(form);
       toast("Draft saved.", "success");
@@ -190,6 +205,10 @@ export function StudentHackathonDetailPage() {
   };
 
   const handleSubmitFinal = async () => {
+    if (!isLeader) {
+      toast(`Only your Team Leader (${leaderName}) can submit project deliverables.`, "error");
+      return;
+    }
     try {
       await saveDraftMut.mutateAsync(form);
       await submitMut.mutateAsync();
@@ -514,6 +533,19 @@ export function StudentHackathonDetailPage() {
                         )}
                       </div>
                     )}
+
+                    {!isLeader && team && (
+                      <div className="rounded-xl border-2 border-amber-300 bg-amber-50 p-3.5 text-xs font-medium text-amber-900 flex items-start gap-2.5 shadow-[2px_2px_0_#FCD34D] mb-4">
+                        <Lock className="h-4 w-4 text-amber-700 shrink-0 mt-0.5" />
+                        <div>
+                          <p className="font-bold text-sm">Read-Only View · Team Member</p>
+                          <p className="mt-0.5 text-amber-800">
+                            Only your Team Leader ({leaderName}) can edit or submit deliverables. You have read-only visibility into live deliverables and review status.
+                          </p>
+                        </div>
+                      </div>
+                    )}
+
                     <div>
                       <Label>Project title</Label>
                       <Input disabled={!canEditSubmission} value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} placeholder="EcoTrack — AI Carbon Monitor" />

@@ -2,7 +2,7 @@
   "total_cases": 26,
   "passed_cases": 21,
   "failed_cases": 5,
-  "execution_time_seconds": 0.12,
+  "execution_time_seconds": 0.21,
   "alignment_classification": {
     "TP": 31,
     "FP": 6,
@@ -450,7 +450,7 @@
           "evidence_passage": "",
           "explanation": "Proposal explicitly notes this requirement is not implemented or deferred to future work",
           "missing_elements": [
-            "Key concepts not found: identify, suspect, polluting, correlate, rank"
+            "Key concepts not found: suspect, identify, rank, polluting, correlate"
           ],
           "confidence": 0.8,
           "requirement_id": "REQ-003"
@@ -468,7 +468,7 @@
       "total_score": 38.2,
       "recommendation": "needs_improvement",
       "confidence": 0.435,
-      "execution_time_ms": 1,
+      "execution_time_ms": 2,
       "criterion_scores": [
         {
           "key": "problem_solution_alignment",
@@ -564,10 +564,10 @@
       "requirement_mappings": [
         {
           "coverage_status": "PARTIALLY_COVERED",
-          "evidence_passage": "",
+          "evidence_passage": "[description (paragraph 1)] A clean patient vitals streaming dashboard. Connects to bedside patient monitors and displays real-time heart rate, blood pressure, and oxygen saturation waveforms on a tablet. Note: Machine learning ",
           "explanation": "Partial coverage (3/10 terms, concept matching present)",
           "missing_elements": [],
-          "confidence": 0.30000000000000004,
+          "confidence": 0.44999999999999996,
           "requirement_id": "REQ-001"
         },
         {
@@ -575,7 +575,7 @@
           "evidence_passage": "",
           "explanation": "Proposal explicitly notes this requirement is not implemented or deferred to future work",
           "missing_elements": [
-            "Key concepts not found: using, least, advance, hours, onset"
+            "Key concepts not found: advance, least, using, onset, hours"
           ],
           "confidence": 0.8,
           "requirement_id": "REQ-002"
@@ -958,7 +958,7 @@
           "evidence_passage": "",
           "explanation": "Minimal evidence \u2014 may be addressed indirectly",
           "missing_elements": [
-            "Key concepts not found: develop, system, imagery, detect, marine"
+            "Key concepts not found: marine, imagery, detect, end-to-end, system"
           ],
           "confidence": 0.26111111111111107,
           "requirement_id": "REQ-001"
@@ -976,7 +976,7 @@
           "evidence_passage": "",
           "explanation": "Minimal evidence \u2014 may be addressed indirectly",
           "missing_elements": [
-            "Key concepts not found: identify, suspect, polluting, historical, correlate"
+            "Key concepts not found: suspect, identify, rank, polluting, correlate"
           ],
           "confidence": 0.26111111111111107,
           "requirement_id": "REQ-003"
@@ -1091,7 +1091,7 @@
           "evidence_passage": "",
           "explanation": "Minimal evidence \u2014 may be addressed indirectly",
           "missing_elements": [
-            "Key concepts not found: build, ingest, vital, signs, support"
+            "Key concepts not found: clinical, platform, signs, vital, ingest"
           ],
           "confidence": 0.25,
           "requirement_id": "REQ-001"
@@ -1101,7 +1101,7 @@
           "evidence_passage": "",
           "explanation": "Minimal evidence \u2014 may be addressed indirectly",
           "missing_elements": [
-            "Key concepts not found: learning, machine, least, advance, predict"
+            "Key concepts not found: advance, machine, learning, least, predict"
           ],
           "confidence": 0.26111111111111107,
           "requirement_id": "REQ-002"
@@ -1111,7 +1111,7 @@
           "evidence_passage": "",
           "explanation": "Minimal evidence \u2014 may be addressed indirectly",
           "missing_elements": [
-            "Key concepts not found: dashboard, provide, staff, triage, bedside"
+            "Key concepts not found: dashboard, staff, explainable, bedside, provide"
           ],
           "confidence": 0.22142857142857142,
           "requirement_id": "REQ-003"
@@ -1613,7 +1613,7 @@
           "evidence_passage": "",
           "explanation": "Minimal evidence \u2014 may be addressed indirectly",
           "missing_elements": [
-            "Key concepts not found: develop, satellite, system, imagery, spills"
+            "Key concepts not found: imagery, detect, spills, satellite, end-to-end"
           ],
           "confidence": 0.20555555555555555,
           "requirement_id": "REQ-001"
@@ -1631,7 +1631,7 @@
           "evidence_passage": "",
           "explanation": "Minimal evidence \u2014 may be addressed indirectly",
           "missing_elements": [
-            "Key concepts not found: identify, suspect, polluting, historical, correlate"
+            "Key concepts not found: suspect, identify, rank, polluting, correlate"
           ],
           "confidence": 0.26111111111111107,
           "requirement_id": "REQ-003"
@@ -1746,7 +1746,7 @@
           "evidence_passage": "",
           "explanation": "No evidence found for this requirement in the proposal",
           "missing_elements": [
-            "Key concepts not found: build, ingest, vital, signs, support"
+            "Key concepts not found: clinical, platform, signs, vital, continuous"
           ],
           "confidence": 0.2,
           "requirement_id": "REQ-001"
@@ -1756,7 +1756,7 @@
           "evidence_passage": "",
           "explanation": "Minimal evidence \u2014 may be addressed indirectly",
           "missing_elements": [
-            "Key concepts not found: learning, machine, least, advance, predict"
+            "Key concepts not found: advance, machine, learning, least, predict"
           ],
           "confidence": 0.26111111111111107,
           "requirement_id": "REQ-002"
@@ -1766,7 +1766,7 @@
           "evidence_passage": "",
           "explanation": "Minimal evidence \u2014 may be addressed indirectly",
           "missing_elements": [
-            "Key concepts not found: dashboard, provide, staff, triage, bedside"
+            "Key concepts not found: dashboard, staff, explainable, bedside, provide"
           ],
           "confidence": 0.22142857142857142,
           "requirement_id": "REQ-003"
@@ -1897,7 +1897,7 @@
           "evidence_passage": "",
           "explanation": "No evidence found for this requirement in the proposal",
           "missing_elements": [
-            "Key concepts not found: identify, suspect, polluting, historical, vessel"
+            "Key concepts not found: ships, suspect, vessel, identify, rank"
           ],
           "confidence": 0.25,
           "requirement_id": "REQ-003"
@@ -1915,7 +1915,7 @@
       "total_score": 15.2,
       "recommendation": "reject",
       "confidence": 0.393,
-      "execution_time_ms": 3,
+      "execution_time_ms": 2,
       "criterion_scores": [
         {
           "key": "problem_solution_alignment",
@@ -2028,7 +2028,7 @@
           "evidence_passage": "",
           "explanation": "Minimal evidence \u2014 may be addressed indirectly",
           "missing_elements": [
-            "Key concepts not found: audit, verifiable, recording, immutable, ledger"
+            "Key concepts not found: immutable, recording, audit, verifiable, cryptographically"
           ],
           "confidence": 0.22142857142857142,
           "requirement_id": "REQ-003"
@@ -2274,7 +2274,7 @@
           "evidence_passage": "",
           "explanation": "Minimal evidence \u2014 may be addressed indirectly",
           "missing_elements": [
-            "Key concepts not found: streams, capable, design, financial, platform"
+            "Key concepts not found: platform, sub-100ms, payment, design, streams"
           ],
           "confidence": 0.26111111111111107,
           "requirement_id": "REQ-001"
@@ -2284,7 +2284,7 @@
           "evidence_passage": "",
           "explanation": "Minimal evidence \u2014 may be addressed indirectly",
           "missing_elements": [
-            "Key concepts not found: using, learning, machine, fraudulent, anomalies"
+            "Key concepts not found: anomalies, machine, fraudulent, learning, using"
           ],
           "confidence": 0.22142857142857142,
           "requirement_id": "REQ-002"
@@ -2417,7 +2417,7 @@
           "evidence_passage": "",
           "explanation": "No evidence found for this requirement in the proposal",
           "missing_elements": [
-            "Key concepts not found: oceanographic, simulate, trajectory, drift"
+            "Key concepts not found: drift, simulate, oceanographic, trajectory"
           ],
           "confidence": 0.15000000000000002,
           "requirement_id": "REQ-002"
@@ -2427,7 +2427,7 @@
           "evidence_passage": "",
           "explanation": "No evidence found for this requirement in the proposal",
           "missing_elements": [
-            "Key concepts not found: identify, suspect, polluting, historical, vessel"
+            "Key concepts not found: ships, suspect, vessel, identify, rank"
           ],
           "confidence": 0.25,
           "requirement_id": "REQ-003"
@@ -2868,7 +2868,7 @@
       "total_score": 39.2,
       "recommendation": "needs_improvement",
       "confidence": 0.352,
-      "execution_time_ms": 0,
+      "execution_time_ms": 1,
       "criterion_scores": [
         {
           "key": "problem_solution_alignment",
@@ -2983,7 +2983,7 @@
           "evidence_passage": "",
           "explanation": "Proposal explicitly notes this requirement is not implemented or deferred to future work",
           "missing_elements": [
-            "Key concepts not found: identify, suspect, polluting, historical, ships"
+            "Key concepts not found: ships, suspect, identify, rank, polluting"
           ],
           "confidence": 0.8,
           "requirement_id": "REQ-003"
@@ -3098,7 +3098,7 @@
           "evidence_passage": "",
           "explanation": "Minimal evidence \u2014 may be addressed indirectly",
           "missing_elements": [
-            "Key concepts not found: develop, system, detect, marine, automated"
+            "Key concepts not found: marine, detect, end-to-end, system, develop"
           ],
           "confidence": 0.20555555555555555,
           "requirement_id": "REQ-001"
@@ -3108,7 +3108,7 @@
           "evidence_passage": "",
           "explanation": "Proposal explicitly notes this requirement is not implemented or deferred to future work",
           "missing_elements": [
-            "Key concepts not found: oceanographic, simulate"
+            "Key concepts not found: simulate, oceanographic"
           ],
           "confidence": 0.8,
           "requirement_id": "REQ-002"
@@ -3118,7 +3118,7 @@
           "evidence_passage": "",
           "explanation": "Proposal explicitly notes this requirement is not implemented or deferred to future work",
           "missing_elements": [
-            "Key concepts not found: identify, suspect, polluting, historical, correlate"
+            "Key concepts not found: suspect, identify, rank, polluting, correlate"
           ],
           "confidence": 0.8,
           "requirement_id": "REQ-003"
@@ -3233,7 +3233,7 @@
           "evidence_passage": "",
           "explanation": "Minimal evidence \u2014 may be addressed indirectly",
           "missing_elements": [
-            "Key concepts not found: develop, satellite, imagery, spills, detect"
+            "Key concepts not found: marine, imagery, detect, spills, satellite"
           ],
           "confidence": 0.20555555555555555,
           "requirement_id": "REQ-001"
@@ -3243,7 +3243,7 @@
           "evidence_passage": "",
           "explanation": "No evidence found for this requirement in the proposal",
           "missing_elements": [
-            "Key concepts not found: oceanographic, simulate, trajectory, drift"
+            "Key concepts not found: drift, simulate, oceanographic, trajectory"
           ],
           "confidence": 0.15000000000000002,
           "requirement_id": "REQ-002"
@@ -3253,7 +3253,7 @@
           "evidence_passage": "",
           "explanation": "No evidence found for this requirement in the proposal",
           "missing_elements": [
-            "Key concepts not found: identify, suspect, polluting, historical, vessel"
+            "Key concepts not found: ships, suspect, vessel, identify, rank"
           ],
           "confidence": 0.15000000000000002,
           "requirement_id": "REQ-003"

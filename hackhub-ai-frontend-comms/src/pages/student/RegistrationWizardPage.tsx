@@ -1,16 +1,12 @@
 // =============================================
 // HackHub AI — Registration Wizard Page
 // =============================================
-// Implements the multi-step registration flow (spec
-// section 7). Replaces the old one-click "Register"
-// button. Steps:
-//
-//   1. Team formation choice
-//   2. Team details        (existing_team only)
-//   3. Team members         (existing_team only)
-//   4. Skills / preferences
-//   5. Payment (QR + UTR)   (only if fee > 0)
-//   6. Confirmation
+// Implements the canonical 5-step registration flow:
+//   1. Team Details
+//   2. Skills & Preferences (Profile-prefilled)
+//   3. Review (Roster / Summary)
+//   4. Confirm (Payment / Fee review)
+//   5. Complete (Confirmation celebration)
 //
 // The wizard resumes from wherever the student left
 // off, using registration.currentStep from the backend
@@ -18,7 +14,20 @@
 // =============================================
 import { useEffect, useState } from "react";
 import { useParams, useNavigate, Link } from "react-router-dom";
-import { ArrowLeft, Check, Users, User, Copy, Loader2, PartyPopper, Clock, CreditCard, AlertCircle } from "lucide-react";
+import {
+  ArrowLeft,
+  Check,
+  Users,
+  User,
+  Copy,
+  Loader2,
+  PartyPopper,
+  Clock,
+  CreditCard,
+  AlertCircle,
+  ShieldCheck,
+  Sparkles,
+} from "lucide-react";
 import { Card, CardTitle, CardDescription } from "@/components/ui/Card";
 import { Button } from "@/components/ui/Button";
 import { Badge } from "@/components/ui/Badge";
@@ -38,6 +47,7 @@ import {
   useSetTeamDetails,
   useSetMembers,
   useSetSkills,
+  useSetWizardStep,
   useInitiatePayment,
   useSubmitPayment,
   useFinalizeRegistration,
@@ -45,33 +55,84 @@ import {
 import { useToast } from "@/hooks/useToast";
 import type { RegistrationStep } from "@/types";
 
-const STEP_ORDER: RegistrationStep[] = ["team_choice", "team_details", "members", "skills", "payment", "confirmation", "done"];
+const PREFERRED_DOMAINS = [
+  "AI / Machine Learning",
+  "Web Development",
+  "Mobile App Development",
+  "Cybersecurity",
+  "FinTech",
+  "Healthcare Technology",
+  "Cloud Computing",
+  "Data Science and Analytics",
+  "Blockchain and Web3",
+  "IoT and Robotics",
+  "Developer Tools",
+  "Education Technology",
+  "Social Impact",
+  "Open Source",
+];
 
-function StepDots({ steps, current }: { steps: RegistrationStep[]; current: RegistrationStep }) {
-  const currentIdx = STEP_ORDER.indexOf(current);
+interface WizardStepItem {
+  number: number;
+  label: string;
+}
+
+const FIVE_STEPS: WizardStepItem[] = [
+  { number: 1, label: "Team Details" },
+  { number: 2, label: "Skills & Preferences" },
+  { number: 3, label: "Review" },
+  { number: 4, label: "Confirm" },
+  { number: 5, label: "Complete" },
+];
+
+function RegistrationStepper({ currentStepIndex }: { currentStepIndex: number }) {
   return (
-    <div className="flex items-center gap-2">
-      {steps.map((s, i) => {
-        const idx = STEP_ORDER.indexOf(s);
-        const done = idx < currentIdx;
-        const active = s === current;
-        return (
-          <div key={s} className="flex items-center gap-2">
-            <div
-              className={`flex h-7 w-7 items-center justify-center rounded-full text-xs font-semibold ${
-                done
-                  ? "bg-[--color-success] text-white"
-                  : active
-                  ? "bg-[--color-primary] text-white"
-                  : "bg-slate-100 text-[--color-muted]"
-              }`}
-            >
-              {done ? <Check className="h-3.5 w-3.5" /> : i + 1}
+    <div className="w-full px-1 sm:px-4 py-2">
+      <div className="flex items-center justify-between relative">
+        {FIVE_STEPS.map((s, idx) => {
+          const isCompleted = idx < currentStepIndex;
+          const isActive = idx === currentStepIndex;
+
+          return (
+            <div key={s.number} className="flex-1 flex flex-col items-center relative">
+              {/* Connector line between steps */}
+              {idx > 0 && (
+                <div
+                  className={`absolute top-5 right-1/2 w-full h-[2px] -translate-y-1/2 -z-0 transition-colors duration-200 ${
+                    idx <= currentStepIndex ? "bg-emerald-500" : "bg-slate-200"
+                  }`}
+                />
+              )}
+              {/* Circular Indicator */}
+              <div
+                className={`relative z-10 flex h-10 w-10 items-center justify-center rounded-full text-sm font-bold transition-all duration-200 shadow-sm ${
+                  isCompleted
+                    ? "bg-emerald-500 text-white border-2 border-emerald-600 shadow-emerald-100"
+                    : isActive
+                    ? "bg-[var(--hackhub-orange)] text-white border-2 border-[var(--hackhub-ink)] ring-4 ring-orange-100 shadow-orange-200 scale-105"
+                    : "bg-slate-100 text-slate-400 border-2 border-slate-300"
+                }`}
+              >
+                {isCompleted ? <Check className="h-5 w-5 stroke-[2.5]" /> : s.number}
+              </div>
+              {/* Step label directly beneath */}
+              <div className="mt-2 text-center w-full px-0.5">
+                <span
+                  className={`block text-[11px] sm:text-xs font-bold leading-tight ${
+                    isActive
+                      ? "text-[var(--hackhub-ink)]"
+                      : isCompleted
+                      ? "text-emerald-700"
+                      : "text-slate-400"
+                  }`}
+                >
+                  {s.label}
+                </span>
+              </div>
             </div>
-            {i < steps.length - 1 && <div className={`h-0.5 w-6 ${done ? "bg-[--color-success]" : "bg-slate-200"}`} />}
-          </div>
-        );
-      })}
+          );
+        })}
+      </div>
     </div>
   );
 }
@@ -136,6 +197,7 @@ export function RegistrationWizardPage() {
   const teamDetailsMut = useSetTeamDetails(hackathonId);
   const membersMut = useSetMembers(hackathonId);
   const skillsMut = useSetSkills(hackathonId);
+  const setStepMut = useSetWizardStep(hackathonId);
   const initiatePaymentMut = useInitiatePayment(hackathonId);
   const submitPaymentMut = useSubmitPayment(hackathonId);
   const finalizeMut = useFinalizeRegistration(hackathonId);
@@ -147,17 +209,55 @@ export function RegistrationWizardPage() {
   const [teamName, setTeamName] = useState("");
   const [teamDescription, setTeamDescription] = useState("");
   const [memberEmails, setMemberEmails] = useState<string[]>([]);
-  const [skills, setSkillsList] = useState<string[]>([]);
-  const [techPrefs, setTechPrefs] = useState<string[]>([]);
-  const [domainInterests, setDomainInterests] = useState<string[]>([]);
   const [utr, setUtr] = useState("");
+
+  // Requirement B: Four Profile-Backed Fields
+  const [skillsText, setSkillsText] = useState("");
+  const [interestsText, setInterestsText] = useState("");
+  const [preferredDomain, setPreferredDomain] = useState("");
+  const [experienceLevel, setExperienceLevel] = useState<"beginner" | "intermediate" | "advanced">("beginner");
+  const [initializedProfile, setInitializedProfile] = useState(false);
 
   const registration = wState?.registration ?? null;
   const team = wState?.team ?? null;
   const payment = wState?.payment ?? null;
 
-  // Start (or resume) the wizard on first load if no
-  // registration exists yet for this student+hackathon.
+  // Initialize form fields once registration or user data is available
+  useEffect(() => {
+    if (initializedProfile) return;
+    if (registration || user) {
+      if (registration?.skills && registration.skills.length > 0) {
+        setSkillsText(registration.skills.join(", "));
+      } else if (user?.skills && user.skills.length > 0) {
+        setSkillsText(user.skills.join(", "));
+      }
+
+      if (registration?.domainInterests && registration.domainInterests.length > 0) {
+        setInterestsText(registration.domainInterests.join(", "));
+      } else if (user?.interests && user.interests.length > 0) {
+        setInterestsText(user.interests.join(", "));
+      }
+
+      if (registration?.preferredDomain) {
+        setPreferredDomain(registration.preferredDomain);
+      } else if (user?.preferredDomain) {
+        setPreferredDomain(user.preferredDomain);
+      }
+
+      if (registration?.experienceLevel && ["beginner", "intermediate", "advanced"].includes(registration.experienceLevel)) {
+        setExperienceLevel(registration.experienceLevel as any);
+      } else if (user?.experienceLevel && ["beginner", "intermediate", "advanced"].includes(user.experienceLevel)) {
+        setExperienceLevel(user.experienceLevel as any);
+      }
+
+      if (team?.teamName) setTeamName(team.teamName);
+      if (team?.description) setTeamDescription(team.description);
+
+      setInitializedProfile(true);
+    }
+  }, [registration, user, team, initializedProfile]);
+
+  // Start (or resume) the wizard on first load
   useEffect(() => {
     if (!hackathonId || wLoading || started) return;
     if (!registration) {
@@ -174,12 +274,11 @@ export function RegistrationWizardPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hackathonId, wLoading, registration, started]);
 
-  // Auto-select individual mode for individual hackathons (min=max=1).
-  // MUST be placed before early returns to satisfy Rules of Hooks.
   const h = hData?.hackathon;
   const isIndividualHackathon = h ? h.minTeamSize === 1 && h.maxTeamSize === 1 : false;
   const step = registration?.currentStep ?? "team_choice";
 
+  // Auto-select individual mode for strictly individual hackathons
   useEffect(() => {
     if (!h || !started) return;
     if (isIndividualHackathon && step === "team_choice" && !teamChoiceMut.isPending) {
@@ -194,16 +293,26 @@ export function RegistrationWizardPage() {
   if (hLoading || wLoading || !started) return <Spinner label="Loading registration..." />;
   if (!h) return <ErrorState message="Hackathon not found" onRetry={() => refetch()} />;
 
-  if (registration?.status === "registered") {
-    navigate(`/student/hackathons/${hackathonId}`, { replace: true });
-    return null;
+  // Calculate current active step index (0-4)
+  const isTeamPaid = Boolean(team?.isPaid || (payment && payment.status === "verified"));
+  let currentStepIndex = 0;
+
+  if (registration?.status === "registered" || step === "done") {
+    currentStepIndex = 4; // Complete
+  } else if (step === "confirmation") {
+    // If waiting for payment verification in fee hackathons, consider confirm step
+    currentStepIndex = 3; // Confirm
+  } else if (step === "payment") {
+    currentStepIndex = 3; // Confirm
+  } else if (step === "members") {
+    currentStepIndex = 2; // Review
+  } else if (step === "skills") {
+    currentStepIndex = 1; // Skills & Preferences
+  } else {
+    currentStepIndex = 0; // Team Details (team_choice or team_details)
   }
 
-  const visibleSteps: RegistrationStep[] =
-    isIndividualHackathon || registration?.teamFormationMode === "individual"
-      ? ([...(isIndividualHackathon ? [] : ["team_choice" as const]), "skills", ...(h.registrationFee > 0 ? (["payment"] as const) : []), "confirmation"] as RegistrationStep[])
-      : (["team_choice", "team_details", "members", "skills", ...(h.registrationFee > 0 ? (["payment"] as const) : []), "confirmation"] as RegistrationStep[]);
-
+  // Action Handlers
   const handleTeamChoice = async (mode: "existing_team" | "individual") => {
     try {
       await teamChoiceMut.mutateAsync(mode);
@@ -223,12 +332,59 @@ export function RegistrationWizardPage() {
     }
   };
 
+  const handleBackToChoice = async () => {
+    try {
+      await setStepMut.mutateAsync("team_choice");
+      refetch();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : "Failed to navigate back", "error");
+    }
+  };
+
+  // Requirement B: Save snapshot to registration without overwriting User profile
+  const handleSkills = async () => {
+    const parsedSkills = skillsText
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const parsedInterests = interestsText
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+    try {
+      await skillsMut.mutateAsync({
+        skills: parsedSkills,
+        technologyPreferences: parsedSkills,
+        domainInterests: parsedInterests,
+        preferredDomain: preferredDomain.trim(),
+        experienceLevel,
+      });
+      refetch();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : "Failed to save skills & preferences", "error");
+    }
+  };
+
+  const handleBackFromSkills = async () => {
+    try {
+      if (registration?.teamFormationMode === "existing_team") {
+        await setStepMut.mutateAsync("team_details");
+      } else {
+        await setStepMut.mutateAsync("team_choice");
+      }
+      refetch();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : "Failed to navigate back", "error");
+    }
+  };
+
   const handleMembers = async () => {
     try {
       const result = await membersMut.mutateAsync(memberEmails);
       if (result.unresolvedInvites?.length) {
         toast(
-          `These emails don't have a HackHub student account yet, so they weren't added: ${result.unresolvedInvites.join(", ")}`,
+          `These emails don't have a HackHub student account yet: ${result.unresolvedInvites.join(", ")}`,
           "info"
         );
       }
@@ -238,21 +394,25 @@ export function RegistrationWizardPage() {
     }
   };
 
-  const handleSkills = async () => {
+  const handleBackFromReview = async () => {
     try {
-      await skillsMut.mutateAsync({ skills, technologyPreferences: techPrefs, domainInterests });
+      await setStepMut.mutateAsync("skills");
       refetch();
     } catch (err) {
-      toast(err instanceof Error ? err.message : "Failed to save skills", "error");
+      toast(err instanceof Error ? err.message : "Failed to navigate back", "error");
     }
   };
 
-  const handleInitiatePayment = async () => {
+  const handleBackFromConfirm = async () => {
     try {
-      await initiatePaymentMut.mutateAsync();
+      if (registration?.teamFormationMode === "existing_team") {
+        await setStepMut.mutateAsync("members");
+      } else {
+        await setStepMut.mutateAsync("skills");
+      }
       refetch();
     } catch (err) {
-      toast(err instanceof Error ? err.message : "Failed to start payment", "error");
+      toast(err instanceof Error ? err.message : "Failed to navigate back", "error");
     }
   };
 
@@ -281,7 +441,6 @@ export function RegistrationWizardPage() {
         throw new Error("Payment order could not be created by the server. Please try again.");
       }
 
-      // Ensure amount is in paise (1 INR = 100 paise)
       const amountPaise = (order as any).amountPaise ?? ((order.amount > 0 && order.amount < 100) ? Math.round(order.amount * 100) : order.amount);
 
       const response = await openRazorpayCheckout({
@@ -309,7 +468,6 @@ export function RegistrationWizardPage() {
       });
       toast("Payment verified successfully via Razorpay!", "success");
 
-      // Auto-finalize registration once payment is confirmed
       try {
         await finalizeMut.mutateAsync();
         toast("Registration completed! Welcome aboard.", "success");
@@ -321,7 +479,7 @@ export function RegistrationWizardPage() {
     } catch (err: any) {
       const msg = err instanceof Error ? err.message : "Online payment failed";
       if (msg.toLowerCase().includes("cancelled")) {
-        toast("Payment cancelled by user. Your registration details remain saved, and you can retry anytime.", "info");
+        toast("Payment cancelled by user. Your registration details remain saved.", "info");
       } else {
         toast(msg, "error");
       }
@@ -342,267 +500,342 @@ export function RegistrationWizardPage() {
   };
 
   return (
-    <div className="mx-auto max-w-2xl space-y-6">
-      <Link to={`/student/hackathons/${hackathonId}`} className="flex items-center gap-1.5 text-sm font-medium text-[--color-muted] hover:text-[--color-text]">
+    <div className="mx-auto max-w-2xl space-y-6 pb-12">
+      <Link
+        to={`/student/hackathons/${hackathonId}`}
+        className="flex items-center gap-1.5 text-sm font-medium text-[--color-muted] hover:text-[--color-text] transition-colors"
+      >
         <ArrowLeft className="h-4 w-4" /> Back to hackathon
       </Link>
 
-      <Card className="p-6">
+      <Card className="p-6 sm:p-8 border-3 border-[var(--hackhub-ink)] shadow-[4px_4px_0_var(--hackhub-ink)]">
         <div className="mb-6">
-          <p className="text-sm text-[--color-muted]">Registering for</p>
-          <h1 className="text-xl font-bold text-[--color-text]">{h.title}</h1>
+          <p className="text-xs uppercase font-bold tracking-wider text-[var(--hackhub-orange)]">
+            Student Registration Wizard
+          </p>
+          <h1 className="text-xl sm:text-2xl font-bold text-[var(--hackhub-ink)] font-[var(--font-display)]">
+            {h.title}
+          </h1>
         </div>
 
-        <div className="mb-8 flex justify-center">
-          <StepDots steps={visibleSteps} current={step} />
+        {/* REQUIREMENT A: 5-Step Stepper Component */}
+        <div className="mb-8">
+          <RegistrationStepper currentStepIndex={currentStepIndex} />
         </div>
 
-        {/* STEP 1 — Team choice */}
+        {/* ========================================================= */}
+        {/* STEP 1: TEAM DETAILS (team_choice or team_details) */}
+        {/* ========================================================= */}
         {step === "team_choice" && (
-          <div className="space-y-4">
+          <div className="space-y-5">
             {isIndividualHackathon ? (
-              <>
+              <div className="py-6 text-center space-y-3">
                 <CardTitle>Individual Hackathon</CardTitle>
-                <CardDescription>This is an individual hackathon — no team formation required. Setting up your registration...</CardDescription>
-                <Spinner label="Configuring..." />
-              </>
+                <CardDescription>
+                  This is an individual hackathon — no team formation required. Setting up your registration...
+                </CardDescription>
+                <Spinner label="Configuring solo registration..." />
+              </div>
             ) : (
               <>
-                <CardTitle>Do you already have a team?</CardTitle>
-                <CardDescription>Choose how you'd like to participate in this hackathon.</CardDescription>
-                <div className="grid gap-3 sm:grid-cols-2">
+                <div>
+                  <CardTitle>Step 1 — Team Details</CardTitle>
+                  <CardDescription>
+                    Choose how you'd like to participate in {h.title}.
+                  </CardDescription>
+                </div>
+                <div className="grid gap-3 sm:grid-cols-2 pt-2">
                   <button
                     type="button"
                     onClick={() => handleTeamChoice("existing_team")}
                     disabled={teamChoiceMut.isPending || !h.teamFormationModes.includes("existing_team")}
-                    className="flex flex-col items-start gap-2 rounded-xl border border-[--color-border] p-4 text-left transition-colors hover:border-[--color-primary] hover:bg-[--color-primary-light] disabled:opacity-40"
+                    className="flex flex-col items-start gap-2.5 rounded-xl border-2 border-[var(--hackhub-ink)] p-4 text-left transition-all hover:bg-orange-50/50 hover:shadow-[2px_2px_0_var(--hackhub-ink)] disabled:opacity-40"
                   >
-                    <Users className="h-5 w-5 text-[--color-primary]" />
-                    <span className="font-semibold text-[--color-text]">I already have a team</span>
-                    <span className="text-sm text-[--color-muted]">Create your team and invite members ({h.minTeamSize}-{h.maxTeamSize} people).</span>
+                    <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-orange-100 text-[var(--hackhub-orange)]">
+                      <Users className="h-5 w-5" />
+                    </div>
+                    <div>
+                      <span className="font-bold text-[var(--hackhub-ink)] block">I already have a team</span>
+                      <span className="text-xs text-[--color-muted] mt-1 block">
+                        Create your team and invite collaborators ({h.minTeamSize}-{h.maxTeamSize} people).
+                      </span>
+                    </div>
                   </button>
                   <button
                     type="button"
                     onClick={() => handleTeamChoice("individual")}
                     disabled={teamChoiceMut.isPending || !h.teamFormationModes.includes("individual_ai")}
-                    className="flex flex-col items-start gap-2 rounded-xl border border-[--color-border] p-4 text-left transition-colors hover:border-[--color-primary] hover:bg-[--color-primary-light] disabled:opacity-40"
+                    className="flex flex-col items-start gap-2.5 rounded-xl border-2 border-[var(--hackhub-ink)] p-4 text-left transition-all hover:bg-orange-50/50 hover:shadow-[2px_2px_0_var(--hackhub-ink)] disabled:opacity-40"
                   >
-                    <User className="h-5 w-5 text-[--color-primary]" />
-                    <span className="font-semibold text-[--color-text]">I'm registering solo</span>
-                    <span className="text-sm text-[--color-muted]">Tell us your skills — our AI will match you into a balanced team.</span>
+                    <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-blue-100 text-blue-600">
+                      <User className="h-5 w-5" />
+                    </div>
+                    <div>
+                      <span className="font-bold text-[var(--hackhub-ink)] block">I'm registering solo</span>
+                      <span className="text-xs text-[--color-muted] mt-1 block">
+                        Participate individually or let our AI match you into a balanced team later.
+                      </span>
+                    </div>
                   </button>
                 </div>
-                {teamChoiceMut.isPending && <Spinner label="Saving..." />}
+                {teamChoiceMut.isPending && <Spinner label="Saving selection..." />}
               </>
             )}
           </div>
         )}
 
-        {/* STEP 2 — Team details */}
         {step === "team_details" && (
-          <div className="space-y-4">
-            <CardTitle>Team details</CardTitle>
+          <div className="space-y-5">
             <div>
-              <Label>Team name</Label>
-              <Input value={teamName} onChange={(e) => setTeamName(e.target.value)} placeholder="e.g. The Debuggers" />
+              <CardTitle>Step 1 — Team Details</CardTitle>
+              <CardDescription>
+                Provide a name and an optional description for your hackathon team.
+              </CardDescription>
             </div>
-            <div>
-              <Label>Description (optional)</Label>
-              <Textarea value={teamDescription} onChange={(e) => setTeamDescription(e.target.value)} placeholder="A short blurb about your team" />
+            <div className="space-y-4 pt-1">
+              <div>
+                <Label className="text-xs font-bold uppercase tracking-wider text-[var(--hackhub-ink)]">
+                  Team Name <span className="text-red-500">*</span>
+                </Label>
+                <Input
+                  value={teamName}
+                  onChange={(e) => setTeamName(e.target.value)}
+                  placeholder="e.g. The Debuggers, CodeCrafters"
+                  className="mt-1"
+                />
+              </div>
+              <div>
+                <Label className="text-xs font-bold uppercase tracking-wider text-[var(--hackhub-ink)]">
+                  Description (Optional)
+                </Label>
+                <Textarea
+                  value={teamDescription}
+                  onChange={(e) => setTeamDescription(e.target.value)}
+                  placeholder="A short tagline or blurb about your team and what you plan to build"
+                  className="mt-1"
+                />
+              </div>
             </div>
-            <Button onClick={handleTeamDetails} loading={teamDetailsMut.isPending}>
-              Continue
-            </Button>
+            <div className="flex items-center justify-between pt-4 border-t border-slate-100">
+              <Button type="button" variant="outline" onClick={handleBackToChoice}>
+                Back
+              </Button>
+              <Button onClick={handleTeamDetails} loading={teamDetailsMut.isPending}>
+                Continue
+              </Button>
+            </div>
           </div>
         )}
 
-        {/* STEP 3 — Members */}
-        {step === "members" && (
-          <div className="space-y-4">
-            <CardTitle>Add teammates</CardTitle>
-            <CardDescription>
-              Add up to {h.maxTeamSize - 1} more members by email (you're already included). Each teammate needs an existing HackHub student account.
-            </CardDescription>
-            <TagInput value={memberEmails} onChange={setMemberEmails} placeholder="teammate@email.com" />
-            <Button onClick={handleMembers} loading={membersMut.isPending}>
-              Continue
-            </Button>
-          </div>
-        )}
-
-        {/* STEP 4 — Skills */}
+        {/* ========================================================= */}
+        {/* STEP 2: SKILLS & PREFERENCES (REQUIREMENT B) */}
+        {/* ========================================================= */}
         {step === "skills" && (
-          <div className="space-y-4">
-            <CardTitle>Skills & preferences</CardTitle>
-            <CardDescription>
-              {registration?.teamFormationMode === "individual"
-                ? "This helps our AI match you with teammates and a well-suited problem statement."
-                : "This helps with problem allocation for your team."}
-            </CardDescription>
+          <div className="space-y-5">
             <div>
-              <Label>Skills</Label>
-              <TagInput value={skills} onChange={setSkillsList} placeholder="e.g. React, Python" />
+              <CardTitle>Step 2 — Skills & Preferences</CardTitle>
+              <CardDescription>
+                We've pre-filled these fields from your student profile. You can tweak them for this event without modifying your profile.
+              </CardDescription>
             </div>
-            <div>
-              <Label>Technology preferences</Label>
-              <TagInput value={techPrefs} onChange={setTechPrefs} placeholder="e.g. Node.js, Flutter" />
-            </div>
-            <div>
-              <Label>Domain interests</Label>
-              <TagInput value={domainInterests} onChange={setDomainInterests} placeholder="e.g. Healthcare, FinTech" />
-            </div>
-            <Button onClick={handleSkills} loading={skillsMut.isPending}>
-              Continue
-            </Button>
-          </div>
-        )}
 
-        {/* STEP 5 — Payment */}
-        {step === "payment" && (
-          <div className="space-y-4">
-            <CardTitle>Registration fee</CardTitle>
-            <CardDescription>This hackathon has a registration fee of ₹{h.registrationFee}.</CardDescription>
+            <div className="rounded-xl border border-blue-200 bg-blue-50/60 p-3.5 text-xs text-blue-900 flex items-start gap-2.5">
+              <Sparkles className="h-4 w-4 text-blue-600 shrink-0 mt-0.5" />
+              <p>
+                <strong>Profile-Synced:</strong> Initial values were loaded from your HackHub profile. Adjustments made here persist to your hackathon registration snapshot and do not overwrite your permanent profile.
+              </p>
+            </div>
 
-            {payment?.status === "failed" && (
-              <div className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-800 flex items-start gap-2.5">
-                <AlertCircle className="h-5 w-5 text-red-600 shrink-0 mt-0.5" />
+            <div className="space-y-4 pt-1">
+              {/* 1. Skills (Comma-separated) */}
+              <div>
+                <Label className="text-xs font-bold uppercase tracking-wider text-[var(--hackhub-ink)]">
+                  Skills (Comma-separated) <span className="text-red-500">*</span>
+                </Label>
+                <Input
+                  value={skillsText}
+                  onChange={(e) => setSkillsText(e.target.value)}
+                  placeholder="e.g. React, Node.js, Python, TypeScript, Docker"
+                  className="mt-1 text-sm font-medium"
+                />
+                <p className="text-[11px] text-[--color-muted] mt-1">
+                  Separate multiple skills with commas (e.g. React, Node.js, Python).
+                </p>
+              </div>
+
+              {/* 2. Interests (Comma-separated) */}
+              <div>
+                <Label className="text-xs font-bold uppercase tracking-wider text-[var(--hackhub-ink)]">
+                  Interests (Comma-separated)
+                </Label>
+                <Input
+                  value={interestsText}
+                  onChange={(e) => setInterestsText(e.target.value)}
+                  placeholder="e.g. Machine Learning, Cloud Computing, FinTech, Web3"
+                  className="mt-1 text-sm font-medium"
+                />
+                <p className="text-[11px] text-[--color-muted] mt-1">
+                  Topics or industry verticals you are passionate about.
+                </p>
+              </div>
+
+              {/* 3. Preferred Domain */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <p className="font-semibold text-red-900">Payment Unsuccessful</p>
-                  <p className="text-red-700 mt-0.5">
-                    {payment.failureReason || "Your previous payment attempt was not completed. You can safely retry below."}
-                  </p>
+                  <Label className="text-xs font-bold uppercase tracking-wider text-[var(--hackhub-ink)]">
+                    Preferred Domain
+                  </Label>
+                  <select
+                    value={preferredDomain}
+                    onChange={(e) => setPreferredDomain(e.target.value)}
+                    className="mt-1 w-full rounded-xl border-2 border-[var(--hackhub-ink)]/20 p-2.5 text-xs font-medium bg-white focus:border-[var(--hackhub-orange)] focus:ring-2 focus:ring-orange-100"
+                  >
+                    <option value="">Select a preferred domain...</option>
+                    {PREFERRED_DOMAINS.map((dom) => (
+                      <option key={dom} value={dom}>
+                        {dom}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {/* 4. Experience Level */}
+                <div>
+                  <Label className="text-xs font-bold uppercase tracking-wider text-[var(--hackhub-ink)]">
+                    Experience Level
+                  </Label>
+                  <select
+                    value={experienceLevel}
+                    onChange={(e) => setExperienceLevel(e.target.value as any)}
+                    className="mt-1 w-full rounded-xl border-2 border-[var(--hackhub-ink)]/20 p-2.5 text-xs font-medium bg-white focus:border-[var(--hackhub-orange)] focus:ring-2 focus:ring-orange-100"
+                  >
+                    <option value="beginner">Beginner — Learning the fundamentals</option>
+                    <option value="intermediate">Intermediate — Built several projects</option>
+                    <option value="advanced">Advanced — Veteran developer / hackathon pro</option>
+                  </select>
                 </div>
               </div>
-            )}
+            </div>
 
-            {(!payment || payment.status === "pending" || payment.status === "failed" || payment.status === "cancelled") && (
-              <div className="space-y-5">
-                {/* Instant Online Payment Option */}
-                <div className="rounded-2xl border-3 border-[var(--hackhub-ink)] bg-gradient-to-r from-orange-50 to-amber-50 p-4 shadow-[3px_3px_0px_var(--hackhub-ink)]">
-                  <div className="flex items-center justify-between mb-1.5">
-                    <span className="text-xs font-bold uppercase tracking-wider text-[var(--hackhub-orange)] flex items-center gap-1.5">
-                      <CreditCard className="h-4 w-4" /> Instant Online Payment (Recommended)
-                    </span>
-                    <Badge tone="success">Instant Verification</Badge>
-                  </div>
-                  <p className="text-xs text-[--color-muted] mb-3">
-                    Pay securely using UPI / Card / NetBanking for instant automated verification without waiting for organizer approval.
-                  </p>
-                  <Button
-                    onClick={handlePayOnline}
-                    loading={onlinePaying || createOrderMut.isPending || verifyOnlineMut.isPending}
-                    disabled={onlinePaying || createOrderMut.isPending || verifyOnlineMut.isPending}
-                    className="w-full bg-[var(--hackhub-orange)] hover:bg-[var(--hackhub-orange)]/90 text-white font-bold py-3 text-base shadow-sm"
-                  >
-                    <CreditCard className="h-4 w-4 mr-1.5" /> Pay ₹{h.registrationFee} & Complete Registration
-                  </Button>
-                </div>
+            {/* Navigation Buttons */}
+            <div className="flex items-center justify-between pt-4 border-t border-slate-100">
+              <Button type="button" variant="outline" onClick={handleBackFromSkills}>
+                Back
+              </Button>
+              <Button onClick={handleSkills} loading={skillsMut.isPending}>
+                Continue
+              </Button>
+            </div>
+          </div>
+        )}
 
-                <div className="relative my-2">
-                  <div className="absolute inset-0 flex items-center">
-                    <div className="w-full border-t border-[var(--hackhub-ink)]/20" />
-                  </div>
-                  <div className="relative flex justify-center text-xs uppercase font-bold text-[--color-muted]">
-                    <span className="bg-white px-2">OR PAY MANUALLY VIA UPI / QR</span>
-                  </div>
-                </div>
+        {/* ========================================================= */}
+        {/* STEP 3: REVIEW (members / roster / summary) */}
+        {/* ========================================================= */}
+        {step === "members" && (
+          <div className="space-y-5">
+            <div>
+              <CardTitle>Step 3 — Review Team & Teammates</CardTitle>
+              <CardDescription>
+                {registration?.teamFormationMode === "existing_team"
+                  ? `Invite up to ${h.maxTeamSize - 1} teammates to join "${team?.teamName || "your team"}" by email.`
+                  : "Review your registration details before moving forward."}
+              </CardDescription>
+            </div>
 
-                {/* Manual UPI Section */}
-                <div className="space-y-4 rounded-xl border border-[--color-border] p-4 bg-gray-50/50">
-                  {h.paymentConfig?.qrCodeUrl && (
-                    <img src={h.paymentConfig.qrCodeUrl} alt="Payment QR code" className="mx-auto h-40 w-40 rounded-lg border border-[--color-border]" />
-                  )}
-                  {h.paymentConfig?.upiId && (
-                    <div className="flex items-center justify-center gap-2 text-sm">
-                      <span className="text-[--color-muted]">UPI ID:</span>
-                      <code className="rounded bg-slate-100 px-2 py-0.5">{h.paymentConfig.upiId}</code>
-                      <button type="button" onClick={() => navigator.clipboard.writeText(h.paymentConfig.upiId)} className="text-[--color-primary]">
-                        <Copy className="h-3.5 w-3.5" />
-                      </button>
+            {registration?.teamFormationMode === "existing_team" ? (
+              <div className="space-y-4">
+                <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-2 text-xs">
+                  <div className="flex justify-between items-center">
+                    <span className="font-bold text-[var(--hackhub-ink)]">Team Name:</span>
+                    <span className="font-semibold text-emerald-700">{team?.teamName || teamName}</span>
+                  </div>
+                  {teamDescription && (
+                    <div className="flex justify-between items-start gap-4">
+                      <span className="font-bold text-[var(--hackhub-ink)]">Description:</span>
+                      <span className="text-[--color-muted] text-right">{teamDescription}</span>
                     </div>
                   )}
-                  {h.paymentConfig?.instructions && <p className="text-center text-sm text-[--color-muted]">{h.paymentConfig.instructions}</p>}
-                  <div>
-                    <Label>Transaction / UTR number</Label>
-                    <Input value={utr} onChange={(e) => setUtr(e.target.value)} placeholder="Enter after completing payment" />
+                  <div className="flex justify-between items-center">
+                    <span className="font-bold text-[var(--hackhub-ink)]">Team Leader:</span>
+                    <span className="font-semibold">{user?.name} (You)</span>
                   </div>
-                  <Button onClick={handleSubmitUtr} loading={submitPaymentMut.isPending} className="w-full">
-                    Submit payment reference
-                  </Button>
                 </div>
-              </div>
-            )}
 
-            {payment && payment.status === "submitted" && (
-              <div className="flex flex-col items-center gap-3 rounded-xl border border-[--color-border] p-6 text-center">
-                <Clock className="h-8 w-8 text-[--color-warning]" />
-                <p className="font-medium text-[--color-text]">Waiting for organizer verification</p>
-                <p className="text-sm text-[--color-muted]">
-                  Reference submitted: <code>{payment.transactionReference}</code>. You'll be able to finalize your registration once it's verified.
-                </p>
-                <Button variant="outline" onClick={() => refetch()}>
-                  Check status
-                </Button>
-              </div>
-            )}
-
-            {payment && payment.status === "rejected" && (
-              <div className="space-y-4 rounded-xl border border-[--color-danger] p-4">
-                <p className="text-sm text-[--color-danger]">Payment could not be verified: {payment.rejectionReason}</p>
                 <div>
-                  <Label>Re-enter transaction / UTR number</Label>
-                  <Input value={utr} onChange={(e) => setUtr(e.target.value)} />
+                  <Label className="text-xs font-bold uppercase tracking-wider text-[var(--hackhub-ink)]">
+                    Add Teammates by Email
+                  </Label>
+                  <p className="text-xs text-[--color-muted] mb-2">
+                    Enter the email address of registered HackHub students to include them on your team.
+                  </p>
+                  <TagInput value={memberEmails} onChange={setMemberEmails} placeholder="teammate@college.edu" />
                 </div>
-                <Button onClick={handleSubmitUtr} loading={submitPaymentMut.isPending}>
-                  Resubmit
-                </Button>
+              </div>
+            ) : (
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-2 text-xs">
+                <div className="flex justify-between items-center">
+                  <span className="font-bold text-[var(--hackhub-ink)]">Registration Mode:</span>
+                  <span className="font-semibold text-blue-700">Solo Participant</span>
+                </div>
+                <div className="flex justify-between items-center">
+                  <span className="font-bold text-[var(--hackhub-ink)]">Preferred Domain:</span>
+                  <span>{preferredDomain || "General"}</span>
+                </div>
+                <div className="flex justify-between items-center">
+                  <span className="font-bold text-[var(--hackhub-ink)]">Experience Level:</span>
+                  <span className="capitalize">{experienceLevel}</span>
+                </div>
               </div>
             )}
 
-            {payment && payment.status === "verified" && (
-              <div className="flex flex-col items-center gap-3 rounded-xl border border-[--color-success] p-6 text-center">
-                <Check className="h-8 w-8 text-[--color-success]" />
-                <p className="font-medium text-[--color-text]">Payment verified</p>
-                <Button onClick={handleFinalize} loading={finalizeMut.isPending}>
-                  Finalize registration
-                </Button>
-              </div>
-            )}
+            <div className="flex items-center justify-between pt-4 border-t border-slate-100">
+              <Button type="button" variant="outline" onClick={handleBackFromReview}>
+                Back
+              </Button>
+              <Button onClick={handleMembers} loading={membersMut.isPending}>
+                Continue
+              </Button>
+            </div>
           </div>
         )}
 
-        {/* STEP 6 — Confirmation */}
-        {step === "confirmation" && (
-          <div className="flex flex-col items-center gap-4 py-4 text-center">
-            <PartyPopper className="h-10 w-10 text-[--color-primary]" />
-            <CardTitle>Ready to complete your registration</CardTitle>
-            <CardDescription>Review your details, then finalize to lock in your spot.</CardDescription>
-            <div className="w-full space-y-1 rounded-xl border border-[--color-border] p-4 text-left text-sm">
-              <p>
-                <span className="text-[--color-muted]">Mode:</span>{" "}
-                {registration?.teamFormationMode === "individual" ? "AI-formed team" : "Existing team"}
-              </p>
-              {team && (
-                <p>
-                  <span className="text-[--color-muted]">Team:</span> {team.teamName} ({team.members.length} member{team.members.length !== 1 ? "s" : ""})
-                </p>
-              )}
-              {h.registrationFee > 0 && (
-                <p>
-                  <span className="text-[--color-muted]">Payment:</span>{" "}
-                  {payment?.status === "verified" ? (
-                    <span className="text-emerald-600 font-semibold">Verified</span>
-                  ) : (
-                    <span className="text-amber-600 font-semibold">Pending Payment</span>
-                  )}
-                </p>
-              )}
+        {/* ========================================================= */}
+        {/* STEP 4: CONFIRM (payment / fee checkout) */}
+        {/* ========================================================= */}
+        {step === "payment" && (
+          <div className="space-y-5">
+            <div>
+              <CardTitle>Step 4 — Confirm Registration</CardTitle>
+              <CardDescription>
+                {h.registrationFee > 0
+                  ? `This hackathon has a registration fee of ₹${h.registrationFee}.`
+                  : "Review and confirm your registration."}
+              </CardDescription>
             </div>
 
-            {h.registrationFee > 0 && payment?.status !== "verified" ? (
-              <div className="w-full space-y-3 mt-2">
+            {/* Check if Team is Already Paid (One Payment Per Team) */}
+            {isTeamPaid ? (
+              <div className="rounded-2xl border-2 border-emerald-500 bg-emerald-50 p-5 text-sm space-y-3">
+                <div className="flex items-center gap-2 text-emerald-800 font-bold text-base">
+                  <ShieldCheck className="h-5 w-5 text-emerald-600" />
+                  Team Registration Fee Covered
+                </div>
+                <p className="text-xs text-emerald-700 leading-relaxed">
+                  The registration fee for <strong>{team?.teamName || "your team"}</strong> has already been paid by your Team Leader. As a team member, you do not need to pay anything.
+                </p>
+                <Button
+                  onClick={handleFinalize}
+                  loading={finalizeMut.isPending}
+                  className="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-bold py-3 mt-2"
+                >
+                  Confirm & Complete Registration
+                </Button>
+              </div>
+            ) : (
+              <>
                 {payment?.status === "failed" && (
-                  <div className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-800 text-left flex items-start gap-2.5">
+                  <div className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-800 flex items-start gap-2.5">
                     <AlertCircle className="h-5 w-5 text-red-600 shrink-0 mt-0.5" />
                     <div>
                       <p className="font-semibold text-red-900">Payment Unsuccessful</p>
@@ -612,6 +845,170 @@ export function RegistrationWizardPage() {
                     </div>
                   </div>
                 )}
+
+                {(!payment || payment.status === "pending" || payment.status === "failed" || payment.status === "cancelled") && (
+                  <div className="space-y-5">
+                    {/* Instant Online Payment Option */}
+                    <div className="rounded-2xl border-3 border-[var(--hackhub-ink)] bg-gradient-to-r from-orange-50 to-amber-50 p-5 shadow-[3px_3px_0px_var(--hackhub-ink)]">
+                      <div className="flex items-center justify-between mb-1.5">
+                        <span className="text-xs font-bold uppercase tracking-wider text-[var(--hackhub-orange)] flex items-center gap-1.5">
+                          <CreditCard className="h-4 w-4" /> Instant Online Payment (Recommended)
+                        </span>
+                        <Badge tone="success">Instant Verification</Badge>
+                      </div>
+                      <p className="text-xs text-[--color-muted] mb-3">
+                        Pay securely using UPI / Card / NetBanking for instant automated verification. Covers the entire team.
+                      </p>
+                      <Button
+                        onClick={handlePayOnline}
+                        loading={onlinePaying || createOrderMut.isPending || verifyOnlineMut.isPending}
+                        disabled={onlinePaying || createOrderMut.isPending || verifyOnlineMut.isPending}
+                        className="w-full bg-[var(--hackhub-orange)] hover:bg-[var(--hackhub-orange)]/90 text-white font-bold py-3 text-base shadow-sm"
+                      >
+                        <CreditCard className="h-4 w-4 mr-1.5" /> Pay ₹{h.registrationFee} & Complete Registration
+                      </Button>
+                    </div>
+
+                    <div className="relative my-2">
+                      <div className="absolute inset-0 flex items-center">
+                        <div className="w-full border-t border-[var(--hackhub-ink)]/20" />
+                      </div>
+                      <div className="relative flex justify-center text-xs uppercase font-bold text-[--color-muted]">
+                        <span className="bg-white px-2">OR PAY MANUALLY VIA UPI / QR</span>
+                      </div>
+                    </div>
+
+                    {/* Manual UPI Section */}
+                    <div className="space-y-4 rounded-xl border border-[--color-border] p-4 bg-gray-50/50">
+                      {h.paymentConfig?.qrCodeUrl && (
+                        <img
+                          src={h.paymentConfig.qrCodeUrl}
+                          alt="Payment QR code"
+                          className="mx-auto h-40 w-40 rounded-lg border border-[--color-border]"
+                        />
+                      )}
+                      {h.paymentConfig?.upiId && (
+                        <div className="flex items-center justify-center gap-2 text-sm">
+                          <span className="text-[--color-muted]">UPI ID:</span>
+                          <code className="rounded bg-slate-100 px-2 py-0.5">{h.paymentConfig.upiId}</code>
+                          <button
+                            type="button"
+                            onClick={() => navigator.clipboard.writeText(h.paymentConfig?.upiId || "")}
+                            className="text-[--color-primary]"
+                          >
+                            <Copy className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      )}
+                      {h.paymentConfig?.instructions && (
+                        <p className="text-center text-sm text-[--color-muted]">{h.paymentConfig.instructions}</p>
+                      )}
+                      <div>
+                        <Label>Transaction / UTR number</Label>
+                        <Input value={utr} onChange={(e) => setUtr(e.target.value)} placeholder="Enter after completing payment" />
+                      </div>
+                      <Button onClick={handleSubmitUtr} loading={submitPaymentMut.isPending} className="w-full">
+                        Submit payment reference
+                      </Button>
+                    </div>
+                  </div>
+                )}
+
+                {payment && payment.status === "submitted" && (
+                  <div className="flex flex-col items-center gap-3 rounded-xl border border-[--color-border] p-6 text-center">
+                    <Clock className="h-8 w-8 text-[--color-warning]" />
+                    <p className="font-medium text-[--color-text]">Waiting for organizer verification</p>
+                    <p className="text-sm text-[--color-muted]">
+                      Reference submitted: <code>{payment.transactionReference}</code>. You'll be able to finalize your registration once it's verified.
+                    </p>
+                    <Button variant="outline" onClick={() => refetch()}>
+                      Check status
+                    </Button>
+                  </div>
+                )}
+
+                {payment && payment.status === "rejected" && (
+                  <div className="space-y-4 rounded-xl border border-[--color-danger] p-4">
+                    <p className="text-sm text-[--color-danger]">Payment could not be verified: {payment.rejectionReason}</p>
+                    <div>
+                      <Label>Re-enter transaction / UTR number</Label>
+                      <Input value={utr} onChange={(e) => setUtr(e.target.value)} />
+                    </div>
+                    <Button onClick={handleSubmitUtr} loading={submitPaymentMut.isPending}>
+                      Resubmit
+                    </Button>
+                  </div>
+                )}
+
+                {payment && payment.status === "verified" && (
+                  <div className="flex flex-col items-center gap-3 rounded-xl border border-[--color-success] p-6 text-center">
+                    <Check className="h-8 w-8 text-[--color-success]" />
+                    <p className="font-medium text-[--color-text]">Payment verified</p>
+                    <Button onClick={handleFinalize} loading={finalizeMut.isPending}>
+                      Finalize registration
+                    </Button>
+                  </div>
+                )}
+              </>
+            )}
+
+            <div className="flex items-center justify-between pt-4 border-t border-slate-100">
+              <Button type="button" variant="outline" onClick={handleBackFromConfirm}>
+                Back
+              </Button>
+            </div>
+          </div>
+        )}
+
+        {/* ========================================================= */}
+        {/* STEP 5: COMPLETE (confirmation / finalized) */}
+        {/* ========================================================= */}
+        {step === "confirmation" && (
+          <div className="space-y-5">
+            <div>
+              <CardTitle>Step 5 — Complete Registration</CardTitle>
+              <CardDescription>
+                Review your final registration details, then lock in your spot.
+              </CardDescription>
+            </div>
+
+            <div className="w-full space-y-2 rounded-xl border border-[--color-border] bg-slate-50/70 p-4 text-xs font-medium">
+              <div className="flex justify-between">
+                <span className="text-[--color-muted]">Participation Mode:</span>
+                <span className="font-bold text-[var(--hackhub-ink)]">
+                  {registration?.teamFormationMode === "individual" ? "Solo Participant" : "Existing Team"}
+                </span>
+              </div>
+              {team && (
+                <div className="flex justify-between">
+                  <span className="text-[--color-muted]">Team:</span>
+                  <span className="font-bold text-[var(--hackhub-ink)]">
+                    {team.teamName} ({team.members.length} member{team.members.length !== 1 ? "s" : ""})
+                  </span>
+                </div>
+              )}
+              {preferredDomain && (
+                <div className="flex justify-between">
+                  <span className="text-[--color-muted]">Preferred Domain:</span>
+                  <span className="font-bold text-[var(--hackhub-ink)]">{preferredDomain}</span>
+                </div>
+              )}
+              {h.registrationFee > 0 && (
+                <div className="flex justify-between items-center">
+                  <span className="text-[--color-muted]">Payment Status:</span>
+                  {isTeamPaid || payment?.status === "verified" ? (
+                    <span className="text-emerald-600 font-bold flex items-center gap-1">
+                      <Check className="h-3.5 w-3.5" /> Verified
+                    </span>
+                  ) : (
+                    <span className="text-amber-600 font-bold">Pending Payment</span>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {h.registrationFee > 0 && !isTeamPaid && payment?.status !== "verified" ? (
+              <div className="w-full space-y-3 mt-2">
                 <Button
                   onClick={handlePayOnline}
                   loading={onlinePaying || createOrderMut.isPending || verifyOnlineMut.isPending}
@@ -624,11 +1021,39 @@ export function RegistrationWizardPage() {
                 </Button>
               </div>
             ) : (
-              <Button onClick={handleFinalize} loading={finalizeMut.isPending} size="lg" className="w-full">
-                {finalizeMut.isPending ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : null}
-                Complete registration
-              </Button>
+              <div className="space-y-3">
+                <Button onClick={handleFinalize} loading={finalizeMut.isPending} size="lg" className="w-full">
+                  {finalizeMut.isPending ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : null}
+                  Complete Registration
+                </Button>
+              </div>
             )}
+
+            <div className="flex items-center justify-between pt-4 border-t border-slate-100">
+              <Button type="button" variant="outline" onClick={handleBackFromConfirm}>
+                Back
+              </Button>
+            </div>
+          </div>
+        )}
+
+        {/* If already finalized / done: celebration view */}
+        {registration?.status === "registered" && (
+          <div className="flex flex-col items-center gap-4 py-6 text-center">
+            <PartyPopper className="h-12 w-12 text-[var(--hackhub-orange)] animate-bounce" />
+            <CardTitle className="text-2xl font-bold">Registration Confirmed!</CardTitle>
+            <CardDescription className="max-w-md">
+              You are officially registered for <strong>{h.title}</strong>. Your workspace is ready.
+            </CardDescription>
+            <div className="pt-2">
+              <Button
+                onClick={() => navigate(`/student/hackathons/${hackathonId}`, { replace: true })}
+                size="lg"
+                className="font-bold"
+              >
+                Go to Hackathon Workspace
+              </Button>
+            </div>
           </div>
         )}
       </Card>

@@ -76,12 +76,32 @@ const members = async (req, res, next) => {
 // @access Private — Student only
 const skills = async (req, res, next) => {
   try {
-    const { skills: s, technologyPreferences, domainInterests } = req.body;
+    const {
+      skills: s,
+      technologyPreferences,
+      domainInterests,
+      preferredDomain,
+      experienceLevel,
+    } = req.body;
     const registration = await wizard.setSkills(req.params.hackathonId, req.user._id, {
       skills: s,
       technologyPreferences,
       domainInterests,
+      preferredDomain,
+      experienceLevel,
     });
+    res.status(200).json({ success: true, registration });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// @desc  Explicitly set / navigate wizard step (e.g. Back button)
+// @route PATCH /api/registration-wizard/:hackathonId/step
+// @access Private — Student only
+const setStep = async (req, res, next) => {
+  try {
+    const registration = await wizard.setWizardStep(req.params.hackathonId, req.user._id, req.body.step);
     res.status(200).json({ success: true, registration });
   } catch (error) {
     next(error);
@@ -179,6 +199,7 @@ module.exports = {
   teamDetails,
   members,
   skills,
+  setStep,
   initiatePayment,
   submitPayment,
   finalize,

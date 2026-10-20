@@ -186,6 +186,8 @@ export interface Registration {
   skills: string[];
   technologyPreferences: string[];
   domainInterests: string[];
+  preferredDomain?: string;
+  experienceLevel?: string;
   payment: string | null;
   confirmationEmail: {
     status: "not_sent" | "sent" | "failed";
@@ -376,10 +378,23 @@ export interface Team {
   formedByAI: boolean;
   formationMode: TeamFormationModeBackend;
   createdBy: string | null;
+  leader?: Pick<User, "_id" | "name" | "email"> | string | null;
+  isLeader?: boolean;
   assignedProblem: string | null;
   status: TeamStatus;
   currentQualifiedRound?: number;
   roundStatus?: TeamRoundStatus[];
+  isFinalized?: boolean;
+  finalizedAt?: string | null;
+  isPaid?: boolean;
+  payment?: string | null;
+  membershipHistory?: Array<{
+    action: string;
+    actor: any;
+    affectedMember?: any;
+    previousMember?: any;
+    timestamp: string;
+  }>;
   createdAt: string;
   updatedAt: string;
 }

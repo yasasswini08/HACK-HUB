@@ -82,6 +82,27 @@ const createOrder = async (req, res) => {
       return res.status(400).json({ success: false, message: "Please start registration before initiating payment." });
     }
 
+    // Check if team has already paid (One Payment Per Team)
+    if (registration.team) {
+      const team = await Team.findById(registration.team);
+      if (team && (team.isPaid || team.payment)) {
+        const teamPayment = team.payment ? await Payment.findById(team.payment) : null;
+        if (team.isPaid || (teamPayment && teamPayment.status === "verified")) {
+          if (!registration.payment && team.payment) {
+            registration.payment = team.payment;
+            registration.currentStep = "confirmation";
+            await registration.save();
+          }
+          return res.status(200).json({
+            success: true,
+            alreadyPaid: true,
+            message: "Registration fee for this team has already been paid by the Team Leader. You do not need to pay again.",
+            paymentId: team.payment,
+          });
+        }
+      }
+    }
+
     let payment = registration.payment ? await Payment.findById(registration.payment) : null;
     if (payment && payment.status === "verified") {
       return res.status(400).json({ success: false, message: "Payment has already been verified for this registration." });
@@ -441,9 +462,18 @@ const verifyPayment = async (req, res) => {
             await Hackathon.findByIdAndUpdate(payment.hackathon, { $inc: { registrationCount: 1 } });
           }
 
-          // Activate team if linked
-          if (registration.team) {
-            await Team.findByIdAndUpdate(registration.team, { status: "active" });
+          // Activate team and mark team paid (One Payment Per Team)
+          const linkedTeamId = registration.team || payment.team;
+          if (linkedTeamId) {
+            await Team.findByIdAndUpdate(linkedTeamId, {
+              status: "active",
+              isPaid: true,
+              payment: payment._id,
+            });
+            await Registration.updateMany(
+              { team: linkedTeamId, hackathon: payment.hackathon },
+              { $set: { payment: payment._id, currentStep: "confirmation" } }
+            );
           }
         }
       }

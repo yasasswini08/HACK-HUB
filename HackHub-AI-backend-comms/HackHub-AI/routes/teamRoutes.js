@@ -26,6 +26,10 @@ const {
   getMyTeam,
   finalizeTeam,
   finalizeTeams,
+  changeTeamLeader,
+  addTeamMember,
+  removeTeamMember,
+  replaceTeamMember,
 } = require("../controllers/teamController");
 
 // Import middleware
@@ -141,6 +145,58 @@ router.patch(
   protect,
   authorize("organizer", "admin"),
   finalizeTeam
+);
+
+
+// =============================================
+// PATCH /api/teams/:hackathonId/:teamId/leader
+// =============================================
+// Transfer team leadership.
+// Allowed: Current Team Leader, Organizer (owner), Admin
+router.patch(
+  "/:hackathonId/:teamId/leader",
+  protect,
+  authorize("student", "organizer", "admin"),
+  changeTeamLeader
+);
+
+
+// =============================================
+// POST /api/teams/:hackathonId/:teamId/members
+// =============================================
+// Add member before finalization.
+// Allowed: Team Leader, Organizer (owner), Admin
+router.post(
+  "/:hackathonId/:teamId/members",
+  protect,
+  authorize("student", "organizer", "admin"),
+  addTeamMember
+);
+
+
+// =============================================
+// DELETE /api/teams/:hackathonId/:teamId/members/:memberId
+// =============================================
+// Remove member before finalization.
+// Allowed: Team Leader, Organizer (owner), Admin
+router.delete(
+  "/:hackathonId/:teamId/members/:memberId",
+  protect,
+  authorize("student", "organizer", "admin"),
+  removeTeamMember
+);
+
+
+// =============================================
+// PUT /api/teams/:hackathonId/:teamId/members/replace
+// =============================================
+// Replace member before finalization.
+// Allowed: Team Leader, Organizer (owner), Admin
+router.put(
+  "/:hackathonId/:teamId/members/replace",
+  protect,
+  authorize("student", "organizer", "admin"),
+  replaceTeamMember
 );
 
 

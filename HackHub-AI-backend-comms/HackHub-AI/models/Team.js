@@ -144,6 +144,24 @@ const teamSchema = new mongoose.Schema(
       default: null,
     },
 
+    // ------------------------------------------
+    // leader: The designated student team leader.
+    //
+    // The Team Leader holds authoritative permissions to:
+    //   - Create, edit, save drafts for the team
+    //   - Officially submit / resubmit round deliverables
+    //   - Transfer leadership to another team member
+    //
+    // Defaults to createdBy (for manual teams) or
+    // members[0] (for AI teams).
+    // ------------------------------------------
+    leader: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      default: null,
+      index: true,
+    },
+
     description: {
       type: String,
       trim: true,
@@ -226,6 +244,75 @@ const teamSchema = new mongoose.Schema(
         qualifiedAt: { type: Date, default: null },
       },
     ],
+
+    // ------------------------------------------
+    // Membership Locking and Finalization State
+    // ------------------------------------------
+    // When isFinalized is true, team membership is locked.
+    // Finalized teams cannot add, remove, or replace members.
+    // ------------------------------------------
+    isFinalized: {
+      type: Boolean,
+      default: false,
+    },
+
+    finalizedAt: {
+      type: Date,
+      default: null,
+    },
+
+    // ------------------------------------------
+    // One Payment Per Team
+    // ------------------------------------------
+    // When true, the registration fee has been paid for the
+    // entire team. Individual teammates do not pay again.
+    // ------------------------------------------
+    isPaid: {
+      type: Boolean,
+      default: false,
+    },
+
+    payment: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Payment",
+      default: null,
+    },
+
+    // ------------------------------------------
+    // Audit log for roster mutations before finalization
+    // ------------------------------------------
+    membershipHistory: [
+      {
+        action: {
+          type: String,
+          enum: ["add", "remove", "replace"],
+          required: true,
+        },
+        actor: {
+          type: mongoose.Schema.Types.ObjectId,
+          ref: "User",
+          required: true,
+        },
+        affectedMember: {
+          type: mongoose.Schema.Types.ObjectId,
+          ref: "User",
+          default: null,
+        },
+        previousMember: {
+          type: mongoose.Schema.Types.ObjectId,
+          ref: "User",
+          default: null,
+        },
+        timestamp: {
+          type: Date,
+          default: Date.now,
+        },
+        reason: {
+          type: String,
+          default: "",
+        },
+      },
+    ],
   },
 
   // ------------------------------------------
@@ -239,6 +326,53 @@ const teamSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
+
+// Pre-save hook: Ensure leader is assigned if members exist
+teamSchema.pre("save", function (next) {
+  if (!this.leader && Array.isArray(this.members) && this.members.length > 0) {
+    if (this.createdBy && this.members.some((m) => m && m.toString() === this.createdBy.toString())) {
+      this.leader = this.createdBy;
+    } else {
+      this.leader = this.members[0];
+    }
+  }
+  next();
+});
+
+// Instance method to resolve authoritative leader ID string
+teamSchema.methods.getLeaderId = function () {
+  if (this.leader) {
+    return this.leader._id ? this.leader._id.toString() : this.leader.toString();
+  }
+  if (this.createdBy && Array.isArray(this.members)) {
+    const createdById = this.createdBy._id ? this.createdBy._id.toString() : this.createdBy.toString();
+    const isMember = this.members.some((m) => (m?._id ? m._id.toString() : m?.toString()) === createdById);
+    if (isMember) return createdById;
+  }
+  if (Array.isArray(this.members) && this.members.length > 0) {
+    const first = this.members[0];
+    return first?._id ? first._id.toString() : first?.toString();
+  }
+  return null;
+};
+
+// Static helper to resolve leader ID from plain or populated document
+teamSchema.statics.resolveLeaderId = function (team) {
+  if (!team) return null;
+  if (team.leader) {
+    return team.leader._id ? team.leader._id.toString() : team.leader.toString();
+  }
+  if (team.createdBy && Array.isArray(team.members)) {
+    const createdById = team.createdBy._id ? team.createdBy._id.toString() : team.createdBy.toString();
+    const isMember = team.members.some((m) => (m?._id ? m._id.toString() : m?.toString()) === createdById);
+    if (isMember) return createdById;
+  }
+  if (Array.isArray(team.members) && team.members.length > 0) {
+    const first = team.members[0];
+    return first?._id ? first._id.toString() : first?.toString();
+  }
+  return null;
+};
 
 // =============================================
 // Compound Index — One team per number per hackathon

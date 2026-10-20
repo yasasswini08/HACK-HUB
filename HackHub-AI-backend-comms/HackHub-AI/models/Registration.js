@@ -160,6 +160,16 @@ const registrationSchema = new mongoose.Schema(
       type: [String],
       default: [],
     },
+    preferredDomain: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+    experienceLevel: {
+      type: String,
+      enum: ["beginner", "intermediate", "advanced", ""],
+      default: "beginner",
+    },
 
     // ------------------------------------------
     // payment: Reference to this registration's Payment

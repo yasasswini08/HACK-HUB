@@ -45,10 +45,21 @@ export const registrationWizardApi = {
 
   setSkills: (
     hackathonId: string,
-    payload: { skills: string[]; technologyPreferences: string[]; domainInterests: string[] }
+    payload: {
+      skills: string[];
+      technologyPreferences?: string[];
+      domainInterests?: string[];
+      preferredDomain?: string;
+      experienceLevel?: string;
+    }
   ) =>
     apiClient
       .patch<{ success: boolean; registration: Registration }>(`/registration-wizard/${hackathonId}/skills`, payload)
+      .then((r) => r.data),
+
+  setWizardStep: (hackathonId: string, step: import("@/types").RegistrationStep) =>
+    apiClient
+      .patch<{ success: boolean; registration: Registration }>(`/registration-wizard/${hackathonId}/step`, { step })
       .then((r) => r.data),
 
   initiatePayment: (hackathonId: string) =>

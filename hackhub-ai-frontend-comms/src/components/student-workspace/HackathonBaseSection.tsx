@@ -12,10 +12,12 @@ import {
   Video,
   Presentation,
   ShieldCheck,
+  ShieldAlert,
   Bot,
   Send,
   Loader2,
   Lock,
+  Crown,
   Layers,
   Clock,
   History,
@@ -38,6 +40,7 @@ import {
 import { useSaveDraft, useSubmitProject } from "@/hooks/useSubmissions";
 import { useStudentPreCheck } from "@/hooks/useOriginality";
 import { useAskAssistant, useInvalidateWorkspace } from "@/hooks/useStudentWorkspace";
+import { useAuth } from "@/hooks/useAuth";
 import { submissionsApi } from "@/api/submissions";
 import { useToast } from "@/hooks/useToast";
 import { useReviewRounds } from "@/hooks/useReviewRounds";
@@ -230,6 +233,18 @@ export function HackathonBaseSection({ data }: HackathonBaseSectionProps) {
   const isLocked =
     roundInfo.isLocked || !isSelectedRoundSubmissionsOpen || !isSelectedRoundActive;
 
+  // Authoritative Team Leader identification
+  const { user } = useAuth();
+  const leaderId = team?.leader?._id || (typeof team?.leader === "string" ? team.leader : null);
+  const isLeader =
+    data?.isLeader !== undefined
+      ? Boolean(data.isLeader)
+      : team?.isLeader !== undefined
+      ? Boolean(team.isLeader)
+      : Boolean(leaderId && user?._id && leaderId.toString() === user._id.toString());
+  const leaderName = team?.leader?.name || "Team Leader";
+  const isInputDisabled = isLocked || !isLeader;
+
   // Countdown timer derived from persisted deadline or end date
   const roundDeadline = selectedRound?.deadline || selectedRound?.endAt || hackathon?.submissionDeadline;
   const countdown = useCountdownTimer(
@@ -365,6 +380,10 @@ export function HackathonBaseSection({ data }: HackathonBaseSectionProps) {
   };
 
   const handleSaveDraft = async () => {
+    if (!isLeader) {
+      toast(`Only your Team Leader (${leaderName}) can edit or save draft deliverables for this round.`, "error");
+      return;
+    }
     if (isLocked) {
       toast(roundInfo.lockReason || "Submissions for this round are locked.", "error");
       return;
@@ -397,6 +416,10 @@ export function HackathonBaseSection({ data }: HackathonBaseSectionProps) {
   };
 
   const handleSubmitFinal = async () => {
+    if (!isLeader) {
+      toast(`Only your Team Leader (${leaderName}) can submit deliverables for this round.`, "error");
+      return;
+    }
     if (isLocked) {
       toast(roundInfo.lockReason || "Submissions for this round are locked.", "error");
       return;
@@ -608,6 +631,22 @@ export function HackathonBaseSection({ data }: HackathonBaseSectionProps) {
         </div>
       )}
 
+      {/* Read-Only State for Non-Leader Team Members */}
+      {!isLeader && (
+        <div className="rounded-xl border-2 border-amber-300 bg-amber-50 p-4 text-xs font-medium text-amber-900 flex items-start gap-3 shadow-[2px_2px_0_#FCD34D]">
+          <ShieldAlert className="h-5 w-5 text-amber-700 shrink-0 mt-0.5" />
+          <div className="flex-1">
+            <div className="flex items-center gap-2">
+              <span className="font-extrabold text-sm">Read-Only View · Team Member</span>
+              <Badge tone="warning" className="text-[10px]">Non-Leader</Badge>
+            </div>
+            <p className="mt-1 text-amber-800 leading-relaxed">
+              Only your Team Leader (<span className="font-bold text-amber-950">{leaderName}</span>) can create, edit, or submit deliverables for this round. You have live read access to review draft status, deliverables, timestamps, and evaluation feedback.
+            </p>
+          </div>
+        </div>
+      )}
+
       {/* 4. Main 2-Column Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* Left Column: Project Information Form (~60%) */}
@@ -667,7 +706,7 @@ export function HackathonBaseSection({ data }: HackathonBaseSectionProps) {
                       id="title"
                       placeholder="e.g. EcoRoute — AI Dynamic Routing for Clean Logistics"
                       value={form.title}
-                      disabled={isLocked}
+                      disabled={isInputDisabled}
                       onChange={(e) => setForm({ ...form, title: e.target.value })}
                       className="mt-1 border-2 border-[var(--hackhub-ink)]/20 rounded-xl text-xs sm:text-sm font-medium bg-white"
                     />
@@ -706,7 +745,7 @@ export function HackathonBaseSection({ data }: HackathonBaseSectionProps) {
                       rows={3}
                       placeholder="Describe the specific real-world challenge, target users, pain points, and constraints you are addressing..."
                       value={form.problemStatementText}
-                      disabled={isLocked}
+                      disabled={isInputDisabled}
                       onChange={(e) => setForm({ ...form, problemStatementText: e.target.value })}
                       className="mt-1 border-2 border-[var(--hackhub-ink)]/20 rounded-xl text-xs sm:text-sm font-medium bg-white"
                     />
@@ -724,7 +763,7 @@ export function HackathonBaseSection({ data }: HackathonBaseSectionProps) {
                       rows={4}
                       placeholder="Explain your proposed solution: what it is, how it works, user flow, and how it directly solves the problem..."
                       value={form.proposedSolution}
-                      disabled={isLocked}
+                      disabled={isInputDisabled}
                       onChange={(e) => setForm({ ...form, proposedSolution: e.target.value })}
                       className="mt-1 border-2 border-[var(--hackhub-ink)]/20 rounded-xl text-xs sm:text-sm font-medium bg-white"
                     />
@@ -742,7 +781,7 @@ export function HackathonBaseSection({ data }: HackathonBaseSectionProps) {
                       rows={3}
                       placeholder="Highlight what makes your solution novel, differentiation from existing alternatives, and measurable expected impact..."
                       value={form.coreInnovation}
-                      disabled={isLocked}
+                      disabled={isInputDisabled}
                       onChange={(e) => setForm({ ...form, coreInnovation: e.target.value })}
                       className="mt-1 border-2 border-[var(--hackhub-ink)]/20 rounded-xl text-xs sm:text-sm font-medium bg-white"
                     />
@@ -775,7 +814,7 @@ export function HackathonBaseSection({ data }: HackathonBaseSectionProps) {
                         id="pitchDeckUrl"
                         placeholder="https://docs.google.com/presentation/d/..."
                         value={form.pitchDeckUrl}
-                        disabled={isLocked}
+                        disabled={isInputDisabled}
                         onChange={(e) =>
                           setForm({ ...form, pitchDeckUrl: e.target.value, presentationLink: e.target.value })
                         }
@@ -794,7 +833,7 @@ export function HackathonBaseSection({ data }: HackathonBaseSectionProps) {
                         id="ideaDocumentUrl"
                         placeholder="https://drive.google.com/file/d/..."
                         value={form.ideaDocumentUrl}
-                        disabled={isLocked}
+                        disabled={isInputDisabled}
                         onChange={(e) => setForm({ ...form, ideaDocumentUrl: e.target.value })}
                         className="mt-1 border-2 border-[var(--hackhub-ink)]/20 rounded-xl text-xs font-mono bg-white"
                       />
@@ -812,7 +851,7 @@ export function HackathonBaseSection({ data }: HackathonBaseSectionProps) {
                       id="architectureDocumentUrl"
                       placeholder="https://miro.com/... or Figma or Drive link"
                       value={form.architectureDocumentUrl}
-                      disabled={isLocked}
+                      disabled={isInputDisabled}
                       onChange={(e) => setForm({ ...form, architectureDocumentUrl: e.target.value })}
                       className="mt-1 border-2 border-[var(--hackhub-ink)]/20 rounded-xl text-xs font-mono bg-white"
                     />
@@ -841,7 +880,7 @@ export function HackathonBaseSection({ data }: HackathonBaseSectionProps) {
                       id="techStack"
                       placeholder="e.g. React, Node.js, Python, PostgreSQL, Hugging Face"
                       value={form.techStack}
-                      disabled={isLocked}
+                      disabled={isInputDisabled}
                       onChange={(e) => setForm({ ...form, techStack: e.target.value })}
                       className="mt-1 border-2 border-[var(--hackhub-ink)]/20 rounded-xl text-xs sm:text-sm font-medium bg-white"
                     />
@@ -859,7 +898,7 @@ export function HackathonBaseSection({ data }: HackathonBaseSectionProps) {
                       rows={2}
                       placeholder="Optional notes on planned execution milestones, API architecture, or models to be trained..."
                       value={form.implementationApproach}
-                      disabled={isLocked}
+                      disabled={isInputDisabled}
                       onChange={(e) => setForm({ ...form, implementationApproach: e.target.value })}
                       className="mt-1 border-2 border-[var(--hackhub-ink)]/20 rounded-xl text-xs sm:text-sm font-medium bg-white"
                     />
@@ -867,35 +906,42 @@ export function HackathonBaseSection({ data }: HackathonBaseSectionProps) {
                 </div>
 
                 {/* Round 1 Action Buttons */}
-                <div className="flex flex-wrap items-center gap-3 pt-3">
-                  <Button
-                    type="button"
-                    onClick={handleSaveDraft}
-                    disabled={isLocked || saveDraftMut.isPending}
-                    className="bg-[#FF6534] hover:bg-[#E55729] text-white border-2 border-[var(--hackhub-ink)] rounded-full font-bold text-xs sm:text-sm px-6 py-2.5 shadow-[2px_2px_0_var(--hackhub-ink)] flex items-center gap-2"
-                  >
-                    {saveDraftMut.isPending ? (
-                      <Loader2 className="h-4 w-4 animate-spin" />
-                    ) : (
-                      <Save className="h-4 w-4" />
-                    )}
-                    Save Draft
-                  </Button>
+                {!isLeader ? (
+                  <div className="flex items-center gap-2.5 rounded-2xl border-2 border-amber-300 bg-amber-50 px-5 py-3 text-xs font-bold text-amber-900 shadow-[2px_2px_0_#FCD34D]">
+                    <Lock className="h-4 w-4 text-amber-700 shrink-0" />
+                    <span>Only your Team Leader ({leaderName}) can edit drafts or submit Round 1.</span>
+                  </div>
+                ) : (
+                  <div className="flex flex-wrap items-center gap-3 pt-3">
+                    <Button
+                      type="button"
+                      onClick={handleSaveDraft}
+                      disabled={isInputDisabled || saveDraftMut.isPending}
+                      className="bg-[#FF6534] hover:bg-[#E55729] text-white border-2 border-[var(--hackhub-ink)] rounded-full font-bold text-xs sm:text-sm px-6 py-2.5 shadow-[2px_2px_0_var(--hackhub-ink)] flex items-center gap-2"
+                    >
+                      {saveDraftMut.isPending ? (
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                      ) : (
+                        <Save className="h-4 w-4" />
+                      )}
+                      Save Draft
+                    </Button>
 
-                  <Button
-                    type="button"
-                    onClick={() => setConfirmSubmitOpen(true)}
-                    disabled={isLocked || submitMut.isPending}
-                    className="bg-white hover:bg-slate-50 text-[var(--hackhub-ink)] border-2 border-[var(--hackhub-ink)] rounded-full font-bold text-xs sm:text-sm px-6 py-2.5 shadow-[2px_2px_0_var(--hackhub-ink)] flex items-center gap-2"
-                  >
-                    {submitMut.isPending ? (
-                      <Loader2 className="h-4 w-4 animate-spin" />
-                    ) : (
-                      <Send className="h-4 w-4" />
-                    )}
-                    Submit Idea for Round 1
-                  </Button>
-                </div>
+                    <Button
+                      type="button"
+                      onClick={() => setConfirmSubmitOpen(true)}
+                      disabled={isInputDisabled || submitMut.isPending}
+                      className="bg-white hover:bg-slate-50 text-[var(--hackhub-ink)] border-2 border-[var(--hackhub-ink)] rounded-full font-bold text-xs sm:text-sm px-6 py-2.5 shadow-[2px_2px_0_var(--hackhub-ink)] flex items-center gap-2"
+                    >
+                      {submitMut.isPending ? (
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                      ) : (
+                        <Send className="h-4 w-4" />
+                      )}
+                      Submit Idea for Round 1
+                    </Button>
+                  </div>
+                )}
               </div>
             ) : (
               /* ========================================================
@@ -913,7 +959,7 @@ export function HackathonBaseSection({ data }: HackathonBaseSectionProps) {
                     id="title"
                     placeholder="e.g. AI-Powered Autonomous Fleet Coordinator"
                     value={form.title}
-                    disabled={isLocked}
+                    disabled={isInputDisabled}
                     onChange={(e) => setForm({ ...form, title: e.target.value })}
                     className="mt-1 border-2 border-[var(--hackhub-ink)]/20 rounded-xl text-xs sm:text-sm font-medium"
                   />
@@ -933,7 +979,7 @@ export function HackathonBaseSection({ data }: HackathonBaseSectionProps) {
                     rows={4}
                     placeholder="Describe your solution architecture, technical depth, backend endpoints, data pipeline, and progress..."
                     value={form.description}
-                    disabled={isLocked}
+                    disabled={isInputDisabled}
                     onChange={(e) => setForm({ ...form, description: e.target.value })}
                     className="mt-1 border-2 border-[var(--hackhub-ink)]/20 rounded-xl text-xs sm:text-sm font-medium"
                   />
@@ -950,7 +996,7 @@ export function HackathonBaseSection({ data }: HackathonBaseSectionProps) {
                     id="techStack"
                     placeholder="React, TypeScript, Python, FastAPI, MongoDB, PyTorch"
                     value={form.techStack}
-                    disabled={isLocked}
+                    disabled={isInputDisabled}
                     onChange={(e) => setForm({ ...form, techStack: e.target.value })}
                     className="mt-1 border-2 border-[var(--hackhub-ink)]/20 rounded-xl text-xs sm:text-sm font-medium"
                   />
@@ -970,7 +1016,7 @@ export function HackathonBaseSection({ data }: HackathonBaseSectionProps) {
                       id="githubLink"
                       placeholder="https://github.com/your-org/your-repo"
                       value={form.githubLink}
-                      disabled={isLocked}
+                      disabled={isInputDisabled}
                       onChange={(e) => setForm({ ...form, githubLink: e.target.value })}
                       className="mt-1 border-2 border-[var(--hackhub-ink)]/20 rounded-xl text-xs font-mono"
                     />
@@ -988,7 +1034,7 @@ export function HackathonBaseSection({ data }: HackathonBaseSectionProps) {
                       id="demoLink"
                       placeholder="https://your-demo.vercel.app"
                       value={form.demoLink}
-                      disabled={isLocked}
+                      disabled={isInputDisabled}
                       onChange={(e) => setForm({ ...form, demoLink: e.target.value })}
                       className="mt-1 border-2 border-[var(--hackhub-ink)]/20 rounded-xl text-xs font-mono"
                     />
@@ -1007,7 +1053,7 @@ export function HackathonBaseSection({ data }: HackathonBaseSectionProps) {
                     id="presentationLink"
                     placeholder="https://docs.google.com/presentation/d/..."
                     value={form.presentationLink}
-                    disabled={isLocked}
+                    disabled={isInputDisabled}
                     onChange={(e) => setForm({ ...form, presentationLink: e.target.value })}
                     className="mt-1 border-2 border-[var(--hackhub-ink)]/20 rounded-xl text-xs font-mono"
                   />
@@ -1024,42 +1070,49 @@ export function HackathonBaseSection({ data }: HackathonBaseSectionProps) {
                     id="videoLink"
                     placeholder="https://youtube.com/watch?v=... or loom.com"
                     value={form.videoLink}
-                    disabled={isLocked}
+                    disabled={isInputDisabled}
                     onChange={(e) => setForm({ ...form, videoLink: e.target.value })}
                     className="mt-1 border-2 border-[var(--hackhub-ink)]/20 rounded-xl text-xs font-mono"
                   />
                 </div>
 
                 {/* Action Buttons Row */}
-                <div className="flex flex-wrap items-center gap-3 pt-3">
-                  <Button
-                    type="button"
-                    onClick={handleSaveDraft}
-                    disabled={isLocked || saveDraftMut.isPending}
-                    className="bg-[#FF6534] hover:bg-[#E55729] text-white border-2 border-[var(--hackhub-ink)] rounded-full font-bold text-xs sm:text-sm px-6 py-2.5 shadow-[2px_2px_0_var(--hackhub-ink)] flex items-center gap-2"
-                  >
-                    {saveDraftMut.isPending ? (
-                      <Loader2 className="h-4 w-4 animate-spin" />
-                    ) : (
-                      <Save className="h-4 w-4" />
-                    )}
-                    Save Draft
-                  </Button>
+                {!isLeader ? (
+                  <div className="flex items-center gap-2.5 rounded-2xl border-2 border-amber-300 bg-amber-50 px-5 py-3 text-xs font-bold text-amber-900 shadow-[2px_2px_0_#FCD34D]">
+                    <Lock className="h-4 w-4 text-amber-700 shrink-0" />
+                    <span>Only your Team Leader ({leaderName}) can edit drafts or submit Round {selectedRoundNumber}.</span>
+                  </div>
+                ) : (
+                  <div className="flex flex-wrap items-center gap-3 pt-3">
+                    <Button
+                      type="button"
+                      onClick={handleSaveDraft}
+                      disabled={isInputDisabled || saveDraftMut.isPending}
+                      className="bg-[#FF6534] hover:bg-[#E55729] text-white border-2 border-[var(--hackhub-ink)] rounded-full font-bold text-xs sm:text-sm px-6 py-2.5 shadow-[2px_2px_0_var(--hackhub-ink)] flex items-center gap-2"
+                    >
+                      {saveDraftMut.isPending ? (
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                      ) : (
+                        <Save className="h-4 w-4" />
+                      )}
+                      Save Draft
+                    </Button>
 
-                  <Button
-                    type="button"
-                    onClick={() => setConfirmSubmitOpen(true)}
-                    disabled={isLocked || submitMut.isPending}
-                    className="bg-white hover:bg-slate-50 text-[var(--hackhub-ink)] border-2 border-[var(--hackhub-ink)] rounded-full font-bold text-xs sm:text-sm px-6 py-2.5 shadow-[2px_2px_0_var(--hackhub-ink)] flex items-center gap-2"
-                  >
-                    {submitMut.isPending ? (
-                      <Loader2 className="h-4 w-4 animate-spin" />
-                    ) : (
-                      <Send className="h-4 w-4" />
-                    )}
-                    Submit Round {selectedRoundNumber}
-                  </Button>
-                </div>
+                    <Button
+                      type="button"
+                      onClick={() => setConfirmSubmitOpen(true)}
+                      disabled={isInputDisabled || submitMut.isPending}
+                      className="bg-white hover:bg-slate-50 text-[var(--hackhub-ink)] border-2 border-[var(--hackhub-ink)] rounded-full font-bold text-xs sm:text-sm px-6 py-2.5 shadow-[2px_2px_0_var(--hackhub-ink)] flex items-center gap-2"
+                    >
+                      {submitMut.isPending ? (
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                      ) : (
+                        <Send className="h-4 w-4" />
+                      )}
+                      Submit Round {selectedRoundNumber}
+                    </Button>
+                  </div>
+                )}
               </div>
             )}
           </div>

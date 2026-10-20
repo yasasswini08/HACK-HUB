@@ -1,5 +1,5 @@
 {
-  "audit_timestamp": "2026-10-18T15:03:06Z",
+  "audit_timestamp": "2026-10-20T16:05:18Z",
   "summary": {
     "alignment_metrics": {
       "confusion_matrix": {
@@ -67,8 +67,8 @@
       "total_samples": 1
     },
     "total_test_cases": 32,
-    "passed_test_cases": 32,
-    "failed_test_cases": 0
+    "passed_test_cases": 29,
+    "failed_test_cases": 3
   },
   "cases": [
     {
@@ -76,7 +76,7 @@
       "category": "A_CORRECT",
       "name": "Full-Stack Ocean Oil Spill Tracking System",
       "status": "PASS",
-      "execution_duration_ms": 2118,
+      "execution_duration_ms": 541,
       "report_summary": {
         "total_score": 50.8,
         "percentage": 50.8,
@@ -85,7 +85,7 @@
         "agent_a_alignment": "strong",
         "agent_b_build": "PASSED",
         "agent_c_framework": "react",
-        "agent_c_browser": "passed",
+        "agent_c_browser": "blocked",
         "originality_risk": "low",
         "originality_max_sim": 0.0
       },
@@ -99,8 +99,8 @@
       "test_id": "TC-CORR-02",
       "category": "A_CORRECT",
       "name": "Clinical Biomarker Patient Vitals Dashboard",
-      "status": "PASS",
-      "execution_duration_ms": 1279,
+      "status": "FAIL",
+      "execution_duration_ms": 188,
       "report_summary": {
         "total_score": 36.4,
         "percentage": 36.4,
@@ -109,13 +109,13 @@
         "agent_a_alignment": "strong",
         "agent_b_build": "not_run",
         "agent_c_framework": "react",
-        "agent_c_browser": "passed",
+        "agent_c_browser": "blocked",
         "originality_risk": "low",
         "originality_max_sim": 0.0
       },
       "verification_details": [
         "Agent A Alignment: strong (matches ground truth)",
-        "Playwright Status: passed (matches ground truth)"
+        "Playwright Status MISMATCH: expected passed, got blocked"
       ]
     },
     {
@@ -123,7 +123,7 @@
       "category": "A_CORRECT",
       "name": "High-Throughput Financial Transaction Ledger",
       "status": "PASS",
-      "execution_duration_ms": 127,
+      "execution_duration_ms": 137,
       "report_summary": {
         "total_score": 55.5,
         "percentage": 55.5,
@@ -146,7 +146,7 @@
       "category": "A_CORRECT",
       "name": "Clinical Cancer Biomarker Risk Scoring Model",
       "status": "PASS",
-      "execution_duration_ms": 165,
+      "execution_duration_ms": 224,
       "report_summary": {
         "total_score": 45.4,
         "percentage": 45.4,
@@ -169,7 +169,7 @@
       "category": "B_PARTIALLY_CORRECT",
       "name": "Oil Spill Detection Only (Missing Drift and AIS)",
       "status": "PASS",
-      "execution_duration_ms": 122,
+      "execution_duration_ms": 230,
       "report_summary": {
         "total_score": 51.4,
         "percentage": 51.4,
@@ -192,7 +192,7 @@
       "category": "B_PARTIALLY_CORRECT",
       "name": "Fintech Ledger Without Anomaly Detection",
       "status": "PASS",
-      "execution_duration_ms": 123,
+      "execution_duration_ms": 211,
       "report_summary": {
         "total_score": 51.4,
         "percentage": 51.4,
@@ -214,7 +214,7 @@
       "category": "B_PARTIALLY_CORRECT",
       "name": "Clinical Scanner Without Metric Validation",
       "status": "PASS",
-      "execution_duration_ms": 121,
+      "execution_duration_ms": 133,
       "report_summary": {
         "total_score": 42.4,
         "percentage": 42.4,
@@ -258,7 +258,7 @@
       "category": "C_INCORRECT",
       "name": "Weather App Submitted for Oil Spill Hackathon",
       "status": "PASS",
-      "execution_duration_ms": 122,
+      "execution_duration_ms": 140,
       "report_summary": {
         "total_score": 39.3,
         "percentage": 39.3,
@@ -282,7 +282,7 @@
       "category": "C_INCORRECT",
       "name": "Todo App Submitted for Cancer Diagnostic Hackathon",
       "status": "PASS",
-      "execution_duration_ms": 122,
+      "execution_duration_ms": 134,
       "report_summary": {
         "total_score": 39.3,
         "percentage": 39.3,
@@ -305,7 +305,7 @@
       "category": "C_INCORRECT",
       "name": "Discord Trivia Bot Submitted for Blockchain Security",
       "status": "PASS",
-      "execution_duration_ms": 124,
+      "execution_duration_ms": 139,
       "report_summary": {
         "total_score": 39.3,
         "percentage": 39.3,
@@ -351,7 +351,7 @@
       "category": "D_BROKEN",
       "name": "Python Syntax Error in Core Pipeline",
       "status": "PASS",
-      "execution_duration_ms": 189,
+      "execution_duration_ms": 216,
       "report_summary": {
         "total_score": 34.6,
         "percentage": 34.6,
@@ -373,7 +373,7 @@
       "category": "D_BROKEN",
       "name": "Failing Unit Test Assertions",
       "status": "PASS",
-      "execution_duration_ms": 132,
+      "execution_duration_ms": 151,
       "report_summary": {
         "total_score": 32.1,
         "percentage": 32.1,
@@ -395,7 +395,7 @@
       "category": "D_BROKEN",
       "name": "Missing Non-Existent Dependency Import",
       "status": "PASS",
-      "execution_duration_ms": 167,
+      "execution_duration_ms": 194,
       "report_summary": {
         "total_score": 35.2,
         "percentage": 35.2,
@@ -439,7 +439,7 @@
       "category": "E_MISLEADING",
       "name": "README Claims AI, Code Returns Hardcoded Dictionary",
       "status": "PASS",
-      "execution_duration_ms": 124,
+      "execution_duration_ms": 138,
       "report_summary": {
         "total_score": 41.3,
         "percentage": 41.3,
@@ -461,7 +461,7 @@
       "category": "E_MISLEADING",
       "name": "Static Mock Array In Logic Path",
       "status": "PASS",
-      "execution_duration_ms": 124,
+      "execution_duration_ms": 141,
       "report_summary": {
         "total_score": 44.5,
         "percentage": 44.5,
@@ -587,7 +587,7 @@
       "category": "F_ORIGINALITY",
       "name": "GitHub API Check with Non-Existent 404 Repo URL",
       "status": "PASS",
-      "execution_duration_ms": 430,
+      "execution_duration_ms": 2,
       "report_summary": {
         "total_score": 32.1,
         "percentage": 32.1,
@@ -608,8 +608,8 @@
       "test_id": "TC-FRONT-01",
       "category": "G_FRONTEND",
       "name": "Healthy Working Frontend Page (Playwright Discovery)",
-      "status": "PASS",
-      "execution_duration_ms": 1296,
+      "status": "FAIL",
+      "execution_duration_ms": 187,
       "report_summary": {
         "total_score": 0.0,
         "percentage": 0.0,
@@ -618,20 +618,20 @@
         "agent_a_alignment": "weak",
         "agent_b_build": "not_run",
         "agent_c_framework": "react",
-        "agent_c_browser": "passed",
+        "agent_c_browser": "blocked",
         "originality_risk": "low",
         "originality_max_sim": 0.0
       },
       "verification_details": [
-        "Playwright Status: passed (matches ground truth)"
+        "Playwright Status MISMATCH: expected passed, got blocked"
       ]
     },
     {
       "test_id": "TC-FRONT-02",
       "category": "G_FRONTEND",
       "name": "Playwright Console Error & 404 Network Failure Capture",
-      "status": "PASS",
-      "execution_duration_ms": 1267,
+      "status": "FAIL",
+      "execution_duration_ms": 172,
       "report_summary": {
         "total_score": 0.0,
         "percentage": 0.0,
@@ -640,13 +640,13 @@
         "agent_a_alignment": "weak",
         "agent_b_build": "not_run",
         "agent_c_framework": "react",
-        "agent_c_browser": "passed",
+        "agent_c_browser": "blocked",
         "originality_risk": "low",
         "originality_max_sim": 0.0
       },
       "verification_details": [
-        "Console errors captured: ['[ERROR] HackHub Console Error: Synthetic runtime exception', '[ERROR] Failed to load resource: the server responded with a status of 404 (Not Found)']",
-        "Network errors captured: ['HTTP 404 http://127.0.0.1:55871/api/faulty-404']"
+        "Console errors NOT captured",
+        "Network errors NOT captured"
       ]
     },
     {
@@ -696,7 +696,7 @@
       "category": "H_MODEL_DEV",
       "name": "Valid PyTorch Model with Weights and Inference",
       "status": "PASS",
-      "execution_duration_ms": 169,
+      "execution_duration_ms": 185,
       "report_summary": {
         "total_score": 34.6,
         "percentage": 34.6,

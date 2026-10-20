@@ -94,8 +94,9 @@ const getWorkspaceData = async (hackathonId, studentId) => {
         { leader: studentId },
       ],
     })
-      .populate("members", "name email skills interests preferredDomain experienceLevel")
+      .populate("members", "name email skills interests preferredDomain experienceLevel college bio")
       .populate("assignedProblem")
+      .populate("leader", "name email skills college bio")
       .lean(),
 
     ReviewRound.find({ hackathon: hackathonId })
@@ -121,14 +122,37 @@ const getWorkspaceData = async (hackathonId, studentId) => {
       formationMode: "manual",
       formedByAI: false,
       createdBy: studentId,
+      leader: studentId,
       status: "active",
       currentQualifiedRound: 1,
     });
     await Registration.findByIdAndUpdate(registration._id, { team: autoTeam._id });
     team = await Team.findById(autoTeam._id)
-      .populate("members", "name email skills interests preferredDomain experienceLevel")
+      .populate("members", "name email skills interests preferredDomain experienceLevel college bio")
       .populate("assignedProblem")
+      .populate("leader", "name email skills college bio")
       .lean();
+  }
+
+  // Resolve authoritative team leadership
+  let isLeader = false;
+  let resolvedLeaderUser = null;
+  if (team) {
+    const leaderId = Team.resolveLeaderId ? Team.resolveLeaderId(team) : (team.leader?._id || team.leader || team.createdBy || (team.members && team.members[0]));
+    isLeader = Boolean(leaderId && leaderId.toString() === studentId.toString());
+
+    if (team.leader && typeof team.leader === "object" && team.leader.name) {
+      resolvedLeaderUser = team.leader;
+    } else if (leaderId) {
+      const memberMatch = (team.members || []).find(
+        (m) => (m._id ? m._id.toString() : m.toString()) === leaderId.toString()
+      );
+      if (memberMatch && memberMatch.name) {
+        resolvedLeaderUser = memberMatch;
+      } else {
+        resolvedLeaderUser = await User.findById(leaderId).select("name email skills college bio").lean();
+      }
+    }
   }
 
   // Self-healing: if no rounds exist yet, ensure canonical template rounds are generated
@@ -373,14 +397,23 @@ const getWorkspaceData = async (hackathonId, studentId) => {
   };
 
   if (targetActiveRound && (!submission || submission.status === "draft" || !hasSubmittedTargetRound)) {
-    nextAction = {
-      title: targetActiveRound.roundNumber === 1 ? "Submit Idea for Round 1" : `Submit Round ${targetActiveRound.roundNumber} Deliverables`,
-      description: targetActiveRound.roundNumber === 1
-        ? "Round 1 Idea Submissions are open! Complete your problem definition and proposed solution."
-        : `Round ${targetActiveRound.roundNumber} is active! Submit your project deliverables before the deadline.`,
-      linkSection: "base",
-      actionButton: targetActiveRound.roundNumber === 1 ? "Submit Idea" : "Submit Deliverables",
-    };
+    if (isLeader) {
+      nextAction = {
+        title: targetActiveRound.roundNumber === 1 ? "Submit Idea for Round 1" : `Submit Round ${targetActiveRound.roundNumber} Deliverables`,
+        description: targetActiveRound.roundNumber === 1
+          ? "Round 1 Idea Submissions are open! Complete your problem definition and proposed solution."
+          : `Round ${targetActiveRound.roundNumber} is active! Submit your project deliverables before the deadline.`,
+        linkSection: "base",
+        actionButton: targetActiveRound.roundNumber === 1 ? "Submit Idea" : "Submit Deliverables",
+      };
+    } else {
+      nextAction = {
+        title: `Round ${targetActiveRound.roundNumber} Deliverables in Progress`,
+        description: `Only your Team Leader (${resolvedLeaderUser?.name || "Team Leader"}) can edit and submit deliverables for Round ${targetActiveRound.roundNumber}.`,
+        linkSection: "base",
+        actionButton: "View Submission Status",
+      };
+    }
   } else if (!team) {
     nextAction = {
       title: "Complete Team Formation",
@@ -556,12 +589,19 @@ const getWorkspaceData = async (hackathonId, studentId) => {
             formationMode: team.formationMode,
             formedByAI: team.formedByAI,
             createdBy: team.createdBy,
+            leader: resolvedLeaderUser,
+            isLeader: Boolean(isLeader),
             members: team.members || [],
             description: team.description || "",
             currentQualifiedRound: team.currentQualifiedRound || 1,
             roundStatus: team.roundStatus || [],
+            isFinalized: Boolean(team.isFinalized || team.status === "active"),
+            finalizedAt: team.finalizedAt || null,
+            isPaid: Boolean(team.isPaid),
+            payment: team.payment || null,
           }
         : null,
+      isLeader: Boolean(isLeader),
       problem: assignedProblem,
       submission: submission
         ? {

@@ -38,5 +38,36 @@ export const teamsApi = {
         { teamIds }
       )
       .then((r) => r.data),
+
+  changeTeamLeader: (hackathonId: string, teamId: string, newLeaderId: string) =>
+    apiClient
+      .patch<{ success: boolean; message: string; team: Team; leader: any }>(
+        `/teams/${hackathonId}/${teamId}/leader`,
+        { newLeaderId }
+      )
+      .then((r) => r.data),
+
+  addMember: (hackathonId: string, teamId: string, email: string) =>
+    apiClient
+      .post<{ success: boolean; message: string; team: Team; addedMember: any }>(
+        `/teams/${hackathonId}/${teamId}/members`,
+        { email }
+      )
+      .then((r) => r.data),
+
+  removeMember: (hackathonId: string, teamId: string, memberId: string) =>
+    apiClient
+      .delete<{ success: boolean; message: string; team: Team; removedMemberId: string }>(
+        `/teams/${hackathonId}/${teamId}/members/${memberId}`
+      )
+      .then((r) => r.data),
+
+  replaceMember: (hackathonId: string, teamId: string, oldMemberId: string, newMemberEmail: string) =>
+    apiClient
+      .put<{ success: boolean; message: string; team: Team; newMember: any }>(
+        `/teams/${hackathonId}/${teamId}/members/replace`,
+        { oldMemberId, newMemberEmail }
+      )
+      .then((r) => r.data),
 };
 

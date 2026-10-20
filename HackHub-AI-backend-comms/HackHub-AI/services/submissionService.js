@@ -260,12 +260,31 @@ const runGates = async (hackathonId, studentId, options = {}) => {
   }
 
   const isMember = team.members.some(
-    (memberId) => memberId.toString() === studentId.toString()
+    (memberId) => (memberId?._id ? memberId._id.toString() : memberId?.toString()) === studentId.toString()
   );
 
   if (!isMember) {
     const err = new Error(
       "You are not listed as a member of your assigned team. Please contact the Organizer."
+    );
+    err.statusCode = 403;
+    throw err;
+  }
+
+  // ------------------------------------------
+  // GATE 7b: Team Leader Only Permissions
+  // ------------------------------------------
+  // Only the authorized Team Leader of a registered team
+  // can create, upload, edit, or resubmit that team's round submission.
+  // Team members cannot submit through direct API requests.
+  // ------------------------------------------
+  const leaderId = Team.resolveLeaderId ? Team.resolveLeaderId(team) : (team.leader || team.createdBy || team.members?.[0]);
+  const leaderIdStr = leaderId ? (leaderId._id ? leaderId._id.toString() : leaderId.toString()) : null;
+  const isLeader = Boolean(leaderIdStr && leaderIdStr === studentId.toString());
+
+  if (options.requireLeader !== false && !isLeader) {
+    const err = new Error(
+      "Only the authorized Team Leader can create, edit, or submit this round."
     );
     err.statusCode = 403;
     throw err;
@@ -468,6 +487,18 @@ const createOrUpdateDraft = async (hackathonId, studentId, data = {}) => {
     (rs) => rs.roundNumber === roundNum
   );
   const prevRound = existingRoundIdx >= 0 ? roundSubmissions[existingRoundIdx] : null;
+
+  const teamRound = (team.roundStatus || []).find((rs) => rs.roundNumber === roundNum);
+  const isEvaluatedOnTeam = teamRound && (teamRound.status === "qualified" || teamRound.status === "not_qualified" || teamRound.status === "evaluated" || teamRound.qualificationStatus === "qualified" || teamRound.qualificationStatus === "not_qualified");
+  const isEvaluatedOnSubmission = prevRound && prevRound.status === "submitted" && (prevRound.qualificationStatus === "qualified" || prevRound.qualificationStatus === "not_qualified");
+
+  if (isEvaluatedOnTeam || isEvaluatedOnSubmission) {
+    const err = new Error(
+      `Round ${roundNum} has already been finalized and evaluated. Changes are not permitted.`
+    );
+    err.statusCode = 400;
+    throw err;
+  }
 
   const resolvedTitle = title !== undefined ? norm(title) : (prevRound ? prevRound.title : existingSubmission.title);
 
@@ -674,27 +705,50 @@ const submitProject = async (hackathonId, studentId, data = {}) => {
   const existingRoundIdx = roundSubmissions.findIndex(
     (rs) => rs.roundNumber === roundNum
   );
+  const prevEntry = existingRoundIdx >= 0 ? roundSubmissions[existingRoundIdx] : null;
+
+  const teamRound = (team.roundStatus || []).find((rs) => rs.roundNumber === roundNum);
+  const isEvaluatedOnTeam = teamRound && (teamRound.status === "qualified" || teamRound.status === "not_qualified" || teamRound.status === "evaluated" || teamRound.qualificationStatus === "qualified" || teamRound.qualificationStatus === "not_qualified");
+  const isEvaluatedOnSubmission = prevEntry && prevEntry.status === "submitted" && (prevEntry.qualificationStatus === "qualified" || prevEntry.qualificationStatus === "not_qualified");
+
+  if (isEvaluatedOnTeam || isEvaluatedOnSubmission) {
+    const err = new Error(
+      `Round ${roundNum} has already been evaluated and finalized. Resubmissions are not permitted.`
+    );
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const resolvedTitle = (data?.title && data.title.trim()) || submission.title;
+  const resolvedDescription = (data?.description && data.description.trim()) || submission.description;
+  const resolvedGithub = data?.githubLink !== undefined ? data.githubLink.trim() : (submission.githubLink || "");
+  const resolvedDemo = data?.demoLink !== undefined ? data.demoLink.trim() : (submission.demoLink || "");
+  const resolvedPresentation = (data?.presentationLink || data?.pitchDeckUrl) !== undefined ? (data.presentationLink || data.pitchDeckUrl).trim() : (submission.presentationLink || "");
+  const resolvedVideo = data?.videoLink !== undefined ? data.videoLink.trim() : (submission.videoLink || "");
+  const resolvedProblemText = data?.problemStatementText !== undefined ? data.problemStatementText.trim() : (submission.problemStatementText || "");
+  const resolvedProposedSolution = data?.proposedSolution !== undefined ? data.proposedSolution.trim() : (submission.proposedSolution || "");
+  const resolvedCoreInnovation = data?.coreInnovation !== undefined ? data.coreInnovation.trim() : (submission.coreInnovation || "");
 
   const now = new Date();
   const submittedRoundEntry = {
     round: roundObjId,
     roundNumber: roundNum,
-    title: submission.title,
-    description: submission.description,
-    githubLink: submission.githubLink || "",
-    demoLink: submission.demoLink || "",
-    presentationLink: submission.presentationLink || "",
-    videoLink: submission.videoLink || "",
-    problemStatementText: submission.problemStatementText || "",
-    proposedSolution: submission.proposedSolution || "",
-    coreInnovation: submission.coreInnovation || "",
-    pitchDeckUrl: submission.pitchDeckUrl || "",
-    ideaDocumentUrl: submission.ideaDocumentUrl || "",
-    architectureDocumentUrl: submission.architectureDocumentUrl || "",
-    implementationApproach: submission.implementationApproach || "",
-    techStack: submission.techStack || [],
-    modelDetails: submission.modelDetails || "",
-    attachments: submission.attachments || [],
+    title: resolvedTitle,
+    description: resolvedDescription,
+    githubLink: resolvedGithub,
+    demoLink: resolvedDemo,
+    presentationLink: resolvedPresentation,
+    videoLink: resolvedVideo,
+    problemStatementText: resolvedProblemText,
+    proposedSolution: resolvedProposedSolution,
+    coreInnovation: resolvedCoreInnovation,
+    pitchDeckUrl: data?.pitchDeckUrl ? data.pitchDeckUrl.trim() : (submission.pitchDeckUrl || resolvedPresentation),
+    ideaDocumentUrl: data?.ideaDocumentUrl ? data.ideaDocumentUrl.trim() : (submission.ideaDocumentUrl || ""),
+    architectureDocumentUrl: data?.architectureDocumentUrl ? data.architectureDocumentUrl.trim() : (submission.architectureDocumentUrl || ""),
+    implementationApproach: data?.implementationApproach ? data.implementationApproach.trim() : (submission.implementationApproach || ""),
+    techStack: data?.techStack ? (Array.isArray(data.techStack) ? data.techStack : data.techStack.split(",").map(s => s.trim())) : (submission.techStack || []),
+    modelDetails: data?.modelDetails ? data.modelDetails.trim() : (submission.modelDetails || ""),
+    attachments: data?.attachments || submission.attachments || [],
     status: "submitted",
     qualificationStatus: "pending",
     version: existingRoundIdx >= 0 ? (roundSubmissions[existingRoundIdx].version || 1) + 1 : 1,
@@ -715,22 +769,22 @@ const submitProject = async (hackathonId, studentId, data = {}) => {
     team: team._id,
     round: roundObjId,
     versionNumber: versionCount + 1,
-    title: submission.title,
-    description: submission.description,
-    githubLink: submission.githubLink || "",
-    demoLink: submission.demoLink || "",
-    presentationLink: submission.presentationLink || "",
-    videoLink: submission.videoLink || "",
-    problemStatementText: submission.problemStatementText || "",
-    proposedSolution: submission.proposedSolution || "",
-    coreInnovation: submission.coreInnovation || "",
-    pitchDeckUrl: submission.pitchDeckUrl || "",
-    ideaDocumentUrl: submission.ideaDocumentUrl || "",
-    architectureDocumentUrl: submission.architectureDocumentUrl || "",
-    implementationApproach: submission.implementationApproach || "",
-    techStack: submission.techStack || [],
-    modelDetails: submission.modelDetails || "",
-    attachments: submission.attachments || [],
+    title: resolvedTitle,
+    description: resolvedDescription,
+    githubLink: resolvedGithub,
+    demoLink: resolvedDemo,
+    presentationLink: resolvedPresentation,
+    videoLink: resolvedVideo,
+    problemStatementText: resolvedProblemText,
+    proposedSolution: resolvedProposedSolution,
+    coreInnovation: resolvedCoreInnovation,
+    pitchDeckUrl: data?.pitchDeckUrl ? data.pitchDeckUrl.trim() : (submission.pitchDeckUrl || resolvedPresentation),
+    ideaDocumentUrl: data?.ideaDocumentUrl ? data.ideaDocumentUrl.trim() : (submission.ideaDocumentUrl || ""),
+    architectureDocumentUrl: data?.architectureDocumentUrl ? data.architectureDocumentUrl.trim() : (submission.architectureDocumentUrl || ""),
+    implementationApproach: data?.implementationApproach ? data.implementationApproach.trim() : (submission.implementationApproach || ""),
+    techStack: data?.techStack ? (Array.isArray(data.techStack) ? data.techStack : data.techStack.split(",").map(s => s.trim())) : (submission.techStack || []),
+    modelDetails: data?.modelDetails ? data.modelDetails.trim() : (submission.modelDetails || ""),
+    attachments: data?.attachments || submission.attachments || [],
     submittedBy: studentId,
     submittedAt: now,
   });
@@ -739,6 +793,15 @@ const submitProject = async (hackathonId, studentId, data = {}) => {
     submission._id,
     {
       $set: {
+        title: resolvedTitle,
+        description: resolvedDescription,
+        githubLink: resolvedGithub,
+        demoLink: resolvedDemo,
+        presentationLink: resolvedPresentation,
+        videoLink: resolvedVideo,
+        problemStatementText: resolvedProblemText,
+        proposedSolution: resolvedProposedSolution,
+        coreInnovation: resolvedCoreInnovation,
         status: "submitted",
         round: roundObjId,
         roundNumber: roundNum,
@@ -752,6 +815,45 @@ const submitProject = async (hackathonId, studentId, data = {}) => {
   )
     .populate("team", "teamName teamNumber members")
     .populate("submittedBy", "name email");
+
+  // Update team roundStatus standing
+  team.roundStatus = team.roundStatus || [];
+  const teamRoundIdx = team.roundStatus.findIndex((rs) => rs.roundNumber === roundNum);
+  if (teamRoundIdx >= 0) {
+    team.roundStatus[teamRoundIdx].status = "pending";
+  } else {
+    team.roundStatus.push({
+      roundNumber: roundNum,
+      status: "pending",
+      score: 0,
+      feedback: "",
+    });
+  }
+  await team.save();
+
+  // In-app notifications to all team members
+  try {
+    const { notify } = require("./notificationService");
+    const User = require("../models/User");
+    const leaderUser = await User.findById(studentId).select("name email");
+    const leaderName = leaderUser?.name || "Team Leader";
+
+    for (const memberId of team.members) {
+      const mIdStr = memberId?._id ? memberId._id.toString() : memberId?.toString();
+      if (mIdStr && mIdStr !== studentId.toString()) {
+        await notify({
+          recipient: mIdStr,
+          hackathon: hackathonId,
+          type: "submission_received",
+          title: `${targetRound?.title || `Round ${roundNum}`} Submitted!`,
+          body: `Your Team Leader ${leaderName} has submitted ${submittedSubmission.title} for ${targetRound?.title || `Round ${roundNum}`}.`,
+          actionUrl: `/student/hackathons/${hackathonId}/workspace/base`,
+        });
+      }
+    }
+  } catch (nErr) {
+    console.warn("[submissionService] Notify teammate note:", nErr.message);
+  }
 
   return submittedSubmission;
 };
@@ -769,9 +871,11 @@ const submitProject = async (hackathonId, studentId, data = {}) => {
 // their submission — even after the portal closes
 // or after the deadline passes.
 const getSubmission = async (hackathonId, studentId) => {
-  // Run gates WITHOUT the submission window check
+  // Run gates WITHOUT the submission window check and without requiring leader
+  // (All team members are entitled to view their team's submission)
   const { team } = await runGates(hackathonId, studentId, {
     checkSubmissionWindow: false,
+    requireLeader: false,
   });
 
   const submission = await Submission.findOne({

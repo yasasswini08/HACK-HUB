@@ -92,12 +92,39 @@ const startOrResume = async (hackathonId, studentId) => {
   }
 
   if (!registration) {
+    const existingTeam = await Team.findOne({ hackathon: hackathonId, members: studentId });
     registration = await Registration.create({
       student: studentId,
       hackathon: hackathonId,
       status: "draft",
-      currentStep: "team_choice",
+      currentStep: existingTeam
+        ? existingTeam.isPaid || hackathon.registrationFee <= 0
+          ? "confirmation"
+          : "payment"
+        : "team_choice",
+      team: existingTeam ? existingTeam._id : null,
+      teamFormationMode: existingTeam ? "existing_team" : null,
+      payment: existingTeam?.isPaid && existingTeam.payment ? existingTeam.payment : null,
     });
+  } else {
+    // If registration is attached to a team or student joined an existing team
+    if (!registration.team) {
+      const existingTeam = await Team.findOne({ hackathon: hackathonId, members: studentId });
+      if (existingTeam) {
+        registration.team = existingTeam._id;
+        registration.teamFormationMode = "existing_team";
+      }
+    }
+    if (registration.team) {
+      const team = await Team.findById(registration.team);
+      if (team && team.isPaid && team.payment && !registration.payment) {
+        registration.payment = team.payment;
+        if (registration.currentStep === "payment") {
+          registration.currentStep = "confirmation";
+        }
+        await registration.save();
+      }
+    }
   }
 
   return { hackathon, registration };
@@ -113,7 +140,11 @@ const setTeamChoice = async (hackathonId, studentId, mode) => {
 
   const hackathon = await loadHackathonForWizard(hackathonId);
 
-  if (!hackathon.teamFormationModes.includes(mode)) {
+  const acceptedMode = mode === "individual" ? "individual_ai" : mode;
+  if (
+    !hackathon.teamFormationModes.includes(mode) &&
+    !hackathon.teamFormationModes.includes(acceptedMode)
+  ) {
     throw fail(`This hackathon does not accept "${mode}" registrations`, 400);
   }
 
@@ -176,7 +207,9 @@ const setTeamDetails = async (hackathonId, studentId, { teamName, description })
     await team.save();
   }
 
-  registration.currentStep = "members";
+  // In the 5-step registration flow:
+  // Step 1: Team Details -> Step 2: Skills & Preferences -> Step 3: Review/Members -> Step 4: Confirm -> Step 5: Complete
+  registration.currentStep = "skills";
   await registration.save();
 
   return { registration, team };
@@ -244,7 +277,12 @@ const setMembers = async (hackathonId, studentId, memberEmails = []) => {
   team.members = resolvedMembers;
   await team.save();
 
-  registration.currentStep = "skills";
+  // If team is already paid, or hackathon is free, move to confirmation, else payment
+  if (team.isPaid || hackathon.registrationFee <= 0) {
+    registration.currentStep = "confirmation";
+  } else {
+    registration.currentStep = "payment";
+  }
   await registration.save();
 
   return { registration, team, unresolvedInvites: unresolved };
@@ -260,20 +298,27 @@ const setMembers = async (hackathonId, studentId, memberEmails = []) => {
 const setSkills = async (
   hackathonId,
   studentId,
-  { skills = [], technologyPreferences = [], domainInterests = [] }
+  { skills = [], technologyPreferences = [], domainInterests = [], preferredDomain = "", experienceLevel = "" }
 ) => {
-  await loadHackathonForWizard(hackathonId);
+  const hackathon = await loadHackathonForWizard(hackathonId);
   const registration = await Registration.findOne({ student: studentId, hackathon: hackathonId });
   if (!registration || registration.status !== "draft") {
     throw fail("Start the registration wizard first", 400);
   }
 
-  registration.skills = skills;
-  registration.technologyPreferences = technologyPreferences;
-  registration.domainInterests = domainInterests;
+  registration.skills = Array.isArray(skills) ? skills : [];
+  registration.technologyPreferences = Array.isArray(technologyPreferences) ? technologyPreferences : [];
+  registration.domainInterests = Array.isArray(domainInterests) ? domainInterests : [];
+  if (preferredDomain) registration.preferredDomain = preferredDomain.trim();
+  if (experienceLevel) registration.experienceLevel = experienceLevel;
 
-  const hackathon = await Hackathon.findById(hackathonId);
-  registration.currentStep = hackathon.registrationFee > 0 ? "payment" : "confirmation";
+  // If mode is existing_team, advance to members (Step 3: Review)
+  // If solo, advance to payment or confirmation
+  if (registration.teamFormationMode === "existing_team") {
+    registration.currentStep = "members";
+  } else {
+    registration.currentStep = hackathon.registrationFee > 0 ? "payment" : "confirmation";
+  }
   await registration.save();
 
   return registration;
@@ -296,6 +341,25 @@ const initiatePayment = async (hackathonId, studentId) => {
     registration.currentStep = "confirmation";
     await registration.save();
     return { registration, payment: null, paymentConfig: null };
+  }
+
+  // One Payment Per Team: If the team is already paid, auto-satisfy payment
+  if (registration.team) {
+    const team = await Team.findById(registration.team);
+    if (team && (team.isPaid || team.payment)) {
+      const verifiedTeamPayment = team.payment ? await Payment.findById(team.payment) : null;
+      if (team.isPaid || (verifiedTeamPayment && verifiedTeamPayment.status === "verified")) {
+        registration.payment = team.payment;
+        registration.currentStep = "confirmation";
+        await registration.save();
+        return {
+          registration,
+          payment: verifiedTeamPayment,
+          paymentConfig: null,
+          teamAlreadyPaid: true,
+        };
+      }
+    }
   }
 
   let payment = registration.payment ? await Payment.findById(registration.payment) : null;
@@ -373,6 +437,20 @@ const verifyPayment = async (hackathonId, organizerId, paymentId, { approve, rej
     payment.verifiedAt = new Date();
     await payment.save();
 
+    // Mark team paid and link payment (One Payment Per Team)
+    const linkedTeamId = payment.team || (registration && registration.team);
+    if (linkedTeamId) {
+      await Team.findByIdAndUpdate(linkedTeamId, {
+        isPaid: true,
+        payment: payment._id,
+        status: "active",
+      });
+      await Registration.updateMany(
+        { team: linkedTeamId, hackathon: hackathonId },
+        { $set: { payment: payment._id, currentStep: "confirmation" } }
+      );
+    }
+
     if (registration) {
       registration.currentStep = "confirmation";
       await registration.save();
@@ -428,8 +506,12 @@ const finalizeRegistration = async (hackathonId, studentId) => {
   }
 
   if (hackathon.registrationFee > 0) {
+    const team = registration.team ? await Team.findById(registration.team) : null;
+    const isTeamPaid = Boolean(team && team.isPaid);
     const payment = registration.payment ? await Payment.findById(registration.payment) : null;
-    if (!payment || payment.status !== "verified") {
+    const isPaymentVerified = Boolean(payment && payment.status === "verified");
+
+    if (!isTeamPaid && !isPaymentVerified) {
       throw fail(
         "Your payment has not yet been verified by the organizer. Please wait for verification before finalizing.",
         400
@@ -585,12 +667,30 @@ const listPendingPayments = async (hackathonId, organizerId) => {
     .sort({ submittedAt: 1 });
 };
 
+// =============================================
+// setWizardStep — Navigation helper to move between wizard steps
+// =============================================
+const setWizardStep = async (hackathonId, studentId, targetStep) => {
+  const validSteps = ["team_choice", "team_details", "members", "skills", "payment", "confirmation"];
+  if (!validSteps.includes(targetStep)) {
+    throw fail(`Invalid target step: ${targetStep}`, 400);
+  }
+  const registration = await Registration.findOne({ student: studentId, hackathon: hackathonId });
+  if (!registration || registration.status === "registered") {
+    throw fail("No pending registration to update", 400);
+  }
+  registration.currentStep = targetStep;
+  await registration.save();
+  return registration;
+};
+
 module.exports = {
   startOrResume,
   setTeamChoice,
   setTeamDetails,
   setMembers,
   setSkills,
+  setWizardStep,
   initiatePayment,
   submitPaymentReference,
   verifyPayment,
