@@ -43,6 +43,7 @@ import {
   useReviewRounds,
   useUpdateRoundSubmissionStatus,
   useActivateReviewRound,
+  useResetReviewRound,
   useQualifyRound,
   usePublishRoundResults,
   useUpdateRoundSchedule,
@@ -133,10 +134,13 @@ export function OrganizerSubmissionsSection({
   const { data: teamsData, isLoading: teamsLoading } = useHackathonTeams(hackathon._id);
   const subMut = useUpdateRoundSubmissionStatus(hackathon._id);
   const activateMut = useActivateReviewRound(hackathon._id);
+  const resetRoundMut = useResetReviewRound(hackathon._id);
   const qualifyMut = useQualifyRound(hackathon._id);
   const publishRoundMut = usePublishRoundResults(hackathon._id);
   const updateScheduleMut = useUpdateRoundSchedule(hackathon._id);
   const updateModeMut = useUpdateRoundDeliveryMode(hackathon._id);
+
+  const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
 
   const rounds: ReviewRound[] = useMemo(() => {
     if (!roundsData) return [];
@@ -569,13 +573,15 @@ export function OrganizerSubmissionsSection({
   };
 
   // Activation prerequisites and button state logic
-  const isRoundActive = currentRound?.status === "active";
+  // A round is genuinely active ONLY when it has status === "active" AND a valid activatedAt timestamp
+  // from an authorized Start Round action.
+  const isRoundActive = currentRound?.status === "active" && Boolean(currentRound?.activatedAt);
   const isRoundCompleted = currentRound?.status === "completed";
 
   // Check if another round in this hackathon is currently active
   const activeOtherRound = useMemo(() => {
     if (!currentRound) return null;
-    return rounds.find((r) => r._id !== currentRound._id && r.status === "active") || null;
+    return rounds.find((r) => r._id !== currentRound._id && r.status === "active" && Boolean(r.activatedAt)) || null;
   }, [rounds, currentRound]);
 
   // Check sequential completion: if roundNumber > 1, roundNumber - 1 must be completed
@@ -636,7 +642,7 @@ export function OrganizerSubmissionsSection({
     if (isDeadlinePassed) {
       return "The scheduled end time has already passed. Update the schedule with a future end time.";
     }
-    return "Activate this round and make it available to students.";
+    return "Click to activate this round and open student access.";
   }, [
     isRoundActive,
     isRoundCompleted,
@@ -647,6 +653,19 @@ export function OrganizerSubmissionsSection({
     isScheduleValid,
     isDeadlinePassed,
   ]);
+
+  // Safe recovery handler: Reset round to upcoming
+  const handleResetRound = async () => {
+    if (!currentRound) return;
+    try {
+      await resetRoundMut.mutateAsync({ roundId: currentRound._id, force: true });
+      toast(`Round ${currentRound.roundNumber} reset to upcoming. You can now re-schedule and start.`, "success");
+      setResetConfirmOpen(false);
+      await refetchRounds();
+    } catch (e) {
+      toast(e instanceof Error ? e.message : "Failed to reset round", "error");
+    }
+  };
 
   // Hybrid Round Mode Toggle & Confirmation State
   const [modeConfirmOpen, setModeConfirmOpen] = useState(false);
@@ -828,8 +847,8 @@ export function OrganizerSubmissionsSection({
         <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4">
           {rounds.map((round) => {
             const isSelected = currentRound?._id === round._id;
-            const isUpcoming = round.status === "upcoming" || (round.status as string) === "pending";
-            const isActive = round.status === "active";
+            const isActive = round.status === "active" && Boolean(round.activatedAt);
+            const isUpcoming = round.status === "upcoming" || (round.status as string) === "pending" || (round.status === "active" && !round.activatedAt);
             const isCompleted = round.status === "completed";
             const isAi = round.evaluatorType === "ai";
 
@@ -1004,9 +1023,9 @@ export function OrganizerSubmissionsSection({
               </Button>
               <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-bold bg-[#FFEAD5] text-[#B54708] border border-amber-300">
                 Round Status:{" "}
-                {currentRound.status.charAt(0).toUpperCase() + currentRound.status.slice(1)}
+                {isRoundActive ? "Active" : isRoundCompleted ? "Completed" : "Upcoming"}
               </span>
-              {currentRound.status === "active" && (
+              {isRoundActive && (
                 <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-mono font-bold bg-[#F0F9FF] text-[#0284C7] border border-sky-300 shadow-2xs">
                   <Clock className="h-3.5 w-3.5 animate-pulse" />
                   {activeRoundCountdown?.text || "Active"}
@@ -1243,7 +1262,7 @@ export function OrganizerSubmissionsSection({
                 type="button"
                 disabled={
                   currentRound.submissionStatus === "open" ||
-                  currentRound.status !== "active" ||
+                  !isRoundActive ||
                   subMut.isPending
                 }
                 onClick={() => handleToggleSubmission(currentRound._id, "open")}
@@ -1277,9 +1296,20 @@ export function OrganizerSubmissionsSection({
 
               <div>
                 {isRoundActive ? (
-                  <div className="w-full bg-emerald-600 text-white border-2 border-[var(--hackhub-ink)] rounded-xl font-bold text-xs sm:text-sm py-2.5 shadow-[2px_2px_0_var(--hackhub-ink)] flex items-center justify-center gap-2 cursor-default">
-                    <CheckCircle2 className="h-4 w-4 text-white" />
-                    Round {currentRound.roundNumber} Active
+                  <div className="space-y-1.5">
+                    <div className="w-full bg-emerald-600 text-white border-2 border-[var(--hackhub-ink)] rounded-xl font-bold text-xs sm:text-sm py-2.5 shadow-[2px_2px_0_var(--hackhub-ink)] flex items-center justify-center gap-2 cursor-default select-none">
+                      <Check className="h-4 w-4 text-white stroke-[3]" />
+                      ✓ Round {currentRound.roundNumber} Active
+                    </div>
+                    <div className="text-center">
+                      <button
+                        type="button"
+                        onClick={() => setResetConfirmOpen(true)}
+                        className="text-[11px] text-slate-500 hover:text-red-600 underline font-medium transition-colors"
+                      >
+                        Reset round to upcoming (Recovery)
+                      </button>
+                    </div>
                   </div>
                 ) : (
                   <Button
@@ -1298,7 +1328,7 @@ export function OrganizerSubmissionsSection({
                     ) : (
                       <Play className="h-4 w-4" />
                     )}
-                    Start Round
+                    ▶ Start Round
                   </Button>
                 )}
                 <p
@@ -1670,6 +1700,43 @@ export function OrganizerSubmissionsSection({
               className="bg-[#FF6534] hover:bg-[#E55729] text-white text-xs border-2 border-[var(--hackhub-ink)] font-bold shadow-[2px_2px_0_var(--hackhub-ink)]"
             >
               Confirm Transition
+            </Button>
+          </div>
+        </div>
+      </Dialog>
+
+      {/* Reset Round Confirmation Modal */}
+      <Dialog
+        open={resetConfirmOpen}
+        onClose={() => setResetConfirmOpen(false)}
+        title={`Reset Round ${currentRound?.roundNumber} to Upcoming`}
+        description="Safe recovery option to return an active round back to upcoming state."
+      >
+        <div className="space-y-4 pt-2">
+          <div className="flex items-center gap-2.5 text-amber-600 bg-amber-50 p-3 rounded-xl border border-amber-200">
+            <AlertTriangle className="h-5 w-5 shrink-0" />
+            <p className="text-xs text-amber-900 font-semibold leading-relaxed">
+              Resetting this round will mark it as upcoming and close submissions. You will be able to re-schedule and re-start the round when ready.
+            </p>
+          </div>
+          <p className="text-xs text-slate-600">
+            Are you sure you want to reset <span className="font-bold">Round {currentRound?.roundNumber}: {currentRound?.title}</span>?
+          </p>
+          <div className="flex justify-end gap-2.5 pt-2">
+            <Button
+              variant="outline"
+              onClick={() => setResetConfirmOpen(false)}
+              className="text-xs border-2 border-[var(--hackhub-ink)]"
+              disabled={resetRoundMut.isPending}
+            >
+              Cancel
+            </Button>
+            <Button
+              onClick={handleResetRound}
+              disabled={resetRoundMut.isPending}
+              className="bg-red-600 hover:bg-red-700 text-white text-xs border-2 border-[var(--hackhub-ink)] font-bold shadow-[2px_2px_0_var(--hackhub-ink)]"
+            >
+              {resetRoundMut.isPending ? "Resetting..." : "Confirm Reset"}
             </Button>
           </div>
         </div>

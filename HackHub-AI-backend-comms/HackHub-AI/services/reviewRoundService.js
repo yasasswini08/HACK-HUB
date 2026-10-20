@@ -238,9 +238,11 @@ const canActivateNextRound = async (hackathon, reviewRound) => {
   }
 
   // Rule 4: The round itself must be in "pending" or "upcoming" state
-  if (!["pending", "upcoming"].includes(reviewRound.status)) {
+  // Genuinely active rounds have both status === "active" AND activatedAt timestamp.
+  const isGenuinelyActive = reviewRound.status === "active" && Boolean(reviewRound.activatedAt);
+  if (isGenuinelyActive || (!["pending", "upcoming", "active"].includes(reviewRound.status))) {
     const err = new Error(
-      reviewRound.status === "active"
+      isGenuinelyActive
         ? `Round "${reviewRound.title}" is already active.`
         : `Cannot activate a round with status "${reviewRound.status}". Only "upcoming" or "pending" rounds can be activated.`
     );
@@ -1020,6 +1022,19 @@ const updateRoundSchedule = async (roundId, hackathonId, organizerId, scheduleDa
     round.description = description;
   }
 
+  // If round was previously in an unactivated pseudo-active state (status="active" but activatedAt is missing),
+  // heal it to "upcoming" when schedule is saved so the organizer gets the expected "Start Round" button.
+  // Genuinely activated rounds (where activatedAt is set) are preserved intact.
+  if (round.status === "active" && !round.activatedAt) {
+    round.status = "upcoming";
+    round.submissionStatus = "closed";
+    if (hackathon.currentReviewRound && hackathon.currentReviewRound.toString() === round._id.toString()) {
+      hackathon.currentReviewRound = null;
+      hackathon.submissionStatus = "closed";
+      await hackathon.save();
+    }
+  }
+
   await round.save();
 
   // If round is active, restart server timer with updated deadline
@@ -1096,6 +1111,66 @@ const updateRoundDeliveryMode = async (roundId, hackathonId, organizerId, modeDa
   return round;
 };
 
+// =============================================
+// resetRoundToUpcoming
+// =============================================
+// Safe recovery path: Allows the organizer to reset an active or misconfigured round
+// back to "upcoming", clearing activation status and closing submissions.
+// Completed rounds cannot be reset. If teams have already submitted deliverables,
+// requires explicit force=true confirmation.
+const resetRoundToUpcoming = async (roundId, hackathonId, organizerId, force = false) => {
+  const hackathon = await verifyOrganizerOwnership(hackathonId, organizerId);
+  const round = await verifyRoundBelongsToHackathon(roundId, hackathonId);
+
+  if (round.status === "completed") {
+    const err = new Error("Cannot reset a completed round.");
+    err.statusCode = 400;
+    throw err;
+  }
+
+  // Check if any team has already submitted for this round
+  const Submission = require("../models/Submission");
+  const submissionCount = await Submission.countDocuments({
+    hackathon: hackathonId,
+    $or: [
+      { roundNumber: round.roundNumber, status: "submitted" },
+      { "roundSubmissions.roundNumber": round.roundNumber, "roundSubmissions.status": "submitted" },
+    ],
+  });
+
+  if (submissionCount > 0 && !force) {
+    const err = new Error(
+      `Cannot reset Round ${round.roundNumber} because ${submissionCount} team(s) have already submitted deliverables. Re-attempt with confirmation to force reset.`
+    );
+    err.statusCode = 400;
+    throw err;
+  }
+
+  round.status = "upcoming";
+  round.submissionStatus = "closed";
+  round.activatedAt = null;
+  await round.save();
+
+  if (hackathon.currentReviewRound && hackathon.currentReviewRound.toString() === round._id.toString()) {
+    hackathon.currentReviewRound = null;
+    hackathon.submissionStatus = "closed";
+    await hackathon.save();
+  }
+
+  try {
+    const AuditLog = require("../models/AuditLog");
+    await AuditLog.create({
+      hackathon: hackathonId,
+      round: roundId,
+      actor: organizerId,
+      action: "ROUND_RESET_TO_UPCOMING",
+      details: { roundNumber: round.roundNumber, title: round.title },
+    });
+  } catch (_) {}
+
+  return round;
+};
+
 // Export all service functions
 module.exports = {
   createReviewRound,
@@ -1106,4 +1181,5 @@ module.exports = {
   updateRoundSchedule,
   ensureHackathonRounds,
   updateRoundDeliveryMode,
+  resetRoundToUpcoming,
 };

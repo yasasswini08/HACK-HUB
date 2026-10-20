@@ -22,6 +22,14 @@ export const reviewRoundsApi = {
       )
       .then((r) => r.data),
 
+  reset: (hackathonId: string, roundId: string, force?: boolean) =>
+    apiClient
+      .patch<{ success: boolean; message: string; round: ReviewRound }>(
+        `/review-rounds/${hackathonId}/${roundId}/reset`,
+        { force }
+      )
+      .then((r) => r.data),
+
   complete: (hackathonId: string, roundId: string) =>
     apiClient
       .patch<{ success: boolean; message: string; reviewRound: ReviewRound }>(

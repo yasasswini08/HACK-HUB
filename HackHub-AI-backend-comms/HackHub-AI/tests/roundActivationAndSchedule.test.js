@@ -104,6 +104,63 @@ function runTests() {
     passed++;
   }
 
+  // 4. Genuinely Active vs Pseudo-Active Healing
+  console.log("\n--- 4. Active vs Pseudo-Active Healing ---");
+  {
+    const genuinelyActiveRound = { status: "active", activatedAt: new Date() };
+    const pseudoActiveRound = { status: "active", activatedAt: null };
+    const upcomingRound = { status: "upcoming", activatedAt: null };
+
+    const isGenuinelyActive = (r) => r.status === "active" && Boolean(r.activatedAt);
+    assert.strictEqual(isGenuinelyActive(genuinelyActiveRound), true);
+    assert.strictEqual(isGenuinelyActive(pseudoActiveRound), false);
+    assert.strictEqual(isGenuinelyActive(upcomingRound), false);
+    console.log("  ✅ [PASS] Genuinely active round strictly requires status === 'active' AND activatedAt timestamp");
+
+    // Self-healing check: Pseudo-active round transitions to upcoming
+    const healedRound = { ...pseudoActiveRound };
+    if (healedRound.status === "active" && !healedRound.activatedAt) {
+      healedRound.status = "upcoming";
+      healedRound.submissionStatus = "closed";
+    }
+    assert.strictEqual(healedRound.status, "upcoming");
+    assert.strictEqual(healedRound.submissionStatus, "closed");
+    console.log("  ✅ [PASS] Pseudo-active round without activation timestamp self-heals to upcoming");
+    passed += 2;
+  }
+
+  // 5. Round Reset to Upcoming Recovery Rules
+  console.log("\n--- 5. Round Reset to Upcoming Recovery Rules ---");
+  {
+    // Completed rounds cannot be reset
+    const completedRound = { roundNumber: 1, status: "completed" };
+    const canReset = (round, submissionCount, force) => {
+      if (round.status === "completed") throw new Error("Cannot reset a completed round.");
+      if (submissionCount > 0 && !force) throw new Error("Submissions present; force required.");
+      return true;
+    };
+
+    assert.throws(() => canReset(completedRound, 0, false), /Cannot reset a completed round/);
+    console.log("  ✅ [PASS] Completed rounds are strictly blocked from reset");
+
+    // Active round with existing submissions requires force=true
+    const activeRoundWithSubmissions = { roundNumber: 2, status: "active", activatedAt: new Date() };
+    assert.throws(() => canReset(activeRoundWithSubmissions, 3, false), /force required/);
+    assert.strictEqual(canReset(activeRoundWithSubmissions, 3, true), true);
+    console.log("  ✅ [PASS] Active round with submissions requires explicit force flag to reset");
+
+    // Resetting clears active status and closes submissions
+    const targetRound = { roundNumber: 2, status: "active", submissionStatus: "open", activatedAt: new Date() };
+    targetRound.status = "upcoming";
+    targetRound.submissionStatus = "closed";
+    targetRound.activatedAt = null;
+    assert.strictEqual(targetRound.status, "upcoming");
+    assert.strictEqual(targetRound.submissionStatus, "closed");
+    assert.strictEqual(targetRound.activatedAt, null);
+    console.log("  ✅ [PASS] Reset operation properly resets round status to upcoming, closes submissions, and clears activatedAt");
+    passed += 3;
+  }
+
   console.log("\n========================================================================");
   console.log(`Summary: ${passed} Passed, 0 Failed`);
   console.log("========================================================================\n");

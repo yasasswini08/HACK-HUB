@@ -38,6 +38,20 @@ export function useActivateReviewRound(hackathonId: string) {
   });
 }
 
+export function useResetReviewRound(hackathonId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ roundId, force }: { roundId: string; force?: boolean }) =>
+      reviewRoundsApi.reset(hackathonId, roundId, force),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["reviewRounds", hackathonId] });
+      qc.invalidateQueries({ queryKey: ["reviewRounds", "current", hackathonId] });
+      qc.invalidateQueries({ queryKey: hackathonKeys.detail(hackathonId) });
+      qc.invalidateQueries({ queryKey: ["studentWorkspace", hackathonId] });
+    },
+  });
+}
+
 export function useCompleteReviewRound(hackathonId: string) {
   const qc = useQueryClient();
   return useMutation({

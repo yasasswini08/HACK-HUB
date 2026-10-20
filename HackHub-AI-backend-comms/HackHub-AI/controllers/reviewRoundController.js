@@ -532,6 +532,29 @@ const updateRoundSchedule = async (req, res) => {
   }
 };
 
+const resetRoundToUpcoming = async (req, res) => {
+  try {
+    const { hackathonId, roundId } = req.params;
+    const { force } = req.body || {};
+    const round = await reviewRoundService.resetRoundToUpcoming(
+      roundId,
+      hackathonId,
+      req.user._id,
+      Boolean(force)
+    );
+    res.status(200).json({
+      success: true,
+      message: `Round ${round.roundNumber} reset to upcoming successfully.`,
+      round,
+    });
+  } catch (error) {
+    res.status(error.statusCode || 500).json({
+      success: false,
+      message: error.message,
+    });
+  }
+};
+
 const analyzeProblemCriteria = async (req, res) => {
   try {
     const { hackathonId, roundId } = req.params;
@@ -692,5 +715,6 @@ module.exports = {
   analyzeProblemCriteria,
   approveRoundCriteria,
   updateRoundDeliveryMode,
+  resetRoundToUpcoming,
 };
 

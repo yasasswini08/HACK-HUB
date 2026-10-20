@@ -50,6 +50,7 @@ const {
   analyzeProblemCriteria,
   approveRoundCriteria,
   updateRoundDeliveryMode,
+  resetRoundToUpcoming,
 } = require("../controllers/reviewRoundController");
 
 // Import middleware
@@ -148,6 +149,29 @@ router.patch(
   protect,
   authorize("organizer"),
   activateReviewRound
+);
+router.post(
+  "/:hackathonId/:roundId/activate",
+  protect,
+  authorize("organizer"),
+  activateReviewRound
+);
+
+// =============================================
+// PATCH/POST /api/review-rounds/:hackathonId/:roundId/reset
+// =============================================
+// Safe recovery path: Organizer resets an active round back to upcoming.
+router.patch(
+  "/:hackathonId/:roundId/reset",
+  protect,
+  authorize("organizer"),
+  resetRoundToUpcoming
+);
+router.post(
+  "/:hackathonId/:roundId/reset",
+  protect,
+  authorize("organizer"),
+  resetRoundToUpcoming
 );
 
 
