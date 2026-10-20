@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 import { useAuth } from "@/hooks/useAuth";
 import { NotificationBell } from "@/components/notifications/NotificationBell";
+import { ProfileDropdown } from "@/components/layout/ProfileDropdown";
 import { initials } from "@/lib/utils";
 import { Button } from "@/components/ui/Button";
 import type { Hackathon, ReviewRound } from "@/types";
@@ -146,20 +147,7 @@ export function JudgeWorkspaceNavbar({
         <NotificationBell />
 
         {/* User Profile */}
-        <div className="flex items-center gap-2 pl-2 border-l border-slate-200">
-          <div className="flex h-8 w-8 items-center justify-center rounded-full bg-orange-500 text-white text-xs font-bold shadow-2xs">
-            {initials(user?.name || "SA")}
-          </div>
-          <div className="hidden lg:flex flex-col text-left">
-            <span className="text-xs font-bold text-slate-900 leading-tight">
-              {user?.name || "Judge"}
-            </span>
-            <span className="text-[10px] font-medium text-slate-400 leading-tight">
-              Judge
-            </span>
-          </div>
-          <ChevronDown className="h-3.5 w-3.5 text-slate-400 hidden lg:block" />
-        </div>
+        <ProfileDropdown variant="judge-pill" />
       </div>
     </header>
   );

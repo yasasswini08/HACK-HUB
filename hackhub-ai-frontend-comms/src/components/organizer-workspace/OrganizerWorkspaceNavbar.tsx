@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import { useAuth } from "@/hooks/useAuth";
 import { NotificationBell } from "@/components/notifications/NotificationBell";
+import { ProfileDropdown } from "@/components/layout/ProfileDropdown";
 import { initials } from "@/lib/utils";
 import { StatusBadge } from "@/components/common/StatusBadge";
 import { Button } from "@/components/ui/Button";
@@ -176,13 +177,8 @@ export function OrganizerWorkspaceNavbar({
         {/* Notifications */}
         <NotificationBell />
 
-        {/* User Avatar */}
-        <div
-          className="flex h-9 w-9 items-center justify-center rounded-xl border-2 border-[var(--hackhub-ink)] bg-[#0284C7] font-bold text-white shadow-[2px_2px_0_var(--hackhub-ink)] text-xs select-none hover:bg-[#075985] transition-colors"
-          title={`Signed in as ${user?.name || "Organizer"}`}
-        >
-          {initials(user?.name || "Organizer")}
-        </div>
+        {/* User Profile */}
+        <ProfileDropdown variant="avatar" />
       </div>
     </header>
   );

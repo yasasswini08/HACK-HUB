@@ -33,6 +33,8 @@ import { GithubRepoAnalysisCard } from "@/components/hackathon/GithubRepoAnalysi
 import { OriginalityPreCheckModal } from "@/components/student/OriginalityPreCheckModal";
 import { useStudentPreCheck, useMyTeamOriginalityReport } from "@/hooks/useOriginality";
 import { PreCheckResult } from "@/api/originality";
+import { NotificationBell } from "@/components/notifications/NotificationBell";
+import { ProfileDropdown } from "@/components/layout/ProfileDropdown";
 
 export function StudentHackathonDetailPage() {
   const { id } = useParams<{ id: string }>();
@@ -199,10 +201,34 @@ export function StudentHackathonDetailPage() {
   };
 
   return (
-    <div className="mx-auto max-w-5xl space-y-6">
-      <Link to="/student/hackathons" className="flex items-center gap-1.5 text-sm font-medium text-[--color-muted] hover:text-[--color-text]">
-        <ArrowLeft className="h-4 w-4" /> Back to hackathons
-      </Link>
+    <div className="min-h-screen bg-[var(--hackhub-cream)]">
+      {/* Top Navbar */}
+      <header className="sticky top-0 z-30 flex h-16 w-full items-center justify-between border-b-3 border-[var(--hackhub-ink)] bg-[var(--hackhub-white)] px-4 sm:px-6 shadow-[0_2px_0_var(--hackhub-ink)]">
+        <div className="flex items-center gap-3 min-w-0">
+          <Link
+            to="/student/hackathons"
+            className="flex items-center gap-1.5 text-xs font-bold text-[var(--hackhub-ink)]/70 hover:text-[var(--hackhub-orange)] rounded-lg px-2.5 py-1.5 border-2 border-[var(--hackhub-ink)]/20 hover:border-[var(--hackhub-ink)] hover:bg-[var(--hackhub-cream)] transition-colors shrink-0"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">All Hackathons</span>
+          </Link>
+          <div className="h-5 w-px bg-[var(--hackhub-ink-muted)] opacity-30 hidden sm:block" />
+          <div className="flex items-center gap-1.5 min-w-0">
+            <span className="text-[var(--hackhub-orange)] text-xl font-bold font-[var(--font-display)] select-none">
+              ✦
+            </span>
+            <span className="font-bold text-sm sm:text-base text-[var(--hackhub-ink)] font-[var(--font-display)] truncate max-w-[200px] sm:max-w-md">
+              {h.title}
+            </span>
+          </div>
+        </div>
+        <div className="flex items-center gap-3 shrink-0">
+          <NotificationBell />
+          <ProfileDropdown variant="avatar" />
+        </div>
+      </header>
+
+      <div className="mx-auto max-w-5xl space-y-6 p-4 sm:p-6 lg:p-8">
 
       {/* 1. Header Card */}
       <Card className="p-6 border-3 shadow-[0_6px_0_var(--hackhub-ink)]">
@@ -594,6 +620,7 @@ export function StudentHackathonDetailPage() {
           )}
         </>
       )}
+      </div>
     </div>
   );
 }

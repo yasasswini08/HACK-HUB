@@ -22,6 +22,7 @@ import {
 import { useAuth } from "@/hooks/useAuth";
 import { RoleBadge } from "@/components/common/RoleBadge";
 import { NotificationBell } from "@/components/notifications/NotificationBell";
+import { ProfileDropdown } from "@/components/layout/ProfileDropdown";
 import { PageTransition } from "@/components/motion/PageTransition";
 import { initials, cn } from "@/lib/utils";
 import type { Role } from "@/types";
@@ -208,20 +209,7 @@ export function DashboardLayout() {
 
           <NotificationBell />
 
-          <div className="flex items-center gap-2.5 rounded-full border-2 border-[var(--hackhub-ink)] py-1.5 pl-1.5 pr-3 transition-colors hover:bg-[var(--hackhub-cream)]">
-            <div
-              className={cn(
-                "flex h-8 w-8 items-center justify-center rounded-full text-xs font-semibold text-white border-2 border-[var(--hackhub-ink)]",
-                role === "organizer" ? "bg-[#0284C7]" : "bg-[var(--hackhub-orange)]"
-              )}
-            >
-              {user ? initials(user.name) : "?"}
-            </div>
-            <div className="hidden sm:block leading-tight">
-              <p className="text-sm font-bold text-[var(--hackhub-ink)]">{user?.name}</p>
-            </div>
-            {role && <RoleBadge role={role} />}
-          </div>
+          <ProfileDropdown variant="pill" />
         </header>
 
         {/* Page Content with Transition */}

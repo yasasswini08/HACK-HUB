@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import { useAuth } from "@/hooks/useAuth";
 import { NotificationBell } from "@/components/notifications/NotificationBell";
+import { ProfileDropdown } from "@/components/layout/ProfileDropdown";
 import { initials } from "@/lib/utils";
 import type { WorkspaceDeadline } from "@/api/studentWorkspace";
 
@@ -192,13 +193,7 @@ export function WorkspaceNavbar({
         </div>
 
         {/* Profile */}
-        <div
-          onClick={() => navigate("/student/settings")}
-          title={user?.name || "Profile"}
-          className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-xl border-2 border-[var(--hackhub-ink)] bg-[var(--hackhub-orange)] font-bold text-white shadow-[2px_2px_0_var(--hackhub-ink)] hover:opacity-90"
-        >
-          {user?.name ? initials(user.name) : <User className="h-4 w-4" />}
-        </div>
+        <ProfileDropdown variant="avatar" />
       </div>
     </header>
   );
