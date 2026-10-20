@@ -53,29 +53,49 @@ import { useToast } from "@/hooks/useToast";
 import { formatDate, cn } from "@/lib/utils";
 import type { Hackathon, ReviewRound } from "@/types";
 
-function formatLocalDate(d: Date): string {
+function formatDateByTimezone(d: Date, tz: string = "UTC"): string {
+  if (tz === "UTC") {
+    const year = d.getUTCFullYear();
+    const month = String(d.getUTCMonth() + 1).padStart(2, "0");
+    const day = String(d.getUTCDate()).padStart(2, "0");
+    return `${year}-${month}-${day}`;
+  }
   const year = d.getFullYear();
   const month = String(d.getMonth() + 1).padStart(2, "0");
   const day = String(d.getDate()).padStart(2, "0");
   return `${year}-${month}-${day}`;
 }
 
-function formatLocalTime(d: Date): string {
+function formatTimeByTimezone(d: Date, tz: string = "UTC"): string {
+  if (tz === "UTC") {
+    const hours = String(d.getUTCHours()).padStart(2, "0");
+    const minutes = String(d.getUTCMinutes()).padStart(2, "0");
+    return `${hours}:${minutes}`;
+  }
   const hours = String(d.getHours()).padStart(2, "0");
   const minutes = String(d.getMinutes()).padStart(2, "0");
   return `${hours}:${minutes}`;
 }
 
-function parseLocalDateTime(dateStr: string, timeStr: string): Date | null {
+function parseDateTimeByTimezone(dateStr: string, timeStr: string, tz: string = "UTC"): Date | null {
   if (!dateStr) return null;
   const parts = dateStr.split("-").map(Number);
   if (parts.length < 3 || isNaN(parts[0]) || isNaN(parts[1]) || isNaN(parts[2])) return null;
   const timeParts = (timeStr || "00:00").split(":").map(Number);
   const hours = isNaN(timeParts[0]) ? 0 : timeParts[0];
   const minutes = isNaN(timeParts[1]) ? 0 : timeParts[1];
+  if (tz === "UTC") {
+    const ms = Date.UTC(parts[0], parts[1] - 1, parts[2], hours, minutes, 0, 0);
+    const d = new Date(ms);
+    return isNaN(d.getTime()) ? null : d;
+  }
   const d = new Date(parts[0], parts[1] - 1, parts[2], hours, minutes, 0, 0);
   return isNaN(d.getTime()) ? null : d;
 }
+
+const formatLocalDate = (d: Date) => formatDateByTimezone(d, "UTC");
+const formatLocalTime = (d: Date) => formatTimeByTimezone(d, "UTC");
+const parseLocalDateTime = (dateStr: string, timeStr: string) => parseDateTimeByTimezone(dateStr, timeStr, "UTC");
 
 const DURATION_PRESETS: { label: string; value: number; unit: "minutes" | "hours" | "days" }[] = [
   { label: "1m", value: 1, unit: "minutes" },
@@ -213,8 +233,9 @@ export function OrganizerSubmissionsSection({
 
       const currentTime = new Date();
       const defaultStart = start || currentTime;
-      const startDateStr = currentRound.startDate || formatLocalDate(defaultStart);
-      const startTimeStr = currentRound.startTime || formatLocalTime(defaultStart);
+      const roundTz = currentRound.timezone || (hackathon as any)?.timezone || "UTC";
+      const startDateStr = currentRound.startDate || formatDateByTimezone(defaultStart, roundTz);
+      const startTimeStr = currentRound.startTime || formatTimeByTimezone(defaultStart, roundTz);
 
       // Determine initial duration in minutes
       let totalMinutes = 2880; // default 48h
@@ -228,8 +249,8 @@ export function OrganizerSubmissionsSection({
 
       // Calculate initial end date and time
       const calculatedEnd = end || new Date(defaultStart.getTime() + totalMinutes * 60000);
-      const endDateStr = currentRound.endDate || formatLocalDate(calculatedEnd);
-      const endTimeStr = currentRound.endTime || formatLocalTime(calculatedEnd);
+      const endDateStr = currentRound.endDate || formatDateByTimezone(calculatedEnd, roundTz);
+      const endTimeStr = currentRound.endTime || formatTimeByTimezone(calculatedEnd, roundTz);
 
       // Break totalMinutes down into value and unit
       let unit: "minutes" | "hours" | "days" = "hours";
@@ -297,15 +318,15 @@ export function OrganizerSubmissionsSection({
     const durationMinutes = Math.round(durationMs / 60000);
     const durationHours = Number((durationMs / 3600000).toFixed(4));
 
-    const start = parseLocalDateTime(scheduleForm.startDate, scheduleForm.startTime) || new Date();
+    const start = parseDateTimeByTimezone(scheduleForm.startDate, scheduleForm.startTime, scheduleForm.timezone) || new Date();
     const calculatedEnd = new Date(start.getTime() + durationMs);
 
     setScheduleForm((prev) => ({
       ...prev,
       durationMinutes,
       durationHours,
-      endDate: formatLocalDate(calculatedEnd),
-      endTime: formatLocalTime(calculatedEnd),
+      endDate: formatDateByTimezone(calculatedEnd, prev.timezone),
+      endTime: formatTimeByTimezone(calculatedEnd, prev.timezone),
     }));
   };
 
@@ -313,14 +334,14 @@ export function OrganizerSubmissionsSection({
   const handleStartDateOrTimeChange = (newDate: string, newTime: string) => {
     setScheduleForm((prev) => {
       const next = { ...prev, startDate: newDate, startTime: newTime };
-      const start = parseLocalDateTime(newDate, newTime);
+      const start = parseDateTimeByTimezone(newDate, newTime, prev.timezone);
       const num = Number(durationValue);
       if (start && Number.isFinite(num) && num > 0) {
         const mult = durationUnit === "minutes" ? 60000 : durationUnit === "hours" ? 3600000 : 86400000;
         const durationMs = Math.round(num * mult);
         const calculatedEnd = new Date(start.getTime() + durationMs);
-        next.endDate = formatLocalDate(calculatedEnd);
-        next.endTime = formatLocalTime(calculatedEnd);
+        next.endDate = formatDateByTimezone(calculatedEnd, prev.timezone);
+        next.endTime = formatTimeByTimezone(calculatedEnd, prev.timezone);
         setDurationError(null);
       }
       return next;
@@ -331,8 +352,8 @@ export function OrganizerSubmissionsSection({
   const handleEndDateOrTimeChange = (newEndDate: string, newEndTime: string) => {
     setScheduleForm((prev) => {
       const next = { ...prev, endDate: newEndDate, endTime: newEndTime };
-      const start = parseLocalDateTime(prev.startDate, prev.startTime);
-      const end = parseLocalDateTime(newEndDate, newEndTime);
+      const start = parseDateTimeByTimezone(prev.startDate, prev.startTime, prev.timezone);
+      const end = parseDateTimeByTimezone(newEndDate, newEndTime, prev.timezone);
 
       if (start && end) {
         const diffMs = end.getTime() - start.getTime();
@@ -371,8 +392,8 @@ export function OrganizerSubmissionsSection({
 
   // Live Time Window Preview calculation
   const timeWindowPreview = useMemo(() => {
-    const start = parseLocalDateTime(scheduleForm.startDate, scheduleForm.startTime);
-    const end = parseLocalDateTime(scheduleForm.endDate, scheduleForm.endTime);
+    const start = parseDateTimeByTimezone(scheduleForm.startDate, scheduleForm.startTime, scheduleForm.timezone);
+    const end = parseDateTimeByTimezone(scheduleForm.endDate, scheduleForm.endTime, scheduleForm.timezone);
 
     if (!start || !end) {
       return {
@@ -436,7 +457,7 @@ export function OrganizerSubmissionsSection({
         isInvalid: false,
       };
     }
-  }, [scheduleForm.startDate, scheduleForm.startTime, scheduleForm.endDate, scheduleForm.endTime]);
+  }, [scheduleForm.startDate, scheduleForm.startTime, scheduleForm.endDate, scheduleForm.endTime, scheduleForm.timezone]);
 
   // Handle Save Schedule
   const handleSaveSchedule = async () => {
@@ -446,8 +467,8 @@ export function OrganizerSubmissionsSection({
       toast("Please provide a valid submission duration greater than zero.", "error");
       return;
     }
-    const start = parseLocalDateTime(scheduleForm.startDate, scheduleForm.startTime);
-    const end = parseLocalDateTime(scheduleForm.endDate, scheduleForm.endTime);
+    const start = parseDateTimeByTimezone(scheduleForm.startDate, scheduleForm.startTime, scheduleForm.timezone);
+    const end = parseDateTimeByTimezone(scheduleForm.endDate, scheduleForm.endTime, scheduleForm.timezone);
     if (!start || !end) {
       toast("Please provide valid start and end dates/times.", "error");
       return;
@@ -503,8 +524,8 @@ export function OrganizerSubmissionsSection({
       toast("Please provide a valid submission duration greater than zero.", "error");
       return;
     }
-    const start = parseLocalDateTime(scheduleForm.startDate, scheduleForm.startTime);
-    const end = parseLocalDateTime(scheduleForm.endDate, scheduleForm.endTime);
+    const start = parseDateTimeByTimezone(scheduleForm.startDate, scheduleForm.startTime, scheduleForm.timezone);
+    const end = parseDateTimeByTimezone(scheduleForm.endDate, scheduleForm.endTime, scheduleForm.timezone);
     if (!start || !end) {
       toast("Please provide valid start and end dates/times.", "error");
       return;
@@ -546,6 +567,86 @@ export function OrganizerSubmissionsSection({
       toast(e instanceof Error ? e.message : "Failed to activate round", "error");
     }
   };
+
+  // Activation prerequisites and button state logic
+  const isRoundActive = currentRound?.status === "active";
+  const isRoundCompleted = currentRound?.status === "completed";
+
+  // Check if another round in this hackathon is currently active
+  const activeOtherRound = useMemo(() => {
+    if (!currentRound) return null;
+    return rounds.find((r) => r._id !== currentRound._id && r.status === "active") || null;
+  }, [rounds, currentRound]);
+
+  // Check sequential completion: if roundNumber > 1, roundNumber - 1 must be completed
+  const prevRound = useMemo(() => {
+    if (!currentRound || currentRound.roundNumber <= 1) return null;
+    return rounds.find((r) => r.roundNumber === currentRound.roundNumber - 1) || null;
+  }, [rounds, currentRound]);
+
+  const isPrevRoundCompleted = !currentRound || currentRound.roundNumber <= 1 || (prevRound ? prevRound.status === "completed" : true);
+
+  // Check valid schedule
+  const parsedStart = useMemo(() => {
+    return parseDateTimeByTimezone(scheduleForm.startDate, scheduleForm.startTime, scheduleForm.timezone);
+  }, [scheduleForm.startDate, scheduleForm.startTime, scheduleForm.timezone]);
+
+  const parsedEnd = useMemo(() => {
+    return parseDateTimeByTimezone(scheduleForm.endDate, scheduleForm.endTime, scheduleForm.timezone);
+  }, [scheduleForm.endDate, scheduleForm.endTime, scheduleForm.timezone]);
+
+  const isScheduleValid = Boolean(
+    parsedStart &&
+    parsedEnd &&
+    parsedEnd.getTime() > parsedStart.getTime() &&
+    !timeWindowPreview.isInvalid &&
+    Number(durationValue) > 0
+  );
+
+  const isDeadlinePassed = Boolean(parsedEnd && parsedEnd.getTime() <= now);
+
+  const canStartRound = Boolean(
+    currentRound &&
+    !isRoundActive &&
+    !isRoundCompleted &&
+    !activeOtherRound &&
+    isPrevRoundCompleted &&
+    isScheduleValid &&
+    !isDeadlinePassed &&
+    !activateMut.isPending
+  );
+
+  // Explanatory helper text
+  const startRoundHelperText = useMemo(() => {
+    if (isRoundActive) {
+      return `Round ${currentRound?.roundNumber || 1} is currently active. Use the controls above to manage submissions.`;
+    }
+    if (isRoundCompleted) {
+      return `Round ${currentRound?.roundNumber || 1} has been completed.`;
+    }
+    if (activeOtherRound) {
+      return `Round ${activeOtherRound.roundNumber} ("${activeOtherRound.title}") is currently active. Complete it before starting Round ${currentRound?.roundNumber || 1}.`;
+    }
+    if (!isPrevRoundCompleted && prevRound) {
+      return `Round ${prevRound.roundNumber} ("${prevRound.title}") must be completed and finalized before starting Round ${currentRound?.roundNumber || 1}.`;
+    }
+    if (!isScheduleValid) {
+      return "Configure a valid start date, end date, and duration, then save schedule before starting.";
+    }
+    if (isDeadlinePassed) {
+      return "The scheduled end time has already passed. Update the schedule with a future end time.";
+    }
+    return "Activate this round and make it available to students.";
+  }, [
+    isRoundActive,
+    isRoundCompleted,
+    activeOtherRound,
+    isPrevRoundCompleted,
+    prevRound,
+    currentRound,
+    isScheduleValid,
+    isDeadlinePassed,
+  ]);
 
   // Hybrid Round Mode Toggle & Confirmation State
   const [modeConfirmOpen, setModeConfirmOpen] = useState(false);
@@ -1175,25 +1276,42 @@ export function OrganizerSubmissionsSection({
               </Button>
 
               <div>
-                <Button
-                  type="button"
-                  onClick={() => handleActivateRound(currentRound._id, currentRound.title)}
-                  disabled={
-                    currentRound.status === "active" ||
-                    currentRound.status === "completed" ||
-                    activateMut.isPending
-                  }
-                  className="w-full bg-[var(--hackhub-ink)] hover:bg-[#1E293B] text-white border-2 border-[var(--hackhub-ink)] rounded-xl font-bold text-xs sm:text-sm py-2.5 shadow-[2px_2px_0_var(--hackhub-ink)] flex items-center justify-center gap-2"
-                >
-                  {activateMut.isPending ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                  ) : (
-                    <Play className="h-4 w-4" />
+                {isRoundActive ? (
+                  <div className="w-full bg-emerald-600 text-white border-2 border-[var(--hackhub-ink)] rounded-xl font-bold text-xs sm:text-sm py-2.5 shadow-[2px_2px_0_var(--hackhub-ink)] flex items-center justify-center gap-2 cursor-default">
+                    <CheckCircle2 className="h-4 w-4 text-white" />
+                    Round {currentRound.roundNumber} Active
+                  </div>
+                ) : (
+                  <Button
+                    type="button"
+                    onClick={() => handleActivateRound(currentRound._id, currentRound.title)}
+                    disabled={!canStartRound}
+                    className={cn(
+                      "w-full rounded-xl font-bold text-xs sm:text-sm py-2.5 flex items-center justify-center gap-2 transition-all",
+                      canStartRound
+                        ? "bg-[#10B981] hover:bg-[#059669] text-white border-2 border-[var(--hackhub-ink)] shadow-[2px_2px_0_var(--hackhub-ink)] cursor-pointer"
+                        : "bg-slate-100 text-slate-400 border-2 border-slate-300 shadow-none cursor-not-allowed opacity-60"
+                    )}
+                  >
+                    {activateMut.isPending ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <Play className="h-4 w-4" />
+                    )}
+                    Start Round
+                  </Button>
+                )}
+                <p
+                  className={cn(
+                    "text-[10px] text-center mt-1 leading-tight",
+                    isRoundActive
+                      ? "text-emerald-700 font-semibold"
+                      : canStartRound
+                      ? "text-slate-600"
+                      : "text-amber-700 font-medium"
                   )}
-                  Start Round
-                </Button>
-                <p className="text-[10px] text-slate-500 text-center mt-1">
-                  Activate this round and make it available to students.
+                >
+                  {startRoundHelperText}
                 </p>
               </div>
             </div>

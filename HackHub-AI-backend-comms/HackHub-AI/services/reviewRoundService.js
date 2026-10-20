@@ -753,8 +753,8 @@ const ensureHackathonRounds = async (hackathonId, userId = null, options = {}) =
     const roundEnd = new Date(roundStart.getTime() + roundDurationHours * 3600 * 1000);
 
     const pad = (n) => String(n).padStart(2, "0");
-    const startDateStr = `${roundStart.getFullYear()}-${pad(roundStart.getMonth() + 1)}-${pad(roundStart.getDate())}`;
-    const endDateStr = `${roundEnd.getFullYear()}-${pad(roundEnd.getMonth() + 1)}-${pad(roundEnd.getDate())}`;
+    const startDateStr = `${roundStart.getUTCFullYear()}-${pad(roundStart.getUTCMonth() + 1)}-${pad(roundStart.getUTCDate())}`;
+    const endDateStr = `${roundEnd.getUTCFullYear()}-${pad(roundEnd.getUTCMonth() + 1)}-${pad(roundEnd.getUTCDate())}`;
 
     await ReviewRound.findOneAndUpdate(
       { hackathon: hackathonId, roundNumber: r.roundNumber },
@@ -913,8 +913,8 @@ const updateRoundSchedule = async (roundId, hackathonId, organizerId, scheduleDa
   }
 
   const pad = (n) => String(n).padStart(2, "0");
-  const toDateStr = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-  const toTimeStr = (d) => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  const toDateStr = (d) => `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`;
+  const toTimeStr = (d) => `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`;
 
   const hasExplicitEnd = (scheduleData && (scheduleData.endAt !== undefined || scheduleData.endDate !== undefined));
 
@@ -979,10 +979,10 @@ const updateRoundSchedule = async (roundId, hackathonId, organizerId, scheduleDa
       round.startAt = startDateObj;
       round.endAt = endDateObj;
       round.deadline = endDateObj;
-      round.startDate = toDateStr(startDateObj);
-      round.startTime = toTimeStr(startDateObj);
-      round.endDate = toDateStr(endDateObj);
-      round.endTime = toTimeStr(endDateObj);
+      round.startDate = startDate || toDateStr(startDateObj);
+      round.startTime = startTime || toTimeStr(startDateObj);
+      round.endDate = endDate || toDateStr(endDateObj);
+      round.endTime = endTime || toTimeStr(endDateObj);
 
       if (!effectiveDurationMinutes) {
         const diffMinutes = Math.round((endDateObj.getTime() - startDateObj.getTime()) / 60000);
