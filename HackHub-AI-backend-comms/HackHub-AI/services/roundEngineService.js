@@ -198,6 +198,16 @@ async function startRound(hackathonId, roundId, organizerId) {
     details: { roundNumber: round.roundNumber, title: round.title },
   });
 
+  // Trigger Phase 5: Round-start email notifications and in-app alerts
+  try {
+    const { dispatchRoundStartNotifications } = require("./roundNotificationService");
+    dispatchRoundStartNotifications(round._id).catch((notifErr) => {
+      console.warn("[roundEngineService] Round-start notification dispatch note:", notifErr.message);
+    });
+  } catch (err) {
+    console.warn("[roundEngineService] Round-start notification skipped:", err.message);
+  }
+
   return round;
 }
 

@@ -220,6 +220,148 @@ const sendNotificationEmail = async ({ toEmail, recipientName, subject, title, b
 };
 
 // ---------------------------------------------
+// sendWelcomeEmail — Phase 4: Welcome email after account creation
+// ---------------------------------------------
+const sendWelcomeEmail = async ({ toEmail, name, userId, role = "student" }) => {
+  try {
+    const User = require("../models/User");
+    if (userId) {
+      const existingUser = await User.findById(userId);
+      if (existingUser && existingUser.welcomeEmailSent) {
+        return { status: "skipped", reason: "already_sent", provider: "none" };
+      }
+    }
+
+    const firstName = (name || "Innovator").trim().split(" ")[0] || "Innovator";
+    const subject = "Welcome to HackHub — Your Innovation Journey Starts Here!";
+
+    const text = [
+      `Hi ${firstName},`,
+      ``,
+      `Thank you for joining HackHub!`,
+      ``,
+      `HackHub is your space to explore hackathons, showcase your skills, collaborate with talented innovators, and transform your ideas into real-world solutions.`,
+      ``,
+      `Whether you're participating as a student, organizing an exciting hackathon, or evaluating innovative ideas as a judge, we're here to support your journey.`,
+      ``,
+      `Explore opportunities, challenge yourself, and turn your creativity into impact.`,
+      ``,
+      `Your next big idea starts here.`,
+      ``,
+      `Welcome aboard!`,
+      ``,
+      `Team HackHub`,
+    ].join("\n");
+
+    const html = `
+      <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; max-width: 600px; margin: 0 auto; color: #1F2937; line-height: 1.6; padding: 24px; border: 1px solid #E5E7EB; border-radius: 12px; background: #FFFFFF;">
+        <div style="border-bottom: 2px solid #FF4D26; padding-bottom: 16px; margin-bottom: 24px;">
+          <h2 style="color: #FF4D26; margin: 0; font-size: 22px;">Welcome to HackHub!</h2>
+          <p style="color: #6B7280; font-size: 14px; margin: 4px 0 0 0;">Your Innovation Journey Starts Here</p>
+        </div>
+        <p style="font-size: 16px;">Hi <strong>${firstName}</strong>,</p>
+        <p>Thank you for joining HackHub!</p>
+        <p>HackHub is your space to explore hackathons, showcase your skills, collaborate with talented innovators, and transform your ideas into real-world solutions.</p>
+        <p>Whether you're participating as a student, organizing an exciting hackathon, or evaluating innovative ideas as a judge, we're here to support your journey.</p>
+        <p>Explore opportunities, challenge yourself, and turn your creativity into impact.</p>
+        <p style="font-weight: bold; color: #FF4D26; font-size: 16px; margin-top: 20px;">Your next big idea starts here.</p>
+        <p style="margin-top: 24px;">Welcome aboard!<br/><strong>Team HackHub</strong></p>
+      </div>
+    `;
+
+    const result = await sendEmail({ to: toEmail, subject, html, text });
+
+    if (userId && (result.status === "sent" || result.status === "skipped" || result.provider === "unconfigured")) {
+      await User.findByIdAndUpdate(userId, {
+        welcomeEmailSent: true,
+        welcomeEmailSentAt: new Date(),
+      });
+    }
+
+    return result;
+  } catch (error) {
+    console.error(`[emailService] sendWelcomeEmail error: ${error.message}`);
+    return { status: "failed", error: error.message };
+  }
+};
+
+// ---------------------------------------------
+// sendRoundStartEmail — Phase 5: Round-start email notification
+// ---------------------------------------------
+const sendRoundStartEmail = async ({
+  toEmail,
+  recipientName,
+  hackathonName,
+  roundName,
+  startTime,
+  deadline,
+  roundRequirements,
+  hackathonId,
+  actionUrl,
+}) => {
+  try {
+    const firstName = (recipientName || "Innovator").trim().split(" ")[0] || "Innovator";
+    const subject = `${hackathonName} — ${roundName} Has Started!`;
+
+    const startDisplay = startTime ? new Date(startTime).toLocaleString() : "Now active";
+    const deadlineDisplay = deadline ? new Date(deadline).toLocaleString() : "As per round timeline";
+    const reqDisplay = roundRequirements || "Review instructions and complete all required deliverables.";
+    const workspaceUrl = actionUrl || `${process.env.FRONTEND_URL || "https://hack-hub-gules.vercel.app"}/student/hackathons/${hackathonId}/workspace`;
+
+    const text = [
+      `Hi ${firstName},`,
+      ``,
+      `${roundName} of ${hackathonName} has started!`,
+      ``,
+      `Round details:`,
+      ``,
+      `- Round: ${roundName}`,
+      `- Start time: ${startDisplay}`,
+      `- Submission deadline: ${deadlineDisplay}`,
+      `- Requirements: ${reqDisplay}`,
+      ``,
+      `Please review the instructions and complete the required actions before the deadline.`,
+      ``,
+      `Open HackHub to view the round details: ${workspaceUrl}`,
+      ``,
+      `Best wishes,`,
+      ``,
+      `Team HackHub`,
+    ].join("\n");
+
+    const html = `
+      <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; max-width: 600px; margin: 0 auto; color: #1F2937; line-height: 1.6; padding: 24px; border: 1px solid #E5E7EB; border-radius: 12px; background: #FFFFFF;">
+        <div style="border-bottom: 2px solid #FF4D26; padding-bottom: 16px; margin-bottom: 20px;">
+          <h2 style="color: #FF4D26; margin: 0; font-size: 20px;">${hackathonName}</h2>
+          <p style="color: #111827; font-size: 16px; font-weight: bold; margin: 6px 0 0 0;">${roundName} Has Started!</p>
+        </div>
+        <p>Hi <strong>${firstName}</strong>,</p>
+        <p><strong>${roundName}</strong> of <strong>${hackathonName}</strong> has started!</p>
+        <div style="background: #F9FAFB; border: 1px solid #E5E7EB; border-radius: 8px; padding: 16px; margin: 20px 0;">
+          <h4 style="margin: 0 0 10px 0; font-size: 14px; text-transform: uppercase; color: #4B5563;">Round details:</h4>
+          <ul style="margin: 0; padding-left: 20px; line-height: 1.8; font-size: 14px;">
+            <li><strong>Round:</strong> ${roundName}</li>
+            <li><strong>Start time:</strong> ${startDisplay}</li>
+            <li><strong>Submission deadline:</strong> ${deadlineDisplay}</li>
+            <li><strong>Requirements:</strong> ${reqDisplay}</li>
+          </ul>
+        </div>
+        <p>Please review the instructions and complete the required actions before the deadline.</p>
+        <div style="margin: 24px 0;">
+          <a href="${workspaceUrl}" style="display: inline-block; padding: 12px 24px; background: #FF4D26; color: #FFFFFF; text-decoration: none; border-radius: 8px; font-weight: bold; font-size: 14px;">Open HackHub</a>
+        </div>
+        <p style="margin-top: 24px;">Best wishes,<br/><strong>Team HackHub</strong></p>
+      </div>
+    `;
+
+    return await sendEmail({ to: toEmail, subject, html, text });
+  } catch (error) {
+    console.error(`[emailService] sendRoundStartEmail error: ${error.message}`);
+    return { status: "failed", error: error.message };
+  }
+};
+
+// ---------------------------------------------
 // testEmailDelivery — diagnostic tool for testing HTTPS provider connection
 // ---------------------------------------------
 const testEmailDelivery = async ({ toEmail } = {}) => {
@@ -255,6 +397,8 @@ module.exports = {
   sendAnnouncementEmail,
   sendSubmissionConfirmationEmail,
   sendNotificationEmail,
+  sendWelcomeEmail,
+  sendRoundStartEmail,
   testEmailDelivery,
   getEmailProviderStatus,
   isSmtpConfigured,

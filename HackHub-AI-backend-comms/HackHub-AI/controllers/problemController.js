@@ -106,4 +106,86 @@ const remove = async (req, res, next) => {
   }
 };
 
-module.exports = { create, update, setStatus, associate, disassociate, remove, listForHackathon, listMine };
+// @desc  Browse platform-wide curated Problem Statement Library
+// @route GET /api/problems/library
+// @access Private — Student, Organizer, Judge, Admin
+const listLibrary = async (req, res, next) => {
+  try {
+    const result = await problemService.listLibrary(req.query);
+    res.status(200).json({ success: true, ...result });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// @desc  Get full details for a library problem statement
+// @route GET /api/problems/library/:id
+// @access Private — Student, Organizer, Judge, Admin
+const getLibraryProblem = async (req, res, next) => {
+  try {
+    const problem = await problemService.getLibraryProblemById(req.params.id);
+    res.status(200).json({ success: true, problem });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// @desc  Add a library problem to a hackathon as an immutable snapshot
+// @route POST /api/problems/library/:id/add-to-hackathon/:hackathonId
+// @access Private — Organizer or assigned Judge
+const addLibraryToHackathon = async (req, res, next) => {
+  try {
+    const result = await problemService.addLibraryProblemToHackathon(
+      req.user,
+      req.params.id,
+      req.params.hackathonId
+    );
+    res.status(result.alreadyExists ? 200 : 201).json(result);
+  } catch (error) {
+    next(error);
+  }
+};
+
+// @desc  Create a custom problem (optionally submitted for library inclusion)
+// @route POST /api/problems/custom
+// @access Private — Organizer or Judge with problem:create
+const createCustom = async (req, res, next) => {
+  try {
+    const result = await problemService.createCustomProblemWithReview(req.user, req.body);
+    res.status(201).json({ success: true, ...result });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// @desc  Check for potential title duplicate
+// @route GET /api/problems/check-duplicate
+// @access Private
+const checkDuplicateTitle = async (req, res, next) => {
+  try {
+    const result = await problemService.checkDuplicate({
+      title: req.query.title,
+      hackathonId: req.query.hackathonId,
+      currentProblemId: req.query.currentProblemId,
+    });
+    res.status(200).json({ success: true, ...result });
+  } catch (error) {
+    next(error);
+  }
+};
+
+module.exports = {
+  create,
+  update,
+  setStatus,
+  associate,
+  disassociate,
+  remove,
+  listForHackathon,
+  listMine,
+  listLibrary,
+  getLibraryProblem,
+  addLibraryToHackathon,
+  createCustom,
+  checkDuplicateTitle,
+};

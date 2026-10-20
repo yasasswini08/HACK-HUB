@@ -25,6 +25,7 @@ const crypto = require("crypto");
 
 // githubOAuthService — to verify GitHub OAuth tickets
 const { verifyVerificationTicket } = require("../services/githubOAuthService");
+const { sendWelcomeEmail } = require("../services/emailService");
 
 
 // ---------------------------------------------
@@ -224,6 +225,16 @@ const register = async (req, res, next) => {
 
     // Step 7: Generate a JWT token for the new user
     const token = generateToken(user._id, user.role);
+
+    // Send Welcome Email (Phase 4) - Safe asynchronous delivery, never blocks or fails registration
+    sendWelcomeEmail({
+      toEmail: user.email,
+      name: user.name,
+      userId: user._id,
+      role: user.role,
+    }).catch((emailErr) => {
+      console.warn("[authController] Welcome email dispatch note:", emailErr.message);
+    });
 
     // Step 8: Send the response back
     res.status(201).json({
@@ -475,6 +486,16 @@ const activateAccount = async (req, res, next) => {
     user.activationToken = undefined;
     user.activationTokenExpires = undefined;
     await user.save();
+
+    // Send Welcome Email (Phase 4) - Safe asynchronous delivery upon Judge account activation
+    sendWelcomeEmail({
+      toEmail: user.email,
+      name: user.name,
+      userId: user._id,
+      role: user.role,
+    }).catch((emailErr) => {
+      console.warn("[authController] Welcome email dispatch note for activated judge:", emailErr.message);
+    });
 
     // Auto-login: generate JWT
     const token = generateToken(user._id, user.role);

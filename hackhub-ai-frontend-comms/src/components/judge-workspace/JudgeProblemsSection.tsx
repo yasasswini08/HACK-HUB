@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Plus, Trash2, Target, CheckCircle2, AlertCircle } from "lucide-react";
+import { Plus, Trash2, Target, CheckCircle2, AlertCircle, BookOpen } from "lucide-react";
 import { Card } from "@/components/ui/Card";
 import { Button } from "@/components/ui/Button";
 import { Badge } from "@/components/ui/Badge";
@@ -9,6 +9,8 @@ import { Select } from "@/components/ui/Select";
 import { Label } from "@/components/ui/Label";
 import { Spinner } from "@/components/ui/Spinner";
 import { EmptyState } from "@/components/ui/EmptyState";
+import { ProblemLibraryBrowser } from "@/components/problems/ProblemLibraryBrowser";
+import { CreateCustomProblemModal } from "@/components/problems/CreateCustomProblemModal";
 import {
   useHackathonProblems,
   useCreateProblem,
@@ -26,6 +28,8 @@ export function JudgeProblemsSection({ hackathonId }: { hackathonId: string }) {
   const deleteMut = useDeleteProblem(hackathonId);
 
   const [showAddForm, setShowAddForm] = useState(false);
+  const [showLibraryModal, setShowLibraryModal] = useState(false);
+  const [showCustomModal, setShowCustomModal] = useState(false);
   const [form, setForm] = useState({
     title: "",
     description: "",
@@ -116,13 +120,30 @@ export function JudgeProblemsSection({ hackathonId }: { hackathonId: string }) {
           </p>
         </div>
 
-        <Button
-          size="sm"
-          className="font-bold bg-[var(--hackhub-ink)] hover:bg-[var(--hackhub-ink)]/90 text-white shadow-[0_2px_0_var(--hackhub-ink)]"
-          onClick={() => setShowAddForm((v) => !v)}
-        >
-          <Plus className="h-4 w-4 mr-1" /> {showAddForm ? "Cancel" : "Add Problem Statement"}
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            size="sm"
+            className="font-bold bg-[#FF4D26] hover:bg-[#E03D16] text-white border-2 border-[var(--hackhub-ink)] shadow-[2px_2px_0_var(--hackhub-ink)]"
+            onClick={() => setShowLibraryModal(true)}
+          >
+            <BookOpen className="h-4 w-4 mr-1.5" /> Browse Library (100 Presets)
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
+            className="font-bold border-2 border-[var(--hackhub-ink)] shadow-[2px_2px_0_var(--hackhub-ink)]"
+            onClick={() => setShowCustomModal(true)}
+          >
+            <Plus className="h-4 w-4 mr-1" /> Custom Problem
+          </Button>
+          <Button
+            size="sm"
+            className="font-bold bg-[var(--hackhub-ink)] hover:bg-[var(--hackhub-ink)]/90 text-white shadow-[0_2px_0_var(--hackhub-ink)]"
+            onClick={() => setShowAddForm((v) => !v)}
+          >
+            <Plus className="h-4 w-4 mr-1" /> {showAddForm ? "Cancel Quick Add" : "Quick Add"}
+          </Button>
+        </div>
       </div>
 
       {/* Add Form */}
@@ -261,6 +282,35 @@ export function JudgeProblemsSection({ hackathonId }: { hackathonId: string }) {
           ))}
         </div>
       )}
+      {showLibraryModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in duration-200">
+          <div className="relative w-full max-w-6xl max-h-[92vh] bg-white rounded-3xl overflow-hidden shadow-2xl flex flex-col border-3 border-[var(--hackhub-ink)]">
+            <ProblemLibraryBrowser
+              hackathonId={hackathonId}
+              onClose={() => {
+                setShowLibraryModal(false);
+                refetch();
+              }}
+              onOpenCustomCreate={() => {
+                setShowLibraryModal(false);
+                setShowCustomModal(true);
+              }}
+            />
+          </div>
+        </div>
+      )}
+
+      <CreateCustomProblemModal
+        hackathonId={hackathonId}
+        isOpen={showCustomModal}
+        onClose={() => setShowCustomModal(false)}
+        onCreated={() => {
+          setShowCustomModal(false);
+          refetch();
+          toast("Custom problem added successfully!", "success");
+        }}
+        toast={toast}
+      />
     </div>
   );
 }

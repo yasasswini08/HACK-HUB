@@ -110,3 +110,44 @@ export function useConfirmAllocation(hackathonId: string) {
     },
   });
 }
+
+// ---------------------------------------------
+// Platform-wide Problem Statement Library Hooks
+// ---------------------------------------------
+export function useProblemLibrary(params?: import("@/api/problems").LibraryQueryParams) {
+  return useQuery({
+    queryKey: ["problem-library", params],
+    queryFn: () => problemsApi.listLibrary(params),
+  });
+}
+
+export function useLibraryProblemDetail(problemId?: string) {
+  return useQuery({
+    queryKey: ["problem-library-detail", problemId],
+    queryFn: () => problemsApi.getLibraryProblem(problemId as string),
+    enabled: !!problemId,
+  });
+}
+
+export function useAddLibraryProblemToHackathon(hackathonId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (problemId: string) => problemsApi.addToHackathonFromLibrary(problemId, hackathonId),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: problemsKey(hackathonId) });
+      qc.invalidateQueries({ queryKey: ["hackathons", hackathonId] });
+    },
+  });
+}
+
+export function useCreateCustomProblem(hackathonId?: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (payload: ProblemInput) => problemsApi.createCustom(payload),
+    onSuccess: () => {
+      if (hackathonId) qc.invalidateQueries({ queryKey: problemsKey(hackathonId) });
+      qc.invalidateQueries({ queryKey: ["problem-library"] });
+      qc.invalidateQueries({ queryKey: myProblemsKey });
+    },
+  });
+}

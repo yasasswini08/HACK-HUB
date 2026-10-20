@@ -18,6 +18,7 @@ import {
   ShieldCheck,
   Award,
   MessageSquare,
+  BookOpen,
 } from "lucide-react";
 import { useAuth } from "@/hooks/useAuth";
 import { RoleBadge } from "@/components/common/RoleBadge";
@@ -42,6 +43,7 @@ const navByRole: Record<Role, NavItem[]> = {
     { to: "/student", label: "Dashboard", icon: <LayoutDashboard className="h-4 w-4" />, end: true },
     { to: "/student/hackathons", label: "Explore Hackathons", icon: <Trophy className="h-4 w-4" /> },
     { to: "/student/my-hackathons", label: "My Hackathons & Teams", icon: <ClipboardList className="h-4 w-4" /> },
+    { to: "/student/problem-library", label: "Problem Library", icon: <BookOpen className="h-4 w-4" /> },
     { to: "/student/originality-precheck", label: "Originality Pre-Check", icon: <ShieldCheck className="h-4 w-4" /> },
     { to: "/student/messages", label: "Messages", icon: <MessageSquare className="h-4 w-4" /> },
     { to: "/student/certificates", label: "Certificates", icon: <Award className="h-4 w-4" />, comingSoon: true },
@@ -51,17 +53,20 @@ const navByRole: Record<Role, NavItem[]> = {
     { to: "/organizer", label: "Dashboard", icon: <LayoutDashboard className="h-4 w-4" />, end: true },
     { to: "/organizer/hackathons", label: "My Hackathons", icon: <Trophy className="h-4 w-4" /> },
     { to: "/organizer/hackathons/new", label: "Create Hackathon", icon: <FileText className="h-4 w-4" /> },
+    { to: "/organizer/problem-library", label: "Problem Library", icon: <BookOpen className="h-4 w-4" /> },
     { to: "/organizer/messages", label: "Messages", icon: <MessageSquare className="h-4 w-4" /> },
   ],
   judge: [
     { to: "/judge", label: "Dashboard", icon: <LayoutDashboard className="h-4 w-4" />, end: true },
     { to: "/judge/hackathons", label: "Assigned Hackathons", icon: <GraduationCap className="h-4 w-4" /> },
+    { to: "/judge/problem-library", label: "Problem Library", icon: <BookOpen className="h-4 w-4" /> },
     { to: "/judge/messages", label: "Messages", icon: <MessageSquare className="h-4 w-4" /> },
   ],
   admin: [
     { to: "/admin", label: "Dashboard", icon: <LayoutDashboard className="h-4 w-4" />, end: true },
     { to: "/admin/users", label: "User Management", icon: <ShieldCheck className="h-4 w-4" /> },
     { to: "/admin/analytics", label: "Platform Analytics", icon: <BarChart3 className="h-4 w-4" /> },
+    { to: "/admin/problem-library", label: "Problem Library", icon: <BookOpen className="h-4 w-4" /> },
   ],
 };
 

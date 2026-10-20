@@ -12,6 +12,7 @@ import { GithubOAuthCallbackPage } from "@/pages/auth/GithubOAuthCallbackPage";
 import { NotFoundPage } from "@/pages/misc/NotFoundPage";
 import { SettingsPage } from "@/pages/shared/SettingsPage";
 import { NotificationsPage } from "@/pages/shared/NotificationsPage";
+import { ProblemLibraryPage } from "@/pages/shared/ProblemLibraryPage";
 
 import { StudentDashboard } from "@/pages/student/StudentDashboard";
 import { HackathonListPage } from "@/pages/student/HackathonListPage";
@@ -72,6 +73,7 @@ function App() {
           <Route path="/student/my-hackathons" element={<MyRegistrationsPage />} />
           <Route path="/student/my-teams" element={<Navigate to="/student/my-hackathons" replace />} />
           <Route path="/student/certificates" element={<CertificatesPage />} />
+          <Route path="/student/problem-library" element={<ProblemLibraryPage />} />
           <Route path="/student/mentor" element={<MentorChatPage />} />
           <Route path="/student/messages" element={<MessagesPage />} />
           <Route path="/student/notifications" element={<NotificationsPage />} />
@@ -91,6 +93,7 @@ function App() {
           <Route path="/organizer" element={<OrganizerDashboard />} />
           <Route path="/organizer/hackathons" element={<OrganizerHackathonListPage />} />
           <Route path="/organizer/hackathons/new" element={<CreateHackathonPage />} />
+          <Route path="/organizer/problem-library" element={<ProblemLibraryPage />} />
           <Route path="/organizer/hackathons/:id/screening" element={<ScreeningManagementPage />} />
           <Route path="/organizer/hackathons/:id/screening/:teamId" element={<ScreeningManagementPage />} />
           <Route path="/organizer/messages" element={<MessagesPage />} />
@@ -110,6 +113,7 @@ function App() {
         <Route element={<DashboardLayout />}>
           <Route path="/judge" element={<JudgeDashboard />} />
           <Route path="/judge/hackathons" element={<JudgeAssignedHackathonsPage />} />
+          <Route path="/judge/problem-library" element={<ProblemLibraryPage />} />
           <Route path="/judge/hackathons/:id/projects/:teamId/screening" element={<JudgeProjectScreeningPage />} />
           <Route path="/judge/messages" element={<MessagesPage />} />
           <Route path="/judge/notifications" element={<NotificationsPage />} />
@@ -123,6 +127,7 @@ function App() {
           <Route path="/admin" element={<AdminDashboard />} />
           <Route path="/admin/users" element={<AdminUsersPage />} />
           <Route path="/admin/analytics" element={<AdminAnalyticsPage />} />
+          <Route path="/admin/problem-library" element={<ProblemLibraryPage />} />
           <Route path="/admin/notifications" element={<NotificationsPage />} />
           <Route path="/admin/settings" element={<SettingsPage />} />
         </Route>

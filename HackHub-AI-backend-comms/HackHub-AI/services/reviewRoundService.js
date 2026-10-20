@@ -601,6 +601,18 @@ const activateReviewRound = async (roundId, hackathonId, organizerId) => {
     }
   }
 
+  // Trigger Phase 5: Round-start email notifications and in-app alerts
+  if (activatedRound) {
+    try {
+      const { dispatchRoundStartNotifications } = require("./roundNotificationService");
+      dispatchRoundStartNotifications(activatedRound._id).catch((notifErr) => {
+        console.warn("[reviewRoundService] Round-start notification dispatch note:", notifErr.message);
+      });
+    } catch (err) {
+      console.warn("[reviewRoundService] Round-start notification skipped:", err.message);
+    }
+  }
+
   return activatedRound;
 };
 

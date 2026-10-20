@@ -140,6 +140,20 @@ const userSchema = new mongoose.Schema(
     },
 
     // ------------------------------------------
+    // welcomeEmailSent: Tracks whether the one-time welcome
+    // email was sent after account creation.
+    // ------------------------------------------
+    welcomeEmailSent: {
+      type: Boolean,
+      default: false,
+    },
+
+    welcomeEmailSentAt: {
+      type: Date,
+      default: null,
+    },
+
+    // ------------------------------------------
     // invitationEmailMessageId: Provider message identifier
     // ------------------------------------------
     invitationEmailMessageId: {

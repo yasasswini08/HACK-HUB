@@ -688,6 +688,40 @@ const reviewRoundSchema = new mongoose.Schema(
       type: Date,
       default: null,
     },
+
+    // ------------------------------------------
+    // roundStartEmailSent: Tracks whether start notifications
+    // were dispatched to participants/judges/organizers
+    // ------------------------------------------
+    roundStartEmailSent: {
+      type: Boolean,
+      default: false,
+    },
+
+    roundStartEmailSentAt: {
+      type: Date,
+      default: null,
+    },
+
+    // ------------------------------------------
+    // deadlineReminderSent: Tracks whether the 10-minute
+    // pre-deadline in-app reminder was triggered
+    // ------------------------------------------
+    deadlineReminderSent: {
+      type: Boolean,
+      default: false,
+    },
+
+    deadlineReminderSentAt: {
+      type: Date,
+      default: null,
+    },
+
+    // Stores the exact deadline timestamp for which the reminder was processed
+    deadlineReminderLastDeadline: {
+      type: Date,
+      default: null,
+    },
   },
 
   // Mongoose auto-adds:

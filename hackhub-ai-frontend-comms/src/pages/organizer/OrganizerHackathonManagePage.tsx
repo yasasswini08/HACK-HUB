@@ -4,8 +4,10 @@ import {
   ArrowLeft, Calendar, Users, Layers, Sparkles, Gavel, Trophy,
   PlayCircle, CheckCircle2, Lock, Unlock, UserPlus2, IndianRupee, Check, X,
   Plus, Target, Wand2, MessageSquare, ChevronDown, ChevronUp, AlertTriangle,
-  Send, Trash2, Clock, ArrowRight, ShieldAlert, Sliders, FileCode,
+  Send, Trash2, Clock, ArrowRight, ShieldAlert, Sliders, FileCode, BookOpen,
 } from "lucide-react";
+import { ProblemLibraryBrowser } from "@/components/problems/ProblemLibraryBrowser";
+import { CreateCustomProblemModal } from "@/components/problems/CreateCustomProblemModal";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/Card";
 import { Button } from "@/components/ui/Button";
 import { Badge } from "@/components/ui/Badge";
@@ -1212,7 +1214,7 @@ function ProblemsTab({
   hackathonId: string;
   toast: (msg: string, tone?: "success" | "error" | "info") => void;
 }) {
-  const { data: problemsData, isLoading: problemsLoading } = useHackathonProblems(hackathonId, true);
+  const { data: problemsData, isLoading: problemsLoading, refetch: refetchProblems } = useHackathonProblems(hackathonId, true);
   const createMut = useCreateProblem(hackathonId);
   const setStatusMut = useSetProblemStatus(hackathonId);
 
@@ -1221,6 +1223,8 @@ function ProblemsTab({
   const confirmMut = useConfirmAllocation(hackathonId);
 
   const [showForm, setShowForm] = useState(false);
+  const [showLibraryModal, setShowLibraryModal] = useState(false);
+  const [showCustomModal, setShowCustomModal] = useState(false);
   const [strategy, setStrategy] = useState<AllocationStrategy>("ai_powered");
   const [form, setForm] = useState({ title: "", description: "", domain: "", requiredSkills: "", capacity: "" });
 
@@ -1281,14 +1285,35 @@ function ProblemsTab({
     <div className="space-y-6">
       <Card>
         <CardHeader>
-          <div className="flex items-center justify-between">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
               <CardTitle className="flex items-center gap-2"><Target className="h-4 w-4" /> Problem statement bank</CardTitle>
               <CardDescription>Problems available for this hackathon's allocation.</CardDescription>
             </div>
-            <Button size="sm" variant="outline" onClick={() => setShowForm((v) => !v)}>
-              <Plus className="h-3.5 w-3.5" /> Add problem
-            </Button>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                size="sm"
+                className="bg-[#FF4D26] hover:bg-[#E03D16] text-white font-bold border-2 border-[var(--hackhub-ink)] shadow-[2px_2px_0_var(--hackhub-ink)]"
+                onClick={() => setShowLibraryModal(true)}
+              >
+                <BookOpen className="h-3.5 w-3.5 mr-1.5" /> Browse Library (100 Presets)
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                className="border-2 border-[var(--hackhub-ink)] shadow-[2px_2px_0_var(--hackhub-ink)] font-bold"
+                onClick={() => setShowCustomModal(true)}
+              >
+                <Plus className="h-3.5 w-3.5 mr-1" /> Custom Problem
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => setShowForm((v) => !v)}
+              >
+                {showForm ? "Cancel Quick Add" : "Quick Add"}
+              </Button>
+            </div>
           </div>
         </CardHeader>
         <CardContent className="space-y-4">
@@ -1314,9 +1339,17 @@ function ProblemsTab({
               {problems.map((p) => (
                 <div key={p._id} className="flex items-center justify-between py-3">
                   <div>
-                    <p className="text-sm font-medium text-[--color-text]">{p.code} · {p.title}</p>
+                    <div className="flex items-center gap-2">
+                      <p className="text-sm font-medium text-[--color-text]">{p.code} · {p.title}</p>
+                      {p.isPreset && (
+                        <span className="rounded-full bg-blue-50 border border-blue-200 px-2 py-0.5 text-[10px] font-bold text-blue-700">Preset</span>
+                      )}
+                      {p.snapshot?.isSnapshot && (
+                        <span className="rounded-full bg-purple-50 border border-purple-200 px-2 py-0.5 text-[10px] font-bold text-purple-700">Library Snapshot</span>
+                      )}
+                    </div>
                     <p className="text-xs text-[--color-muted]">
-                      {p.domain || "No domain"} {p.requiredSkills.length > 0 && `· ${p.requiredSkills.join(", ")}`}
+                      {p.domain || "No domain"} {p.requiredSkills?.length > 0 && `· ${p.requiredSkills.join(", ")}`}
                       {p.capacity ? ` · capacity ${p.capacity}` : ""}
                     </p>
                   </div>
@@ -1332,6 +1365,36 @@ function ProblemsTab({
           )}
         </CardContent>
       </Card>
+
+      {showLibraryModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in duration-200">
+          <div className="relative w-full max-w-6xl max-h-[92vh] bg-white rounded-3xl overflow-hidden shadow-2xl flex flex-col border-3 border-[var(--hackhub-ink)]">
+            <ProblemLibraryBrowser
+              hackathonId={hackathonId}
+              onClose={() => {
+                setShowLibraryModal(false);
+                refetchProblems();
+              }}
+              onOpenCustomCreate={() => {
+                setShowLibraryModal(false);
+                setShowCustomModal(true);
+              }}
+            />
+          </div>
+        </div>
+      )}
+
+      <CreateCustomProblemModal
+        hackathonId={hackathonId}
+        isOpen={showCustomModal}
+        onClose={() => setShowCustomModal(false)}
+        onCreated={() => {
+          setShowCustomModal(false);
+          refetchProblems();
+          toast("Custom problem added successfully!", "success");
+        }}
+        toast={toast}
+      />
 
       <Card>
         <CardHeader>

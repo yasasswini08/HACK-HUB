@@ -21,13 +21,39 @@
 const express = require("express");
 const router = express.Router();
 
-const { create, update, setStatus, associate, disassociate, remove, listForHackathon, listMine } = require("../controllers/problemController");
+const {
+  create,
+  update,
+  setStatus,
+  associate,
+  disassociate,
+  remove,
+  listForHackathon,
+  listMine,
+  listLibrary,
+  getLibraryProblem,
+  addLibraryToHackathon,
+  createCustom,
+  checkDuplicateTitle,
+} = require("../controllers/problemController");
 const { protect } = require("../middleware/authMiddleware");
 const { can } = require("../middleware/roleMiddleware");
 
+// 1. Platform-Wide Problem Statement Library (Available to all authenticated roles)
+router.get("/library", protect, listLibrary);
+router.get("/library/:id", protect, getLibraryProblem);
+router.post("/library/:id/add-to-hackathon/:hackathonId", protect, can("problem:associateHackathon"), addLibraryToHackathon);
+
+// 2. Custom Problem Creation & Duplicate Checks
+router.post("/custom", protect, can("problem:create"), createCustom);
+router.get("/check-duplicate", protect, checkDuplicateTitle);
+
+// 3. User & Hackathon Pools
 router.post("/", protect, can("problem:create"), create);
 router.get("/mine", protect, can("problem:create"), listMine);
 router.get("/hackathon/:hackathonId", protect, listForHackathon);
+
+// 4. Parameterized routes by ID
 router.patch("/:id", protect, can("problem:edit"), update);
 router.delete("/:id", protect, can("problem:delete"), remove);
 router.patch("/:id/status", protect, can("problem:enableDisable"), setStatus);

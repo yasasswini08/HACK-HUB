@@ -479,6 +479,14 @@ app.listen(PORT, async () => {
     console.warn("⚠️  Round timer restoration skipped:", err.message);
   }
 
+  // Initialize Phase 6: 10-Minute In-App Deadline Reminder Scheduler
+  try {
+    const { initDeadlineReminderScheduler } = require("./services/deadlineReminderService");
+    initDeadlineReminderScheduler(30000);
+  } catch (err) {
+    console.warn("⚠️  Deadline reminder scheduler initialization skipped:", err.message);
+  }
+
   // Check Python AI service connectivity
   try {
     const pythonAiClient = require("./services/pythonAiClient");

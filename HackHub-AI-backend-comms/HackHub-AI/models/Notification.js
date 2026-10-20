@@ -55,6 +55,8 @@ const notificationSchema = new mongoose.Schema(
         "judge_assigned",
         "judge_review_completed",
         "results_published",
+        "round_deadline_reminder",
+        "round_started",
       ],
       required: [true, "Notification type is required"],
     },

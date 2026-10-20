@@ -36,6 +36,13 @@ const problemStatementSchema = new mongoose.Schema(
       trim: true,
     },
 
+    // Short summary shown in library card previews
+    summary: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+
     description: {
       type: String,
       required: [true, "Problem description is required"],
@@ -45,6 +52,12 @@ const problemStatementSchema = new mongoose.Schema(
     // Broad category used by preference/AI allocation,
     // e.g. "Healthcare", "FinTech", "Sustainability".
     domain: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+
+    category: {
       type: String,
       trim: true,
       default: "",
@@ -63,6 +76,33 @@ const problemStatementSchema = new mongoose.Schema(
       default: [],
     },
 
+    tags: {
+      type: [String],
+      default: [],
+    },
+
+    targetAudience: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+
+    motivation: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+
+    objectives: {
+      type: [String],
+      default: [],
+    },
+
+    functionalRequirements: {
+      type: [String],
+      default: [],
+    },
+
     constraints: {
       type: String,
       trim: true,
@@ -75,6 +115,75 @@ const problemStatementSchema = new mongoose.Schema(
       default: "",
     },
 
+    acceptanceCriteria: {
+      type: [String],
+      default: [],
+    },
+
+    evaluationCriteria: [
+      {
+        criterion: { type: String, trim: true },
+        weight: { type: Number, default: 20 },
+        description: { type: String, trim: true, default: "" },
+      },
+    ],
+
+    recommendedTechnologies: {
+      type: [String],
+      default: [],
+    },
+
+    estimatedScope: {
+      type: String,
+      trim: true,
+      default: "24-48 hours",
+    },
+
+    source: {
+      type: String,
+      trim: true,
+      default: "HackHub Presets",
+    },
+
+    isPreset: {
+      type: Boolean,
+      default: false,
+    },
+
+    presetKey: {
+      type: String,
+      trim: true,
+      index: { unique: true, sparse: true },
+    },
+
+    isGlobal: {
+      type: Boolean,
+      default: false,
+    },
+
+    publicationStatus: {
+      type: String,
+      enum: ["published", "draft", "in_review", "archived"],
+      default: "published",
+    },
+
+    approvalStatus: {
+      type: String,
+      enum: ["approved", "pending", "rejected"],
+      default: "approved",
+    },
+
+    sourceLibraryProblem: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "ProblemStatement",
+      default: null,
+    },
+
+    snapshot: {
+      type: mongoose.Schema.Types.Mixed,
+      default: null,
+    },
+
     attachments: [
       {
         name: { type: String, trim: true },
@@ -85,7 +194,7 @@ const problemStatementSchema = new mongoose.Schema(
     createdBy: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "User",
-      required: [true, "Creator is required"],
+      default: null,
     },
 
     // ------------------------------------------
@@ -147,6 +256,8 @@ const problemStatementSchema = new mongoose.Schema(
 );
 
 problemStatementSchema.index({ hackathons: 1, status: 1 });
+problemStatementSchema.index({ isGlobal: 1, publicationStatus: 1, domain: 1, difficulty: 1 });
+problemStatementSchema.index({ sourceLibraryProblem: 1 });
 
 const ProblemStatement = mongoose.model("ProblemStatement", problemStatementSchema);
 

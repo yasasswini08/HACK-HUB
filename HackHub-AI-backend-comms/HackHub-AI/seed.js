@@ -58,6 +58,12 @@ async function seed() {
     }
 
     console.log("\nAll demo accounts use the password:", DEMO_PASSWORD);
+
+    // Seed 100 Problem Statement Library Presets
+    console.log("\n--- Seeding Problem Statement Library (100 Curated Presets) ---");
+    const { seedProblemLibrary } = require("./scripts/seedProblemLibrary");
+    await seedProblemLibrary({ quiet: false });
+
     console.log("Done.");
   } catch (err) {
     console.error("Seed failed:", err.message);

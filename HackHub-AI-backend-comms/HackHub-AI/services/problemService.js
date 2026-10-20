@@ -281,6 +281,389 @@ const listAll = async (user) => {
   return ProblemStatement.find({ createdBy: user._id }).populate("createdBy", "name email role").sort({ createdAt: -1 });
 };
 
+// ---------------------------------------------
+// listLibrary — Browse platform-wide Problem Statement Library
+// ---------------------------------------------
+const listLibrary = async ({
+  search = "",
+  domain = "",
+  difficulty = "",
+  tag = "",
+  page = 1,
+  limit = 12,
+  sort = "-createdAt",
+} = {}) => {
+  const query = {
+    $or: [{ isGlobal: true }, { isPreset: true }],
+    publicationStatus: "published",
+    status: "active",
+  };
+
+  if (domain && domain !== "All" && domain !== "all") {
+    query.domain = { $regex: new RegExp(`^${domain.trim()}$`, "i") };
+  }
+
+  if (difficulty && difficulty !== "All" && difficulty !== "all") {
+    query.difficulty = difficulty.toLowerCase().trim();
+  }
+
+  if (tag) {
+    query.$or = [
+      { tags: { $in: [new RegExp(tag.trim(), "i")] } },
+      { requiredSkills: { $in: [new RegExp(tag.trim(), "i")] } },
+    ];
+  }
+
+  if (search && search.trim()) {
+    const term = search.trim();
+    const regex = new RegExp(term, "i");
+    query.$and = [
+      {
+        $or: [
+          { title: regex },
+          { summary: regex },
+          { description: regex },
+          { domain: regex },
+          { tags: { $in: [regex] } },
+          { requiredSkills: { $in: [regex] } },
+          { code: regex },
+        ],
+      },
+    ];
+  }
+
+  const pageNum = Math.max(1, parseInt(page, 10) || 1);
+  const limitNum = Math.min(100, Math.max(1, parseInt(limit, 10) || 12));
+  const skip = (pageNum - 1) * limitNum;
+
+  // Build sort options
+  let sortOption = { createdAt: -1 };
+  if (sort === "title_asc") sortOption = { title: 1 };
+  else if (sort === "title_desc") sortOption = { title: -1 };
+  else if (sort === "difficulty_asc") sortOption = { difficulty: 1 };
+  else if (sort === "code") sortOption = { code: 1 };
+
+  const [problems, total, distinctDomains] = await Promise.all([
+    ProblemStatement.find(query)
+      .populate("createdBy", "name email role")
+      .sort(sortOption)
+      .skip(skip)
+      .limit(limitNum),
+    ProblemStatement.countDocuments(query),
+    ProblemStatement.distinct("domain", {
+      $or: [{ isGlobal: true }, { isPreset: true }],
+      publicationStatus: "published",
+      status: "active",
+    }),
+  ]);
+
+  const totalPages = Math.ceil(total / limitNum) || 1;
+
+  return {
+    problems,
+    total,
+    page: pageNum,
+    totalPages,
+    limit: limitNum,
+    domains: distinctDomains.filter(Boolean).sort(),
+  };
+};
+
+// ---------------------------------------------
+// getLibraryProblemById — Detailed Problem Preview
+// ---------------------------------------------
+const getLibraryProblemById = async (problemId) => {
+  const problem = await ProblemStatement.findById(problemId).populate("createdBy", "name email role");
+  if (!problem) throw fail("Problem statement not found in library", 404);
+  return problem;
+};
+
+// ---------------------------------------------
+// checkDuplicate — Detects likely title duplicates
+// ---------------------------------------------
+const checkDuplicate = async (params) => {
+  const { title, hackathonId = null, currentProblemId = null } =
+    typeof params === "string" ? { title: params } : (params || {});
+
+  if (!title || !title.trim()) {
+    return {
+      exists: false,
+      isDuplicate: false,
+      exactMatch: false,
+      matchType: "none",
+      matches: [],
+      similarMatches: [],
+    };
+  }
+
+  const normalized = title.trim();
+  const exactRegex = new RegExp(`^${normalized}$`, "i");
+
+  // Check in specific hackathon if provided
+  let hackathonMatch = null;
+  if (hackathonId) {
+    const q = {
+      hackathons: hackathonId,
+      title: exactRegex,
+    };
+    if (currentProblemId) q._id = { $ne: currentProblemId };
+    hackathonMatch = await ProblemStatement.findOne(q).select("title code domain difficulty");
+  }
+
+  // Check globally in library
+  const libQuery = {
+    $or: [{ isGlobal: true }, { isPreset: true }],
+    title: exactRegex,
+  };
+  if (currentProblemId) libQuery._id = { $ne: currentProblemId };
+  const libraryMatch = await ProblemStatement.findOne(libQuery).select("title code domain difficulty");
+
+  // Keyword similarity check
+  const words = normalized.split(/\s+/).filter((w) => w.length > 3);
+  let similarMatches = [];
+  if (words.length > 0) {
+    const keywordRegexes = words.map((w) => new RegExp(w, "i"));
+    similarMatches = await ProblemStatement.find({
+      _id: { $ne: currentProblemId },
+      $or: [{ title: { $in: keywordRegexes } }, { tags: { $in: keywordRegexes } }],
+    })
+      .select("title code domain difficulty isPreset")
+      .limit(3);
+  }
+
+  const exists = Boolean(hackathonMatch || libraryMatch);
+  return {
+    exists,
+    isDuplicate: exists,
+    exactMatch: Boolean(hackathonMatch || libraryMatch),
+    matchType: hackathonMatch ? "hackathon" : libraryMatch ? "exact" : similarMatches.length > 0 ? "similar" : "none",
+    hackathonMatch,
+    libraryMatch,
+    similarMatches,
+  };
+};
+
+// ---------------------------------------------
+// addLibraryProblemToHackathon — Creates immutable
+// snapshot copy for a hackathon
+// ---------------------------------------------
+const addLibraryProblemToHackathon = async (arg1, arg2, arg3) => {
+  // Support both (user, problemId, hackathonId) and (problemId, hackathonId, user)
+  let user;
+  let problemId;
+  let hackathonId;
+
+  if (arg1 && typeof arg1 === "object" && (arg1._id || arg1.role)) {
+    user = arg1;
+    problemId = arg2;
+    hackathonId = arg3;
+  } else {
+    problemId = arg1;
+    hackathonId = arg2;
+    user = arg3 || { _id: null, role: "organizer" };
+  }
+
+  if (user && user._id) {
+    await assertCanManage(hackathonId, user);
+  }
+
+  const libraryProblem = await ProblemStatement.findById(problemId);
+  if (!libraryProblem) throw fail("Library problem not found", 404);
+
+  // Check if already in this hackathon
+  const existingInHackathon = await ProblemStatement.findOne({
+    hackathons: hackathonId,
+    $or: [
+      { sourceLibraryProblem: libraryProblem._id },
+      { presetKey: libraryProblem.presetKey ? libraryProblem.presetKey : "__none__" },
+      { title: { $regex: new RegExp(`^${libraryProblem.title.trim()}$`, "i") } },
+    ],
+  });
+
+  if (existingInHackathon) {
+    return {
+      success: true,
+      alreadyExists: true,
+      message: `"${libraryProblem.title}" is already in this hackathon's problem bank.`,
+      problem: existingInHackathon,
+    };
+  }
+
+  // Auto-generate hackathon-specific code
+  const currentCount = await ProblemStatement.countDocuments({ hackathons: hackathonId });
+  const code = `PS-${String(currentCount + 1).padStart(3, "0")}`;
+
+  // Freeze immutable snapshot of the original library problem
+  const snapshot = {
+    originalProblemId: libraryProblem._id,
+    presetKey: libraryProblem.presetKey || null,
+    originalCode: libraryProblem.code,
+    title: libraryProblem.title,
+    summary: libraryProblem.summary,
+    description: libraryProblem.description,
+    domain: libraryProblem.domain,
+    difficulty: libraryProblem.difficulty,
+    requiredSkills: libraryProblem.requiredSkills,
+    tags: libraryProblem.tags,
+    targetAudience: libraryProblem.targetAudience,
+    motivation: libraryProblem.motivation,
+    objectives: libraryProblem.objectives,
+    functionalRequirements: libraryProblem.functionalRequirements,
+    constraints: libraryProblem.constraints,
+    expectedOutcome: libraryProblem.expectedOutcome,
+    acceptanceCriteria: libraryProblem.acceptanceCriteria,
+    evaluationCriteria: libraryProblem.evaluationCriteria,
+    recommendedTechnologies: libraryProblem.recommendedTechnologies,
+    estimatedScope: libraryProblem.estimatedScope,
+    source: libraryProblem.source || "HackHub Curated Library",
+    clonedAt: new Date(),
+    clonedBy: user?._id || null,
+  };
+
+  const hackathonProblem = await ProblemStatement.create({
+    code,
+    title: libraryProblem.title,
+    summary: libraryProblem.summary || "",
+    description: libraryProblem.description,
+    domain: libraryProblem.domain || "",
+    category: libraryProblem.category || libraryProblem.domain || "",
+    difficulty: libraryProblem.difficulty || "medium",
+    requiredSkills: libraryProblem.requiredSkills || [],
+    tags: libraryProblem.tags || [],
+    targetAudience: libraryProblem.targetAudience || "",
+    motivation: libraryProblem.motivation || "",
+    objectives: libraryProblem.objectives || [],
+    functionalRequirements: libraryProblem.functionalRequirements || [],
+    constraints: libraryProblem.constraints || "",
+    expectedOutcome: libraryProblem.expectedOutcome || "",
+    acceptanceCriteria: libraryProblem.acceptanceCriteria || [],
+    evaluationCriteria: libraryProblem.evaluationCriteria || [],
+    recommendedTechnologies: libraryProblem.recommendedTechnologies || [],
+    estimatedScope: libraryProblem.estimatedScope || "24-48 hours",
+    source: libraryProblem.source || "HackHub Curated Library",
+    isPreset: false,
+    isGlobal: false,
+    sourceLibraryProblem: libraryProblem._id,
+    snapshot,
+    hackathons: [hackathonId],
+    createdBy: user?._id || null,
+    status: "active",
+    publicationStatus: "published",
+    approvalStatus: "approved",
+    auditLog: [
+      {
+        action: "created",
+        performedBy: user?._id || null,
+        performedByRole: user?.role || "organizer",
+        timestamp: new Date(),
+        details: `Selected from Platform Problem Library (${libraryProblem.code || libraryProblem._id}) into hackathon ${hackathonId}`,
+      },
+    ],
+  });
+
+  return {
+    success: true,
+    alreadyExists: false,
+    message: `Problem "${libraryProblem.title}" added to hackathon successfully.`,
+    problem: hackathonProblem,
+  };
+};
+
+// ---------------------------------------------
+// createCustomProblemWithReview — Custom creation with
+// optional library submission & duplicate checks
+// ---------------------------------------------
+const createCustomProblemWithReview = async (user, payload) => {
+  const {
+    title,
+    summary,
+    description,
+    domain,
+    category,
+    difficulty,
+    requiredSkills,
+    tags,
+    targetAudience,
+    motivation,
+    objectives,
+    functionalRequirements,
+    constraints,
+    expectedOutcome,
+    acceptanceCriteria,
+    evaluationCriteria,
+    recommendedTechnologies,
+    estimatedScope,
+    capacity,
+    hackathonId,
+    submitForLibrary = false,
+  } = payload;
+
+  if (!title || !title.trim() || !description || !description.trim()) {
+    throw fail("Title and description are required", 400);
+  }
+
+  // Duplicate title check
+  const duplicateCheck = await checkDuplicate({ title: title.trim(), hackathonId });
+  if (duplicateCheck.exactMatch && hackathonId && duplicateCheck.hackathonMatch) {
+    throw fail(`A problem statement titled "${title.trim()}" already exists in this hackathon.`, 409);
+  }
+
+  if (hackathonId) {
+    await assertCanManage(hackathonId, user);
+  }
+
+  const count = await ProblemStatement.countDocuments(hackathonId ? { hackathons: hackathonId } : {});
+  const code = payload.code || `PS-${String(count + 1).padStart(3, "0")}`;
+
+  const isGlobal = Boolean(submitForLibrary);
+  const publicationStatus = submitForLibrary ? "in_review" : "published";
+  const approvalStatus = submitForLibrary ? "pending" : "approved";
+
+  const problem = await ProblemStatement.create({
+    code,
+    title: title.trim(),
+    summary: summary ? summary.trim() : title.trim().slice(0, 120),
+    description: description.trim(),
+    domain: domain ? domain.trim() : "Open Innovation",
+    category: category ? category.trim() : domain || "Open Innovation",
+    difficulty: difficulty || "medium",
+    requiredSkills: Array.isArray(requiredSkills) ? requiredSkills : [],
+    tags: Array.isArray(tags) ? tags : [],
+    targetAudience: targetAudience || "",
+    motivation: motivation || "",
+    objectives: Array.isArray(objectives) ? objectives : [],
+    functionalRequirements: Array.isArray(functionalRequirements) ? functionalRequirements : [],
+    constraints: constraints || "",
+    expectedOutcome: expectedOutcome || "",
+    acceptanceCriteria: Array.isArray(acceptanceCriteria) ? acceptanceCriteria : [],
+    evaluationCriteria: Array.isArray(evaluationCriteria) ? evaluationCriteria : [],
+    recommendedTechnologies: Array.isArray(recommendedTechnologies) ? recommendedTechnologies : [],
+    estimatedScope: estimatedScope || "24-48 hours",
+    source: submitForLibrary ? "User Contribution" : "Custom Hackathon Problem",
+    isPreset: false,
+    isGlobal,
+    publicationStatus,
+    approvalStatus,
+    capacity: capacity !== undefined ? capacity : null,
+    createdBy: user._id,
+    hackathons: hackathonId ? [hackathonId] : [],
+    auditLog: [
+      {
+        action: "created",
+        performedBy: user._id,
+        performedByRole: user.role,
+        timestamp: new Date(),
+        details: `Custom problem created by ${user.role}${submitForLibrary ? " (submitted for library review)" : ""}`,
+      },
+    ],
+  });
+
+  return {
+    problem,
+    duplicateWarning: duplicateCheck.similarMatches.length > 0 ? duplicateCheck.similarMatches : null,
+  };
+};
+
 module.exports = {
   createProblem,
   updateProblem,
@@ -291,4 +674,9 @@ module.exports = {
   listForHackathon,
   listAll,
   assertCanManage,
+  listLibrary,
+  getLibraryProblemById,
+  checkDuplicate,
+  addLibraryProblemToHackathon,
+  createCustomProblemWithReview,
 };
