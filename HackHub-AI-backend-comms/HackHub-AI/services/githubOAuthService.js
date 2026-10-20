@@ -28,17 +28,23 @@ function getAuthorizationUrl({ intent = "register", redirectUri = "" } = {}) {
   const configuredCallback = process.env.GITHUB_CALLBACK_URL || "";
   const isProduction = process.env.NODE_ENV === "production";
 
-  // Use explicit redirectUri, or backend configured callback URL
-  const effectiveCallback = redirectUri || configuredCallback;
+  // Always prioritize configuredCallback (GITHUB_CALLBACK_URL) because that is the registered
+  // Authorization callback URL configured in the GitHub OAuth App settings.
+  // Using a client-provided redirectUri here causes GitHub to reject with:
+  // "The redirect_uri is not associated with this application."
+  // Fall back to client redirectUri only if GITHUB_CALLBACK_URL is not configured.
+  const effectiveCallback = configuredCallback || redirectUri;
 
   const nonce = crypto.randomBytes(24).toString("hex");
 
   // Sign state token to ensure tamper-proof roundtrip
+  // Store frontendRedirect so the backend GET callback knows which frontend URL to redirect back to
   const stateToken = jwt.sign(
     {
       nonce,
       intent,
       redirectUri: effectiveCallback,
+      frontendRedirect: redirectUri || "",
       timestamp: Date.now(),
     },
     getJwtSecret(),
@@ -133,7 +139,7 @@ async function handleOAuthCallback({ code, state, redirectUri = "" }) {
       client_secret: clientSecret,
       code,
     };
-    const effectiveRedirectUri = redirectUri || decodedState.redirectUri || configuredCallback;
+    const effectiveRedirectUri = configuredCallback || decodedState.redirectUri || redirectUri;
     if (effectiveRedirectUri) {
       tokenParams.redirect_uri = effectiveRedirectUri;
     }

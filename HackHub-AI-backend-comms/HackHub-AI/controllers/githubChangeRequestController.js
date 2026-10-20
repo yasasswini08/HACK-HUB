@@ -2,6 +2,7 @@
 //  HackHub AI — GitHub Change Request Controller
 // =============================================
 
+const jwt = require("jsonwebtoken");
 const githubOAuthService = require("../services/githubOAuthService");
 const githubChangeRequestService = require("../services/githubChangeRequestService");
 
@@ -33,19 +34,40 @@ const handleGithubCallback = async (req, res, next) => {
 
 const handleGithubGetCallback = async (req, res, next) => {
   const { code, state, error, error_description } = req.query;
-  const frontendUrl = process.env.FRONTEND_URL || "http://localhost:5173";
+
+  // Resolve target frontend callback URL (prefer cryptographically sealed frontendRedirect from state token)
+  let targetFrontend = "";
+  if (state) {
+    try {
+      const decoded = jwt.verify(
+        state,
+        process.env.JWT_SECRET || "hackhub_super_secret_jwt_key_2024"
+      );
+      if (decoded.frontendRedirect) {
+        targetFrontend = decoded.frontendRedirect;
+      }
+    } catch (_) {}
+  }
+  if (!targetFrontend) {
+    const base =
+      process.env.FRONTEND_URL ||
+      (process.env.NODE_ENV === "production"
+        ? "https://hackhub-ai.vercel.app"
+        : "http://localhost:5173");
+    targetFrontend = base.replace(/\/+$/, "") + "/github/callback";
+  }
 
   if (error) {
     const errorMsg = error_description || error || "GitHub authorization was cancelled or denied";
     return res.redirect(
-      `${frontendUrl}/github/callback?error=${encodeURIComponent(error)}&error_description=${encodeURIComponent(errorMsg)}`
+      `${targetFrontend}?error=${encodeURIComponent(error)}&error_description=${encodeURIComponent(errorMsg)}`
     );
   }
 
   try {
     if (!code || !state) {
       return res.redirect(
-        `${frontendUrl}/github/callback?error=missing_parameters&error_description=${encodeURIComponent("Missing authorization code or state token")}`
+        `${targetFrontend}?error=missing_parameters&error_description=${encodeURIComponent("Missing authorization code or state token")}`
       );
     }
 
@@ -58,11 +80,11 @@ const handleGithubGetCallback = async (req, res, next) => {
       avatarUrl: result.githubUser.avatarUrl || "",
     });
 
-    return res.redirect(`${frontendUrl}/github/callback?${redirectParams.toString()}`);
+    return res.redirect(`${targetFrontend}?${redirectParams.toString()}`);
   } catch (err) {
     const errorMsg = err.message || "GitHub authentication failed";
     return res.redirect(
-      `${frontendUrl}/github/callback?error=verification_failed&error_description=${encodeURIComponent(errorMsg)}`
+      `${targetFrontend}?error=verification_failed&error_description=${encodeURIComponent(errorMsg)}`
     );
   }
 };

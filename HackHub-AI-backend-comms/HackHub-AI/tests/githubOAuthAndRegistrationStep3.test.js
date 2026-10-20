@@ -111,6 +111,23 @@ User.findOne = function (query) {
       assert.ok(!scope.includes("write"), "Must not request write permissions");
     });
 
+    it("Prioritizes GITHUB_CALLBACK_URL over client redirectUri to prevent redirect_uri mismatch", () => {
+      const clientProvidedFrontendUrl = "https://hackhub-ai.vercel.app/github/callback";
+      const resultWithClientUrl = githubOAuthService.getAuthorizationUrl({
+        intent: "register",
+        redirectUri: clientProvidedFrontendUrl,
+      });
+      const url = new URL(resultWithClientUrl.authorizationUrl);
+      // The redirect_uri sent to GitHub MUST match GITHUB_CALLBACK_URL (registered in GitHub OAuth App), NOT the client's frontend URL
+      assert.strictEqual(
+        url.searchParams.get("redirect_uri"),
+        "https://hack-hub-0ort.onrender.com/api/auth/github/callback"
+      );
+      // But the state token MUST record the client's frontend callback so the backend can return the user there
+      const decodedState = jwt.verify(resultWithClientUrl.stateToken, process.env.JWT_SECRET);
+      assert.strictEqual(decodedState.frontendRedirect, clientProvidedFrontendUrl);
+    });
+
     // ------------------------------------------------------------------------
     // SUITE 2: OAuth State Validation & CSRF Protection
     // ------------------------------------------------------------------------
