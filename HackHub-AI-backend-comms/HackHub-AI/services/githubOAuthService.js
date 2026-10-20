@@ -10,20 +10,27 @@
 //   - Client secrets never leak to the browser or logs.
 //   - Access tokens are discarded immediately after user identity fetch.
 //   - Stable numeric GitHub account ID is used as primary identity key.
+//   - Simulation mode is strictly forbidden in production.
 // =============================================
 
 const crypto = require("crypto");
 const jwt = require("jsonwebtoken");
 const User = require("../models/User");
 
-const GITHUB_CLIENT_ID = process.env.GITHUB_CLIENT_ID || "";
-const GITHUB_CLIENT_SECRET = process.env.GITHUB_CLIENT_SECRET || "";
-const JWT_SECRET = process.env.JWT_SECRET || "hackhub_super_secret_jwt_key_2024";
+const getJwtSecret = () => process.env.JWT_SECRET || "hackhub_super_secret_jwt_key_2024";
 
 /**
  * Generate GitHub OAuth Authorization URL with signed CSRF state.
  */
 function getAuthorizationUrl({ intent = "register", redirectUri = "" } = {}) {
+  const clientId = process.env.GITHUB_CLIENT_ID || "";
+  const clientSecret = process.env.GITHUB_CLIENT_SECRET || "";
+  const configuredCallback = process.env.GITHUB_CALLBACK_URL || "";
+  const isProduction = process.env.NODE_ENV === "production";
+
+  // Use explicit redirectUri, or backend configured callback URL
+  const effectiveCallback = redirectUri || configuredCallback;
+
   const nonce = crypto.randomBytes(24).toString("hex");
 
   // Sign state token to ensure tamper-proof roundtrip
@@ -31,22 +38,37 @@ function getAuthorizationUrl({ intent = "register", redirectUri = "" } = {}) {
     {
       nonce,
       intent,
-      redirectUri: redirectUri || "",
+      redirectUri: effectiveCallback,
       timestamp: Date.now(),
     },
-    JWT_SECRET,
+    getJwtSecret(),
     { expiresIn: "15m" }
   );
 
-  const clientId = GITHUB_CLIENT_ID || "hackhub_dev_client_id";
+  // If GITHUB_CLIENT_ID is not configured, do not output a bogus client_id that causes GitHub to 404
+  if (!clientId) {
+    if (isProduction) {
+      const err = new Error("GitHub OAuth is not configured on the server. GITHUB_CLIENT_ID is missing.");
+      err.statusCode = 503;
+      throw err;
+    }
+    return {
+      authorizationUrl: "",
+      stateToken: "",
+      clientId: "",
+      isLiveConfigured: false,
+      error: "GitHub OAuth client ID is not configured on the server.",
+    };
+  }
+
   const params = new URLSearchParams({
     client_id: clientId,
     scope: "read:user user:email",
     state: stateToken,
   });
 
-  if (redirectUri) {
-    params.set("redirect_uri", redirectUri);
+  if (effectiveCallback) {
+    params.set("redirect_uri", effectiveCallback);
   }
 
   const authorizationUrl = `https://github.com/login/oauth/authorize?${params.toString()}`;
@@ -55,7 +77,7 @@ function getAuthorizationUrl({ intent = "register", redirectUri = "" } = {}) {
     authorizationUrl,
     stateToken,
     clientId,
-    isLiveConfigured: !!(GITHUB_CLIENT_ID && GITHUB_CLIENT_SECRET),
+    isLiveConfigured: !!(clientId && clientSecret),
   };
 }
 
@@ -74,10 +96,20 @@ async function handleOAuthCallback({ code, state, redirectUri = "" }) {
     throw err;
   }
 
+  const jwtSecret = getJwtSecret();
+  const clientId = process.env.GITHUB_CLIENT_ID || "";
+  const clientSecret = process.env.GITHUB_CLIENT_SECRET || "";
+  const configuredCallback = process.env.GITHUB_CALLBACK_URL || "";
+  const isProduction = process.env.NODE_ENV === "production";
+  const isTest = process.env.NODE_ENV === "test";
+  const allowDevSimulation =
+    !isProduction &&
+    (process.env.ALLOW_DEV_SIMULATION === "true" || isTest || !clientId || process.env.NODE_ENV === "development");
+
   // 1. Verify CSRF state signature and expiry
   let decodedState;
   try {
-    decodedState = jwt.verify(state, JWT_SECRET);
+    decodedState = jwt.verify(state, jwtSecret);
   } catch (err) {
     const stateErr = new Error("Invalid or expired OAuth state parameter (CSRF verification failed)");
     stateErr.statusCode = 400;
@@ -87,15 +119,23 @@ async function handleOAuthCallback({ code, state, redirectUri = "" }) {
   const intent = decodedState.intent || "register";
   let githubUser = null;
 
+  // Strict check: Simulation must NEVER run in production
+  if (isProduction && (code.startsWith("sim_") || code.startsWith("test_"))) {
+    const err = new Error("Development simulation is strictly forbidden in production. Real GitHub OAuth authorization is required.");
+    err.statusCode = 403;
+    throw err;
+  }
+
   // 2. Live GitHub OAuth Token Exchange
-  if (GITHUB_CLIENT_ID && GITHUB_CLIENT_SECRET) {
+  if (clientId && clientSecret && !code.startsWith("sim_") && !code.startsWith("test_")) {
     const tokenParams = {
-      client_id: GITHUB_CLIENT_ID,
-      client_secret: GITHUB_CLIENT_SECRET,
+      client_id: clientId,
+      client_secret: clientSecret,
       code,
     };
-    if (redirectUri || decodedState.redirectUri) {
-      tokenParams.redirect_uri = redirectUri || decodedState.redirectUri;
+    const effectiveRedirectUri = redirectUri || decodedState.redirectUri || configuredCallback;
+    if (effectiveRedirectUri) {
+      tokenParams.redirect_uri = effectiveRedirectUri;
     }
 
     const tokenResponse = await fetch("https://github.com/login/oauth/access_token", {
@@ -145,37 +185,66 @@ async function handleOAuthCallback({ code, state, redirectUri = "" }) {
       }
 
       const rawUser = await userResponse.json();
+      let primaryEmail = rawUser.email || "";
+
+      // If email is private on GitHub profile, query the verified emails endpoint
+      if (!primaryEmail) {
+        try {
+          const emailsResponse = await fetch("https://api.github.com/user/emails", {
+            headers: {
+              Accept: "application/vnd.github.v3+json",
+              Authorization: `Bearer ${accessToken}`,
+              "User-Agent": "HackHub-AI",
+            },
+          });
+          if (emailsResponse.ok) {
+            const emails = await emailsResponse.json();
+            if (Array.isArray(emails)) {
+              const primaryVerified = emails.find((e) => e.primary && e.verified);
+              const anyVerified = emails.find((e) => e.verified);
+              primaryEmail = (primaryVerified || anyVerified || emails[0] || {}).email || "";
+            }
+          }
+        } catch (emailErr) {
+          // Non-blocking email retrieval failure fallback
+        }
+      }
+
       githubUser = {
         id: String(rawUser.id),
         username: rawUser.login,
         avatarUrl: rawUser.avatar_url || "",
         profileUrl: rawUser.html_url || `https://github.com/${rawUser.login}`,
+        email: primaryEmail || `${rawUser.id}+${rawUser.login}@users.noreply.github.com`,
       };
     } finally {
-      // Access token is immediately discarded and never persisted
+      // Access token is immediately discarded and never persisted or returned
     }
-  } else {
-    // Development / Test Simulation Mode
-    // Allows automated tests and local dev without requiring live GitHub OAuth credentials
-    if (code.startsWith("sim_") || code.startsWith("test_") || process.env.NODE_ENV === "test" || !GITHUB_CLIENT_ID) {
-      const username = code.replace(/^(sim_|test_)/, "") || "testdev";
-      const simulatedNumericId = String(
-        Math.abs(
-          username.split("").reduce((acc, char) => (acc << 5) - acc + char.charCodeAt(0), 0)
-        ) || 98765432
-      );
+  } else if ((code.startsWith("sim_") || code.startsWith("test_")) && allowDevSimulation) {
+    // Permitted local development / test simulation mode ONLY
+    const username = code.replace(/^(sim_|test_)/, "") || "testdev";
+    const simulatedNumericId = String(
+      Math.abs(
+        username.split("").reduce((acc, char) => (acc << 5) - acc + char.charCodeAt(0), 0)
+      ) || 98765432
+    );
 
-      githubUser = {
-        id: simulatedNumericId,
-        username,
-        avatarUrl: `https://avatars.githubusercontent.com/u/${simulatedNumericId}?v=4`,
-        profileUrl: `https://github.com/${username}`,
-      };
-    } else {
-      const err = new Error("GitHub OAuth credentials not configured on the server");
+    githubUser = {
+      id: simulatedNumericId,
+      username,
+      avatarUrl: `https://avatars.githubusercontent.com/u/${simulatedNumericId}?v=4`,
+      profileUrl: `https://github.com/${username}`,
+      email: `${username}@dev.local`,
+    };
+  } else {
+    if (isProduction) {
+      const err = new Error("GitHub OAuth is not configured on the production server. Real OAuth is required.");
       err.statusCode = 500;
       throw err;
     }
+    const err = new Error("GitHub OAuth credentials not configured on the server. Please configure GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET or use permitted local dev simulation.");
+    err.statusCode = 500;
+    throw err;
   }
 
   if (!githubUser || !githubUser.id) {
@@ -185,7 +254,9 @@ async function handleOAuthCallback({ code, state, redirectUri = "" }) {
   }
 
   // 4. Verify uniqueness against existing HackHub users for registration
-  const existingLinked = await User.findOne({ githubId: githubUser.id }).select("name email role");
+  const existingLinked = await User.findOne({
+    $or: [{ githubId: githubUser.id }, { githubUserId: githubUser.id }],
+  }).select("name email role");
 
   if (intent === "register" && existingLinked) {
     const err = new Error(
@@ -200,14 +271,16 @@ async function handleOAuthCallback({ code, state, redirectUri = "" }) {
   const verificationTicket = jwt.sign(
     {
       githubId: String(githubUser.id),
+      githubUserId: String(githubUser.id),
       githubUsername: githubUser.username,
       githubAvatarUrl: githubUser.avatarUrl,
       githubProfileUrl: githubUser.profileUrl,
+      githubEmail: githubUser.email || "",
       intent,
       verifiedAt: new Date().toISOString(),
       purpose: "github_oauth_verification",
     },
-    JWT_SECRET,
+    jwtSecret,
     { expiresIn: "30m" }
   );
 
@@ -219,6 +292,7 @@ async function handleOAuthCallback({ code, state, redirectUri = "" }) {
       username: githubUser.username,
       avatarUrl: githubUser.avatarUrl,
       profileUrl: githubUser.profileUrl,
+      email: githubUser.email || "",
       verified: true,
     },
   };
@@ -234,19 +308,21 @@ function verifyVerificationTicket(ticket) {
     throw err;
   }
 
+  let decoded;
   try {
-    const decoded = jwt.verify(ticket, JWT_SECRET);
-    if (decoded.purpose !== "github_oauth_verification") {
-      const err = new Error("Invalid verification ticket purpose");
-      err.statusCode = 400;
-      throw err;
-    }
-    return decoded;
+    decoded = jwt.verify(ticket, getJwtSecret());
   } catch (err) {
     const ticketErr = new Error("Invalid or expired GitHub verification ticket. Please verify again.");
     ticketErr.statusCode = 400;
     throw ticketErr;
   }
+
+  if (decoded.purpose !== "github_oauth_verification") {
+    const err = new Error("Invalid verification ticket purpose");
+    err.statusCode = 400;
+    throw err;
+  }
+  return decoded;
 }
 
 module.exports = {

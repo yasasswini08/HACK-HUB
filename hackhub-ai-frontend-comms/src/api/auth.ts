@@ -28,8 +28,22 @@ export interface GithubCallbackResponse {
   };
 }
 
+export interface RegisterData {
+  name: string;
+  email: string;
+  password: string;
+  githubVerificationTicket: string;
+  knownTechnologies?: string[];
+  customTechnologies?: string[];
+  experienceLevel?: "beginner" | "intermediate" | "advanced";
+  preferredDomains?: string[];
+  customDomains?: string[];
+  interests?: string[];
+  isGettingStarted?: boolean;
+}
+
 export const authApi = {
-  register: (data: { name: string; email: string; password: string; githubVerificationTicket: string }) =>
+  register: (data: RegisterData) =>
     apiClient.post<AuthResponse>("/auth/register", data).then((r) => r.data),
 
   login: (data: { email: string; password: string }) =>

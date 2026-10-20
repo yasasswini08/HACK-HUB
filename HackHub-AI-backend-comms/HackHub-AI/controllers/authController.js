@@ -62,18 +62,61 @@ const generateToken = (id, role) => {
 // the client sends. There is no way to register as a judge or
 // organizer through this public API.
 // =============================================
+const sanitizeStringList = (arr, maxLen = 60) => {
+  if (!Array.isArray(arr)) return [];
+  const seen = new Set();
+  const result = [];
+  for (const item of arr) {
+    if (typeof item !== "string") continue;
+    const cleaned = item.trim().replace(/[\x00-\x1F\x7F]/g, "");
+    if (!cleaned || cleaned.length > maxLen) continue;
+    const lower = cleaned.toLowerCase();
+    if (!seen.has(lower)) {
+      seen.add(lower);
+      result.push(cleaned);
+    }
+  }
+  return result;
+};
+
 const register = async (req, res, next) => {
   // Step 1: Extract the data sent by the user
-  // req.body contains the JSON data from the request.
-  // express.json() in server.js makes this possible.
-  const { name, email, password, role, githubVerificationTicket } = req.body;
+  const {
+    name,
+    email,
+    password,
+    role,
+    githubVerificationTicket,
+    knownTechnologies,
+    customTechnologies,
+    experienceLevel,
+    preferredDomains,
+    customDomains,
+    interests,
+    isGettingStarted,
+  } = req.body;
 
   try {
-    // Step 2: Validate — check all required fields are present
-    if (!name || !email || !password) {
+    // Step 2: Validate Step 1 basic registration fields
+    if (!name || typeof name !== "string" || name.trim().length < 2) {
       return res.status(400).json({
         success: false,
-        message: "Please provide name, email, and password",
+        message: "Please provide a valid full name (at least 2 characters)",
+      });
+    }
+
+    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+    if (!email || typeof email !== "string" || !emailRegex.test(email.trim())) {
+      return res.status(400).json({
+        success: false,
+        message: "Please provide a valid email address",
+      });
+    }
+
+    if (!password || typeof password !== "string" || password.length < 6) {
+      return res.status(400).json({
+        success: false,
+        message: "Password must be at least 6 characters long",
       });
     }
 
@@ -96,8 +139,7 @@ const register = async (req, res, next) => {
     }
 
     // Step 3: Check if a user with this email already exists
-    const existingUser = await User.findOne({ email });
-
+    const existingUser = await User.findOne({ email: email.trim().toLowerCase() });
     if (existingUser) {
       return res.status(400).json({
         success: false,
@@ -105,14 +147,47 @@ const register = async (req, res, next) => {
       });
     }
 
-    // Step 3b: Enforce uniqueness on the verified GitHub identity
-    const existingGithub = await User.findOne({ githubId: verifiedGithub.githubId });
+    // Step 3b: Enforce uniqueness on the verified GitHub identity (checking both githubId & githubUserId)
+    const existingGithub = await User.findOne({
+      $or: [
+        { githubId: String(verifiedGithub.githubId) },
+        { githubUserId: String(verifiedGithub.githubId) },
+      ],
+    });
     if (existingGithub) {
       return res.status(409).json({
         success: false,
         message: `This GitHub account (@${verifiedGithub.githubUsername}) is already linked to another HackHub account. Each GitHub identity can only be linked to a single account.`,
       });
     }
+
+    // Step 3c: Validate Step 3 Developer Profile & Preferences
+    const validExpLevels = ["beginner", "intermediate", "advanced"];
+    const sanitizedExpLevel = validExpLevels.includes(experienceLevel) ? experienceLevel : "beginner";
+
+    const sanitizedKnown = sanitizeStringList(knownTechnologies);
+    const sanitizedCustomTech = sanitizeStringList(customTechnologies);
+    const allTechs = [...new Set([...sanitizedKnown, ...sanitizedCustomTech])];
+
+    const gettingStarted = Boolean(isGettingStarted);
+    if (!gettingStarted && allTechs.length === 0) {
+      return res.status(400).json({
+        success: false,
+        message: "Please select at least one technology you know, or choose 'I\\'m just getting started'.",
+      });
+    }
+
+    const sanitizedDomains = sanitizeStringList(preferredDomains);
+    const sanitizedCustomDomains = sanitizeStringList(customDomains);
+    const allDomains = [...new Set([...sanitizedDomains, ...sanitizedCustomDomains])];
+    if (allDomains.length === 0) {
+      return res.status(400).json({
+        success: false,
+        message: "Please select at least one preferred domain.",
+      });
+    }
+
+    const sanitizedInterests = sanitizeStringList(interests);
 
     // Step 4: Hash the password before saving to database
     const salt = await bcrypt.genSalt(10);
@@ -121,18 +196,30 @@ const register = async (req, res, next) => {
     // Step 5: Force role to "student"
     const userRole = "student";
 
-    // Step 6: Create and save the new user in MongoDB with verified GitHub identity
+    // Step 6: Create and save the new user in MongoDB with verified GitHub identity & developer preferences
     const user = await User.create({
-      name,
-      email,
+      name: name.trim(),
+      email: email.trim().toLowerCase(),
       password: hashedPassword,
       role: userRole,
       githubId: String(verifiedGithub.githubId),
+      githubUserId: String(verifiedGithub.githubId),
       githubUsername: verifiedGithub.githubUsername,
       githubProfileUrl: verifiedGithub.githubProfileUrl || `https://github.com/${verifiedGithub.githubUsername}`,
       githubAvatarUrl: verifiedGithub.githubAvatarUrl || "",
       githubVerified: true,
       githubVerifiedAt: verifiedGithub.verifiedAt ? new Date(verifiedGithub.verifiedAt) : new Date(),
+      knownTechnologies: sanitizedKnown,
+      customTechnologies: sanitizedCustomTech,
+      experienceLevel: sanitizedExpLevel,
+      preferredDomains: allDomains,
+      customDomains: sanitizedCustomDomains,
+      interests: sanitizedInterests,
+      skills: allTechs,
+      technologyPreferences: allTechs,
+      preferredDomain: allDomains[0] || "",
+      registrationStep: 3,
+      registrationCompletedAt: new Date(),
     });
 
     // Step 7: Generate a JWT token for the new user
@@ -149,15 +236,27 @@ const register = async (req, res, next) => {
         email: user.email,
         role: user.role,
         githubId: user.githubId,
+        githubUserId: user.githubUserId,
         githubUsername: user.githubUsername,
         githubProfileUrl: user.githubProfileUrl,
         githubAvatarUrl: user.githubAvatarUrl,
         githubVerified: user.githubVerified,
         githubVerifiedAt: user.githubVerifiedAt,
+        knownTechnologies: user.knownTechnologies,
+        customTechnologies: user.customTechnologies,
+        experienceLevel: user.experienceLevel,
+        preferredDomains: user.preferredDomains,
+        customDomains: user.customDomains,
+        interests: user.interests,
+        skills: user.skills,
+        technologyPreferences: user.technologyPreferences,
+        preferredDomain: user.preferredDomain,
+        registrationStep: user.registrationStep,
+        registrationCompletedAt: user.registrationCompletedAt,
       },
     });
   } catch (error) {
-    if (error.code === 11000 && error.keyPattern && error.keyPattern.githubId) {
+    if (error.code === 11000 && error.keyPattern && (error.keyPattern.githubId || error.keyPattern.githubUserId)) {
       return res.status(409).json({
         success: false,
         message: "This GitHub identity is already linked to an existing HackHub account.",
@@ -419,7 +518,12 @@ const updateProfile = async (req, res, next) => {
       preferredDomain,
       experienceLevel,
       technologyPreferences,
+      knownTechnologies,
+      customTechnologies,
+      preferredDomains,
+      customDomains,
       githubId,
+      githubUserId,
       githubVerified,
       githubVerifiedAt,
       githubUsername,
@@ -432,6 +536,7 @@ const updateProfile = async (req, res, next) => {
     // Detect illegal direct GitHub identity tampering
     if (
       githubId !== undefined ||
+      githubUserId !== undefined ||
       githubVerified !== undefined ||
       githubVerifiedAt !== undefined ||
       githubUsername !== undefined
@@ -453,19 +558,40 @@ const updateProfile = async (req, res, next) => {
       user.name = name.trim();
     }
     if (Array.isArray(skills)) {
-      user.skills = skills.map((s) => String(s).trim()).filter(Boolean);
+      user.skills = sanitizeStringList(skills);
     }
     if (Array.isArray(interests)) {
-      user.interests = interests.map((i) => String(i).trim()).filter(Boolean);
+      user.interests = sanitizeStringList(interests);
     }
     if (Array.isArray(technologyPreferences)) {
-      user.technologyPreferences = technologyPreferences.map((t) => String(t).trim()).filter(Boolean);
+      user.technologyPreferences = sanitizeStringList(technologyPreferences);
     }
     if (preferredDomain !== undefined && typeof preferredDomain === "string") {
       user.preferredDomain = preferredDomain.trim();
     }
     if (experienceLevel && ["beginner", "intermediate", "advanced"].includes(experienceLevel)) {
       user.experienceLevel = experienceLevel;
+    }
+    if (Array.isArray(knownTechnologies)) {
+      user.knownTechnologies = sanitizeStringList(knownTechnologies);
+      const combinedTech = [...new Set([...user.knownTechnologies, ...(user.customTechnologies || [])])];
+      user.skills = combinedTech;
+      user.technologyPreferences = combinedTech;
+    }
+    if (Array.isArray(customTechnologies)) {
+      user.customTechnologies = sanitizeStringList(customTechnologies);
+      const combinedTech = [...new Set([...(user.knownTechnologies || []), ...user.customTechnologies])];
+      user.skills = combinedTech;
+      user.technologyPreferences = combinedTech;
+    }
+    if (Array.isArray(preferredDomains)) {
+      user.preferredDomains = sanitizeStringList(preferredDomains);
+      if (user.preferredDomains.length > 0) {
+        user.preferredDomain = user.preferredDomains[0];
+      }
+    }
+    if (Array.isArray(customDomains)) {
+      user.customDomains = sanitizeStringList(customDomains);
     }
 
     await user.save();

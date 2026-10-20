@@ -14,6 +14,10 @@ export function GithubOAuthCallbackPage() {
     const state = searchParams.get("state");
     const error = searchParams.get("error");
     const errorDescription = searchParams.get("error_description");
+    const ticket = searchParams.get("ticket");
+    const username = searchParams.get("username");
+    const id = searchParams.get("id");
+    const avatarUrl = searchParams.get("avatarUrl");
 
     if (error) {
       setStatus("error");
@@ -24,6 +28,36 @@ export function GithubOAuthCallbackPage() {
           window.location.origin
         );
         setTimeout(() => window.close(), 2500);
+      }
+      return;
+    }
+
+    // Direct redirect from backend callback containing signed verification ticket
+    if (ticket && username) {
+      const githubUser = {
+        id: id || "",
+        username,
+        avatarUrl: avatarUrl || "",
+        profileUrl: `https://github.com/${username}`,
+        verified: true,
+      };
+
+      setStatus("success");
+      setMessage(`Successfully verified @${username}!`);
+      if (window.opener) {
+        window.opener.postMessage(
+          {
+            type: "GITHUB_OAUTH_SUCCESS",
+            ticket,
+            githubUser,
+          },
+          window.location.origin
+        );
+        setTimeout(() => window.close(), 1200);
+      } else {
+        sessionStorage.setItem("github_verification_ticket", ticket);
+        sessionStorage.setItem("github_verified_user", JSON.stringify(githubUser));
+        setTimeout(() => navigate("/register"), 1500);
       }
       return;
     }

@@ -34,11 +34,13 @@ const {
 const {
   getGithubAuthUrl,
   handleGithubCallback,
+  handleGithubGetCallback,
 } = require("../controllers/githubChangeRequestController");
 const { protect } = require("../middleware/authMiddleware");
 
 // GitHub OAuth Endpoints
 router.get("/github/url", getGithubAuthUrl);
+router.get("/github/callback", handleGithubGetCallback);
 router.post("/github/callback", handleGithubCallback);
 
 // POST /api/auth/register — Public (students only, requires verified GitHub ticket)

@@ -18,12 +18,19 @@ export interface User {
   interests: string[];
   preferredDomain: string;
   experienceLevel: ExperienceLevel;
+  knownTechnologies?: string[];
+  customTechnologies?: string[];
+  preferredDomains?: string[];
+  customDomains?: string[];
   githubId?: string | null;
+  githubUserId?: string | null;
   githubUsername?: string;
   githubProfileUrl?: string;
   githubAvatarUrl?: string;
   githubVerified?: boolean;
   githubVerifiedAt?: string;
+  registrationStep?: number;
+  registrationCompletedAt?: string;
   createdAt?: string;
   updatedAt?: string;
 }

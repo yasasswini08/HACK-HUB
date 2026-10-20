@@ -215,10 +215,14 @@ const userSchema = new mongoose.Schema(
     // ------------------------------------------
     // Verified GitHub Identity (Mandatory OAuth)
     // ------------------------------------------
-    // githubId: Stable numeric GitHub account ID
+    // githubId / githubUserId: Stable numeric GitHub account ID
     // (e.g. "583231"). Stable primary key for identity,
     // not mutable usernames. Enforced unique for non-empty string values.
     githubId: {
+      type: String,
+      trim: true,
+    },
+    githubUserId: {
       type: String,
       trim: true,
     },
@@ -254,6 +258,44 @@ const userSchema = new mongoose.Schema(
     githubVerifiedAt: {
       type: Date,
     },
+
+    // ------------------------------------------
+    // Registration Step 3: Developer Profile & Preferences
+    // ------------------------------------------
+    // knownTechnologies: Standard technologies selected in Step 3
+    knownTechnologies: {
+      type: [String],
+      default: [],
+    },
+
+    // customTechnologies: User-entered "Other" custom technologies
+    customTechnologies: {
+      type: [String],
+      default: [],
+    },
+
+    // preferredDomains: Multi-select domain preferences
+    preferredDomains: {
+      type: [String],
+      default: [],
+    },
+
+    // customDomains: User-entered "Other" custom domain preferences
+    customDomains: {
+      type: [String],
+      default: [],
+    },
+
+    // registrationStep: Highest completed registration step (1, 2, or 3)
+    registrationStep: {
+      type: Number,
+      default: 1,
+    },
+
+    // registrationCompletedAt: Timestamp when the entire registration finished
+    registrationCompletedAt: {
+      type: Date,
+    },
   },
 
   // ---------------------------------------------
@@ -269,6 +311,14 @@ userSchema.index(
   {
     unique: true,
     partialFilterExpression: { githubId: { $type: "string" } },
+  }
+);
+
+userSchema.index(
+  { githubUserId: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { githubUserId: { $type: "string" } },
   }
 );
 

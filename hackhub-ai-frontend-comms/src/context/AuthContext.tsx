@@ -9,7 +9,21 @@ interface AuthContextValue {
   isLoading: boolean;
   isAuthenticated: boolean;
   login: (email: string, password: string) => Promise<User>;
-  register: (name: string, email: string, password: string, githubVerificationTicket?: string) => Promise<User>;
+  register: (
+    name: string,
+    email: string,
+    password: string,
+    githubVerificationTicket?: string,
+    profileDetails?: {
+      knownTechnologies?: string[];
+      customTechnologies?: string[];
+      experienceLevel?: "beginner" | "intermediate" | "advanced";
+      preferredDomains?: string[];
+      customDomains?: string[];
+      interests?: string[];
+      isGettingStarted?: boolean;
+    }
+  ) => Promise<User>;
   refreshUser: () => Promise<User | null>;
   logout: () => void;
 }
@@ -74,8 +88,28 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [refreshUser]);
 
   const register = useCallback(
-    async (name: string, email: string, password: string, githubVerificationTicket = "") => {
-      const res = await authApi.register({ name, email, password, githubVerificationTicket });
+    async (
+      name: string,
+      email: string,
+      password: string,
+      githubVerificationTicket = "",
+      profileDetails?: {
+        knownTechnologies?: string[];
+        customTechnologies?: string[];
+        experienceLevel?: "beginner" | "intermediate" | "advanced";
+        preferredDomains?: string[];
+        customDomains?: string[];
+        interests?: string[];
+        isGettingStarted?: boolean;
+      }
+    ) => {
+      const res = await authApi.register({
+        name,
+        email,
+        password,
+        githubVerificationTicket,
+        ...profileDetails,
+      });
       localStorage.setItem(TOKEN_KEY, res.token);
       localStorage.setItem(USER_KEY, JSON.stringify(res.user));
       setUser(res.user);

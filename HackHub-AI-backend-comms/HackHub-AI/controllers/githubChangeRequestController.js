@@ -11,7 +11,10 @@ const getGithubAuthUrl = async (req, res, next) => {
     const result = githubOAuthService.getAuthorizationUrl({ intent, redirectUri });
     res.status(200).json({ success: true, ...result });
   } catch (error) {
-    next(error);
+    res.status(error.statusCode || 500).json({
+      success: false,
+      message: error.message || "Failed to generate GitHub authorization URL",
+    });
   }
 };
 
@@ -25,6 +28,42 @@ const handleGithubCallback = async (req, res, next) => {
       success: false,
       message: error.message || "GitHub authentication failed",
     });
+  }
+};
+
+const handleGithubGetCallback = async (req, res, next) => {
+  const { code, state, error, error_description } = req.query;
+  const frontendUrl = process.env.FRONTEND_URL || "http://localhost:5173";
+
+  if (error) {
+    const errorMsg = error_description || error || "GitHub authorization was cancelled or denied";
+    return res.redirect(
+      `${frontendUrl}/github/callback?error=${encodeURIComponent(error)}&error_description=${encodeURIComponent(errorMsg)}`
+    );
+  }
+
+  try {
+    if (!code || !state) {
+      return res.redirect(
+        `${frontendUrl}/github/callback?error=missing_parameters&error_description=${encodeURIComponent("Missing authorization code or state token")}`
+      );
+    }
+
+    const result = await githubOAuthService.handleOAuthCallback({ code, state });
+    const redirectParams = new URLSearchParams({
+      success: "true",
+      ticket: result.verificationTicket,
+      username: result.githubUser.username,
+      id: result.githubUser.id,
+      avatarUrl: result.githubUser.avatarUrl || "",
+    });
+
+    return res.redirect(`${frontendUrl}/github/callback?${redirectParams.toString()}`);
+  } catch (err) {
+    const errorMsg = err.message || "GitHub authentication failed";
+    return res.redirect(
+      `${frontendUrl}/github/callback?error=verification_failed&error_description=${encodeURIComponent(errorMsg)}`
+    );
   }
 };
 
@@ -110,6 +149,7 @@ const reviewChangeRequest = async (req, res, next) => {
 module.exports = {
   getGithubAuthUrl,
   handleGithubCallback,
+  handleGithubGetCallback,
   createChangeRequest,
   getMyChangeRequests,
   cancelMyChangeRequest,
