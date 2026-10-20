@@ -1,0 +1,1284 @@
+import React, { useState } from "react";
+import {
+  Layers, Clock, ChevronRight, CheckCircle2, Users, Lock, UserPlus,
+  Rocket, Puzzle, Code2, Trophy, Target, FileCheck, Calendar, Settings,
+  ArrowRight, Download, BookOpen, Megaphone, UserCheck, FileText,
+  AlertTriangle, X, Check, Presentation, ShieldCheck, Info, Sparkles,
+  Gavel, CheckCircle
+} from "lucide-react";
+import { Button } from "@/components/ui/Button";
+import { Dialog } from "@/components/ui/Dialog";
+import { Input } from "@/components/ui/Input";
+import { Label } from "@/components/ui/Label";
+import type { Hackathon, LifecycleStage, ReviewRound, Team, Registration, Submission, LifecycleEvent } from "@/types";
+import { formatDate, cn } from "@/lib/utils";
+
+export interface LifecycleCommandCenterProps {
+  hackathon: Hackathon;
+  rounds: ReviewRound[];
+  teams: Team[];
+  registrations: Registration[];
+  submissions: Submission[];
+  historyEvents?: LifecycleEvent[];
+  isTransitioning?: boolean;
+  onTransition?: (targetStage: LifecycleStage, reason?: string) => Promise<void>;
+  onNavigateSection?: (section: any) => void;
+  onUpdateDates?: (dates: { start?: string; deadline?: string }) => Promise<void>;
+  toast: (msg: string, tone?: "success" | "error" | "info") => void;
+}
+
+export interface UnifiedStage {
+  id: string;
+  stageNumber: number;
+  name: string;
+  cardTitle: string;
+  description: string;
+  longDescription: string;
+  icon: React.ElementType;
+  startDate?: string | null;
+  endDate?: string | null;
+  dateDisplay: string;
+  durationDisplay: string;
+  status: "completed" | "current" | "upcoming";
+  statusBadgeText: string;
+  rawRound?: ReviewRound;
+  targetKey?: LifecycleStage;
+}
+
+export function LifecycleCommandCenter({
+  hackathon: h,
+  rounds = [],
+  teams = [],
+  registrations = [],
+  submissions = [],
+  historyEvents = [],
+  isTransitioning = false,
+  onTransition,
+  onNavigateSection,
+  onUpdateDates,
+  toast,
+}: LifecycleCommandCenterProps) {
+  // Modal states
+  const [showAuditTrail, setShowAuditTrail] = useState(false);
+  const [showGuidelines, setShowGuidelines] = useState(false);
+  const [showEditStage, setShowEditStage] = useState(false);
+  const [showTimelineModal, setShowTimelineModal] = useState(false);
+  const [confirmAdvanceStage, setConfirmAdvanceStage] = useState<UnifiedStage | null>(null);
+
+  // Edit dates state
+  const [editStartDate, setEditStartDate] = useState(
+    h.registrationStartAt ? new Date(h.registrationStartAt).toISOString().slice(0, 16) : ""
+  );
+  const [editEndDate, setEditEndDate] = useState(
+    h.registrationDeadline ? new Date(h.registrationDeadline).toISOString().slice(0, 16) : ""
+  );
+
+  // ─────────────────────────────────────────────
+  // 1. DATE & TIME HELPERS
+  // ─────────────────────────────────────────────
+  const formatDateTime = (dateStr?: string | null, includeTime = true) => {
+    if (!dateStr) return "—";
+    try {
+      const d = new Date(dateStr);
+      if (isNaN(d.getTime())) return "—";
+      const options: Intl.DateTimeFormatOptions = {
+        month: "short",
+        day: "numeric",
+        year: "numeric",
+      };
+      if (includeTime) {
+        options.hour = "2-digit";
+        options.minute = "2-digit";
+        options.hour12 = true;
+      }
+      const formatted = d.toLocaleDateString("en-US", options);
+      return includeTime ? `${formatted} IST` : formatted;
+    } catch {
+      return "—";
+    }
+  };
+
+  const calculateDuration = (startStr?: string | null, endStr?: string | null) => {
+    if (!startStr || !endStr) return "3 days";
+    try {
+      const s = new Date(startStr).getTime();
+      const e = new Date(endStr).getTime();
+      if (isNaN(s) || isNaN(e) || e <= s) return "3 days";
+      const totalHours = Math.round((e - s) / (1000 * 60 * 60));
+      if (totalHours < 24) return `${totalHours} hrs`;
+      const days = Math.round(totalHours / 24);
+      return `${days} days`;
+    } catch {
+      return "3 days";
+    }
+  };
+
+  const calculateCountdown = (targetStr?: string | null) => {
+    if (!targetStr) return { text: "2d 12h 30m", isPast: false };
+    try {
+      const target = new Date(targetStr).getTime();
+      const now = Date.now();
+      const diff = target - now;
+      if (diff <= 0) return { text: "Window ended", isPast: true };
+      const days = Math.floor(diff / (1000 * 60 * 60 * 24));
+      const hours = Math.floor((diff % (1000 * 60 * 60 * 24)) / (1000 * 60 * 60));
+      const minutes = Math.floor((diff % (1000 * 60 * 60)) / (1000 * 60));
+      if (days > 0) return { text: `${days}d ${hours}h ${minutes}m`, isPast: false };
+      return { text: `${hours}h ${minutes}m`, isPast: false };
+    } catch {
+      return { text: "2d 12h 30m", isPast: false };
+    }
+  };
+
+  // ─────────────────────────────────────────────
+  // 2. STAGE ORDER & STATUS DETERMINATION
+  // ─────────────────────────────────────────────
+  // Canonical order matching required spec & reference UI:
+  // 1. Created (replaces "Draft")
+  // 2. Registration Open
+  // 3. Registration Closed
+  // 4. Team Finalization (immediately after Registration Closed)
+  // 5. Hackathon Active (before Problem Allocation)
+  // 6. Problem Allocation
+  // 7..N. Configured Rounds (Dynamic from ReviewRound data)
+  // N+1. Results
+  
+  const currentBackendStage: LifecycleStage = h.lifecycleStage || "draft";
+
+  const getBaseStatus = (stepId: string): "completed" | "current" | "upcoming" => {
+    const progressionOrder = [
+      "created",
+      "registration_open",
+      "registration_closed",
+      "team_finalization",
+      "hackathon_active",
+      "problem_allocation",
+      "evaluation",
+      "results",
+      "completed",
+    ];
+
+    let currentMapped = currentBackendStage;
+    if (currentMapped === "draft") currentMapped = "created" as any;
+
+    const currentIndex = progressionOrder.indexOf(currentMapped);
+    const thisIndex = progressionOrder.indexOf(stepId);
+
+    if (thisIndex < currentIndex) return "completed";
+    if (thisIndex === currentIndex) return "current";
+    return "upcoming";
+  };
+
+  // ─────────────────────────────────────────────
+  // 3. DYNAMIC STAGES GENERATION
+  // ─────────────────────────────────────────────
+  const sortedRounds = [...rounds].sort((a, b) => a.roundNumber - b.roundNumber);
+  const activeRound = sortedRounds.find((r) => r.status === "active") || sortedRounds[0];
+
+  const stagesList: UnifiedStage[] = [];
+
+  // 1. Created (Always "Created", never "Draft")
+  const isCreatedCurrent = currentBackendStage === "draft";
+  stagesList.push({
+    id: "created",
+    stageNumber: 1,
+    name: "Created",
+    cardTitle: "1. Created",
+    description: "Hackathon created and configured",
+    longDescription: "The hackathon details, initial settings, and basic rules have been created and configured.",
+    icon: FileCheck,
+    startDate: h.createdAt,
+    dateDisplay: formatDateTime(h.createdAt, true),
+    durationDisplay: "Instant",
+    status: isCreatedCurrent ? "current" : "completed",
+    statusBadgeText: isCreatedCurrent ? "Current" : "Completed",
+    targetKey: "draft",
+  });
+
+  // 2. Registration Open
+  const regOpenStatus = getBaseStatus("registration_open");
+  stagesList.push({
+    id: "registration_open",
+    stageNumber: 2,
+    name: "Registration Open",
+    cardTitle: "2. Registration Open",
+    description: "Students can register",
+    longDescription: "Public registration is currently active. Participants can register individually or in teams.",
+    icon: UserPlus,
+    startDate: h.registrationStartAt,
+    endDate: h.registrationDeadline,
+    dateDisplay: h.registrationStartAt && h.registrationDeadline
+      ? `${formatDate(h.registrationStartAt, false)} – ${formatDate(h.registrationDeadline, false)}`
+      : "As scheduled",
+    durationDisplay: calculateDuration(h.registrationStartAt, h.registrationDeadline),
+    status: regOpenStatus,
+    statusBadgeText: regOpenStatus === "completed" ? "Completed" : regOpenStatus === "current" ? "Current" : "Upcoming",
+    targetKey: "registration_open",
+  });
+
+  // 3. Registration Closed
+  const regClosedStatus = getBaseStatus("registration_closed");
+  stagesList.push({
+    id: "registration_closed",
+    stageNumber: 3,
+    name: "Registration Closed",
+    cardTitle: "3. Registration Closed",
+    description: "Registration window ended",
+    longDescription: "Registration has officially closed. No new participants may register without manual organizer override.",
+    icon: Lock,
+    startDate: h.registrationDeadline,
+    dateDisplay: formatDateTime(h.registrationDeadline, true),
+    durationDisplay: "Milestone",
+    status: regClosedStatus,
+    statusBadgeText: regClosedStatus === "completed" ? "Completed" : regClosedStatus === "current" ? "Current" : "Upcoming",
+    targetKey: "registration_closed",
+  });
+
+  // 4. Team Finalization (Immediately after Registration Closed, before Hackathon Active)
+  const teamFinalStatus = getBaseStatus("team_finalization");
+  stagesList.push({
+    id: "team_finalization",
+    stageNumber: 4,
+    name: "Team Finalization",
+    cardTitle: "4. Team Finalization",
+    description: "Teams are being finalized and confirmed",
+    longDescription: "Registered teams are being reviewed and finalized. Organizers can approve/reject teams and make necessary changes.",
+    icon: Users,
+    startDate: h.registrationDeadline,
+    endDate: h.hackathonStart || h.registrationDeadline,
+    dateDisplay: h.registrationDeadline && h.hackathonStart
+      ? `${formatDate(h.registrationDeadline, false)} – ${formatDate(h.hackathonStart, false)}`
+      : formatDateTime(h.registrationDeadline, false),
+    durationDisplay: calculateDuration(h.registrationDeadline, h.hackathonStart),
+    status: teamFinalStatus,
+    statusBadgeText: teamFinalStatus === "completed" ? "Completed" : teamFinalStatus === "current" ? "Current" : "Upcoming",
+    targetKey: "team_finalization",
+  });
+
+  // 5. Hackathon Active (Before Problem Allocation)
+  const hackActiveStatus = getBaseStatus("hackathon_active");
+  stagesList.push({
+    id: "hackathon_active",
+    stageNumber: 5,
+    name: "Hackathon Active",
+    cardTitle: "5. Hackathon Active",
+    description: "Event is live. Teams can view details and prepare.",
+    longDescription: "Event will be live and teams can view hackathon details, resources and prepare.",
+    icon: Rocket,
+    startDate: h.hackathonStart,
+    endDate: h.hackathonEnd,
+    dateDisplay: h.hackathonStart && h.hackathonEnd
+      ? `${formatDate(h.hackathonStart, false)} – ${formatDate(h.hackathonEnd, false)}`
+      : "As scheduled",
+    durationDisplay: calculateDuration(h.hackathonStart, h.hackathonEnd),
+    status: hackActiveStatus,
+    statusBadgeText: hackActiveStatus === "completed" ? "Completed" : hackActiveStatus === "current" ? "Current" : "Upcoming",
+    targetKey: "hackathon_active",
+  });
+
+  // 6. Problem Allocation (After Hackathon Active, before Rounds)
+  const problemAllocStatus =
+    h.problemAllocationStatus === "confirmed"
+      ? "completed"
+      : getBaseStatus("problem_allocation");
+  stagesList.push({
+    id: "problem_allocation",
+    stageNumber: 6,
+    name: "Problem Allocation",
+    cardTitle: "6. Problem Allocation",
+    description: "Problems are assigned to teams",
+    longDescription: "Problems are assigned to teams according to domain requirements and participant skill profiles.",
+    icon: Layers,
+    startDate: h.hackathonStart,
+    dateDisplay: formatDateTime(h.hackathonStart, false),
+    durationDisplay: "1 day",
+    status: problemAllocStatus,
+    statusBadgeText: problemAllocStatus === "completed" ? "Completed" : problemAllocStatus === "current" ? "Current" : "Upcoming",
+    targetKey: "problem_allocation",
+  });
+
+  // 7..N: Configured Dynamic Review Rounds (After Problem Allocation, before Results)
+  const roundCount = sortedRounds.length > 0 ? sortedRounds.length : (h.numberOfRounds || 3);
+  let nextStageNumber = 7;
+
+  if (sortedRounds.length > 0) {
+    sortedRounds.forEach((round) => {
+      let rStatus: "completed" | "current" | "upcoming" = "upcoming";
+      let rBadge = "Upcoming";
+
+      if (round.status === "completed") {
+        rStatus = "completed";
+        rBadge = "Completed";
+      } else if (round.status === "active" || (currentBackendStage === "evaluation" && round._id === activeRound?._id)) {
+        rStatus = "current";
+        if (round.submissionStatus === "open") {
+          rBadge = "Submissions Open";
+        } else if (round.submissionStatus === "closed") {
+          rBadge = "Submissions Closed";
+        } else {
+          rBadge = "Active";
+        }
+      }
+
+      const rIcon = round.roundType === "presentation" ? Presentation : Code2;
+      const rDate = round.startDate || round.startAt || round.deadline;
+
+      stagesList.push({
+        id: `round_${round.roundNumber}`,
+        stageNumber: nextStageNumber,
+        name: `Round ${round.roundNumber}`,
+        cardTitle: `${nextStageNumber}. Round ${round.roundNumber}`,
+        description: round.purpose || round.description || "As per domain configuration",
+        longDescription: `${round.title || `Round ${round.roundNumber}`} — Submission type: ${round.submissionType || "standard"}. Evaluator type: ${round.evaluatorType || "hybrid"}.`,
+        icon: rIcon,
+        startDate: round.startAt || (round.startDate ? new Date(round.startDate).toISOString() : null),
+        endDate: round.endAt || round.deadline || (round.endDate ? new Date(round.endDate).toISOString() : null),
+        dateDisplay: rDate ? formatDateTime(rDate as string, false) : "As per schedule",
+        durationDisplay: round.durationHours ? `${round.durationHours} hrs` : "48 hrs",
+        status: rStatus,
+        statusBadgeText: rBadge,
+        rawRound: round,
+        targetKey: "evaluation",
+      });
+
+      nextStageNumber++;
+    });
+  } else {
+    // Dynamic generation from hackathon configuration when ReviewRound records aren't persisted yet
+    for (let i = 1; i <= roundCount; i++) {
+      stagesList.push({
+        id: `round_${i}`,
+        stageNumber: nextStageNumber,
+        name: `Round ${i}`,
+        cardTitle: `${nextStageNumber}. Round ${i}`,
+        description: "As per domain configuration",
+        longDescription: `Configured Round ${i} for this hackathon domain.`,
+        icon: Code2,
+        dateDisplay: "As configured",
+        durationDisplay: "48 hrs",
+        status: currentBackendStage === "evaluation" && i === 1 ? "current" : "upcoming",
+        statusBadgeText: currentBackendStage === "evaluation" && i === 1 ? "Current" : "Upcoming",
+        targetKey: "evaluation",
+      });
+      nextStageNumber++;
+    }
+  }
+
+  // Final Stage: Results (Always at the end)
+  const resultsStatus =
+    currentBackendStage === "completed"
+      ? "completed"
+      : currentBackendStage === "results"
+      ? "current"
+      : "upcoming";
+
+  stagesList.push({
+    id: "results",
+    stageNumber: nextStageNumber,
+    name: "Results",
+    cardTitle: `${nextStageNumber}. Results`,
+    description: "Winners announcement and certificates",
+    longDescription: "Final evaluation scores are aggregated, leaderboards are verified, and official winner rankings are published.",
+    icon: Trophy,
+    startDate: h.hackathonEnd,
+    dateDisplay: formatDateTime(h.hackathonEnd, false),
+    durationDisplay: "Final",
+    status: resultsStatus,
+    statusBadgeText: resultsStatus === "completed" ? "Completed" : resultsStatus === "current" ? "Current" : "Upcoming",
+    targetKey: "results",
+  });
+
+  // ─────────────────────────────────────────────
+  // 4. CURRENT & NEXT STAGE CALCULATION
+  // ─────────────────────────────────────────────
+  const currentStageIndex = stagesList.findIndex((s) => s.status === "current");
+  const currentStage = currentStageIndex >= 0 ? stagesList[currentStageIndex] : stagesList[3] || stagesList[0];
+  const activeIndex = currentStageIndex >= 0 ? currentStageIndex : 3;
+
+  const nextStage = activeIndex < stagesList.length - 1
+    ? stagesList[activeIndex + 1]
+    : null;
+
+  // Real Counts & Metrics
+  const registeredTeamsCount = teams.length;
+  const finalizedTeamsCount = h.teamsFormed
+    ? teams.filter((t) => t.status === "active").length || teams.length
+    : null;
+  const totalSubmissionsCount = submissions.length;
+  const totalRoundsCount = sortedRounds.length > 0 ? sortedRounds.length : (h.numberOfRounds || 3);
+  const totalParticipantsCount = h.registrationCount || registrations.length || 0;
+
+  // Progress Calculation: current stage fraction out of total stages
+  const currentStepNum = currentStage.stageNumber;
+  const totalSteps = stagesList.length;
+  const progressPercent = Math.min(100, Math.round((currentStepNum / totalSteps) * 100));
+
+  // Countdown for current stage
+  const countdownTarget = currentStage.endDate || currentStage.startDate || h.registrationDeadline;
+  const countdown = calculateCountdown(countdownTarget);
+
+  // ─────────────────────────────────────────────
+  // 5. ACTION HANDLERS
+  // ─────────────────────────────────────────────
+  const handleDownloadTeamList = () => {
+    if (teams.length === 0) {
+      toast("No teams formed yet to download", "info");
+      return;
+    }
+    const headers = ["Team Number", "Team Name", "Status", "Formation Mode", "Members Count", "Members"];
+    const rows = teams.map((t) => [
+      t.teamNumber,
+      `"${t.teamName.replace(/"/g, '""')}"`,
+      t.status,
+      t.formationMode,
+      t.members?.length || 0,
+      `"${(t.members || []).map((m) => m.name || m.email).join(", ")}"`,
+    ]);
+    const csvContent = [headers.join(","), ...rows.map((r) => r.join(","))].join("\n");
+    const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.setAttribute("href", url);
+    link.setAttribute("download", `${h.title.replace(/\s+/g, "_")}_teams.csv`);
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    toast("Team list downloaded successfully", "success");
+  };
+
+  const handleAdvanceStage = async (target: UnifiedStage) => {
+    if (!onTransition || !target.targetKey) {
+      toast(`Ready to configure ${target.name}`, "info");
+      setConfirmAdvanceStage(null);
+      return;
+    }
+    try {
+      await onTransition(target.targetKey);
+      setConfirmAdvanceStage(null);
+    } catch (err: any) {
+      toast(err?.message || "Failed to advance stage", "error");
+    }
+  };
+
+  const handleSaveDates = async () => {
+    if (!editStartDate || !editEndDate) {
+      toast("Please provide both start and end dates", "error");
+      return;
+    }
+    if (new Date(editStartDate) >= new Date(editEndDate)) {
+      toast("Start date must be before end date", "error");
+      return;
+    }
+    if (onUpdateDates) {
+      await onUpdateDates({
+        start: new Date(editStartDate).toISOString(),
+        deadline: new Date(editEndDate).toISOString(),
+      });
+      setShowEditStage(false);
+    } else {
+      toast("Date update service unavailable", "error");
+    }
+  };
+
+  // Find the boundary between completed stages and the active stage
+  // (In reference image: a green circle with checkmark appears between card 3 and 4)
+  const lastCompletedIndex = stagesList.reduce((acc, st, i) => (st.status === "completed" ? i : acc), -1);
+
+  return (
+    <div className="space-y-6">
+      {/* ═══════════════════════════════════════════════════════════
+          SECTION 1: LIFECYCLE COMMAND CENTER HORIZONTAL CARD GRID
+          ═══════════════════════════════════════════════════════════ */}
+      <div className="rounded-2xl border-2 border-[var(--hackhub-ink)] bg-white p-5 sm:p-6 shadow-[2px_2px_0_var(--hackhub-ink)]">
+        {/* Header Bar */}
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-5 border-b border-gray-100">
+          <div className="flex items-start gap-3">
+            <div className="p-2.5 rounded-xl border-2 border-[var(--hackhub-ink)] bg-[#F0F9FF] text-[var(--hackhub-ink)] shadow-[2px_2px_0_var(--hackhub-ink)]">
+              <Layers className="h-6 w-6 text-[#0284C7]" />
+            </div>
+            <div>
+              <h2 className="text-xl sm:text-2xl font-bold text-[#1F2937] font-[var(--font-display)] flex items-center gap-2">
+                Lifecycle Command Center
+              </h2>
+              <p className="text-xs sm:text-sm text-[#64748B]">
+                Track and manage the complete lifecycle of this hackathon.
+              </p>
+            </div>
+          </div>
+
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => setShowAuditTrail(true)}
+            className="rounded-full border-2 border-[var(--hackhub-ink)] text-xs font-bold text-[#1F2937] hover:bg-[#F0F9FF] shadow-[2px_2px_0_var(--hackhub-ink)] self-start sm:self-auto flex items-center gap-1.5"
+          >
+            <Clock className="h-3.5 w-3.5" /> View audit trail
+          </Button>
+        </div>
+
+        {/* Horizontal Cards Scrollable Grid */}
+        <div className="relative pt-6">
+          <div className="flex items-stretch gap-2 overflow-x-auto pb-4 pt-2 -mx-2 px-2 scrollbar-thin">
+            {stagesList.map((st, idx) => {
+              const Icon = st.icon;
+              const isLast = idx === stagesList.length - 1;
+              const isCurrent = st.status === "current";
+              const isCompleted = st.status === "completed";
+              const isCompletedToCurrentBoundary = idx === lastCompletedIndex && idx === activeIndex - 1;
+
+              return (
+                <React.Fragment key={st.id}>
+                  {/* Stage Card */}
+                  <div
+                    onClick={() => {
+                      if (st.id === "team_finalization" && onNavigateSection) onNavigateSection("teams");
+                      else if ((st.id === "registration_open" || st.id === "registration_closed") && onNavigateSection) onNavigateSection("registrations");
+                      else if (st.id === "problem_allocation" && onNavigateSection) onNavigateSection("problems");
+                      else if (st.id.startsWith("round_") && onNavigateSection) onNavigateSection("evaluation-config");
+                      else if (st.id === "results" && onNavigateSection) onNavigateSection("results");
+                    }}
+                    className={cn(
+                      "flex flex-col justify-between p-3.5 rounded-xl border-2 transition-all cursor-pointer min-w-[145px] w-[145px] shrink-0 text-left select-none",
+                      isCurrent
+                        ? "border-[#FF4D26] bg-[#FFF5F2] shadow-[2px_2px_0_#FF4D26] -translate-y-0.5"
+                        : isCompleted
+                        ? "border-emerald-200 bg-[#F0FDF4] hover:border-emerald-300"
+                        : "border-gray-200 bg-gray-50/70 hover:bg-gray-100/70 opacity-90"
+                    )}
+                  >
+                    <div>
+                      {/* Top Icon Circle */}
+                      <div className="flex justify-center mb-3">
+                        <div
+                          className={cn(
+                            "flex h-9 w-9 items-center justify-center rounded-full text-xs transition-transform",
+                            isCurrent
+                              ? "bg-[#FF4D26] text-white shadow-sm ring-4 ring-[#FF4D26]/20 scale-105"
+                              : isCompleted
+                              ? "bg-emerald-100 text-emerald-700 border border-emerald-300"
+                              : "bg-gray-200 text-gray-500"
+                          )}
+                        >
+                          <Icon className="h-4 w-4" />
+                        </div>
+                      </div>
+
+                      {/* Stage Name */}
+                      <p
+                        className={cn(
+                          "text-xs font-bold text-center leading-tight truncate",
+                          isCurrent ? "text-gray-950 font-black" : "text-gray-800"
+                        )}
+                        title={st.cardTitle}
+                      >
+                        {st.cardTitle}
+                      </p>
+
+                      {/* Short Description */}
+                      <p className="mt-1 text-[10px] text-gray-500 text-center line-clamp-2 min-h-[24px] leading-tight">
+                        {st.description}
+                      </p>
+
+                      {/* Date */}
+                      <p className="mt-2 text-[10px] font-medium text-gray-600 text-center truncate">
+                        {st.dateDisplay}
+                      </p>
+                    </div>
+
+                    {/* Status Badge */}
+                    <div className="mt-3 pt-2 border-t border-black/5 flex justify-center">
+                      <span
+                        className={cn(
+                          "px-2.5 py-0.5 text-[10px] font-bold rounded-md text-center block w-full truncate",
+                          isCurrent
+                            ? "bg-[#FF4D26] text-white shadow-xs"
+                            : isCompleted
+                            ? "bg-emerald-100 text-emerald-700 border border-emerald-300"
+                            : "bg-gray-200 text-gray-600"
+                        )}
+                      >
+                        {st.statusBadgeText}
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Connector Between Cards */}
+                  {!isLast && (
+                    <div className="flex items-center justify-center shrink-0">
+                      {isCompletedToCurrentBoundary ? (
+                        <div className="flex items-center justify-center gap-1">
+                          <div className="flex h-5 w-5 items-center justify-center rounded-full bg-emerald-100 border border-emerald-300 text-emerald-700">
+                            <Check className="h-3 w-3 stroke-[3]" />
+                          </div>
+                          <ChevronRight className="h-4 w-4 text-gray-400" />
+                        </div>
+                      ) : (
+                        <ChevronRight className="h-4 w-4 text-gray-400" />
+                      )}
+                    </div>
+                  )}
+                </React.Fragment>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+
+      {/* ═══════════════════════════════════════════════════════════
+          SECTION 2: CURRENT STAGE DETAILS, NEXT STAGE, & TIMELINE
+          ═══════════════════════════════════════════════════════════ */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
+        {/* PANEL 1: Current Stage Details (Col Span 5 on XL / Large) */}
+        <div className="lg:col-span-12 xl:col-span-5 rounded-2xl border-2 border-[var(--hackhub-ink)] bg-white p-5 sm:p-6 shadow-[2px_2px_0_var(--hackhub-ink)] flex flex-col justify-between">
+          <div>
+            {/* Header */}
+            <div className="flex items-center gap-2 pb-3 border-b border-gray-100">
+              <div className="h-7 w-7 rounded-lg bg-[#FFF5F2] border border-[#FF4D26] flex items-center justify-center text-[#FF4D26]">
+                <Users className="h-4 w-4" />
+              </div>
+              <h3 className="text-sm font-bold text-gray-900 uppercase tracking-wider font-mono">
+                Current Stage Details
+              </h3>
+            </div>
+
+            {/* Stage Title & Status */}
+            <div className="mt-4 flex items-center gap-3">
+              <h4 className="text-xl font-bold text-gray-950 font-[var(--font-display)]">
+                {currentStage.name}
+              </h4>
+              <span className="rounded-full bg-[#FF4D26] px-3 py-0.5 text-[10px] font-bold text-white uppercase tracking-wider shadow-xs">
+                Current
+              </span>
+            </div>
+
+            {/* Description */}
+            <p className="mt-1.5 text-xs text-gray-600 leading-relaxed">
+              {currentStage.longDescription}
+            </p>
+
+            {/* 2-Column Info Grid */}
+            <div className="mt-5 grid grid-cols-1 sm:grid-cols-2 gap-4">
+              {/* Left Column: Metadata */}
+              <div className="space-y-3 text-xs">
+                <div className="flex items-start gap-2">
+                  <Calendar className="h-3.5 w-3.5 text-gray-400 mt-0.5 shrink-0" />
+                  <div>
+                    <p className="text-[10px] uppercase font-bold text-gray-400 font-mono">Start Date</p>
+                    <p className="font-semibold text-gray-800">
+                      {formatDateTime(currentStage.startDate || h.registrationDeadline, true)}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex items-start gap-2">
+                  <Calendar className="h-3.5 w-3.5 text-gray-400 mt-0.5 shrink-0" />
+                  <div>
+                    <p className="text-[10px] uppercase font-bold text-gray-400 font-mono">End Date</p>
+                    <p className="font-semibold text-gray-800">
+                      {formatDateTime(currentStage.endDate || h.hackathonStart, true)}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex items-start gap-2">
+                  <Clock className="h-3.5 w-3.5 text-gray-400 mt-0.5 shrink-0" />
+                  <div>
+                    <p className="text-[10px] uppercase font-bold text-gray-400 font-mono">Duration</p>
+                    <p className="font-semibold text-gray-800">{currentStage.durationDisplay}</p>
+                  </div>
+                </div>
+
+                <div className="flex items-start gap-2">
+                  <Users className="h-3.5 w-3.5 text-gray-400 mt-0.5 shrink-0" />
+                  <div>
+                    <p className="text-[10px] uppercase font-bold text-gray-400 font-mono">Registered Teams</p>
+                    <p className="font-semibold text-gray-800">{registeredTeamsCount}</p>
+                  </div>
+                </div>
+
+                <div className="flex items-start gap-2">
+                  <UserCheck className="h-3.5 w-3.5 text-gray-400 mt-0.5 shrink-0" />
+                  <div>
+                    <p className="text-[10px] uppercase font-bold text-gray-400 font-mono">Finalized Teams</p>
+                    <p className="font-semibold text-gray-800">
+                      {finalizedTeamsCount !== null ? finalizedTeamsCount : "—"}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex items-start gap-2">
+                  <Settings className="h-3.5 w-3.5 text-gray-400 mt-0.5 shrink-0" />
+                  <div>
+                    <p className="text-[10px] uppercase font-bold text-gray-400 font-mono">Auto Transition</p>
+                    <p className="font-semibold text-emerald-600">
+                      Enabled <span className="text-[10px] text-gray-500 font-normal">(as scheduled)</span>
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              {/* Right Column: Countdown & Context Actions */}
+              <div className="space-y-3">
+                {/* Ends In Countdown Box */}
+                <div className="rounded-xl border border-[#FFD8CF] bg-[#FFF5F3] p-3.5 flex items-center gap-3">
+                  <div className="h-9 w-9 rounded-full bg-white border border-[#FFD8CF] flex items-center justify-center text-[#FF4D26] shrink-0">
+                    <Clock className="h-4 w-4" />
+                  </div>
+                  <div>
+                    <p className="text-[10px] uppercase font-bold text-gray-500 font-mono">Ends In</p>
+                    <p className="text-lg font-black text-[#FF4D26] tracking-tight">
+                      {countdown.text}
+                    </p>
+                    <p className="text-[9px] text-gray-500">
+                      {formatDateTime(countdownTarget, true)}
+                    </p>
+                  </div>
+                </div>
+
+                {/* Quick Interactive Actions Stack */}
+                <div className="space-y-1.5">
+                  <button
+                    type="button"
+                    onClick={() => onNavigateSection && onNavigateSection("teams")}
+                    className="w-full flex items-center justify-between px-3 py-2 rounded-lg border border-gray-200 bg-white hover:bg-gray-50 text-xs font-semibold text-gray-800 transition-colors shadow-2xs"
+                  >
+                    <span className="flex items-center gap-2">
+                      <Users className="h-3.5 w-3.5 text-gray-500" /> View Registered Teams ({registeredTeamsCount})
+                    </span>
+                    <ChevronRight className="h-3.5 w-3.5 text-gray-400" />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => onNavigateSection && onNavigateSection("teams")}
+                    className="w-full flex items-center justify-between px-3 py-2 rounded-lg border border-gray-200 bg-white hover:bg-gray-50 text-xs font-semibold text-gray-800 transition-colors shadow-2xs"
+                  >
+                    <span className="flex items-center gap-2">
+                      <FileCheck className="h-3.5 w-3.5 text-gray-500" /> Finalize Teams
+                    </span>
+                    <ChevronRight className="h-3.5 w-3.5 text-gray-400" />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleDownloadTeamList}
+                    className="w-full flex items-center justify-between px-3 py-2 rounded-lg border border-gray-200 bg-white hover:bg-gray-50 text-xs font-semibold text-gray-800 transition-colors shadow-2xs"
+                  >
+                    <span className="flex items-center gap-2">
+                      <Download className="h-3.5 w-3.5 text-gray-500" /> Download Team List
+                    </span>
+                    <ChevronRight className="h-3.5 w-3.5 text-gray-400" />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setShowGuidelines(true)}
+                    className="w-full flex items-center justify-between px-3 py-2 rounded-lg border border-gray-200 bg-white hover:bg-gray-50 text-xs font-semibold text-gray-800 transition-colors shadow-2xs"
+                  >
+                    <span className="flex items-center gap-2">
+                      <BookOpen className="h-3.5 w-3.5 text-gray-500" /> View Guidelines
+                    </span>
+                    <ChevronRight className="h-3.5 w-3.5 text-gray-400" />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      toast("Direct announcement broadcast ready in conversations", "info");
+                    }}
+                    className="w-full flex items-center justify-between px-3 py-2 rounded-lg border border-gray-200 bg-white hover:bg-gray-50 text-xs font-semibold text-gray-800 transition-colors shadow-2xs"
+                  >
+                    <span className="flex items-center gap-2">
+                      <Megaphone className="h-3.5 w-3.5 text-gray-500" /> Send Announcement
+                    </span>
+                    <ChevronRight className="h-3.5 w-3.5 text-gray-400" />
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* PANEL 2: Next Stage (Col Span 3 on XL / Large) */}
+        <div className="lg:col-span-6 xl:col-span-3 rounded-2xl border-2 border-[var(--hackhub-ink)] bg-white p-5 sm:p-6 shadow-[2px_2px_0_var(--hackhub-ink)] flex flex-col justify-between">
+          <div>
+            {/* Header */}
+            <div className="flex items-center justify-between pb-3 border-b border-gray-100">
+              <div className="flex items-center gap-2">
+                <Rocket className="h-4 w-4 text-[#0284C7]" />
+                <h3 className="text-sm font-bold text-gray-900 uppercase tracking-wider font-mono">
+                  Next Stage
+                </h3>
+              </div>
+              <span className="rounded-full bg-gray-100 px-2.5 py-0.5 text-[10px] font-bold text-gray-600">
+                Next
+              </span>
+            </div>
+
+            {nextStage ? (
+              <>
+                {/* Next Stage Title */}
+                <h4 className="mt-4 text-lg font-bold text-gray-950 font-[var(--font-display)]">
+                  {nextStage.name}
+                </h4>
+                <p className="mt-1 text-xs text-gray-500 leading-relaxed">
+                  {nextStage.longDescription || nextStage.description}
+                </p>
+
+                {/* Details List */}
+                <div className="mt-5 space-y-3 text-xs">
+                  <div className="flex items-start gap-2">
+                    <Calendar className="h-3.5 w-3.5 text-gray-400 mt-0.5 shrink-0" />
+                    <div>
+                      <p className="text-[10px] uppercase font-bold text-gray-400 font-mono">Start Date</p>
+                      <p className="font-semibold text-gray-800">
+                        {formatDateTime(nextStage.startDate || h.hackathonStart, true)}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex items-start gap-2">
+                    <Calendar className="h-3.5 w-3.5 text-gray-400 mt-0.5 shrink-0" />
+                    <div>
+                      <p className="text-[10px] uppercase font-bold text-gray-400 font-mono">End Date</p>
+                      <p className="font-semibold text-gray-800">
+                        {formatDateTime(nextStage.endDate || h.hackathonEnd, true)}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex items-start gap-2">
+                    <Clock className="h-3.5 w-3.5 text-gray-400 mt-0.5 shrink-0" />
+                    <div>
+                      <p className="text-[10px] uppercase font-bold text-gray-400 font-mono">Duration</p>
+                      <p className="font-semibold text-gray-800">{nextStage.durationDisplay}</p>
+                    </div>
+                  </div>
+
+                  <div className="flex items-start gap-2">
+                    <Users className="h-3.5 w-3.5 text-gray-400 mt-0.5 shrink-0" />
+                    <div>
+                      <p className="text-[10px] uppercase font-bold text-gray-400 font-mono">Teams</p>
+                      <p className="font-semibold text-gray-800">Finalized teams only</p>
+                    </div>
+                  </div>
+
+                  <div className="flex items-start gap-2">
+                    <Settings className="h-3.5 w-3.5 text-gray-400 mt-0.5 shrink-0" />
+                    <div>
+                      <p className="text-[10px] uppercase font-bold text-gray-400 font-mono">Auto Transition</p>
+                      <p className="font-semibold text-emerald-600">Enabled</p>
+                    </div>
+                  </div>
+                </div>
+              </>
+            ) : (
+              <div className="mt-8 text-center py-6 text-gray-400">
+                <Trophy className="h-8 w-8 mx-auto text-amber-400 mb-2" />
+                <p className="text-sm font-bold text-gray-700">Lifecycle Concluded</p>
+                <p className="text-xs text-gray-500">All stages of this hackathon are complete.</p>
+              </div>
+            )}
+          </div>
+
+          {/* Action button */}
+          <div className="mt-6 pt-4 border-t border-gray-100">
+            {nextStage ? (
+              <Button
+                type="button"
+                onClick={() => setConfirmAdvanceStage(nextStage)}
+                className="w-full bg-[#18181B] hover:bg-black text-white py-2.5 rounded-xl font-bold text-xs flex items-center justify-center gap-2 transition-colors shadow-[2px_2px_0_var(--hackhub-ink)]"
+              >
+                Edit Stage <ArrowRight className="h-3.5 w-3.5" />
+              </Button>
+            ) : (
+              <Button
+                type="button"
+                variant="outline"
+                disabled
+                className="w-full text-xs font-bold"
+              >
+                Finished
+              </Button>
+            )}
+          </div>
+        </div>
+
+        {/* PANEL 3: Stage Timeline (Col Span 4 on XL / Large) */}
+        <div className="lg:col-span-6 xl:col-span-4 rounded-2xl border-2 border-[var(--hackhub-ink)] bg-white p-5 sm:p-6 shadow-[2px_2px_0_var(--hackhub-ink)] flex flex-col justify-between">
+          <div>
+            {/* Header */}
+            <div className="flex items-center justify-between pb-3 border-b border-gray-100">
+              <div className="flex items-center gap-2">
+                <Layers className="h-4 w-4 text-[var(--hackhub-ink)]" />
+                <h3 className="text-sm font-bold text-gray-900 uppercase tracking-wider font-mono">
+                  Stage Timeline
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowTimelineModal(true)}
+                className="rounded-full border border-gray-300 px-3 py-1 text-[10px] font-bold text-gray-700 hover:bg-gray-50"
+              >
+                View All
+              </button>
+            </div>
+
+            {/* Vertical Timeline List */}
+            <div className="relative mt-4 space-y-4">
+              {/* Continuous vertical connecting line */}
+              <div className="absolute left-[13px] top-2 bottom-3 w-[2px] bg-gray-200" />
+
+              {stagesList.map((st) => {
+                const isCurrent = st.status === "current";
+                const isCompleted = st.status === "completed";
+
+                return (
+                  <div key={st.id} className="relative flex items-center justify-between gap-3 text-left">
+                    <div className="flex items-center gap-3 min-w-0">
+                      {/* Node Indicator */}
+                      <div
+                        className={cn(
+                          "relative z-10 flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[11px] font-bold transition-transform",
+                          isCurrent
+                            ? "bg-[#FF4D26] text-white ring-4 ring-[#FF4D26]/20 shadow-sm"
+                            : isCompleted
+                            ? "bg-emerald-600 text-white"
+                            : "bg-gray-300 text-gray-600"
+                        )}
+                      >
+                        {isCompleted ? <Check className="h-3.5 w-3.5 stroke-[3]" /> : st.stageNumber}
+                      </div>
+
+                      {/* Info */}
+                      <div className="min-w-0">
+                        <p
+                          className={cn(
+                            "text-xs font-bold truncate",
+                            isCurrent ? "text-gray-950 font-black" : "text-gray-800"
+                          )}
+                        >
+                          {st.name}
+                        </p>
+                        <p className="text-[10px] text-gray-500 truncate">
+                          {st.dateDisplay}
+                        </p>
+                      </div>
+                    </div>
+
+                    {/* Status Pill */}
+                    <span
+                      className={cn(
+                        "shrink-0 px-2 py-0.5 text-[10px] font-bold rounded-full",
+                        isCurrent
+                          ? "bg-[#FF4D26] text-white"
+                          : isCompleted
+                          ? "bg-emerald-100 text-emerald-700 border border-emerald-300"
+                          : "bg-gray-100 text-gray-500"
+                      )}
+                    >
+                      {st.statusBadgeText}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* ═══════════════════════════════════════════════════════════
+          SECTION 3: OVERALL PROGRESS SECTION
+          ═══════════════════════════════════════════════════════════ */}
+      <div className="rounded-2xl border-2 border-[var(--hackhub-ink)] bg-white p-5 sm:p-6 shadow-[2px_2px_0_var(--hackhub-ink)] space-y-6">
+        {/* Top Progress Gauge & Bar */}
+        <div className="flex flex-col md:flex-row md:items-center gap-6 justify-between">
+          {/* Left: Circular Progress Ring */}
+          <div className="flex items-center gap-4">
+            <div className="relative h-18 w-18 shrink-0 flex items-center justify-center">
+              {/* SVG Doughnut Ring */}
+              <svg className="h-full w-full -rotate-90" viewBox="0 0 36 36">
+                <path
+                  className="text-gray-200"
+                  strokeWidth="3.8"
+                  stroke="currentColor"
+                  fill="none"
+                  d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831"
+                />
+                <path
+                  className="text-[#FF4D26] transition-all duration-700 ease-out"
+                  strokeDasharray={`${progressPercent}, 100`}
+                  strokeWidth="3.8"
+                  strokeLinecap="round"
+                  stroke="currentColor"
+                  fill="none"
+                  d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831"
+                />
+              </svg>
+              <div className="absolute inset-0 flex flex-col items-center justify-center">
+                <span className="text-sm font-black text-gray-900 leading-none">
+                  {currentStepNum}/{totalSteps}
+                </span>
+              </div>
+            </div>
+
+            <div>
+              <p className="text-[10px] uppercase font-bold text-gray-400 font-mono">
+                Current Stage
+              </p>
+              <p className="text-base sm:text-lg font-bold text-gray-900 font-[var(--font-display)]">
+                {currentStage.name}
+              </p>
+            </div>
+          </div>
+
+          {/* Right: Horizontal Progress Bar */}
+          <div className="flex-1 max-w-xl">
+            <div className="flex items-center justify-between gap-4">
+              <div className="h-3 w-full bg-gray-100 rounded-full overflow-hidden border border-gray-200/50">
+                <div
+                  className="h-full bg-[#FF4D26] rounded-full transition-all duration-700 ease-out"
+                  style={{ width: `${progressPercent}%` }}
+                />
+              </div>
+              <span className="text-2xl font-black text-gray-950 font-[var(--font-display)] shrink-0">
+                {progressPercent}%
+              </span>
+            </div>
+            <p className="mt-1 text-xs text-gray-500">
+              Overall progress from creation to results.
+            </p>
+          </div>
+        </div>
+
+        {/* Bottom Row of 5 Metric Boxes */}
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3.5 pt-2 border-t border-gray-100">
+          <div className="rounded-xl border border-gray-200 bg-gray-50/70 p-3.5 flex items-center gap-3">
+            <div className="h-8 w-8 rounded-lg bg-white border border-gray-200 flex items-center justify-center text-[#0284C7] shrink-0">
+              <Users className="h-4 w-4" />
+            </div>
+            <div>
+              <p className="text-[10px] uppercase font-bold text-gray-400 font-mono">Registered Teams</p>
+              <p className="text-lg font-bold text-gray-900">{registeredTeamsCount}</p>
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-gray-200 bg-gray-50/70 p-3.5 flex items-center gap-3">
+            <div className="h-8 w-8 rounded-lg bg-white border border-gray-200 flex items-center justify-center text-emerald-600 shrink-0">
+              <FileText className="h-4 w-4" />
+            </div>
+            <div>
+              <p className="text-[10px] uppercase font-bold text-gray-400 font-mono">Finalized Teams</p>
+              <p className="text-lg font-bold text-gray-900">
+                {finalizedTeamsCount !== null ? finalizedTeamsCount : "—"}
+              </p>
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-gray-200 bg-gray-50/70 p-3.5 flex items-center gap-3">
+            <div className="h-8 w-8 rounded-lg bg-white border border-gray-200 flex items-center justify-center text-purple-600 shrink-0">
+              <Clock className="h-4 w-4" />
+            </div>
+            <div>
+              <p className="text-[10px] uppercase font-bold text-gray-400 font-mono">Total Submissions</p>
+              <p className="text-lg font-bold text-gray-900">{totalSubmissionsCount}</p>
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-gray-200 bg-gray-50/70 p-3.5 flex items-center gap-3">
+            <div className="h-8 w-8 rounded-lg bg-white border border-gray-200 flex items-center justify-center text-amber-500 shrink-0">
+              <Trophy className="h-4 w-4" />
+            </div>
+            <div>
+              <p className="text-[10px] uppercase font-bold text-gray-400 font-mono">Total Rounds</p>
+              <p className="text-lg font-bold text-gray-900">{totalRoundsCount}</p>
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-gray-200 bg-gray-50/70 p-3.5 flex items-center gap-3">
+            <div className="h-8 w-8 rounded-lg bg-white border border-gray-200 flex items-center justify-center text-rose-500 shrink-0">
+              <UserCheck className="h-4 w-4" />
+            </div>
+            <div>
+              <p className="text-[10px] uppercase font-bold text-gray-400 font-mono">Total Participants</p>
+              <p className="text-lg font-bold text-gray-900">{totalParticipantsCount}</p>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* ═══════════════════════════════════════════════════════════
+          MODALS & DIALOGS
+          ═══════════════════════════════════════════════════════════ */}
+
+      {/* 1. Audit Trail Dialog */}
+      <Dialog
+        open={showAuditTrail}
+        onClose={() => setShowAuditTrail(false)}
+        title="Lifecycle Audit Trail"
+        description="Comprehensive audit log of all automatic and manual lifecycle stage changes."
+      >
+        <div className="space-y-4 max-h-[60vh] overflow-y-auto pr-1">
+          {historyEvents.length === 0 ? (
+            <div className="p-4 text-center text-xs text-gray-500 bg-gray-50 rounded-xl">
+              No historical lifecycle transitions recorded yet.
+            </div>
+          ) : (
+            <div className="divide-y divide-gray-100 rounded-xl border border-gray-200">
+              {historyEvents.map((evt) => (
+                <div key={evt._id} className="p-3 text-xs space-y-1">
+                  <div className="flex items-center justify-between">
+                    <span className="font-bold text-gray-800">
+                      {evt.previousStage ? `${evt.previousStage.replace(/_/g, " ")} → ${evt.newStage?.replace(/_/g, " ")}` : evt.eventType}
+                    </span>
+                    <span className="text-[10px] text-gray-400">
+                      {new Date(evt.createdAt).toLocaleString()}
+                    </span>
+                  </div>
+                  {evt.reason && <p className="text-gray-600">Reason: {evt.reason}</p>}
+                </div>
+              ))}
+            </div>
+          )}
+
+          <div className="flex justify-end pt-2">
+            <Button variant="outline" size="sm" onClick={() => setShowAuditTrail(false)}>
+              Close
+            </Button>
+          </div>
+        </div>
+      </Dialog>
+
+      {/* 2. Advance / Edit Stage Dialog */}
+      <Dialog
+        open={!!confirmAdvanceStage}
+        onClose={() => setConfirmAdvanceStage(null)}
+        title="Manage Stage Progression"
+        description={`Configure or trigger advancement to "${confirmAdvanceStage?.name}".`}
+      >
+        <div className="space-y-4 text-xs">
+          <p className="text-gray-600">
+            You are reviewing <strong>{confirmAdvanceStage?.name}</strong>. Advancing will update permissions, portal visibility, and participant views.
+          </p>
+
+          <div className="rounded-xl bg-[#F0F9FF] border border-[#BAE6FD] p-3 text-xs text-[#0369A1] flex items-start gap-2">
+            <Info className="h-4 w-4 shrink-0 mt-0.5" />
+            <div>
+              <p className="font-bold">Automated Guard Checks Active</p>
+              <p className="text-[11px] text-[#0284C7] mt-0.5">
+                The backend validates registration deadlines, team requirements, and round preconditions before committing any transition.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex justify-end gap-2 pt-2">
+            <Button variant="outline" size="sm" onClick={() => setConfirmAdvanceStage(null)}>
+              Cancel
+            </Button>
+            <Button
+              size="sm"
+              loading={isTransitioning}
+              onClick={() => confirmAdvanceStage && handleAdvanceStage(confirmAdvanceStage)}
+              className="bg-[#18181B] text-white"
+            >
+              Advance to {confirmAdvanceStage?.name}
+            </Button>
+          </div>
+        </div>
+      </Dialog>
+
+      {/* 3. Guidelines Modal */}
+      <Dialog
+        open={showGuidelines}
+        onClose={() => setShowGuidelines(false)}
+        title={`${h.title} Guidelines & Rules`}
+        description="Official participant rules and team requirements configured for this hackathon."
+      >
+        <div className="space-y-3 text-xs text-gray-700 max-h-[50vh] overflow-y-auto">
+          <div>
+            <p className="font-bold text-gray-900">Team Size Requirements:</p>
+            <p className="mt-0.5">Min: {h.minTeamSize} member(s) · Max: {h.maxTeamSize} member(s)</p>
+          </div>
+
+          {h.rules && h.rules.length > 0 && (
+            <div>
+              <p className="font-bold text-gray-900">Configured Rules:</p>
+              <ul className="list-disc pl-5 mt-1 space-y-1">
+                {h.rules.map((rule, idx) => (
+                  <li key={idx}>{rule}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          <div>
+            <p className="font-bold text-gray-900">Description:</p>
+            <p className="mt-0.5 whitespace-pre-wrap">{h.description || "No custom description provided."}</p>
+          </div>
+
+          <div className="flex justify-end pt-2">
+            <Button size="sm" onClick={() => setShowGuidelines(false)}>
+              Close
+            </Button>
+          </div>
+        </div>
+      </Dialog>
+
+      {/* 4. Full Stage Timeline View All Modal */}
+      <Dialog
+        open={showTimelineModal}
+        onClose={() => setShowTimelineModal(false)}
+        title="Complete Lifecycle Stage Timeline"
+        description="Detailed sequential view of all milestone stages, round configurations, and statuses."
+      >
+        <div className="space-y-4 max-h-[60vh] overflow-y-auto pr-1 text-xs">
+          <div className="divide-y divide-gray-100 rounded-xl border border-gray-200">
+            {stagesList.map((st) => (
+              <div key={st.id} className="p-3 flex items-center justify-between gap-4">
+                <div className="flex items-center gap-3">
+                  <div
+                    className={cn(
+                      "flex h-7 w-7 items-center justify-center rounded-full text-xs font-bold",
+                      st.status === "current"
+                        ? "bg-[#FF4D26] text-white"
+                        : st.status === "completed"
+                        ? "bg-emerald-600 text-white"
+                        : "bg-gray-200 text-gray-600"
+                    )}
+                  >
+                    {st.status === "completed" ? <Check className="h-3.5 w-3.5 stroke-[3]" /> : st.stageNumber}
+                  </div>
+                  <div>
+                    <p className="font-bold text-gray-900">{st.cardTitle}</p>
+                    <p className="text-[11px] text-gray-500">{st.description}</p>
+                    <p className="text-[10px] text-gray-400 mt-0.5">{st.dateDisplay} · Duration: {st.durationDisplay}</p>
+                  </div>
+                </div>
+
+                <span
+                  className={cn(
+                    "px-2.5 py-0.5 text-[10px] font-bold rounded-full shrink-0",
+                    st.status === "current"
+                      ? "bg-[#FF4D26] text-white"
+                      : st.status === "completed"
+                      ? "bg-emerald-100 text-emerald-700 border border-emerald-300"
+                      : "bg-gray-100 text-gray-500"
+                  )}
+                >
+                  {st.statusBadgeText}
+                </span>
+              </div>
+            ))}
+          </div>
+
+          <div className="flex justify-end pt-2">
+            <Button size="sm" variant="outline" onClick={() => setShowTimelineModal(false)}>
+              Close
+            </Button>
+          </div>
+        </div>
+      </Dialog>
+    </div>
+  );
+}

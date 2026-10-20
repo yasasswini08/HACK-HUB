@@ -18,7 +18,9 @@ scratch/
 .DS_Store
 *.DS_Store
 screenshot*.png
+*inspiration*.png
 ui inspiration.png
 judge workspace inspiration.png
+Lifecycle Command Center ui inspiration.png
 reports/
 

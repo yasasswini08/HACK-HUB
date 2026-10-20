@@ -128,6 +128,7 @@ export function StudentHackathonWorkspacePage() {
       <WorkspaceNavbar
         hackathonId={workspaceData?.hackathon?._id || id || ""}
         hackathonTitle={workspaceData?.hackathon?.title || "Hackathon Workspace"}
+        hackathon={workspaceData?.hackathon}
         deadline={workspaceData?.deadline}
         onOpenMobileMenu={() => setMobileMenuOpen(true)}
       />

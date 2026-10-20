@@ -15,10 +15,13 @@ import { NotificationBell } from "@/components/notifications/NotificationBell";
 import { ProfileDropdown } from "@/components/layout/ProfileDropdown";
 import { initials } from "@/lib/utils";
 import type { WorkspaceDeadline } from "@/api/studentWorkspace";
+import { HackathonStatusTimer } from "@/components/common/HackathonStatusTimer";
+import type { Hackathon } from "@/types";
 
 interface WorkspaceNavbarProps {
   hackathonId: string;
   hackathonTitle: string;
+  hackathon?: Hackathon | any;
   deadline?: WorkspaceDeadline;
   onOpenMobileMenu: () => void;
 }
@@ -26,6 +29,7 @@ interface WorkspaceNavbarProps {
 export function WorkspaceNavbar({
   hackathonId,
   hackathonTitle,
+  hackathon,
   deadline,
   onOpenMobileMenu,
 }: WorkspaceNavbarProps) {
@@ -157,26 +161,12 @@ export function WorkspaceNavbar({
 
       {/* CENTER & RIGHT: Dynamic Deadline + Messages + Notifications + Profile */}
       <div className="flex items-center gap-2 sm:gap-4">
-        {/* Dynamic Deadline Indicator */}
-        <div
-          className={`flex items-center gap-2 rounded-full border-2 px-3 py-1 text-xs sm:text-sm font-semibold transition-colors ${
-            currentDeadlineInfo.isUrgent
-              ? "border-amber-500 bg-amber-50 text-amber-900 shadow-[0_2px_0_rgba(245,158,11,0.3)] animate-pulse"
-              : currentDeadlineInfo.isExpired
-              ? "border-red-400 bg-red-50 text-red-800"
-              : "border-[var(--hackhub-ink)] bg-[var(--hackhub-cream)] text-[var(--hackhub-ink)] shadow-[2px_2px_0_var(--hackhub-ink)]"
-          }`}
-          title={
-            deadline?.deadline
-              ? `Deadline: ${new Date(deadline.deadline).toLocaleString()}`
-              : "Current Stage Status"
-          }
-        >
-          {currentDeadlineInfo.icon}
-          <span className="truncate max-w-[150px] sm:max-w-[280px]">
-            {currentDeadlineInfo.text}
-          </span>
-        </div>
+        {/* Global Navbar Status + Countdown System */}
+        <HackathonStatusTimer
+          hackathon={hackathon || { _id: hackathonId, title: hackathonTitle }}
+          deadline={deadline}
+          role="student"
+        />
 
         {/* Messages */}
         <Link

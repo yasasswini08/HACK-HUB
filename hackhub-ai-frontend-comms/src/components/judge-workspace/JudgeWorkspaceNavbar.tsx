@@ -1,18 +1,14 @@
-import { useState, useEffect } from "react";
 import { Link } from "react-router-dom";
 import {
-  Clock,
   BookOpen,
   Menu,
   Gavel,
-  ChevronDown,
   Sparkles,
 } from "lucide-react";
-import { useAuth } from "@/hooks/useAuth";
 import { NotificationBell } from "@/components/notifications/NotificationBell";
 import { ProfileDropdown } from "@/components/layout/ProfileDropdown";
-import { initials } from "@/lib/utils";
 import { Button } from "@/components/ui/Button";
+import { HackathonStatusTimer } from "@/components/common/HackathonStatusTimer";
 import type { Hackathon, ReviewRound } from "@/types";
 
 interface JudgeWorkspaceNavbarProps {
@@ -30,51 +26,6 @@ export function JudgeWorkspaceNavbar({
   onMessageOrganizer,
   isMessagingOrganizer = false,
 }: JudgeWorkspaceNavbarProps) {
-  const { user } = useAuth();
-  const [now, setNow] = useState(Date.now());
-
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, []);
-
-  const computeDeadlineStatus = () => {
-    const deadlineStr = activeRound?.deadline || hackathon.submissionDeadline;
-    if (!deadlineStr) {
-      return {
-        text: activeRound ? `Round ${activeRound.roundNumber} Active` : "Evaluation Active",
-        isUrgent: false,
-      };
-    }
-
-    const target = new Date(deadlineStr).getTime();
-    if (isNaN(target)) {
-      return {
-        text: "Evaluation Active",
-        isUrgent: false,
-      };
-    }
-
-    const diff = target - now;
-    if (diff <= 0) {
-      return {
-        text: activeRound ? `Round ${activeRound.roundNumber} Deadline Passed` : "Deadline Passed",
-        isUrgent: false,
-      };
-    }
-
-    const hours = Math.floor(diff / (1000 * 60 * 60));
-    const minutes = Math.floor((diff % (1000 * 60 * 60)) / (1000 * 60));
-    const seconds = Math.floor((diff % (1000 * 60)) / 1000);
-
-    return {
-      text: `${hours}h ${minutes}m ${seconds}s remaining`,
-      isUrgent: hours < 6,
-    };
-  };
-
-  const deadlineInfo = computeDeadlineStatus();
-
   return (
     <header className="sticky top-0 z-40 flex h-16 w-full items-center justify-between border-b border-slate-200/90 bg-white px-4 sm:px-6 shadow-2xs">
       {/* Left: Brand Logo + Problem Info + Breadcrumb */}
@@ -113,9 +64,6 @@ export function JudgeWorkspaceNavbar({
             <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-purple-100 text-purple-800 border border-purple-200 shrink-0">
               Judge Workspace
             </span>
-            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-orange-500 text-white shrink-0">
-              Ongoing
-            </span>
             <span className="text-xs text-slate-400 font-medium truncate hidden md:inline">
               › Round {activeRound?.roundNumber || 1} ({activeRound?.title || "Idea Submission"})
             </span>
@@ -123,13 +71,14 @@ export function JudgeWorkspaceNavbar({
         </div>
       </div>
 
-      {/* Right: Round Countdown, Organizer Button, Notifications, Profile */}
+      {/* Right: Global Status Badge + Countdown Timer, Organizer Button, Notifications, Profile */}
       <div className="flex items-center gap-2.5 sm:gap-3 shrink-0">
-        {/* Deadline countdown badge */}
-        <div className="hidden md:flex items-center gap-1.5 rounded-full border border-amber-300 bg-amber-50/70 text-amber-900 px-3 py-1 text-xs font-mono font-semibold shadow-2xs">
-          <Clock className="h-3.5 w-3.5 text-amber-600 animate-pulse" />
-          <span>{deadlineInfo.text}</span>
-        </div>
+        {/* Global Navbar Status + Countdown System */}
+        <HackathonStatusTimer
+          hackathon={hackathon}
+          activeRound={activeRound}
+          role="judge"
+        />
 
         {/* Message Organizer CTA */}
         <Button

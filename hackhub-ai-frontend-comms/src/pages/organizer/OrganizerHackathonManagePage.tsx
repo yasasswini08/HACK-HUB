@@ -21,6 +21,7 @@ import { StatusBadge } from "@/components/common/StatusBadge";
 import { InfoStat } from "@/components/hackathon/InfoStat";
 import { HackathonTimer } from "@/components/hackathon/HackathonTimer";
 import { LifecycleJourney } from "@/components/lifecycle/LifecycleJourney";
+import { LifecycleCommandCenter } from "@/components/lifecycle/LifecycleCommandCenter";
 import { useAuth } from "@/hooks/useAuth";
 import {
   useHackathon, useUpdateRegistrationStatus,
@@ -45,6 +46,7 @@ import type { AllocationStrategy } from "@/types";
 import { useFormTeams, useHackathonTeams, useFinalizeTeam, useFinalizeTeams } from "@/hooks/useTeams";
 import { usePublishResults, useLatestResults } from "@/hooks/useResults";
 import { useLeaderboard } from "@/hooks/useAIReports";
+import { useHackathonSubmissions } from "@/hooks/useSubmissions";
 import { formatDate, cn, isValidEmail, normalizeEmail, extractId } from "@/lib/utils";
 import { useToast } from "@/hooks/useToast";
 import {
@@ -235,7 +237,7 @@ export function OrganizerHackathonManagePage() {
 
         {/* Dynamic Workspace Content */}
         <main className="flex-1 overflow-y-auto p-4 sm:p-6 lg:p-8 bg-[#F0F9FF]">
-          <div className="mx-auto max-w-6xl">
+          <div className="mx-auto max-w-6xl xl:max-w-7xl">
             {activeSection === "overview" && (
               <OverviewTab hackathon={h} toast={toast} onNavigateSection={handleSelectSection} />
             )}
@@ -389,6 +391,10 @@ function OverviewTab({
   const transitionMut = useTransitionLifecycle(h._id);
   const updateHackathonMut = useUpdateHackathon(h._id);
   const { data: historyData } = useLifecycleHistory(h._id);
+  const { data: roundsData } = useReviewRounds(h._id);
+  const { data: teamsData } = useHackathonTeams(h._id);
+  const { data: registrationsData } = useHackathonRegistrations(h._id);
+  const { data: submissionsData } = useHackathonSubmissions(h._id);
 
   const [confirmTarget, setConfirmTarget] = useState<LifecycleStage | null>(null);
   const [showAdvanced, setShowAdvanced] = useState(false);
@@ -442,6 +448,32 @@ function OverviewTab({
 
   return (
     <div className="space-y-6">
+      {/* 1. Redesigned Lifecycle Command Center (Approved Reference Design) */}
+      <LifecycleCommandCenter
+        hackathon={h}
+        rounds={roundsData?.reviewRounds || []}
+        teams={teamsData?.teams || []}
+        registrations={registrationsData?.registrations || []}
+        submissions={submissionsData?.submissions || []}
+        historyEvents={historyData?.events || []}
+        isTransitioning={transitionMut.isPending}
+        onTransition={handleTransition}
+        onNavigateSection={onNavigateSection}
+        onUpdateDates={async ({ start, deadline }) => {
+          try {
+            await updateHackathonMut.mutateAsync({
+              registrationStartAt: start,
+              registrationDeadline: deadline,
+              reason: "Registration dates updated by organizer",
+            });
+            toast("Registration dates updated", "success");
+          } catch (e) {
+            toast(e instanceof Error ? e.message : "Failed to update dates", "error");
+          }
+        }}
+        toast={toast}
+      />
+
       {/* Quick Action Jump Cards */}
       {onNavigateSection && (
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
@@ -541,105 +573,6 @@ function OverviewTab({
 
         <SubmissionPortalCard hackathonId={h._id} toast={toast} />
       </div>
-
-      {/* Lifecycle Command Center */}
-      <Card>
-        <CardHeader>
-          <div className="flex items-center justify-between">
-            <div>
-              <CardTitle className="flex items-center gap-2">
-                <Layers className="h-4 w-4" /> Lifecycle Command Center
-              </CardTitle>
-              <CardDescription>Single source of truth for hackathon stage progression.</CardDescription>
-            </div>
-            <Button size="sm" variant="ghost" onClick={() => setShowHistory((v) => !v)}>
-              <Clock className="h-3.5 w-3.5" /> {showHistory ? "Hide" : "View"} audit trail
-            </Button>
-          </div>
-        </CardHeader>
-        <CardContent className="space-y-6">
-          {/* Current stage */}
-          <div className="rounded-xl border-2 border-[--color-primary] bg-[--color-primary-light] p-4">
-            <p className="text-xs font-bold uppercase tracking-wider text-[--color-primary]">Current Stage</p>
-            <p className="mt-1 text-xl font-bold text-[--color-text] capitalize">{h.lifecycleStage.replace(/_/g, " ")}</p>
-          </div>
-
-          {/* Visual journey — no onTransition = visual-only */}
-          <LifecycleJourney currentStage={h.lifecycleStage} />
-
-          {/* Forward transitions */}
-          {forwardTransitions.length > 0 && (
-            <div className="space-y-2">
-              <p className="text-sm font-semibold text-[--color-text]">Next step</p>
-              <div className="flex flex-wrap gap-2">
-                {forwardTransitions.map((stage) => (
-                  <Button key={stage} onClick={() => setConfirmTarget(stage)}>
-                    <ArrowRight className="h-4 w-4" /> Move to "{stage.replace(/_/g, " ")}"
-                  </Button>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {allowed.length === 0 && <p className="text-sm text-[--color-muted]">This hackathon has reached its final lifecycle stage.</p>}
-
-          {/* Advanced actions (backward transitions) */}
-          {backwardTransitions.length > 0 && (
-            <div>
-              <button
-                onClick={() => setShowAdvanced((v) => !v)}
-                className="flex items-center gap-1.5 text-sm font-medium text-[--color-muted] hover:text-[--color-text]"
-              >
-                {showAdvanced ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
-                Advanced actions
-              </button>
-              {showAdvanced && (
-                <div className="mt-3 space-y-3 rounded-xl border border-orange-200 bg-orange-50 p-4">
-                  <div className="flex items-start gap-2 text-sm text-orange-800">
-                    <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
-                    <p>Backward transitions are high-risk operations. A reason is required for the audit trail.</p>
-                  </div>
-                  <Textarea
-                    placeholder="Reason for backward transition (required)"
-                    value={backwardReason}
-                    onChange={(e) => setBackwardReason(e.target.value)}
-                  />
-                  <div className="flex flex-wrap gap-2">
-                    {backwardTransitions.map((stage) => (
-                      <Button
-                        key={stage}
-                        variant="outline"
-                        size="sm"
-                        loading={transitionMut.isPending}
-                        disabled={!backwardReason.trim()}
-                        onClick={() => handleTransition(stage, backwardReason)}
-                      >
-                        Revert to "{stage.replace(/_/g, " ")}"
-                      </Button>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* Audit trail */}
-          {showHistory && (
-            <div className="divide-y divide-[--color-border] rounded-xl border border-[--color-border]">
-              {(historyData?.events.length ?? 0) === 0 && <p className="p-3 text-sm text-[--color-muted]">No lifecycle events yet.</p>}
-              {historyData?.events.map((e) => (
-                <div key={e._id} className="p-3 text-sm">
-                  <p className="font-medium text-[--color-text]">
-                    {e.previousStage ? `${e.previousStage.replace(/_/g, " ")} → ${e.newStage?.replace(/_/g, " ")}` : e.eventType}
-                  </p>
-                  {e.reason && <p className="text-xs text-[--color-muted]">Reason: {e.reason}</p>}
-                  <p className="text-xs text-[--color-muted]">{new Date(e.createdAt).toLocaleString()}</p>
-                </div>
-              ))}
-            </div>
-          )}
-        </CardContent>
-      </Card>
 
       {/* Confirm forward transition dialog */}
       <Dialog

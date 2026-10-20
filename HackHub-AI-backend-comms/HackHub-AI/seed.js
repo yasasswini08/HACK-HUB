@@ -27,7 +27,7 @@ const User = require("./models/User");
 const DEMO_PASSWORD = "Password123!";
 
 const demoUsers = [
-  { name: "Revanth", email: "revanthgopal9@gmail.com", role: "organizer" },
+  { name: "Revanth", email: "revanthgopal@gmail.com", role: "organizer" },
   { name: "Jordan Judge", email: "judge@hackhub.ai", role: "judge" },
   { name: "Syed Asif", email: "syedmunnu1418@gmail.com", role: "admin" },
   // Sample students — enough for AI team formation to form 2-3 teams.

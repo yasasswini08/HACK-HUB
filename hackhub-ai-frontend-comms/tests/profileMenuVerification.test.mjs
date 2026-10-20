@@ -8,7 +8,9 @@ console.log("===================================================================
 
 let passed = 0;
 
-const baseDir = path.resolve(".");
+const baseDir = fs.existsSync(path.resolve("hackhub-ai-frontend-comms"))
+  ? path.resolve("hackhub-ai-frontend-comms")
+  : path.resolve(".");
 
 // 1. Verify ProfileDropdown component implementation
 console.log("\n--- 1. ProfileDropdown Component Implementation ---");

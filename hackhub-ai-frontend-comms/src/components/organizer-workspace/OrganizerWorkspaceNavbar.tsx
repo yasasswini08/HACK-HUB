@@ -15,6 +15,7 @@ import { NotificationBell } from "@/components/notifications/NotificationBell";
 import { ProfileDropdown } from "@/components/layout/ProfileDropdown";
 import { initials } from "@/lib/utils";
 import { StatusBadge } from "@/components/common/StatusBadge";
+import { HackathonStatusTimer } from "@/components/common/HackathonStatusTimer";
 import { Button } from "@/components/ui/Button";
 import { Badge } from "@/components/ui/Badge";
 import type { Hackathon, ReviewRound } from "@/types";
@@ -159,20 +160,12 @@ export function OrganizerWorkspaceNavbar({
 
       {/* Right: Timer + Actions + User Profile */}
       <div className="flex items-center gap-2 sm:gap-3 shrink-0">
-        {/* Countdown Pill */}
-        <div
-          className={`hidden md:flex items-center gap-1.5 rounded-full border-2 border-[var(--hackhub-ink)] px-3 py-1 text-xs font-mono font-bold shadow-[2px_2px_0_var(--hackhub-ink)] ${
-            deadlineInfo.isUrgent ? "bg-amber-100 text-amber-900" : "bg-[#F0F9FF] text-[#0284C7]"
-          }`}
-        >
-          {deadlineInfo.icon}
-          <span>{deadlineInfo.text}</span>
-        </div>
-
-        {/* Status Badge */}
-        <div className="hidden lg:block">
-          <StatusBadge status={hackathon.status} />
-        </div>
+        {/* Global Navbar Status + Countdown System */}
+        <HackathonStatusTimer
+          hackathon={hackathon}
+          activeRound={activeRound}
+          role="organizer"
+        />
 
         {/* Notifications */}
         <NotificationBell />
