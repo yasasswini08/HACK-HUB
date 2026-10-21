@@ -37,9 +37,25 @@ export const registrationWizardApi = {
 
   setMembers: (hackathonId: string, memberEmails: string[]) =>
     apiClient
-      .patch<{ success: boolean; registration: Registration; team: Team; unresolvedInvites: string[] }>(
+      .patch<{ success: boolean; registration: Registration; team: Team; resolvedMembers: any[] }>(
         `/registration-wizard/${hackathonId}/members`,
         { memberEmails }
+      )
+      .then((r) => r.data),
+
+  validateMember: (hackathonId: string, email: string) =>
+    apiClient
+      .post<{ success: boolean; valid: boolean; user?: any; message?: string; code?: string }>(
+        `/registration-wizard/${hackathonId}/validate-member`,
+        { email }
+      )
+      .then((r) => r.data),
+
+  joinByCode: (hackathonId: string, inviteCode: string) =>
+    apiClient
+      .post<{ success: boolean; message: string; registration: Registration; team: Team }>(
+        `/registration-wizard/${hackathonId}/join-by-code`,
+        { inviteCode }
       )
       .then((r) => r.data),
 

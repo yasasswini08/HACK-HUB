@@ -279,6 +279,31 @@ const teamSchema = new mongoose.Schema(
     },
 
     // ------------------------------------------
+    // Six-Digit Team Invite Code (Requirement 6)
+    // ------------------------------------------
+    // A 6-digit numeric string generated securely on the backend.
+    // Stored and transmitted as string to preserve leading zeroes.
+    // Unique among active invitations in the hackathon scope.
+    // ------------------------------------------
+    inviteCode: {
+      type: String,
+      trim: true,
+      default: null,
+      index: true,
+    },
+
+    inviteCodeStatus: {
+      type: String,
+      enum: ["active", "revoked", "expired"],
+      default: "active",
+    },
+
+    inviteCodeCreatedAt: {
+      type: Date,
+      default: Date.now,
+    },
+
+    // ------------------------------------------
     // Audit log for roster mutations before finalization
     // ------------------------------------------
     membershipHistory: [
@@ -323,8 +348,22 @@ const teamSchema = new mongoose.Schema(
   //               (i.e., when team formation ran)
   //   updatedAt → when the team was last modified
   //               (e.g., when status changes to eliminated)
-  { timestamps: true }
+  {
+    timestamps: true,
+    toJSON: { virtuals: true },
+    toObject: { virtuals: true },
+  }
 );
+
+// Virtual alias: joinCode -> inviteCode for seamless frontend compatibility
+teamSchema
+  .virtual("joinCode")
+  .get(function () {
+    return this.inviteCode;
+  })
+  .set(function (val) {
+    this.inviteCode = val;
+  });
 
 
 // Pre-save hook: Ensure leader is assigned if members exist
@@ -390,6 +429,7 @@ teamSchema.statics.resolveLeaderId = function (team) {
 //   hackathon A, teamNumber 1 → ❌ Duplicate blocked
 //   hackathon B, teamNumber 1 → OK ✅ (different hackathon)
 teamSchema.index({ hackathon: 1, teamNumber: 1 }, { unique: true });
+teamSchema.index({ hackathon: 1, inviteCode: 1 }, { sparse: true });
 
 
 // Create and export the Team model.

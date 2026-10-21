@@ -49,6 +49,13 @@ const auditLogSchema = new mongoose.Schema(
         "RESULTS_PUBLISHED",
         "ROUND_ACTIVATED",
         "QUALIFICATION_FINALIZED",
+        "TEAM_MEMBER_REMOVED",
+        "TEAM_MEMBER_ADDED",
+        "TEAM_MEMBER_REPLACED",
+        "TEAM_FINALIZED",
+        "AI_TEAM_FORMED",
+        "TEAM_CREATED",
+        "TEAM_JOINED",
       ],
     },
     details: {

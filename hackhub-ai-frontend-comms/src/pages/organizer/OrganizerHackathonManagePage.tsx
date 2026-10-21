@@ -5,6 +5,7 @@ import {
   PlayCircle, CheckCircle2, Lock, Unlock, UserPlus2, IndianRupee, Check, X,
   Plus, Target, Wand2, MessageSquare, ChevronDown, ChevronUp, AlertTriangle,
   Send, Trash2, Clock, ArrowRight, ShieldAlert, Sliders, FileCode, BookOpen,
+  Search, Filter, ShieldCheck, RefreshCw, Key, Crown,
 } from "lucide-react";
 import { ProblemLibraryBrowser } from "@/components/problems/ProblemLibraryBrowser";
 import { CreateCustomProblemModal } from "@/components/problems/CreateCustomProblemModal";
@@ -45,7 +46,18 @@ import { useOpenThread } from "@/hooks/useConversations";
 import { conversationsApi } from "@/api/conversations";
 import { useReviewRounds, useUpdateRoundSubmissionStatus } from "@/hooks/useReviewRounds";
 import type { AllocationStrategy } from "@/types";
-import { useFormTeams, useHackathonTeams, useFinalizeTeam, useFinalizeTeams } from "@/hooks/useTeams";
+import {
+  useFormTeams,
+  useHackathonTeams,
+  useFinalizeTeam,
+  useFinalizeTeams,
+  useFinalizationStatus,
+  useGenerateAiProposals,
+  useApplyAiProposals,
+  useFinalizeRoster,
+  useReplaceTeamMember,
+} from "@/hooks/useTeams";
+import { teamsApi } from "@/api/teams";
 import { usePublishResults, useLatestResults } from "@/hooks/useResults";
 import { useLeaderboard } from "@/hooks/useAIReports";
 import { useHackathonSubmissions } from "@/hooks/useSubmissions";
@@ -258,9 +270,11 @@ export function OrganizerHackathonManagePage() {
             {activeSection === "teams" && (
               <TeamsTab
                 hackathonId={h._id}
+                hackathon={h}
                 registrationStatus={h.registrationStatus}
                 teamsFormed={h.teamsFormed}
                 toast={toast}
+                onNavigateSection={handleSelectSection}
               />
             )}
 
@@ -405,6 +419,8 @@ function OverviewTab({
   const [editDatesOpen, setEditDatesOpen] = useState(false);
   const [regStartInput, setRegStartInput] = useState("");
   const [regEndInput, setRegEndInput] = useState("");
+  const [hackStartInput, setHackStartInput] = useState("");
+  const [hackEndInput, setHackEndInput] = useState("");
 
   const allowed = LIFECYCLE_TRANSITIONS[h.lifecycleStage] || [];
   const currentIdx = STAGE_ORDER.indexOf(h.lifecycleStage);
@@ -422,26 +438,64 @@ function OverviewTab({
     }
   };
 
+  const toLocalInputValue = (dateStr?: string | null) => {
+    if (!dateStr) return "";
+    try {
+      const d = new Date(dateStr);
+      if (isNaN(d.getTime())) return "";
+      const pad = (n: number) => String(n).padStart(2, "0");
+      const year = d.getFullYear();
+      const month = pad(d.getMonth() + 1);
+      const day = pad(d.getDate());
+      const hours = pad(d.getHours());
+      const minutes = pad(d.getMinutes());
+      return `${year}-${month}-${day}T${hours}:${minutes}`;
+    } catch {
+      return "";
+    }
+  };
+
   const openEditDates = () => {
-    const toInputFormat = (dateStr: string | null) => {
-      if (!dateStr) return "";
-      try { return new Date(dateStr).toISOString().slice(0, 16); } catch { return ""; }
-    };
-    setRegStartInput(toInputFormat(h.registrationStartAt));
-    setRegEndInput(toInputFormat(h.registrationDeadline));
+    setRegStartInput(toLocalInputValue(h.registrationStartAt));
+    setRegEndInput(toLocalInputValue(h.registrationDeadline));
+    setHackStartInput(toLocalInputValue(h.hackathonStart));
+    setHackEndInput(toLocalInputValue(h.hackathonEnd));
     setEditDatesOpen(true);
   };
 
   const handleSaveDates = async () => {
-    if (!regStartInput || !regEndInput) return toast("Both dates are required", "error");
-    if (new Date(regStartInput) >= new Date(regEndInput)) return toast("Start date must be before end date", "error");
+    if (!regStartInput || !regEndInput || !hackStartInput || !hackEndInput) {
+      return toast("All 4 dates are required (Registration Start, Deadline, Hackathon Start, End)", "error");
+    }
+
+    const regStart = new Date(regStartInput);
+    const regEnd = new Date(regEndInput);
+    const hackStart = new Date(hackStartInput);
+    const hackEnd = new Date(hackEndInput);
+
+    if (isNaN(regStart.getTime()) || isNaN(regEnd.getTime()) || isNaN(hackStart.getTime()) || isNaN(hackEnd.getTime())) {
+      return toast("Please enter valid dates and times", "error");
+    }
+
+    if (regStart >= regEnd) {
+      return toast("Registration start must precede registration deadline", "error");
+    }
+    if (regEnd > hackStart) {
+      return toast("Registration deadline cannot exceed hackathon start time", "error");
+    }
+    if (hackStart >= hackEnd) {
+      return toast("Hackathon start must precede hackathon end", "error");
+    }
+
     try {
       await updateHackathonMut.mutateAsync({
-        registrationStartAt: new Date(regStartInput).toISOString(),
-        registrationDeadline: new Date(regEndInput).toISOString(),
-        reason: "Registration dates updated by organizer",
+        registrationStartAt: regStart.toISOString(),
+        registrationDeadline: regEnd.toISOString(),
+        hackathonStart: hackStart.toISOString(),
+        hackathonEnd: hackEnd.toISOString(),
+        reason: "Registration and hackathon dates updated by organizer",
       });
-      toast("Registration dates updated", "success");
+      toast("Registration and hackathon dates updated successfully", "success");
       setEditDatesOpen(false);
     } catch (e) {
       toast(e instanceof Error ? e.message : "Failed to update dates", "error");
@@ -595,27 +649,40 @@ function OverviewTab({
       <Dialog
         open={editDatesOpen}
         onClose={() => setEditDatesOpen(false)}
-        title="Edit registration dates"
-        description="Update the registration start and deadline. This does NOT trigger lifecycle transitions."
+        title="Edit Registration & Hackathon Dates"
+        description="Update official registration window and hackathon start/end times. All timestamps persist in local time."
       >
-        <div className="space-y-4">
+        <div className="space-y-4 text-xs">
           {h.registrationStatus === "open" && (
-            <div className="flex items-start gap-2 rounded-lg bg-orange-50 p-3 text-sm text-orange-800">
+            <div className="flex items-start gap-2 rounded-lg bg-orange-50 p-3 text-xs text-orange-800 border border-orange-200">
               <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
-              <p>Registration is currently open. Changing dates may affect active registrations.</p>
+              <p>Registration is currently active. Adjusting deadlines will immediately affect student registration portal availability.</p>
             </div>
           )}
-          <div>
-            <Label>Registration start</Label>
-            <Input type="datetime-local" value={regStartInput} onChange={(e) => setRegStartInput(e.target.value)} />
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+            <div className="space-y-1">
+              <Label className="text-[11px] font-bold text-gray-700">Registration Start</Label>
+              <Input type="datetime-local" value={regStartInput} onChange={(e) => setRegStartInput(e.target.value)} />
+            </div>
+            <div className="space-y-1">
+              <Label className="text-[11px] font-bold text-gray-700">Registration Deadline</Label>
+              <Input type="datetime-local" value={regEndInput} onChange={(e) => setRegEndInput(e.target.value)} />
+            </div>
+            <div className="space-y-1">
+              <Label className="text-[11px] font-bold text-gray-700">Hackathon Start</Label>
+              <Input type="datetime-local" value={hackStartInput} onChange={(e) => setHackStartInput(e.target.value)} />
+            </div>
+            <div className="space-y-1">
+              <Label className="text-[11px] font-bold text-gray-700">Hackathon End</Label>
+              <Input type="datetime-local" value={hackEndInput} onChange={(e) => setHackEndInput(e.target.value)} />
+            </div>
           </div>
-          <div>
-            <Label>Registration deadline</Label>
-            <Input type="datetime-local" value={regEndInput} onChange={(e) => setRegEndInput(e.target.value)} />
-          </div>
-          <div className="flex justify-end gap-2">
-            <Button variant="outline" onClick={() => setEditDatesOpen(false)}>Cancel</Button>
-            <Button loading={updateHackathonMut.isPending} onClick={handleSaveDates}>Save changes</Button>
+          <p className="text-[11px] text-gray-400">
+            Enforced order: Registration Start &lt; Registration Deadline &le; Hackathon Start &lt; Hackathon End.
+          </p>
+          <div className="flex justify-end gap-2 pt-2">
+            <Button variant="outline" size="sm" onClick={() => setEditDatesOpen(false)}>Cancel</Button>
+            <Button size="sm" loading={updateHackathonMut.isPending} onClick={handleSaveDates}>Save dates</Button>
           </div>
         </div>
       </Dialog>
@@ -966,23 +1033,100 @@ function PendingPaymentsPanel({
 }
 
 // =============================================
-// TEAMS TAB — with Full Team Finalization
+// TEAMS TAB — Teams & Members Diagnostic & Lifecycle Finalization
 // =============================================
 function TeamsTab({
-  hackathonId, registrationStatus, teamsFormed, toast,
-}: { hackathonId: string; registrationStatus: string; teamsFormed: boolean; toast: (msg: string, tone?: "success" | "error" | "info") => void }) {
-  const { data, isLoading } = useHackathonTeams(hackathonId);
-  const formMut = useFormTeams(hackathonId);
-  const finalizeTeamMut = useFinalizeTeam(hackathonId);
-  const finalizeTeamsMut = useFinalizeTeams(hackathonId);
-  const { organizerTeam: messageTeamMut } = useOpenThread();
+  hackathonId,
+  hackathon: h,
+  registrationStatus,
+  teamsFormed,
+  toast,
+  onNavigateSection,
+}: {
+  hackathonId: string;
+  hackathon: Hackathon;
+  registrationStatus: string;
+  teamsFormed: boolean;
+  toast: (msg: string, tone?: "success" | "error" | "info") => void;
+  onNavigateSection?: (section: OrganizerWorkspaceSection) => void;
+}) {
   const navigate = useNavigate();
-  const [confirmFormOpen, setConfirmFormOpen] = useState(false);
+
+  // Active sub-tab: "roster" (diagnostic & admin) vs "lifecycle" (stage-driven AI matching & finalization)
+  const [activeTab, setActiveTab] = useState<"roster" | "lifecycle">("roster");
+
+  // Roster Tab search & filters
+  const [searchQuery, setSearchQuery] = useState("");
+  const [filterMode, setFilterMode] = useState<"all" | "in_team" | "solo" | "finalized" | "pending">("all");
   const [selectedTeamIds, setSelectedTeamIds] = useState<string[]>([]);
 
-  const teams = data?.teams ?? [];
-  const formingTeams = teams.filter((t) => t.status === "forming");
-  const finalizedTeams = teams.filter((t) => t.status === "active");
+  // Emergency override state (Requirement 4C)
+  const [overrideModalOpen, setOverrideModalOpen] = useState(false);
+  const [overrideTeam, setOverrideTeam] = useState<any | null>(null);
+  const [overrideOldMemberId, setOverrideOldMemberId] = useState("");
+  const [overrideNewEmail, setOverrideNewEmail] = useState("");
+  const [overrideReason, setOverrideReason] = useState("");
+
+  // AI proposals state (Requirement 4B)
+  const [aiProposals, setAiProposals] = useState<any[]>([]);
+  const [acceptedProposalIndices, setAcceptedProposalIndices] = useState<Set<number>>(new Set());
+
+  // Data queries
+  const { data: teamsData, isLoading: teamsLoading, refetch: refetchTeams } = useHackathonTeams(hackathonId);
+  const { data: registrationsData, isLoading: regsLoading } = useHackathonRegistrations(hackathonId);
+  const { data: finalizationData, refetch: refetchFinalization } = useFinalizationStatus(hackathonId);
+
+  // Mutations
+  const finalizeTeamMut = useFinalizeTeam(hackathonId);
+  const finalizeTeamsMut = useFinalizeTeams(hackathonId);
+  const generateProposalsMut = useGenerateAiProposals(hackathonId);
+  const applyProposalsMut = useApplyAiProposals(hackathonId);
+  const finalizeRosterMut = useFinalizeRoster(hackathonId);
+  const replaceMemberMut = useReplaceTeamMember(hackathonId);
+  const { organizerTeam: messageTeamMut } = useOpenThread();
+
+  const teams = teamsData?.teams ?? [];
+  const registrations = registrationsData?.registrations ?? [];
+  const soloRegistrations = registrations.filter((r) => !r.team);
+  const inTeamRegistrations = registrations.filter((r) => !!r.team);
+  const finalizedTeams = teams.filter((t) => t.isFinalized || t.status === "active");
+  const formingTeams = teams.filter((t) => !t.isFinalized && t.status !== "active");
+
+  const isRosterFinalized = Boolean(
+    finalizationData?.finalizationState === "finalized" ||
+      h.lifecycleStage === "hackathon_active" ||
+      h.lifecycleStage === "evaluation" ||
+      h.lifecycleStage === "results" ||
+      h.lifecycleStage === "completed"
+  );
+
+  // Filtered teams for diagnostic view
+  const filteredTeams = teams.filter((t) => {
+    if (filterMode === "finalized" && !t.isFinalized && t.status !== "active") return false;
+    if (filterMode === "pending" && (t.isFinalized || t.status === "active")) return false;
+    if (filterMode === "solo") return false;
+
+    if (!searchQuery.trim()) return true;
+    const q = searchQuery.toLowerCase();
+    const nameMatch = t.teamName.toLowerCase().includes(q);
+    const codeMatch = (t.inviteCode || t.joinCode || "").toLowerCase().includes(q);
+    const memberMatch = (t.members || []).some(
+      (m: any) =>
+        (m.name || "").toLowerCase().includes(q) || (m.email || "").toLowerCase().includes(q)
+    );
+    return nameMatch || codeMatch || memberMatch;
+  });
+
+  // Filtered solo participants for diagnostic view
+  const filteredSolo = soloRegistrations.filter((r) => {
+    if (filterMode === "finalized" || filterMode === "pending" || filterMode === "in_team") return false;
+    if (!searchQuery.trim()) return true;
+    const q = searchQuery.toLowerCase();
+    const student = typeof r.student === "object" ? r.student : null;
+    const nameMatch = (student?.name || "").toLowerCase().includes(q);
+    const emailMatch = (student?.email || "").toLowerCase().includes(q);
+    return nameMatch || emailMatch;
+  });
 
   const toggleSelectTeam = (id: string) => {
     setSelectedTeamIds((prev) =>
@@ -1003,6 +1147,8 @@ function TeamsTab({
       const res = await finalizeTeamMut.mutateAsync(teamId);
       toast(res.message || `Team "${teamName}" finalized!`, "success");
       setSelectedTeamIds((prev) => prev.filter((id) => id !== teamId));
+      refetchTeams();
+      refetchFinalization();
     } catch (e) {
       toast(e instanceof Error ? e.message : "Failed to finalize team", "error");
     }
@@ -1014,192 +1160,763 @@ function TeamsTab({
       const res = await finalizeTeamsMut.mutateAsync(selectedTeamIds);
       toast(res.message || `Finalized ${selectedTeamIds.length} team(s)!`, "success");
       setSelectedTeamIds([]);
+      refetchTeams();
+      refetchFinalization();
     } catch (e) {
       toast(e instanceof Error ? e.message : "Failed to finalize teams", "error");
     }
   };
 
-  const handleFinalizeAll = async () => {
+  const handleOpenEmergencyOverride = (t: any) => {
+    setOverrideTeam(t);
+    const members = t.members || [];
+    setOverrideOldMemberId(members[0]?._id || "");
+    setOverrideNewEmail("");
+    setOverrideReason("");
+    setOverrideModalOpen(true);
+  };
+
+  const handleConfirmEmergencyOverride = async () => {
+    if (!overrideTeam || !overrideOldMemberId || !overrideNewEmail.trim() || !overrideReason.trim()) {
+      return toast("Please select a departing member, enter replacement email, and provide an explicit reason.", "error");
+    }
     try {
-      const res = await finalizeTeamsMut.mutateAsync();
-      toast(res.message || "All teams finalized!", "success");
-      setSelectedTeamIds([]);
-    } catch (e) {
-      toast(e instanceof Error ? e.message : "Failed to finalize all teams", "error");
+      const res = await replaceMemberMut.mutateAsync({
+        teamId: overrideTeam._id,
+        oldMemberId: overrideOldMemberId,
+        newMemberEmail: overrideNewEmail.trim(),
+        reason: overrideReason.trim(),
+      });
+      toast(res.message || "Member replaced successfully via emergency override.", "success");
+      setOverrideModalOpen(false);
+      setOverrideTeam(null);
+      setOverrideOldMemberId("");
+      setOverrideNewEmail("");
+      setOverrideReason("");
+      refetchTeams();
+    } catch (e: any) {
+      toast(e?.response?.data?.message || e?.message || "Failed to execute emergency override", "error");
     }
   };
 
-  const handleForm = async () => {
+  const handleGenerateAiProposals = async () => {
     try {
-      const res = await formMut.mutateAsync();
-      toast(res.message || `Formed ${res.totalTeams} team(s) from ${res.totalStudents} students.`, "success");
-      setConfirmFormOpen(false);
-    } catch (e) {
-      toast(e instanceof Error ? e.message : "Failed to form teams", "error");
+      const res = await generateProposalsMut.mutateAsync();
+      const proposals = res.proposals || [];
+      setAiProposals(proposals);
+      setAcceptedProposalIndices(new Set(proposals.map((_, i) => i)));
+      toast(`AI generated ${proposals.length} complementary team proposal(s)!`, "success");
+    } catch (e: any) {
+      toast(e?.response?.data?.message || e?.message || "Failed to generate AI proposals", "error");
+    }
+  };
+
+  const handleToggleAcceptProposal = (index: number) => {
+    setAcceptedProposalIndices((prev) => {
+      const next = new Set(prev);
+      if (next.has(index)) next.delete(index);
+      else next.add(index);
+      return next;
+    });
+  };
+
+  const handleApplyAiProposals = async () => {
+    const accepted = aiProposals.filter((_, i) => acceptedProposalIndices.has(i));
+    if (accepted.length === 0) {
+      return toast("Please select at least one proposal to apply", "error");
+    }
+    try {
+      const res = await applyProposalsMut.mutateAsync(accepted);
+      toast(res.message || `Successfully committed ${res.teams?.length || accepted.length} AI team(s)!`, "success");
+      setAiProposals([]);
+      refetchTeams();
+      refetchFinalization();
+    } catch (e: any) {
+      toast(e?.response?.data?.message || e?.message || "Failed to apply AI proposals", "error");
+    }
+  };
+
+  const handleFinalizeRoster = async () => {
+    try {
+      const res = await finalizeRosterMut.mutateAsync();
+      toast(res.message || "All teams finalized and membership locked!", "success");
+      refetchTeams();
+      refetchFinalization();
+    } catch (e: any) {
+      toast(e?.response?.data?.message || e?.message || "Failed to finalize roster", "error");
     }
   };
 
   return (
-    <div className="space-y-4">
-      {/* Top Banner / AI formation card */}
-      {!teamsFormed && (
-        <Card className="p-5">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <p className="text-sm font-semibold text-[--color-text]">Trigger AI team formation</p>
-              <p className="mt-1 text-xs text-[--color-muted]">
-                Groups students who registered solo (without a team) into balanced teams by skills, interests and
-                experience. Students who already created or joined their own team keep that team untouched.
+    <div className="space-y-6">
+      {/* Tab Switcher Header (Requirement 4A: Clarify Workspace Sections) */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-gray-200 pb-4">
+        <div>
+          <h2 className="text-xl font-bold text-gray-900 flex items-center gap-2">
+            <Users className="h-5 w-5 text-[#0284C7]" />
+            Team Management & Roster
+          </h2>
+          <p className="text-xs text-gray-500 mt-0.5">
+            Distinct diagnostic roster administration and stage-driven finalization workflows.
+          </p>
+        </div>
+
+        <div className="flex items-center gap-1.5 rounded-xl border-2 border-[var(--hackhub-ink)] bg-white p-1 shadow-[2px_2px_0_var(--hackhub-ink)]">
+          <button
+            type="button"
+            onClick={() => setActiveTab("roster")}
+            className={cn(
+              "rounded-lg px-3 py-1.5 text-xs font-bold transition-all",
+              activeTab === "roster"
+                ? "bg-[var(--hackhub-orange)] text-white shadow-sm"
+                : "text-gray-600 hover:text-gray-900"
+            )}
+          >
+            Teams & Members
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab("lifecycle")}
+            className={cn(
+              "rounded-lg px-3 py-1.5 text-xs font-bold transition-all flex items-center gap-1.5",
+              activeTab === "lifecycle"
+                ? "bg-[var(--hackhub-ink)] text-white shadow-sm"
+                : "text-gray-600 hover:text-gray-900"
+            )}
+          >
+            <Sparkles className="h-3.5 w-3.5 text-amber-400" />
+            Team Finalization & AI
+          </button>
+        </div>
+      </div>
+
+      {/* ========================================================= */}
+      {/* SUB-TAB 1: TEAMS & MEMBERS (Administrative & Diagnostic)  */}
+      {/* ========================================================= */}
+      {activeTab === "roster" && (
+        <div className="space-y-5">
+          {/* CTA Banner directing to Team Finalization Workflow */}
+          <div className="rounded-2xl border-2 border-[#0284C7]/30 bg-gradient-to-r from-[#F0F9FF] to-blue-50/60 p-4.5 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="space-y-1">
+              <div className="flex items-center gap-2">
+                <Badge tone="primary" className="text-[10px] font-bold">
+                  Administrative & Diagnostic View
+                </Badge>
+                {isRosterFinalized && (
+                  <Badge tone="success" className="text-[10px] font-bold flex items-center gap-1">
+                    <Lock className="h-2.5 w-2.5" /> Rosters Locked
+                  </Badge>
+                )}
+              </div>
+              <p className="text-xs text-gray-700 font-medium">
+                Review all registered participants, formed teams, and solo unassigned students. Looking to run AI matching or finalize rosters?
               </p>
             </div>
-            <Button loading={formMut.isPending} disabled={registrationStatus === "open"} onClick={() => setConfirmFormOpen(true)}>
-              <Sparkles className="h-4 w-4" /> Form teams with AI
+            <Button
+              size="sm"
+              onClick={() => setActiveTab("lifecycle")}
+              className="bg-[#0284C7] hover:bg-[#0369A1] text-white font-bold text-xs shrink-0 gap-1.5"
+            >
+              <Sparkles className="h-3.5 w-3.5" /> Open Team Finalization & AI
             </Button>
           </div>
-          {registrationStatus === "open" && (
-            <p className="mt-2 text-xs text-[--color-warning]">Close registration first — teams can't be formed while registration is still open.</p>
-          )}
-        </Card>
-      )}
 
-      {/* Team Finalization Actions Toolbar */}
-      {!isLoading && teams.length > 0 && (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[--color-border] bg-white p-4">
-          <div className="flex items-center gap-3">
-            <input
-              type="checkbox"
-              id="select-all-teams"
-              checked={teams.length > 0 && selectedTeamIds.length === teams.length}
-              onChange={selectAll}
-              className="h-4 w-4 rounded border-gray-300 text-[--color-primary] focus:ring-[--color-primary]"
-            />
-            <label htmlFor="select-all-teams" className="text-sm font-medium text-[--color-text] cursor-pointer">
-              Select all ({teams.length} teams)
-            </label>
-            <div className="flex items-center gap-1.5 ml-2">
-              <Badge tone="success">{finalizedTeams.length} Finalized</Badge>
-              {formingTeams.length > 0 && (
-                <Badge tone="warning">{formingTeams.length} Pending</Badge>
-              )}
+          {/* Diagnostic Metrics Cards */}
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <div className="rounded-xl border border-gray-200 bg-white p-3.5 shadow-sm">
+              <p className="text-[10px] font-bold uppercase tracking-wider text-gray-400 font-mono">Total Teams</p>
+              <p className="text-xl font-bold text-gray-900 mt-1">{teams.length}</p>
+              <p className="text-[11px] text-gray-500 mt-0.5">{finalizedTeams.length} finalized</p>
+            </div>
+            <div className="rounded-xl border border-gray-200 bg-white p-3.5 shadow-sm">
+              <p className="text-[10px] font-bold uppercase tracking-wider text-gray-400 font-mono">In a Team</p>
+              <p className="text-xl font-bold text-emerald-600 mt-1">{inTeamRegistrations.length}</p>
+              <p className="text-[11px] text-gray-500 mt-0.5">Participants</p>
+            </div>
+            <div className="rounded-xl border border-gray-200 bg-white p-3.5 shadow-sm">
+              <p className="text-[10px] font-bold uppercase tracking-wider text-gray-400 font-mono">Solo Unassigned</p>
+              <p className="text-xl font-bold text-amber-600 mt-1">{soloRegistrations.length}</p>
+              <p className="text-[11px] text-gray-500 mt-0.5">Awaiting formation</p>
+            </div>
+            <div className="rounded-xl border border-gray-200 bg-white p-3.5 shadow-sm">
+              <p className="text-[10px] font-bold uppercase tracking-wider text-gray-400 font-mono">Team Size Limit</p>
+              <p className="text-xl font-bold text-gray-900 mt-1">{h.minTeamSize || 2} – {h.maxTeamSize || 4}</p>
+              <p className="text-[11px] text-gray-500 mt-0.5">Min / Max members</p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
-            {selectedTeamIds.length > 0 && (
-              <Button
-                size="sm"
-                variant="success"
-                loading={finalizeTeamsMut.isPending}
-                onClick={handleFinalizeSelected}
-              >
-                <Check className="h-3.5 w-3.5 mr-1" /> Finalize selected ({selectedTeamIds.length})
-              </Button>
-            )}
-            {formingTeams.length > 0 && (
-              <Button
-                size="sm"
-                variant="outline"
-                loading={finalizeTeamsMut.isPending}
-                onClick={handleFinalizeAll}
-              >
-                <CheckCircle2 className="h-3.5 w-3.5 mr-1" /> Finalize all pending ({formingTeams.length})
-              </Button>
+          {/* Search & Filter Toolbar */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border border-gray-200 bg-white p-3.5 shadow-sm">
+            <div className="relative flex-1">
+              <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-gray-400" />
+              <Input
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search by participant name, email, or team name..."
+                className="pl-8 text-xs h-9"
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(
+                [
+                  { id: "all", label: `All Teams (${teams.length})` },
+                  { id: "in_team", label: "In Team" },
+                  { id: "solo", label: `Solo Unassigned (${soloRegistrations.length})` },
+                  { id: "finalized", label: `Finalized (${finalizedTeams.length})` },
+                  { id: "pending", label: `Pending (${formingTeams.length})` },
+                ] as const
+              ).map((f) => (
+                <button
+                  key={f.id}
+                  type="button"
+                  onClick={() => setFilterMode(f.id)}
+                  className={cn(
+                    "rounded-lg px-2.5 py-1 text-xs font-semibold transition-colors",
+                    filterMode === f.id
+                      ? "bg-slate-900 text-white"
+                      : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                  )}
+                >
+                  {f.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Loading & Empty States */}
+          {teamsLoading && <Spinner label="Loading teams and participants..." />}
+
+          {/* Solo Unassigned Participants Section */}
+          {(filterMode === "solo" || filterMode === "all") && filteredSolo.length > 0 && (
+            <div className="space-y-3 pt-2">
+              <div className="flex items-center justify-between">
+                <h3 className="text-xs font-bold uppercase tracking-wider text-amber-900 font-mono flex items-center gap-1.5">
+                  <UserPlus2 className="h-4 w-4 text-amber-600" />
+                  Solo Unassigned Participants ({filteredSolo.length})
+                </h3>
+                <span className="text-[11px] text-gray-500">
+                  Ready for AI-assisted team matching
+                </span>
+              </div>
+              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                {filteredSolo.map((reg) => {
+                  const student = typeof reg.student === "object" ? reg.student : null;
+                  return (
+                    <Card key={reg._id} className="p-3.5 border-amber-200 bg-amber-50/40">
+                      <div className="flex items-center justify-between">
+                        <span className="font-bold text-xs text-gray-900">{student?.name || "Participant"}</span>
+                        <Badge tone="warning" className="text-[10px]">Solo</Badge>
+                      </div>
+                      <p className="text-[11px] text-gray-500 truncate mt-0.5">{student?.email}</p>
+                      <div className="mt-2 flex flex-wrap items-center gap-1 text-[10px]">
+                        {reg.preferredDomain && (
+                          <span className="rounded bg-white px-1.5 py-0.5 font-medium border border-amber-200 text-amber-800">
+                            {reg.preferredDomain}
+                          </span>
+                        )}
+                        {reg.experienceLevel && (
+                          <span className="rounded bg-white px-1.5 py-0.5 capitalize border border-gray-200 text-gray-600">
+                            {reg.experienceLevel}
+                          </span>
+                        )}
+                      </div>
+                      {(reg.skills || []).length > 0 && (
+                        <div className="mt-2 pt-2 border-t border-amber-200/60 flex flex-wrap gap-1">
+                          {reg.skills.slice(0, 4).map((s: string, i: number) => (
+                            <span key={i} className="rounded bg-white px-1.5 py-0.5 text-[9px] text-slate-700 border border-slate-200">
+                              {s}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </Card>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* Formed Teams Cards */}
+          {filterMode !== "solo" && (
+            <div className="space-y-3 pt-2">
+              <div className="flex items-center justify-between">
+                <h3 className="text-xs font-bold uppercase tracking-wider text-gray-700 font-mono">
+                  Configured Teams ({filteredTeams.length})
+                </h3>
+              </div>
+
+              {filteredTeams.length === 0 ? (
+                <EmptyState
+                  icon={<Users className="h-5 w-5" />}
+                  title="No matching teams found"
+                  description="Adjust your search filters or check solo unassigned participants."
+                />
+              ) : (
+                <div className="grid gap-3.5 sm:grid-cols-2">
+                  {filteredTeams.map((t) => {
+                    const isSelected = selectedTeamIds.includes(t._id);
+                    const isFinalized = t.isFinalized || t.status === "active";
+                    const inviteCode = t.inviteCode || t.joinCode;
+
+                    return (
+                      <Card
+                        key={t._id}
+                        className={cn(
+                          "p-4 transition-all flex flex-col justify-between",
+                          isSelected && "ring-2 ring-[--color-primary]"
+                        )}
+                      >
+                        <div>
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <input
+                                type="checkbox"
+                                checked={isSelected}
+                                onChange={() => toggleSelectTeam(t._id)}
+                                className="h-4 w-4 rounded border-gray-300 text-[--color-primary] focus:ring-[--color-primary] mt-0.5"
+                              />
+                              <div className="min-w-0">
+                                <p className="text-sm font-bold text-gray-900 truncate">{t.teamName}</p>
+                                <p className="text-[11px] text-gray-400">Team #{t.teamNumber || "—"}</p>
+                              </div>
+                            </div>
+
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <Badge tone={t.formationMode === "ai" ? "primary" : "muted"} className="capitalize text-[10px]">
+                                {t.formationMode === "ai" ? "AI-formed" : "Self-formed"}
+                              </Badge>
+                              <Badge tone={isFinalized ? "success" : "warning"} className="text-[10px]">
+                                {isFinalized ? "Finalized" : "Pending"}
+                              </Badge>
+                            </div>
+                          </div>
+
+                          {/* 6-Digit Invite Code Badge */}
+                          {inviteCode && (
+                            <div className="mt-2.5 flex items-center gap-2 text-xs">
+                              <span className="text-[11px] text-gray-400 font-mono">Invite Code:</span>
+                              <code className="rounded bg-slate-100 px-2 py-0.5 font-mono font-bold text-slate-800 text-[11px]">
+                                {inviteCode}
+                              </code>
+                              {t.inviteCodeStatus === "revoked" && (
+                                <span className="text-[10px] text-red-600 font-bold">(Revoked)</span>
+                              )}
+                            </div>
+                          )}
+
+                          <div className="mt-3">
+                            <p className="text-[11px] font-bold text-gray-600 font-mono uppercase tracking-wider mb-1.5">
+                              Roster ({t.members.length} / {h.maxTeamSize || 4} members)
+                            </p>
+                            <div className="flex flex-wrap gap-1.5">
+                              {t.members.map((m: any) => {
+                                const leaderId =
+                                  typeof t.leader === "object" && t.leader && "_id" in t.leader
+                                    ? (t.leader as any)._id
+                                    : typeof t.leader === "string"
+                                    ? t.leader
+                                    : null;
+                                const isLeader = leaderId && m._id ? m._id.toString() === leaderId.toString() : false;
+                                return (
+                                  <span
+                                    key={m._id}
+                                    className={cn(
+                                      "inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-[11px] border",
+                                      isLeader
+                                        ? "bg-amber-50 border-amber-300 text-amber-900 font-bold"
+                                        : "bg-slate-50 border-slate-200 text-slate-700"
+                                    )}
+                                  >
+                                    {isLeader && <Crown className="h-3 w-3 text-amber-600 inline shrink-0" />}
+                                    <span>{m.name || m.email}</span>
+                                  </span>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* Action buttons */}
+                        <div className="mt-4 pt-3 border-t border-gray-100 flex items-center gap-2">
+                          {isFinalized ? (
+                            <>
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                onClick={() => handleOpenEmergencyOverride(t)}
+                                className="flex-1 text-[11px] font-semibold border-amber-300 bg-amber-50/70 hover:bg-amber-100 text-amber-900 gap-1 rounded-lg"
+                                title="Emergency override to replace teammate with audit log"
+                              >
+                                <RefreshCw className="h-3 w-3" /> Emergency Replace
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                disabled
+                                className="flex-1 text-[11px] bg-emerald-50 text-emerald-700 border-emerald-200 cursor-default"
+                              >
+                                <CheckCircle2 className="h-3.5 w-3.5 mr-1 text-emerald-600" /> Locked
+                              </Button>
+                            </>
+                          ) : (
+                            <Button
+                              size="sm"
+                              variant="success"
+                              className="flex-1 text-[11px] font-bold"
+                              loading={finalizeTeamMut.isPending}
+                              onClick={() => handleFinalizeTeam(t._id, t.teamName)}
+                            >
+                              <Check className="h-3.5 w-3.5 mr-1" /> Finalize team
+                            </Button>
+                          )}
+
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="text-[11px]"
+                            onClick={async () => {
+                              try {
+                                const result = await messageTeamMut.mutateAsync({ hackathonId, teamId: t._id });
+                                navigate("/organizer/messages", { state: { conversationId: result.conversation._id } });
+                              } catch (err) {
+                                toast(err instanceof Error ? err.message : "Could not open conversation", "error");
+                              }
+                            }}
+                          >
+                            <MessageSquare className="h-3.5 w-3.5" />
+                          </Button>
+                        </div>
+                      </Card>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ========================================================= */}
+      {/* SUB-TAB 2: LIFECYCLE: TEAM FINALIZATION & AI MATCHING      */}
+      {/* ========================================================= */}
+      {activeTab === "lifecycle" && (
+        <div className="space-y-6">
+          {/* 1. Stage-driven Lifecycle Banner & Lock State */}
+          <div className="rounded-2xl border-2 border-[var(--hackhub-ink)] bg-white p-5 shadow-[4px_4px_0_var(--hackhub-ink)] space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-bold uppercase tracking-wider text-[var(--hackhub-orange)]">
+                    Hackathon Lifecycle Workflow
+                  </span>
+                  <Badge tone={isRosterFinalized ? "success" : formingTeams.length > 0 ? "warning" : "muted"}>
+                    {isRosterFinalized ? "Finalized & Locked" : formingTeams.length > 0 ? "In Progress" : "Not Started"}
+                  </Badge>
+                </div>
+                <h3 className="text-xl font-bold text-gray-900 mt-1">
+                  Team Formation & Finalization Center
+                </h3>
+              </div>
+
+              {isRosterFinalized ? (
+                <div className="flex items-center gap-2 rounded-xl bg-emerald-50 border border-emerald-200 px-3.5 py-1.5 text-xs text-emerald-800 font-bold">
+                  <Lock className="h-4 w-4 text-emerald-600" />
+                  Rosters Permanently Finalized
+                </div>
+              ) : (
+                <Button
+                  onClick={handleFinalizeRoster}
+                  loading={finalizeRosterMut.isPending}
+                  className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs gap-1.5"
+                >
+                  <CheckCircle2 className="h-4 w-4" /> Finalize All Teams & Lock Rosters
+                </Button>
+              )}
+            </div>
+
+            {isRosterFinalized ? (
+              <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-3.5 text-xs text-emerald-900">
+                <p className="font-bold flex items-center gap-1.5">
+                  <Lock className="h-3.5 w-3.5 text-emerald-700" /> Membership Locked Across All Teams
+                </p>
+                <p className="text-emerald-800 mt-0.5">
+                  Student workspaces are locked in read-only mode. Further changes can only occur through authorized organizer emergency override with permanent audit logging.
+                </p>
+              </div>
+            ) : (
+              <p className="text-xs text-gray-600">
+                Form balanced teams from solo unassigned participants using real profile skills and interests, review complementary candidate proposals, and lock the final rosters before advancing to problem allocation.
+              </p>
             )}
           </div>
-        </div>
-      )}
 
-      <Dialog
-        open={confirmFormOpen}
-        onClose={() => setConfirmFormOpen(false)}
-        title="Form teams with AI?"
-        description="AI is creating balanced teams from solo-registered students, based on their experience, skills, and interests. Teams students already formed themselves are left untouched. This runs once per hackathon and cannot be undone."
-      >
-        <div className="flex justify-end gap-2">
-          <Button variant="outline" onClick={() => setConfirmFormOpen(false)}>Cancel</Button>
-          <Button loading={formMut.isPending} onClick={handleForm}>Yes, form teams</Button>
-        </div>
-      </Dialog>
+          {/* 2. Roster Statistics Cards */}
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <div className="rounded-xl border border-gray-200 bg-white p-3.5 shadow-sm">
+              <p className="text-[10px] font-bold uppercase tracking-wider text-gray-400 font-mono">Total Registrations</p>
+              <p className="text-2xl font-bold text-gray-900 mt-1">{registrations.length}</p>
+            </div>
+            <div className="rounded-xl border border-gray-200 bg-white p-3.5 shadow-sm">
+              <p className="text-[10px] font-bold uppercase tracking-wider text-gray-400 font-mono">Formed Teams</p>
+              <p className="text-2xl font-bold text-blue-600 mt-1">{teams.length}</p>
+            </div>
+            <div className="rounded-xl border border-gray-200 bg-white p-3.5 shadow-sm">
+              <p className="text-[10px] font-bold uppercase tracking-wider text-gray-400 font-mono">Solo Unassigned</p>
+              <p className="text-2xl font-bold text-amber-600 mt-1">{soloRegistrations.length}</p>
+            </div>
+            <div className="rounded-xl border border-gray-200 bg-white p-3.5 shadow-sm">
+              <p className="text-[10px] font-bold uppercase tracking-wider text-gray-400 font-mono">Finalized Teams</p>
+              <p className="text-2xl font-bold text-emerald-600 mt-1">{finalizedTeams.length}</p>
+            </div>
+          </div>
 
-      {isLoading && <Spinner label="Loading teams..." />}
-      {!isLoading && teams.length === 0 && (
-        <EmptyState icon={<Users className="h-5 w-5" />} title="No teams yet" description="Teams appear here as students form them, or once AI team formation runs." />
-      )}
-      {!isLoading && teams.length > 0 && (
-        <div className="grid gap-3 sm:grid-cols-2">
-          {teams.map((t) => {
-            const isSelected = selectedTeamIds.includes(t._id);
-            const isFinalized = t.status === "active";
-            return (
-              <Card key={t._id} className={cn("p-4 transition-all", isSelected && "ring-2 ring-[--color-primary]")}>
-                <div className="flex items-start justify-between gap-2">
-                  <div className="flex items-center gap-2.5">
-                    <input
-                      type="checkbox"
-                      checked={isSelected}
-                      onChange={() => toggleSelectTeam(t._id)}
-                      className="h-4 w-4 rounded border-gray-300 text-[--color-primary] focus:ring-[--color-primary] mt-0.5"
-                    />
-                    <div>
-                      <p className="text-sm font-semibold text-[--color-text]">{t.teamName}</p>
-                      <p className="text-xs text-[--color-muted]">Team #{t.teamNumber}</p>
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-1.5">
-                    <Badge tone={t.formationMode === "ai" ? "primary" : "muted"}>
-                      {t.formationMode === "ai" ? "AI-formed" : "Self-formed"}
-                    </Badge>
-                    <Badge tone={isFinalized ? "success" : "warning"}>
-                      {isFinalized ? "Finalized" : "Pending"}
-                    </Badge>
-                  </div>
+          {/* 3. AI-Assisted Team Formation for Solo Participants (Requirement 4B) */}
+          <Card className="p-5 border-2 border-indigo-200 bg-gradient-to-r from-indigo-50/40 to-purple-50/30">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="space-y-1">
+                <div className="flex items-center gap-2">
+                  <Sparkles className="h-5 w-5 text-indigo-600" />
+                  <h4 className="text-base font-bold text-gray-900">
+                    AI-Assisted Team Formation for Solo Participants
+                  </h4>
+                </div>
+                <p className="text-xs text-gray-600 max-w-2xl leading-relaxed">
+                  Analyzes real participant profile data (skills, experience level, preferred domain, tech stack) to assemble complementary teams. Generates candidate proposals with match rationale for review before saving to the database.
+                </p>
+              </div>
+
+              <Button
+                onClick={handleGenerateAiProposals}
+                loading={generateProposalsMut.isPending}
+                disabled={isRosterFinalized || soloRegistrations.length < (h.minTeamSize || 2)}
+                className="bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs gap-1.5 shrink-0"
+              >
+                <Sparkles className="h-4 w-4" /> Generate AI Proposals
+              </Button>
+            </div>
+
+            {soloRegistrations.length < (h.minTeamSize || 2) && !isRosterFinalized && (
+              <p className="text-[11px] text-amber-700 mt-2 font-medium">
+                Note: At least {h.minTeamSize || 2} solo unassigned participants are required to form an AI team ({soloRegistrations.length} available).
+              </p>
+            )}
+          </Card>
+
+          {/* 4. Candidate AI Proposals Review UI (Requirement 4B) */}
+          {aiProposals.length > 0 && (
+            <div className="space-y-4 rounded-2xl border-2 border-indigo-300 bg-white p-5 shadow-sm">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-gray-100 pb-3">
+                <div>
+                  <h4 className="text-sm font-bold text-gray-900 flex items-center gap-1.5">
+                    <Sparkles className="h-4 w-4 text-indigo-600" />
+                    Review Proposed AI Teams ({aiProposals.length})
+                  </h4>
+                  <p className="text-xs text-gray-500 mt-0.5">
+                    Review complementary skill mix and match rationale. Accept or adjust before committing to the database.
+                  </p>
                 </div>
 
-                <p className="mt-2 text-xs text-[--color-muted] font-medium">{t.members.length} members</p>
-                <div className="mt-1 flex flex-wrap gap-1.5">
-                  {t.members.map((m) => (
-                    <Badge key={m._id} tone="muted">{m.name} ({m.email})</Badge>
-                  ))}
-                </div>
-
-                <div className="mt-4 flex items-center gap-2">
-                  {isFinalized ? (
-                    <Button size="sm" variant="outline" disabled className="flex-1 bg-emerald-50 text-emerald-700 border-emerald-200 opacity-90 cursor-default">
-                      <CheckCircle2 className="h-3.5 w-3.5 mr-1 text-emerald-600" /> Finalized
-                    </Button>
-                  ) : (
-                    <Button
-                      size="sm"
-                      variant="success"
-                      className="flex-1"
-                      loading={finalizeTeamMut.isPending}
-                      onClick={() => handleFinalizeTeam(t._id, t.teamName)}
-                    >
-                      <Check className="h-3.5 w-3.5 mr-1" /> Finalize team
-                    </Button>
-                  )}
+                <div className="flex items-center gap-2">
                   <Button
                     size="sm"
                     variant="outline"
-                    className="flex-1"
-                    loading={messageTeamMut.isPending}
-                    onClick={async () => {
-                      try {
-                        const result = await messageTeamMut.mutateAsync({ hackathonId, teamId: t._id });
-                        navigate("/organizer/messages", { state: { conversationId: result.conversation._id } });
-                      } catch (err) {
-                        toast(err instanceof Error ? err.message : "Could not open conversation", "error");
-                      }
-                    }}
+                    onClick={() => setAiProposals([])}
+                    className="text-xs"
                   >
-                    <MessageSquare className="h-3.5 w-3.5 mr-1" /> Message
+                    Discard Proposals
+                  </Button>
+                  <Button
+                    size="sm"
+                    onClick={handleApplyAiProposals}
+                    loading={applyProposalsMut.isPending}
+                    disabled={acceptedProposalIndices.size === 0}
+                    className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs gap-1.5"
+                  >
+                    <Check className="h-3.5 w-3.5" /> Apply Accepted Teams ({acceptedProposalIndices.size})
                   </Button>
                 </div>
-              </Card>
-            );
-          })}
+              </div>
+
+              <div className="grid gap-4 sm:grid-cols-2">
+                {aiProposals.map((proposal, idx) => {
+                  const isAccepted = acceptedProposalIndices.has(idx);
+                  return (
+                    <Card
+                      key={proposal.tempId || idx}
+                      className={cn(
+                        "p-4 border-2 transition-all",
+                        isAccepted ? "border-emerald-400 bg-emerald-50/20" : "border-gray-200 opacity-60"
+                      )}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <p className="font-bold text-sm text-gray-900">{proposal.proposedTeamName}</p>
+                          <div className="mt-1 flex items-center gap-2">
+                            <Badge tone="primary" className="text-[10px]">
+                              Match Score: {proposal.matchScore || 85}%
+                            </Badge>
+                            <Badge tone="muted" className="text-[10px]">
+                              {proposal.members.length} members
+                            </Badge>
+                          </div>
+                        </div>
+
+                        <Button
+                          size="sm"
+                          variant={isAccepted ? "success" : "outline"}
+                          onClick={() => handleToggleAcceptProposal(idx)}
+                          className="text-xs font-bold"
+                        >
+                          {isAccepted ? <><Check className="h-3 w-3 mr-1" /> Accepted</> : "Accept"}
+                        </Button>
+                      </div>
+
+                      {/* AI Complementary Rationale */}
+                      <div className="mt-3 rounded-lg bg-indigo-50/70 border border-indigo-200 p-2 text-xs text-indigo-900 leading-relaxed">
+                        <span className="font-bold">AI Rationale: </span>
+                        {proposal.matchRationale || "Balanced across complementary core technologies and domains."}
+                      </div>
+
+                      {/* Proposed Members Roster */}
+                      <div className="mt-3 space-y-1.5">
+                        <p className="text-[10px] font-bold uppercase tracking-wider text-gray-400 font-mono">
+                          Proposed Members:
+                        </p>
+                        {proposal.members.map((m: any) => (
+                          <div
+                            key={m.studentId || m._id || m.email}
+                            className="flex items-center justify-between text-xs rounded bg-white border border-gray-100 p-2"
+                          >
+                            <div>
+                              <p className="font-bold text-gray-800">{m.name}</p>
+                              <p className="text-[11px] text-gray-400">{m.email}</p>
+                            </div>
+                            <div className="text-right">
+                              {m.preferredDomain && (
+                                <span className="text-[10px] text-gray-500 font-medium block">
+                                  {m.preferredDomain}
+                                </span>
+                              )}
+                              {(m.skills || []).length > 0 && (
+                                <span className="text-[10px] text-indigo-600 font-semibold">
+                                  {m.skills.slice(0, 2).join(", ")}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </Card>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* 5. Warning if Unassigned Solo Participants Remain Before Finalizing */}
+          {soloRegistrations.length > 0 && !isRosterFinalized && (
+            <div className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-xs text-amber-900 flex items-start gap-2.5">
+              <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0 mt-0.5" />
+              <div>
+                <p className="font-bold">Unassigned Solo Participants Detected</p>
+                <p className="mt-0.5 text-amber-800 leading-relaxed">
+                  There are currently <strong>{soloRegistrations.length}</strong> solo participant(s) without a team. You can use AI team formation to group them, or finalize the roster to lock all currently established teams.
+                </p>
+              </div>
+            </div>
+          )}
         </div>
       )}
+
+      {/* ========================================================= */}
+      {/* EMERGENCY OVERRIDE DIALOG (Requirement 4C)                 */}
+      {/* ========================================================= */}
+      <Dialog
+        open={overrideModalOpen}
+        onClose={() => !replaceMemberMut.isPending && setOverrideModalOpen(false)}
+        title="Emergency Team Replacement (Organizer Override)"
+      >
+        <div className="space-y-4 p-1 text-xs">
+          <div className="rounded-xl border-2 border-amber-300 bg-amber-50 p-3.5 text-amber-950 space-y-1.5">
+            <p className="font-bold text-sm flex items-center gap-1.5 text-amber-900">
+              <ShieldAlert className="h-4 w-4 text-amber-600" /> Authorized Organizer Override
+            </p>
+            <p className="text-amber-800 leading-relaxed">
+              This hackathon team is finalized. Post-finalization emergency modifications bypass the lock and record an explicit justification in the official <strong>HackHub AuditLog</strong>.
+            </p>
+          </div>
+
+          <div>
+            <Label className="text-[11px] font-bold uppercase text-gray-700">
+              Team: {overrideTeam?.teamName}
+            </Label>
+          </div>
+
+          <div>
+            <Label className="text-[11px] font-bold uppercase text-gray-700">
+              Select Departing Member <span className="text-red-500">*</span>
+            </Label>
+            <select
+              value={overrideOldMemberId}
+              onChange={(e) => setOverrideOldMemberId(e.target.value)}
+              className="mt-1 w-full rounded-xl border border-gray-300 p-2 text-xs bg-white font-medium"
+            >
+              {(overrideTeam?.members || []).map((m: any) => (
+                <option key={m._id} value={m._id}>
+                  {m.name} ({m.email})
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <Label className="text-[11px] font-bold uppercase text-gray-700">
+              Replacement Student Email <span className="text-red-500">*</span>
+            </Label>
+            <Input
+              value={overrideNewEmail}
+              onChange={(e) => setOverrideNewEmail(e.target.value)}
+              placeholder="e.g. replacement@college.edu"
+              className="mt-1 text-xs"
+            />
+            <p className="text-[10px] text-gray-400 mt-1">
+              Must be an existing registered HackHub student not registered on another team.
+            </p>
+          </div>
+
+          <div>
+            <Label className="text-[11px] font-bold uppercase text-gray-700">
+              Explicit Justification / Reason <span className="text-red-500">*</span>
+            </Label>
+            <Textarea
+              value={overrideReason}
+              onChange={(e) => setOverrideReason(e.target.value)}
+              placeholder="e.g. Student medical withdrawal approved by hackathon organizer; replaced with eligible participant."
+              className="mt-1 text-xs"
+            />
+          </div>
+
+          <div className="flex justify-end gap-2 pt-2">
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={replaceMemberMut.isPending}
+              onClick={() => setOverrideModalOpen(false)}
+            >
+              Cancel
+            </Button>
+            <Button
+              size="sm"
+              loading={replaceMemberMut.isPending}
+              onClick={handleConfirmEmergencyOverride}
+              className="bg-amber-600 hover:bg-amber-700 text-white font-bold"
+            >
+              Execute Emergency Override
+            </Button>
+          </div>
+        </div>
+      </Dialog>
     </div>
   );
 }

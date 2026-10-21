@@ -25,10 +25,12 @@ const Hackathon = require("../models/Hackathon");
 const Team = require("../models/Team");
 const User = require("../models/User");
 const Payment = require("../models/Payment");
+const AuditLog = require("../models/AuditLog");
 const { sendRegistrationConfirmation } = require("./emailService");
 const { notify, notifyMany } = require("./notificationService");
 const { assertRegistrationOpen, syncRegistrationStatus } = require("../utils/registrationTiming");
 const { autoSyncLifecycleStage } = require("./lifecycleService");
+const { generateUniqueInviteCode } = require("../utils/inviteCodeGenerator");
 
 // ---------------------------------------------
 // Small helper — throw an Error with an HTTP status
@@ -186,6 +188,8 @@ const setTeamDetails = async (hackathonId, studentId, { teamName, description })
     // teamNumber is a display sequence, consistent with
     // the numbering AI-formed teams already use.
     const teamCount = await Team.countDocuments({ hackathon: hackathonId });
+    // Generate secure 6-digit invite code (Requirement 6)
+    const inviteCode = await generateUniqueInviteCode(hackathonId);
     team = await Team.create({
       hackathon: hackathonId,
       teamNumber: teamCount + 1,
@@ -196,6 +200,9 @@ const setTeamDetails = async (hackathonId, studentId, { teamName, description })
       formedByAI: false,
       createdBy: studentId,
       status: "forming",
+      inviteCode,
+      inviteCodeStatus: "active",
+      inviteCodeCreatedAt: new Date(),
     });
     registration.team = team._id;
   } else {
@@ -204,6 +211,10 @@ const setTeamDetails = async (hackathonId, studentId, { teamName, description })
     // before finalization is expected and safe.
     team.teamName = teamName.trim();
     team.description = (description || "").trim();
+    if (!team.inviteCode) {
+      team.inviteCode = await generateUniqueInviteCode(hackathonId);
+      team.inviteCodeStatus = "active";
+    }
     await team.save();
   }
 
@@ -221,13 +232,9 @@ const setTeamDetails = async (hackathonId, studentId, { teamName, description })
 // memberEmails: array of email addresses for teammates
 // (in addition to the creator, who is already a member).
 //
-// NOTE: HackHub AI does not currently have an invite/
-// signup-by-link flow, so each teammate must already
-// have a student account under that email. If a given
-// email has no matching student account, that entry is
-// returned as an "unresolved" invite rather than
-// silently dropped, so the frontend can prompt the
-// organizer/team to ask that person to register first.
+// REQUIREMENT 1: Every added teammate must have a valid,
+// existing HackHub account. Unregistered emails are strictly
+// rejected with an actionable error.
 const setMembers = async (hackathonId, studentId, memberEmails = []) => {
   const hackathon = await loadHackathonForWizard(hackathonId);
   const registration = await Registration.findOne({ student: studentId, hackathon: hackathonId });
@@ -239,43 +246,110 @@ const setMembers = async (hackathonId, studentId, memberEmails = []) => {
   const team = await Team.findById(registration.team);
   if (!team) throw fail("Team not found", 404);
 
-  const cleanEmails = [...new Set(memberEmails.map((e) => (e || "").trim().toLowerCase()))].filter(Boolean);
+  // Check lock
+  if (team.isFinalized || team.status === "active") {
+    throw fail("Team membership is locked because the team is finalized.", 400);
+  }
 
-  const totalSize = 1 + cleanEmails.length; // +1 for the creator
+  const rawEmails = Array.isArray(memberEmails) ? memberEmails : [];
+  const normalizedEmails = rawEmails.map((e) => (e || "").trim().toLowerCase()).filter(Boolean);
+
+  // Check for duplicate inputs in the requested array
+  const seenEmails = new Set();
+  for (const email of normalizedEmails) {
+    if (seenEmails.has(email)) {
+      throw fail(`Duplicate teammate email detected: "${email}". Each teammate can only be added once.`, 400);
+    }
+    seenEmails.add(email);
+  }
+
+  const totalSize = 1 + normalizedEmails.length; // +1 for creator/leader
   if (totalSize > hackathon.maxTeamSize) {
     throw fail(
-      `This hackathon allows a maximum of ${hackathon.maxTeamSize} members per team (including you)`,
+      `This hackathon allows a maximum of ${hackathon.maxTeamSize} members per team (including you). You submitted ${totalSize} members.`,
       400
     );
   }
 
-  const resolvedMembers = [studentId.toString()];
-  const unresolved = [];
+  // Get current creator user to ensure leader doesn't add themselves as teammate
+  const leaderUser = await User.findById(studentId);
+  const leaderEmail = leaderUser?.email?.toLowerCase();
 
-  for (const email of cleanEmails) {
+  const resolvedMemberIds = [studentId.toString()];
+  const resolvedUsers = [];
+
+  for (const email of normalizedEmails) {
+    if (leaderEmail && email === leaderEmail) {
+      throw fail("You cannot add yourself as a teammate (you are already the team leader).", 400);
+    }
+
+    // Verify existing HackHub student account (Requirement 1)
     const user = await User.findOne({ email, role: "student" });
     if (!user) {
-      unresolved.push(email);
-      continue;
+      throw fail(
+        "This email is not registered on HackHub. Ask your teammate to create a HackHub account before adding them.",
+        400
+      );
     }
-    if (user._id.toString() === studentId.toString()) continue; // creator, already included
 
-    // Conflict check: is this student already on another
-    // team for THIS hackathon?
+    if (user._id.toString() === studentId.toString()) {
+      throw fail("You cannot add yourself as a teammate (you are already the team leader).", 400);
+    }
+
+    // Conflict check: participant cannot join multiple teams in the same hackathon
     const conflict = await Team.findOne({
       hackathon: hackathonId,
       _id: { $ne: team._id },
       members: user._id,
     });
     if (conflict) {
-      throw fail(`${user.name} (${email}) is already on another team for this hackathon`, 400);
+      throw fail(`${user.name} (${email}) is already on another team ("${conflict.teamName}") for this hackathon`, 400);
     }
 
-    resolvedMembers.push(user._id.toString());
+    resolvedMemberIds.push(user._id.toString());
+    resolvedUsers.push(user);
   }
 
-  team.members = resolvedMembers;
+  // Record audit history for any newly added members
+  const existingMemberSet = new Set((team.members || []).map((m) => m.toString()));
+  for (const newMemberId of resolvedMemberIds) {
+    if (!existingMemberSet.has(newMemberId) && newMemberId !== studentId.toString()) {
+      team.membershipHistory.push({
+        action: "add",
+        actor: studentId,
+        affectedMember: newMemberId,
+        timestamp: new Date(),
+        reason: "Added during registration wizard",
+      });
+    }
+  }
+
+  team.members = resolvedMemberIds;
   await team.save();
+
+  // Link/update each teammate's Registration record safely
+  for (const teammate of resolvedUsers) {
+    let teammateReg = await Registration.findOne({ student: teammate._id, hackathon: hackathonId });
+    if (teammateReg) {
+      teammateReg.team = team._id;
+      teammateReg.teamFormationMode = "existing_team";
+      if (team.isPaid && team.payment) {
+        teammateReg.payment = team.payment;
+        teammateReg.currentStep = "confirmation";
+      }
+      await teammateReg.save();
+    } else {
+      await Registration.create({
+        student: teammate._id,
+        hackathon: hackathonId,
+        status: "draft",
+        team: team._id,
+        teamFormationMode: "existing_team",
+        currentStep: team.isPaid || hackathon.registrationFee <= 0 ? "confirmation" : "payment",
+        payment: team.isPaid && team.payment ? team.payment : null,
+      });
+    }
+  }
 
   // If team is already paid, or hackathon is free, move to confirmation, else payment
   if (team.isPaid || hackathon.registrationFee <= 0) {
@@ -285,7 +359,214 @@ const setMembers = async (hackathonId, studentId, memberEmails = []) => {
   }
   await registration.save();
 
-  return { registration, team, unresolvedInvites: unresolved };
+  return { registration, team, resolvedMembers: resolvedUsers };
+};
+
+// =============================================
+// VALIDATE TEAMMATE (Requirement 1 Endpoint Helper)
+// =============================================
+const validateTeammate = async (hackathonId, studentId, email) => {
+  if (!email || !email.trim()) {
+    throw fail("Teammate email is required.", 400);
+  }
+
+  const normalized = email.trim().toLowerCase();
+  const leaderUser = await User.findById(studentId);
+  if (leaderUser?.email?.toLowerCase() === normalized) {
+    return {
+      valid: false,
+      code: "SELF_ADD",
+      message: "You cannot add yourself as a teammate (you are already the team leader).",
+    };
+  }
+
+  const candidate = await User.findOne({ email: normalized, role: "student" });
+  if (!candidate) {
+    return {
+      valid: false,
+      code: "NOT_REGISTERED",
+      message: "This email is not registered on HackHub. Ask your teammate to create a HackHub account before adding them.",
+    };
+  }
+
+  if (candidate._id.toString() === studentId.toString()) {
+    return {
+      valid: false,
+      code: "SELF_ADD",
+      message: "You cannot add yourself as a teammate (you are already the team leader).",
+    };
+  }
+
+  // Check if candidate is already in a team for this hackathon
+  const conflict = await Team.findOne({
+    hackathon: hackathonId,
+    members: candidate._id,
+  });
+  if (conflict) {
+    return {
+      valid: false,
+      code: "ALREADY_IN_TEAM",
+      message: `${candidate.name} is already registered with team "${conflict.teamName}" for this hackathon.`,
+      conflictTeamName: conflict.teamName,
+    };
+  }
+
+  return {
+    valid: true,
+    user: {
+      _id: candidate._id,
+      name: candidate.name,
+      email: candidate.email,
+      skills: candidate.skills || [],
+      experienceLevel: candidate.experienceLevel || "beginner",
+    },
+  };
+};
+
+// =============================================
+// JOIN TEAM BY 6-DIGIT INVITE CODE (Requirement 6)
+// =============================================
+const joinByInviteCode = async (hackathonId, studentId, inviteCode) => {
+  const code = typeof inviteCode === "number"
+    ? String(inviteCode).padStart(6, "0")
+    : String(inviteCode || "").trim();
+  if (!code || !/^\d{6}$/.test(code)) {
+    throw fail("Invite code must be exactly 6 numeric digits (e.g. 482731).", 400);
+  }
+
+  const hackathon = await loadHackathonForWizard(hackathonId);
+  const student = await User.findById(studentId);
+  if (!student) throw fail("Student account not found", 404);
+
+  // Look up team by code and hackathon
+  const team = await Team.findOne({
+    hackathon: hackathonId,
+    inviteCode: code,
+  }).populate("members", "name email");
+
+  if (!team) {
+    throw fail("No team found matching that 6-digit code for this hackathon. Please check the code with your team leader.", 404);
+  }
+
+  if (team.inviteCodeStatus === "revoked") {
+    throw fail("This invite code has been revoked by the team leader. Please request an active invite code.", 400);
+  }
+
+  if (team.inviteCodeStatus === "expired") {
+    throw fail("This invite code has expired.", 400);
+  }
+
+  // Check finalization lock
+  if (team.isFinalized || team.status === "active") {
+    throw fail("Team membership is locked because this team has been finalized by the organizer.", 400);
+  }
+
+  // Check if student is already in this team
+  const alreadyInThisTeam = (team.members || []).some(
+    (m) => (m._id ? m._id.toString() : m.toString()) === studentId.toString()
+  );
+  if (alreadyInThisTeam) {
+    throw fail(`You are already a member of "${team.teamName}".`, 400);
+  }
+
+  // Check if student is already in another team in this hackathon
+  const conflictTeam = await Team.findOne({
+    hackathon: hackathonId,
+    _id: { $ne: team._id },
+    members: studentId,
+  });
+  if (conflictTeam) {
+    throw fail(`You are already registered with team "${conflictTeam.teamName}" for this hackathon.`, 400);
+  }
+
+  // Check max team size
+  if (team.members.length >= hackathon.maxTeamSize) {
+    throw fail(`Team "${team.teamName}" has already reached the maximum size of ${hackathon.maxTeamSize} members.`, 400);
+  }
+
+  // Concurrency-safe atomic update
+  const updatedTeam = await Team.findOneAndUpdate(
+    {
+      _id: team._id,
+      hackathon: hackathonId,
+      isFinalized: false,
+      $expr: { $lt: [{ $size: "$members" }, hackathon.maxTeamSize] },
+    },
+    {
+      $push: {
+        members: studentId,
+        membershipHistory: {
+          action: "add",
+          actor: studentId,
+          affectedMember: studentId,
+          timestamp: new Date(),
+          reason: "Joined via 6-digit invite code",
+        },
+      },
+    },
+    { new: true }
+  ).populate("members", "name email skills");
+
+  if (!updatedTeam) {
+    throw fail("Unable to join team: team reached capacity or was finalized concurrently.", 400);
+  }
+
+  // Update or create student's registration
+  let registration = await Registration.findOne({ student: studentId, hackathon: hackathonId });
+  if (!registration) {
+    registration = await Registration.create({
+      student: studentId,
+      hackathon: hackathonId,
+      status: "draft",
+      team: updatedTeam._id,
+      teamFormationMode: "existing_team",
+      currentStep: updatedTeam.isPaid || hackathon.registrationFee <= 0 ? "confirmation" : "payment",
+      payment: updatedTeam.isPaid && updatedTeam.payment ? updatedTeam.payment : null,
+    });
+  } else {
+    registration.team = updatedTeam._id;
+    registration.teamFormationMode = "existing_team";
+    if (updatedTeam.isPaid && updatedTeam.payment) {
+      registration.payment = updatedTeam.payment;
+      registration.currentStep = "confirmation";
+    } else {
+      registration.currentStep = hackathon.registrationFee > 0 ? "payment" : "confirmation";
+    }
+    await registration.save();
+  }
+
+  // Notify team leader
+  try {
+    const leaderId = updatedTeam.getLeaderId();
+    if (leaderId && leaderId.toString() !== studentId.toString()) {
+      await notify({
+        recipient: leaderId,
+        hackathon: hackathonId,
+        type: "team_update",
+        title: "New Teammate Joined",
+        body: `${student.name} joined your team "${updatedTeam.teamName}" using your 6-digit invite code.`,
+        actionUrl: `/student/hackathons/${hackathonId}/workspace/team`,
+      });
+    }
+  } catch (_) {}
+
+  // Audit log
+  try {
+    await AuditLog.create({
+      hackathon: hackathonId,
+      actor: studentId,
+      action: "TEAM_JOINED",
+      details: {
+        teamId: updatedTeam._id,
+        teamName: updatedTeam.teamName,
+        studentId,
+        inviteCode: code,
+      },
+      timestamp: new Date(),
+    });
+  } catch (_) {}
+
+  return { registration, team: updatedTeam };
 };
 
 // =============================================
@@ -689,6 +970,8 @@ module.exports = {
   setTeamChoice,
   setTeamDetails,
   setMembers,
+  validateTeammate,
+  joinByInviteCode,
   setSkills,
   setWizardStep,
   initiatePayment,

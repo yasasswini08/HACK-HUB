@@ -362,6 +362,56 @@ const sendRoundStartEmail = async ({
 };
 
 // ---------------------------------------------
+// sendMemberRemovedEmail — triggered when a team leader removes a teammate (Requirement 5)
+// ---------------------------------------------
+const sendMemberRemovedEmail = async ({ toEmail, participantName, teamName, hackathonName }) => {
+  const subject = "HackHub — Update to Your Team Membership";
+  const name = participantName || "Participant";
+  const team = teamName || "your team";
+  const hackathon = hackathonName || "the hackathon";
+
+  const text = [
+    `Hi ${name},`,
+    ``,
+    `We regret to inform you that you have been removed from the team "${team}" for the hackathon "${hackathon}" by your team leader.`,
+    ``,
+    `You are no longer listed as a member of this team.`,
+    ``,
+    `If you believe this change was made in error, please contact your team leader or the hackathon organizer.`,
+    ``,
+    `Thank you,`,
+    `HackHub Team`,
+  ].join("\n");
+
+  const html = `
+    <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; max-width: 600px; margin: 0 auto; color: #1F2937; padding: 24px; border: 1px solid #E5E7EB; border-radius: 12px; background: #FFFFFF;">
+      <div style="margin-bottom: 20px;">
+        <h2 style="color: #FF4D26; margin: 0 0 8px 0; font-size: 20px; font-weight: 700;">HackHub — Update to Your Team Membership</h2>
+      </div>
+      <p style="font-size: 15px; margin: 0 0 16px 0;">Hi <strong>${name}</strong>,</p>
+      <p style="font-size: 15px; line-height: 1.6; margin: 0 0 16px 0;">
+        We regret to inform you that you have been removed from the team "<strong>${team}</strong>" for the hackathon "<strong>${hackathon}</strong>" by your team leader.
+      </p>
+      <div style="background: #FEF2F2; border-left: 4px solid #EF4444; padding: 12px 16px; border-radius: 6px; margin: 16px 0;">
+        <p style="margin: 0; color: #991B1B; font-size: 14px; font-weight: 500;">
+          You are no longer listed as a member of this team.
+        </p>
+      </div>
+      <p style="font-size: 14px; color: #4B5563; line-height: 1.6; margin: 16px 0;">
+        If you believe this change was made in error, please contact your team leader or the hackathon organizer.
+      </p>
+      <hr style="border: none; border-top: 1px solid #E5E7EB; margin: 24px 0;" />
+      <p style="font-size: 14px; color: #6B7280; margin: 0;">
+        Thank you,<br />
+        <strong>HackHub Team</strong>
+      </p>
+    </div>
+  `;
+
+  return await sendEmail({ to: toEmail, subject, html, text });
+};
+
+// ---------------------------------------------
 // testEmailDelivery — diagnostic tool for testing HTTPS provider connection
 // ---------------------------------------------
 const testEmailDelivery = async ({ toEmail } = {}) => {
@@ -399,6 +449,7 @@ module.exports = {
   sendNotificationEmail,
   sendWelcomeEmail,
   sendRoundStartEmail,
+  sendMemberRemovedEmail,
   testEmailDelivery,
   getEmailProviderStatus,
   isSmtpConfigured,

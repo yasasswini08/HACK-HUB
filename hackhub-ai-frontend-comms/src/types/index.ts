@@ -388,6 +388,10 @@ export interface Team {
   finalizedAt?: string | null;
   isPaid?: boolean;
   payment?: string | null;
+  inviteCode?: string;
+  joinCode?: string;
+  inviteCodeStatus?: "active" | "revoked" | "expired";
+  inviteCodeCreatedAt?: string;
   membershipHistory?: Array<{
     action: string;
     actor: any;

@@ -49,6 +49,24 @@ export function useSetMembers(hackathonId: string) {
   });
 }
 
+export function useValidateMember(hackathonId: string) {
+  return useMutation({
+    mutationFn: (email: string) => registrationWizardApi.validateMember(hackathonId, email),
+  });
+}
+
+export function useJoinByCode(hackathonId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (inviteCode: string) => registrationWizardApi.joinByCode(hackathonId, inviteCode),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: wizardKey(hackathonId) });
+      qc.invalidateQueries({ queryKey: ["teams", "my", hackathonId] });
+      qc.invalidateQueries({ queryKey: ["registrations", "my"] });
+    },
+  });
+}
+
 export function useSetSkills(hackathonId: string) {
   const qc = useQueryClient();
   return useMutation({

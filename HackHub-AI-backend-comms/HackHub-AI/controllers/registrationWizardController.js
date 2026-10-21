@@ -192,12 +192,38 @@ const verifyPayment = async (req, res, next) => {
   }
 };
 
+// @desc  Validate a teammate email (Requirement 1)
+// @route POST /api/registration-wizard/:hackathonId/validate-member
+// @access Private — Student only
+const validateMember = async (req, res, next) => {
+  try {
+    const result = await wizard.validateTeammate(req.params.hackathonId, req.user._id, req.body.email);
+    res.status(200).json({ success: true, ...result });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// @desc  Join team using 6-digit invite code (Requirement 6)
+// @route POST /api/registration-wizard/:hackathonId/join-by-code
+// @access Private — Student only
+const joinByCode = async (req, res, next) => {
+  try {
+    const result = await wizard.joinByInviteCode(req.params.hackathonId, req.user._id, req.body.inviteCode);
+    res.status(200).json({ success: true, message: `Successfully joined "${result.team.teamName}"!`, ...result });
+  } catch (error) {
+    next(error);
+  }
+};
+
 module.exports = {
   start,
   getState,
   teamChoice,
   teamDetails,
   members,
+  validateMember,
+  joinByCode,
   skills,
   setStep,
   initiatePayment,

@@ -62,11 +62,92 @@ export const teamsApi = {
       )
       .then((r) => r.data),
 
-  replaceMember: (hackathonId: string, teamId: string, oldMemberId: string, newMemberEmail: string) =>
+  replaceMember: (hackathonId: string, teamId: string, oldMemberId: string, newMemberEmail: string, reason?: string) =>
     apiClient
       .put<{ success: boolean; message: string; team: Team; newMember: any }>(
         `/teams/${hackathonId}/${teamId}/members/replace`,
-        { oldMemberId, newMemberEmail }
+        { oldMemberId, newMemberEmail, reason }
+      )
+      .then((r) => r.data),
+
+  validateMember: (hackathonId: string, email: string) =>
+    apiClient
+      .post<{ success: boolean; valid: boolean; user?: any; message?: string; code?: string }>(
+        `/teams/${hackathonId}/validate-member`,
+        { email }
+      )
+      .then((r) => r.data),
+
+  joinByCode: (hackathonId: string, inviteCode: string) =>
+    apiClient
+      .post<{ success: boolean; message: string; team: Team; registration: any }>(
+        `/teams/${hackathonId}/join-by-code`,
+        { inviteCode }
+      )
+      .then((r) => r.data),
+
+  regenerateInviteCode: (hackathonId: string, teamId: string) =>
+    apiClient
+      .post<{ success: boolean; message: string; inviteCode: string; team: Team }>(
+        `/teams/${hackathonId}/${teamId}/invite-code/regenerate`
+      )
+      .then((r) => r.data),
+
+  revokeInviteCode: (hackathonId: string, teamId: string) =>
+    apiClient
+      .post<{ success: boolean; message: string; team: Team }>(
+        `/teams/${hackathonId}/${teamId}/invite-code/revoke`
+      )
+      .then((r) => r.data),
+
+  getFinalizationStatus: (hackathonId: string) =>
+    apiClient
+      .get<{
+        success: boolean;
+        hackathon: any;
+        finalizationState: "not_started" | "in_progress" | "finalized";
+        totalTeams: number;
+        finalizedCount: number;
+        formingCount: number;
+        unassignedCount: number;
+        teams: Team[];
+        unassignedParticipants: any[];
+      }>(`/teams/${hackathonId}/finalization-status`)
+      .then((r) => r.data),
+
+  generateAiProposals: (hackathonId: string) =>
+    apiClient
+      .post<{
+        success: boolean;
+        totalUnassigned: number;
+        proposedTeamsCount: number;
+        unmatchedCount: number;
+        proposals: Array<{
+          proposalId: string;
+          teamName: string;
+          members: Array<{ _id: string; name: string; email: string; skills: string[]; experienceLevel: string; role: string; contribution: string }>;
+          rationale: string;
+          complementarySkills: string[];
+          domainInterests: string[];
+          averageTeamExperience: string;
+        }>;
+        unmatched: Array<{ _id: string; name: string; email: string; skills: string[]; experienceLevel: string; reason: string }>;
+        message?: string;
+      }>(`/teams/${hackathonId}/ai-proposals/generate`)
+      .then((r) => r.data),
+
+  applyAiProposals: (hackathonId: string, acceptedProposals: Array<{ teamName: string; memberIds: string[] }>) =>
+    apiClient
+      .post<{ success: boolean; message: string; teams: Team[] }>(
+        `/teams/${hackathonId}/ai-proposals/apply`,
+        { acceptedProposals }
+      )
+      .then((r) => r.data),
+
+  finalizeRoster: (hackathonId: string) =>
+    apiClient
+      .post<{ success: boolean; message: string; finalizedCount: number; teams: Team[] }>(
+        `/teams/${hackathonId}/finalize-roster`
       )
       .then((r) => r.data),
 };

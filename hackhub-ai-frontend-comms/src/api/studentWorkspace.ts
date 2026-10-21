@@ -149,6 +149,9 @@ export interface StudentWorkspaceData {
       preferredDomain?: string;
     }>;
     joinCode?: string;
+    inviteCode?: string;
+    inviteCodeStatus?: "active" | "revoked" | "expired";
+    inviteCodeCreatedAt?: string | Date;
     formationMode?: string;
     submission?: string;
     assignedProblem?: string;

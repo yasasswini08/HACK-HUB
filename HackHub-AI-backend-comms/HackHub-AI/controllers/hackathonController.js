@@ -117,6 +117,13 @@ const createHackathon = async (req, res, next) => {
       });
     }
 
+    if (hackathonStart && regDate > new Date(hackathonStart)) {
+      return res.status(400).json({
+        success: false,
+        message: "Registration deadline must be on or before the hackathon start date and time",
+      });
+    }
+
     // ------------------------------------------
     // Validate team size logic
     // ------------------------------------------
@@ -310,31 +317,47 @@ const updateHackathon = async (req, res, next) => {
     }
 
     // ------------------------------------------
-    // Validate deadline logic if updated
+    // Validate deadline logic if updated (Requirement 3)
     // ------------------------------------------
-    const nextRegStart = req.body.registrationStartAt
-      ? new Date(req.body.registrationStartAt)
+    const nextRegStart = req.body.registrationStartAt !== undefined
+      ? (req.body.registrationStartAt ? new Date(req.body.registrationStartAt) : null)
       : hackathon.registrationStartAt;
-    const nextRegDeadline = req.body.registrationDeadline
-      ? new Date(req.body.registrationDeadline)
+    const nextRegDeadline = req.body.registrationDeadline !== undefined
+      ? (req.body.registrationDeadline ? new Date(req.body.registrationDeadline) : null)
       : hackathon.registrationDeadline;
+    const nextHackathonStart = req.body.hackathonStart !== undefined
+      ? (req.body.hackathonStart ? new Date(req.body.hackathonStart) : null)
+      : hackathon.hackathonStart;
+    const nextHackathonEnd = req.body.hackathonEnd !== undefined
+      ? (req.body.hackathonEnd ? new Date(req.body.hackathonEnd) : null)
+      : hackathon.hackathonEnd;
 
-    if (nextRegStart && nextRegDeadline && new Date(nextRegStart) >= new Date(nextRegDeadline)) {
+    // Reject locked stages modifying registration window
+    if (["evaluation", "results", "completed"].includes(hackathon.lifecycleStage) && (req.body.registrationStartAt || req.body.registrationDeadline)) {
+      return res.status(400).json({
+        success: false,
+        message: `Cannot edit registration dates: hackathon is already in "${hackathon.lifecycleStage.replace(/_/g, " ")}" stage.`,
+      });
+    }
+
+    if (nextRegStart && nextRegDeadline && nextRegStart >= nextRegDeadline) {
       return res.status(400).json({
         success: false,
         message: "Registration start must be before the registration deadline",
       });
     }
-    // NOTE: submissionDeadline validation removed — submission
-    // availability is now controlled per-round, not by a fixed deadline.
-    if (
-      req.body.hackathonStart &&
-      req.body.hackathonEnd &&
-      new Date(req.body.hackathonStart) >= new Date(req.body.hackathonEnd)
-    ) {
+
+    if (nextHackathonStart && nextHackathonEnd && nextHackathonStart >= nextHackathonEnd) {
       return res.status(400).json({
         success: false,
         message: "Hackathon start must be before hackathon end",
+      });
+    }
+
+    if (nextRegDeadline && nextHackathonStart && nextRegDeadline > nextHackathonStart) {
+      return res.status(400).json({
+        success: false,
+        message: "Registration deadline must be on or before the hackathon start date and time",
       });
     }
 
@@ -372,14 +395,7 @@ const updateHackathon = async (req, res, next) => {
       (f) => req.body[f] !== undefined && String(req.body[f]) !== String(hackathon[f] || "")
     );
 
-    if (changedDeadlineFields.length > 0 && !req.body.reason) {
-      return res.status(400).json({
-        success: false,
-        message: `A "reason" is required when changing: ${changedDeadlineFields.join(", ")}`,
-      });
-    }
-
-    const reason = req.body.reason;
+    const reason = req.body.reason || "Schedule updated by organizer";
     delete req.body.reason; // not a schema field — don't pass it to findByIdAndUpdate
 
     const updatedHackathon = await Hackathon.findByIdAndUpdate(

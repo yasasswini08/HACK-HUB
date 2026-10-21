@@ -19,9 +19,15 @@
 const Hackathon = require("../models/Hackathon");
 const Team = require("../models/Team");
 const Registration = require("../models/Registration");
+const User = require("../models/User");
+const AuditLog = require("../models/AuditLog");
+const { sendMemberRemovedEmail } = require("../services/emailService");
+const { notify } = require("../services/notificationService");
+const { generateUniqueInviteCode } = require("../utils/inviteCodeGenerator");
+const { joinByInviteCode, validateTeammate } = require("../services/registrationWizardService");
+const { generateAiTeamProposals, applyAcceptedProposals } = require("../services/aiTeamMatchingService");
 
-// The service contains all business logic.
-// The controller simply calls it and relays the result.
+// The service contains legacy team formation logic.
 const { formTeams: runFormTeams } = require("../services/teamFormationService");
 
 
@@ -414,6 +420,14 @@ const changeTeamLeader = async (req, res, next) => {
       });
     }
 
+    // Lock check: Once finalized, ordinary leader cannot change leadership
+    if (!isOrganizer && (team.isFinalized || team.status === "active" || hackathon.teamsFormed || hackathon.lifecycleStage === "team_finalization")) {
+      return res.status(400).json({
+        success: false,
+        message: "Team leadership changes are locked. Finalized teams cannot modify team leadership.",
+      });
+    }
+
     // Verify new leader is actually an active member of this team
     const isMember = (team.members || []).some(
       (m) => (m._id ? m._id.toString() : m.toString()) === newLeaderId.toString()
@@ -506,7 +520,7 @@ const changeTeamLeader = async (req, res, next) => {
 
 
 // =============================================
-// @desc    Add a team member before finalization
+// @desc    Add a team member before finalization (Requirement 1 & 2)
 // @route   POST /api/teams/:hackathonId/:teamId/members
 // @access  Private — Team Leader, Organizer, or Admin
 // =============================================
@@ -547,7 +561,7 @@ const addTeamMember = async (req, res, next) => {
     }
 
     // Lock check: Must NOT be finalized
-    if (team.isFinalized || team.status === "active" || hackathon.teamsFormed) {
+    if (team.isFinalized || team.status === "active" || hackathon.teamsFormed || hackathon.lifecycleStage === "team_finalization") {
       return res.status(400).json({
         success: false,
         message: "Team membership is locked. Finalized teams cannot modify their member roster.",
@@ -562,13 +576,29 @@ const addTeamMember = async (req, res, next) => {
       });
     }
 
-    // Find student by email
-    const User = require("../models/User");
-    const candidate = await User.findOne({ email: email.trim().toLowerCase(), role: "student" });
+    const normalizedEmail = email.trim().toLowerCase();
+
+    // Prevent team leader adding themselves
+    if (req.user.email && req.user.email.toLowerCase() === normalizedEmail) {
+      return res.status(400).json({
+        success: false,
+        message: "You cannot add yourself as a teammate (you are already the team leader).",
+      });
+    }
+
+    // Find student by email (Requirement 1)
+    const candidate = await User.findOne({ email: normalizedEmail, role: "student" });
     if (!candidate) {
       return res.status(404).json({
         success: false,
-        message: `No student account found with email "${email}". They must register for HackHub first.`,
+        message: "This email is not registered on HackHub. Ask your teammate to create a HackHub account before adding them.",
+      });
+    }
+
+    if (candidate._id.toString() === req.user._id.toString()) {
+      return res.status(400).json({
+        success: false,
+        message: "You cannot add yourself as a teammate (you are already the team leader).",
       });
     }
 
@@ -603,6 +633,7 @@ const addTeamMember = async (req, res, next) => {
       actor: req.user._id,
       affectedMember: candidate._id,
       timestamp: new Date(),
+      reason: req.body?.reason || "Added by team leader",
     });
     await team.save();
 
@@ -628,9 +659,24 @@ const addTeamMember = async (req, res, next) => {
       });
     }
 
+    // Record in AuditLog
+    try {
+      await AuditLog.create({
+        hackathon: hackathonId,
+        actor: req.user._id,
+        action: "TEAM_MEMBER_ADDED",
+        details: {
+          teamId: team._id,
+          teamName: team.teamName,
+          addedMemberId: candidate._id,
+          addedMemberEmail: candidate.email,
+        },
+        timestamp: new Date(),
+      });
+    } catch (_) {}
+
     // Notify new member
     try {
-      const { notify } = require("../services/notificationService");
       await notify({
         recipient: candidate._id,
         hackathon: hackathonId,
@@ -657,7 +703,7 @@ const addTeamMember = async (req, res, next) => {
 };
 
 // =============================================
-// @desc    Remove a team member before finalization
+// @desc    Remove a team member before finalization (Requirement 2 & 5)
 // @route   DELETE /api/teams/:hackathonId/:teamId/members/:memberId
 // @access  Private — Team Leader, Organizer, or Admin
 // =============================================
@@ -693,7 +739,7 @@ const removeTeamMember = async (req, res, next) => {
     }
 
     // Lock check: Must NOT be finalized
-    if (team.isFinalized || team.status === "active" || hackathon.teamsFormed) {
+    if (team.isFinalized || team.status === "active" || hackathon.teamsFormed || hackathon.lifecycleStage === "team_finalization") {
       return res.status(400).json({
         success: false,
         message: "Team membership is locked. Finalized teams cannot modify their member roster.",
@@ -719,30 +765,71 @@ const removeTeamMember = async (req, res, next) => {
       });
     }
 
+    const removedMemberDoc = team.members[memberIndex];
+    const userDoc = await User.findById(memberId);
+    const participantName = userDoc?.name || removedMemberDoc?.name || "Participant";
+    const participantEmail = userDoc?.email || removedMemberDoc?.email;
+
     team.members.splice(memberIndex, 1);
     team.membershipHistory.push({
       action: "remove",
       actor: req.user._id,
       affectedMember: memberId,
       timestamp: new Date(),
+      reason: req.body?.reason || "Removed by team leader",
     });
     await team.save();
 
-    // Unlink member's registration
+    // Unlink member's registration without deleting account or registration history
     await Registration.findOneAndUpdate(
       { student: memberId, hackathon: hackathonId },
       { $set: { team: null } }
     );
 
-    // Notify removed member
+    // Send removal email notification (Requirement 5)
+    let emailResult = { status: "skipped" };
+    if (participantEmail) {
+      try {
+        emailResult = await sendMemberRemovedEmail({
+          toEmail: participantEmail,
+          participantName,
+          teamName: team.teamName,
+          hackathonName: hackathon.title,
+        });
+      } catch (err) {
+        console.error(`[teamController] Email dispatch failed: ${err.message}`);
+        emailResult = { status: "failed", error: err.message };
+      }
+    }
+
+    // Audit Log (Requirement 5 Auditability)
     try {
-      const { notify } = require("../services/notificationService");
+      await AuditLog.create({
+        hackathon: hackathonId,
+        actor: req.user._id,
+        action: "TEAM_MEMBER_REMOVED",
+        details: {
+          hackathonId,
+          teamId: team._id,
+          removedParticipantId: memberId,
+          actorId: req.user._id,
+          timestamp: new Date(),
+          reason: req.body?.reason || "Removed by team leader",
+          notificationStatus: emailResult?.status === "sent" ? "delivered" : emailResult?.status || "failed",
+          recipientEmail: participantEmail,
+        },
+        timestamp: new Date(),
+      });
+    } catch (_) {}
+
+    // In-app notification
+    try {
       await notify({
         recipient: memberId,
         hackathon: hackathonId,
         type: "team_update",
         title: "Removed from Team",
-        body: `You were removed from team "${team.teamName}".`,
+        body: `You were removed from team "${team.teamName}" for ${hackathon.title}.`,
       });
     } catch (_) {}
 
@@ -755,6 +842,7 @@ const removeTeamMember = async (req, res, next) => {
       message: `Member removed from the team.`,
       team: updatedTeam,
       removedMemberId: memberId,
+      notificationStatus: emailResult?.status === "sent" ? "delivered" : "failed",
     });
   } catch (error) {
     next(error);
@@ -762,14 +850,14 @@ const removeTeamMember = async (req, res, next) => {
 };
 
 // =============================================
-// @desc    Replace a team member before finalization
+// @desc    Replace a team member before finalization (Requirement 2 & 4C)
 // @route   PUT /api/teams/:hackathonId/:teamId/members/replace
 // @access  Private — Team Leader, Organizer, or Admin
 // =============================================
 const replaceTeamMember = async (req, res, next) => {
   try {
     const { hackathonId, teamId } = req.params;
-    const { oldMemberId, newMemberEmail } = req.body;
+    const { oldMemberId, newMemberEmail, reason } = req.body;
 
     if (!oldMemberId || !newMemberEmail || !newMemberEmail.trim()) {
       return res.status(400).json({
@@ -791,7 +879,7 @@ const replaceTeamMember = async (req, res, next) => {
       return res.status(404).json({ success: false, message: "Team not found" });
     }
 
-    // Role check: Only Team Leader, Organizer, or Admin
+    // Role check
     const leaderId = team.getLeaderId();
     const isLeader = leaderId && leaderId.toString() === req.user._id.toString();
     const isOrganizer =
@@ -805,12 +893,22 @@ const replaceTeamMember = async (req, res, next) => {
       });
     }
 
-    // Lock check: Must NOT be finalized
-    if (team.isFinalized || team.status === "active" || hackathon.teamsFormed) {
-      return res.status(400).json({
-        success: false,
-        message: "Team membership is locked. Finalized teams cannot modify their member roster.",
-      });
+    // Lock check & Organizer Override (Requirement 4C)
+    const isLocked = team.isFinalized || team.status === "active" || hackathon.teamsFormed || hackathon.lifecycleStage === "team_finalization";
+    if (isLocked) {
+      if (!isOrganizer) {
+        return res.status(400).json({
+          success: false,
+          message: "Team membership is locked. Finalized teams cannot modify their member roster.",
+        });
+      }
+      // Organizer emergency override requires an explicit reason
+      if (!reason || !reason.trim()) {
+        return res.status(400).json({
+          success: false,
+          message: "An authorized reason is required for an organizer emergency override after finalization.",
+        });
+      }
     }
 
     // Cannot replace leader directly
@@ -832,16 +930,16 @@ const replaceTeamMember = async (req, res, next) => {
       });
     }
 
-    // Find new student
-    const User = require("../models/User");
+    // Find new student (Requirement 1)
+    const normalizedNewEmail = newMemberEmail.trim().toLowerCase();
     const newStudent = await User.findOne({
-      email: newMemberEmail.trim().toLowerCase(),
+      email: normalizedNewNewEmail = normalizedNewEmail,
       role: "student",
     });
     if (!newStudent) {
       return res.status(404).json({
         success: false,
-        message: `No student account found with email "${newMemberEmail}". They must register for HackHub first.`,
+        message: "This email is not registered on HackHub. Ask your teammate to create a HackHub account before adding them.",
       });
     }
 
@@ -876,6 +974,7 @@ const replaceTeamMember = async (req, res, next) => {
       affectedMember: newStudent._id,
       previousMember: oldMemberId,
       timestamp: new Date(),
+      reason: reason || "Replaced by team leader",
     });
     await team.save();
 
@@ -905,9 +1004,39 @@ const replaceTeamMember = async (req, res, next) => {
       });
     }
 
-    // Notify
+    // Send email notification to replaced member (Requirement 5)
+    const oldUserDoc = await User.findById(oldMemberId);
+    if (oldUserDoc?.email) {
+      try {
+        await sendMemberRemovedEmail({
+          toEmail: oldUserDoc.email,
+          participantName: oldUserDoc.name,
+          teamName: team.teamName,
+          hackathonName: hackathon.title,
+        });
+      } catch (_) {}
+    }
+
+    // Audit log
     try {
-      const { notify } = require("../services/notificationService");
+      await AuditLog.create({
+        hackathon: hackathonId,
+        actor: req.user._id,
+        action: isLocked && isOrganizer ? "ORGANIZER_OVERRIDE" : "TEAM_MEMBER_REPLACED",
+        details: {
+          type: isLocked && isOrganizer ? "REPLACE_MEMBER_POST_FINALIZATION" : "REPLACE_MEMBER",
+          teamId: team._id,
+          teamName: team.teamName,
+          oldMemberId,
+          newMemberId: newStudent._id,
+          reason: reason || "Teammate replaced",
+        },
+        timestamp: new Date(),
+      });
+    } catch (_) {}
+
+    // In-app notifications
+    try {
       await notify({
         recipient: oldMemberId,
         hackathon: hackathonId,
@@ -940,6 +1069,293 @@ const replaceTeamMember = async (req, res, next) => {
   }
 };
 
+// =============================================
+// @desc    Validate a teammate account (Requirement 1)
+// @route   POST /api/teams/:hackathonId/validate-member
+// @access  Private — Authenticated students / organizers
+// =============================================
+const validateMemberAccount = async (req, res, next) => {
+  try {
+    const { hackathonId } = req.params;
+    const { email } = req.body;
+    const result = await validateTeammate(hackathonId, req.user._id, email);
+    res.status(200).json({ success: true, ...result });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// =============================================
+// @desc    Join team using 6-digit invite code (Requirement 6)
+// @route   POST /api/teams/:hackathonId/join-by-code
+// @access  Private — Student only
+// =============================================
+const joinTeamByCode = async (req, res, next) => {
+  try {
+    const { hackathonId } = req.params;
+    const { inviteCode } = req.body;
+    const result = await joinByInviteCode(hackathonId, req.user._id, inviteCode);
+    res.status(200).json({
+      success: true,
+      message: `Successfully joined team "${result.team.teamName}"!`,
+      ...result,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// =============================================
+// @desc    Regenerate 6-digit invite code (Requirement 6C)
+// @route   POST /api/teams/:hackathonId/:teamId/invite-code/regenerate
+// @access  Private — Team Leader, Organizer, or Admin
+// =============================================
+const regenerateInviteCode = async (req, res, next) => {
+  try {
+    const { hackathonId, teamId } = req.params;
+
+    const team = await Team.findOne({ _id: teamId, hackathon: hackathonId });
+    if (!team) return res.status(404).json({ success: false, message: "Team not found" });
+
+    const leaderId = team.getLeaderId();
+    const isLeader = leaderId && leaderId.toString() === req.user._id.toString();
+    const isOrganizer = req.user.role === "organizer" || req.user.role === "admin";
+
+    if (!isLeader && !isOrganizer) {
+      return res.status(403).json({ success: false, message: "Only the Team Leader can regenerate the team code." });
+    }
+
+    if (team.isFinalized || team.status === "active") {
+      return res.status(400).json({ success: false, message: "Cannot regenerate code for a finalized team." });
+    }
+
+    const newCode = await generateUniqueInviteCode(hackathonId);
+    team.inviteCode = newCode;
+    team.inviteCodeStatus = "active";
+    team.inviteCodeCreatedAt = new Date();
+    await team.save();
+
+    res.status(200).json({
+      success: true,
+      message: "New 6-digit invite code generated.",
+      inviteCode: newCode,
+      team,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// =============================================
+// @desc    Revoke invite code (Requirement 6C)
+// @route   POST /api/teams/:hackathonId/:teamId/invite-code/revoke
+// @access  Private — Team Leader, Organizer, or Admin
+// =============================================
+const revokeInviteCode = async (req, res, next) => {
+  try {
+    const { hackathonId, teamId } = req.params;
+
+    const team = await Team.findOne({ _id: teamId, hackathon: hackathonId });
+    if (!team) return res.status(404).json({ success: false, message: "Team not found" });
+
+    const leaderId = team.getLeaderId();
+    const isLeader = leaderId && leaderId.toString() === req.user._id.toString();
+    const isOrganizer = req.user.role === "organizer" || req.user.role === "admin";
+
+    if (!isLeader && !isOrganizer) {
+      return res.status(403).json({ success: false, message: "Only the Team Leader can revoke the team code." });
+    }
+
+    if (team.isFinalized || team.status === "active") {
+      return res.status(400).json({ success: false, message: "Cannot revoke code for a finalized team." });
+    }
+
+    team.inviteCodeStatus = "revoked";
+    await team.save();
+
+    res.status(200).json({
+      success: true,
+      message: "Invite code revoked successfully.",
+      team,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// =============================================
+// @desc    Get Hackathon Team Finalization Status (Requirement 4A)
+// @route   GET /api/teams/:hackathonId/finalization-status
+// @access  Private — Organizer, Assigned Judge, or Admin
+// =============================================
+const getFinalizationStatus = async (req, res, next) => {
+  try {
+    const { hackathonId } = req.params;
+    const hackathon = await Hackathon.findById(hackathonId);
+    if (!hackathon) return res.status(404).json({ success: false, message: "Hackathon not found" });
+
+    const teams = await Team.find({ hackathon: hackathonId })
+      .populate("members", "name email skills technologyPreferences domainInterests preferredDomain experienceLevel")
+      .populate("leader", "name email skills")
+      .sort({ teamNumber: 1 });
+
+    const unassignedRegistrations = await Registration.find({
+      hackathon: hackathonId,
+      status: "registered",
+      team: null,
+    }).populate("student", "name email skills technologyPreferences domainInterests preferredDomain experienceLevel");
+
+    const totalTeams = teams.length;
+    const finalizedCount = teams.filter((t) => t.isFinalized || t.status === "active").length;
+    const formingCount = teams.filter((t) => !t.isFinalized && t.status === "forming").length;
+
+    let finalizationState = "not_started";
+    if (finalizedCount > 0 && finalizedCount === totalTeams) {
+      finalizationState = "finalized";
+    } else if (formingCount > 0 || finalizedCount > 0 || hackathon.lifecycleStage === "team_finalization") {
+      finalizationState = "in_progress";
+    }
+
+    res.status(200).json({
+      success: true,
+      hackathon: {
+        _id: hackathon._id,
+        title: hackathon.title,
+        lifecycleStage: hackathon.lifecycleStage,
+        minTeamSize: hackathon.minTeamSize,
+        maxTeamSize: hackathon.maxTeamSize,
+        teamsFormed: hackathon.teamsFormed,
+      },
+      finalizationState,
+      totalTeams,
+      finalizedCount,
+      formingCount,
+      unassignedCount: unassignedRegistrations.length,
+      teams,
+      unassignedParticipants: unassignedRegistrations.map((r) => r.student),
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// =============================================
+// @desc    Generate AI Team Formation Proposals (Requirement 4B)
+// @route   POST /api/teams/:hackathonId/ai-proposals/generate
+// @access  Private — Organizer only (must own hackathon)
+// =============================================
+const generateAiProposals = async (req, res, next) => {
+  try {
+    const { hackathonId } = req.params;
+    const hackathon = await Hackathon.findById(hackathonId);
+    if (!hackathon) return res.status(404).json({ success: false, message: "Hackathon not found" });
+
+    if (hackathon.organizer.toString() !== req.user._id.toString() && req.user.role !== "admin") {
+      return res.status(403).json({ success: false, message: "Not authorized. Only the organizer can generate team proposals." });
+    }
+
+    const result = await generateAiTeamProposals(hackathonId);
+    res.status(200).json(result);
+  } catch (error) {
+    next(error);
+  }
+};
+
+// =============================================
+// @desc    Apply Accepted AI Team Proposals (Requirement 4B)
+// @route   POST /api/teams/:hackathonId/ai-proposals/apply
+// @access  Private — Organizer only
+// =============================================
+const applyAiProposals = async (req, res, next) => {
+  try {
+    const { hackathonId } = req.params;
+    const { acceptedProposals } = req.body;
+
+    const hackathon = await Hackathon.findById(hackathonId);
+    if (!hackathon) return res.status(404).json({ success: false, message: "Hackathon not found" });
+
+    if (hackathon.organizer.toString() !== req.user._id.toString() && req.user.role !== "admin") {
+      return res.status(403).json({ success: false, message: "Not authorized. Only the organizer can apply team proposals." });
+    }
+
+    const result = await applyAcceptedProposals(hackathonId, acceptedProposals, req.user._id);
+    res.status(201).json(result);
+  } catch (error) {
+    next(error);
+  }
+};
+
+// =============================================
+// @desc    Finalize Complete Team Roster (Requirement 4)
+// @route   POST /api/teams/:hackathonId/finalize-roster
+// @access  Private — Organizer only
+// =============================================
+const finalizeRoster = async (req, res, next) => {
+  try {
+    const { hackathonId } = req.params;
+
+    const hackathon = await Hackathon.findById(hackathonId);
+    if (!hackathon) return res.status(404).json({ success: false, message: "Hackathon not found" });
+
+    if (hackathon.organizer.toString() !== req.user._id.toString() && req.user.role !== "admin") {
+      return res.status(403).json({ success: false, message: "Not authorized. Only the organizer can finalize the roster." });
+    }
+
+    const minTeamSize = hackathon.minTeamSize || 2;
+    const teams = await Team.find({ hackathon: hackathonId });
+
+    // Verify all teams meet minTeamSize
+    const undersizedTeams = teams.filter((t) => (t.members || []).length < minTeamSize);
+    if (undersizedTeams.length > 0) {
+      return res.status(400).json({
+        success: false,
+        message: `Cannot finalize roster: ${undersizedTeams.length} team(s) have fewer than the minimum allowed size of ${minTeamSize} members. (${undersizedTeams.map((t) => t.teamName).join(", ")})`,
+      });
+    }
+
+    // Mark all teams finalized
+    const result = await Team.updateMany(
+      { hackathon: hackathonId },
+      { $set: { isFinalized: true, status: "active", finalizedAt: new Date() } }
+    );
+
+    hackathon.teamsFormed = true;
+    if (hackathon.lifecycleStage === "registration_closed" || hackathon.lifecycleStage === "draft" || hackathon.lifecycleStage === "registration_open") {
+      hackathon.lifecycleStage = "team_finalization";
+      hackathon.lifecycleStageEnteredAt = new Date();
+    }
+    await hackathon.save();
+
+    // Audit Log
+    try {
+      await AuditLog.create({
+        hackathon: hackathonId,
+        actor: req.user._id,
+        action: "TEAM_FINALIZED",
+        details: {
+          finalizedCount: result.modifiedCount,
+          totalTeams: teams.length,
+        },
+        timestamp: new Date(),
+      });
+    } catch (_) {}
+
+    const updatedTeams = await Team.find({ hackathon: hackathonId })
+      .populate("members", "name email skills")
+      .populate("leader", "name email")
+      .sort({ teamNumber: 1 });
+
+    res.status(200).json({
+      success: true,
+      message: `Team roster finalized successfully. ${result.modifiedCount} team(s) locked.`,
+      finalizedCount: result.modifiedCount,
+      teams: updatedTeams,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
 // Export all controller functions
 module.exports = {
   formTeams,
@@ -951,5 +1367,13 @@ module.exports = {
   addTeamMember,
   removeTeamMember,
   replaceTeamMember,
+  validateMemberAccount,
+  joinTeamByCode,
+  regenerateInviteCode,
+  revokeInviteCode,
+  getFinalizationStatus,
+  generateAiProposals,
+  applyAiProposals,
+  finalizeRoster,
 };
 

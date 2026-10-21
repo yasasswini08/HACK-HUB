@@ -15,6 +15,7 @@ import {
   UserMinus,
   RefreshCw,
   Lock,
+  AlertCircle,
 } from "lucide-react";
 import { Card } from "@/components/ui/Card";
 import { Button } from "@/components/ui/Button";
@@ -23,7 +24,7 @@ import { Dialog } from "@/components/ui/Dialog";
 import { Input } from "@/components/ui/Input";
 import { Label } from "@/components/ui/Label";
 import { StatusBadge } from "@/components/common/StatusBadge";
-import { initials } from "@/lib/utils";
+import { initials, cn } from "@/lib/utils";
 import { useOpenThread } from "@/hooks/useConversations";
 import { useToast } from "@/hooks/useToast";
 import { useAuth } from "@/hooks/useAuth";
@@ -65,12 +66,45 @@ export function TeamSection({ data }: TeamSectionProps) {
   const [replaceEmail, setReplaceEmail] = useState("");
   const [replacingMember, setReplacingMember] = useState(false);
 
+  // Invite code actions
+  const [rotatingCode, setRotatingCode] = useState(false);
+  const [revokingCode, setRevokingCode] = useState(false);
+
   const handleCopyCode = () => {
-    if (team?.joinCode) {
-      navigator.clipboard.writeText(team.joinCode);
+    const code = team?.inviteCode || team?.joinCode;
+    if (code) {
+      navigator.clipboard.writeText(code);
       setCopiedCode(true);
       setTimeout(() => setCopiedCode(false), 2000);
-      toast("Team join code copied to clipboard", "success");
+      toast("Team invite code copied to clipboard", "success");
+    }
+  };
+
+  const handleRegenerateCode = async () => {
+    if (!team?._id || !hackathon?._id) return;
+    setRotatingCode(true);
+    try {
+      const res = await teamsApi.regenerateInviteCode(hackathon._id, team._id);
+      toast(`New 6-digit invite code generated: ${res.inviteCode}`, "success");
+      invalidateWorkspace(hackathon._id);
+    } catch (err) {
+      toast(err instanceof Error ? err.message : "Failed to regenerate invite code", "error");
+    } finally {
+      setRotatingCode(false);
+    }
+  };
+
+  const handleRevokeCode = async () => {
+    if (!team?._id || !hackathon?._id) return;
+    setRevokingCode(true);
+    try {
+      const res = await teamsApi.revokeInviteCode(hackathon._id, team._id);
+      toast(res.message || "Invite code revoked.", "info");
+      invalidateWorkspace(hackathon._id);
+    } catch (err) {
+      toast(err instanceof Error ? err.message : "Failed to revoke invite code", "error");
+    } finally {
+      setRevokingCode(false);
     }
   };
 
@@ -103,20 +137,35 @@ export function TeamSection({ data }: TeamSectionProps) {
   };
 
   const handleAddMember = async () => {
-    if (!addMemberEmail.trim() || !team?._id || !hackathon?._id) {
+    const rawEmail = addMemberEmail.trim();
+    if (!rawEmail || !team?._id || !hackathon?._id) {
       return toast("Please enter a valid student email address", "error");
     }
     setAddingMember(true);
     try {
-      const res = await teamsApi.addMember(hackathon._id, team._id, addMemberEmail.trim());
+      const check = await teamsApi.validateMember(hackathon._id, rawEmail);
+      if (!check.valid) {
+        toast(
+          check.message || "This email is not registered on HackHub. Ask your teammate to create a HackHub account before adding them.",
+          "error"
+        );
+        return;
+      }
+      const res = await teamsApi.addMember(hackathon._id, team._id, rawEmail);
       if (res.success) {
         toast(res.message || "Teammate successfully added!", "success");
         setAddMemberOpen(false);
         setAddMemberEmail("");
         invalidateWorkspace(hackathon._id);
       }
-    } catch (err) {
-      toast(err instanceof Error ? err.message : "Failed to add member", "error");
+    } catch (err: any) {
+      const msg = err?.response?.data?.message || err?.message || "Failed to add member";
+      toast(
+        msg.includes("not registered") || msg.includes("not found")
+          ? "This email is not registered on HackHub. Ask your teammate to create a HackHub account before adding them."
+          : msg,
+        "error"
+      );
     } finally {
       setAddingMember(false);
     }
@@ -140,20 +189,35 @@ export function TeamSection({ data }: TeamSectionProps) {
   };
 
   const handleReplaceMember = async () => {
-    if (!replaceTarget || !replaceEmail.trim() || !team?._id || !hackathon?._id) {
+    const rawEmail = replaceEmail.trim();
+    if (!replaceTarget || !rawEmail || !team?._id || !hackathon?._id) {
       return toast("Please enter replacement student's email", "error");
     }
     setReplacingMember(true);
     try {
-      const res = await teamsApi.replaceMember(hackathon._id, team._id, replaceTarget._id, replaceEmail.trim());
+      const check = await teamsApi.validateMember(hackathon._id, rawEmail);
+      if (!check.valid) {
+        toast(
+          check.message || "This email is not registered on HackHub. Ask your teammate to create a HackHub account before adding them.",
+          "error"
+        );
+        return;
+      }
+      const res = await teamsApi.replaceMember(hackathon._id, team._id, replaceTarget._id, rawEmail);
       if (res.success) {
         toast(res.message || "Member replaced successfully.", "success");
         setReplaceTarget(null);
         setReplaceEmail("");
         invalidateWorkspace(hackathon._id);
       }
-    } catch (err) {
-      toast(err instanceof Error ? err.message : "Failed to replace member", "error");
+    } catch (err: any) {
+      const msg = err?.response?.data?.message || err?.message || "Failed to replace member";
+      toast(
+        msg.includes("not registered") || msg.includes("not found")
+          ? "This email is not registered on HackHub. Ask your teammate to create a HackHub account before adding them."
+          : msg,
+        "error"
+      );
     } finally {
       setReplacingMember(false);
     }
@@ -238,16 +302,46 @@ export function TeamSection({ data }: TeamSectionProps) {
           </div>
 
           <div className="flex flex-wrap items-center gap-3">
-            {team.joinCode && (
-              <button
-                onClick={handleCopyCode}
-                className="flex items-center gap-1.5 rounded-xl border-2 border-[var(--hackhub-ink)] bg-white px-3 py-1.5 text-xs font-bold text-[var(--hackhub-ink)] shadow-[2px_2px_0_var(--hackhub-ink)] hover:bg-[var(--hackhub-cream)] transition-all"
-                title="Click to copy team join code"
-              >
-                <Key className="h-3.5 w-3.5 text-[var(--hackhub-orange)]" />
-                <span>Join Code: {team.joinCode}</span>
-                {copiedCode && <span className="text-[10px] text-emerald-600 font-bold ml-1">Copied!</span>}
-              </button>
+            {(team.inviteCode || team.joinCode) && (
+              <div className="flex items-center gap-1.5">
+                <button
+                  onClick={handleCopyCode}
+                  className="flex items-center gap-1.5 rounded-xl border-2 border-[var(--hackhub-ink)] bg-white px-3 py-1.5 text-xs font-bold text-[var(--hackhub-ink)] shadow-[2px_2px_0_var(--hackhub-ink)] hover:bg-[var(--hackhub-cream)] transition-all"
+                  title="Click to copy team invite code"
+                >
+                  <Key className="h-3.5 w-3.5 text-[var(--hackhub-orange)]" />
+                  <span>Invite Code: {team.inviteCode || team.joinCode}</span>
+                  {team.inviteCodeStatus === "revoked" ? (
+                    <span className="text-[10px] text-red-600 font-bold ml-1">(Revoked)</span>
+                  ) : copiedCode ? (
+                    <span className="text-[10px] text-emerald-600 font-bold ml-1">Copied!</span>
+                  ) : null}
+                </button>
+                {isCurrentUserLeader && !isTeamFinalized && (
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={handleRegenerateCode}
+                      disabled={rotatingCode}
+                      title="Regenerate 6-digit invite code"
+                      className="p-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 text-xs transition-colors"
+                    >
+                      <RefreshCw className={cn("h-3.5 w-3.5", rotatingCode && "animate-spin")} />
+                    </button>
+                    {team.inviteCodeStatus !== "revoked" && (
+                      <button
+                        type="button"
+                        onClick={handleRevokeCode}
+                        disabled={revokingCode}
+                        title="Revoke current invite code"
+                        className="p-1.5 rounded-lg border border-red-200 bg-white hover:bg-red-50 text-red-600 text-xs transition-colors"
+                      >
+                        <Lock className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
             )}
 
             <Button
@@ -270,7 +364,7 @@ export function TeamSection({ data }: TeamSectionProps) {
             <span>Membership Locked · Team Finalized</span>
           </div>
           <p className="text-[11px] text-slate-500 sm:text-right">
-            Team membership was locked upon finalization. Members can no longer be added, removed, or replaced.
+            The organizer has finalized the teams for this hackathon. Membership is in read-only mode.
           </p>
         </div>
       ) : (
@@ -281,7 +375,7 @@ export function TeamSection({ data }: TeamSectionProps) {
           </div>
           <p className="text-[11px] text-amber-800 sm:text-right">
             {isCurrentUserLeader
-              ? `You can add, remove, or replace teammates before the organizer finalizes teams (Max: ${maxTeamSize}).`
+              ? `You can add, remove, or replace teammates before the organizer finalizes teams (${hackathon.minTeamSize || 2} - ${maxTeamSize} members allowed).`
               : "Your Team Leader can update team members before team finalization."}
           </p>
         </div>
@@ -541,8 +635,16 @@ export function TeamSection({ data }: TeamSectionProps) {
               Remove {removeTarget?.name} from {team.teamName}?
             </p>
             <p className="text-red-700 leading-relaxed">
-              This action will detach <strong>{removeTarget?.name}</strong> from the team roster. They will be notified and can register solo or join another team before finalization.
+              This action will detach <strong>{removeTarget?.name}</strong> from the team roster.
             </p>
+            <div className="rounded-lg bg-white/90 p-2.5 border border-red-200 text-[11px] text-red-800 space-y-1">
+              <p className="font-semibold text-red-900 flex items-center gap-1.5">
+                <AlertCircle className="h-3.5 w-3.5 text-red-600" /> Member Notification & Audit Trail:
+              </p>
+              <p>• An official notification will be emailed to <strong>{removeTarget?.email}</strong> with subject <em>"HackHub — Update to Your Team Membership"</em>.</p>
+              <p>• The removal is permanently recorded in the hackathon audit history.</p>
+              <p>• The student may register solo or join another team before finalization.</p>
+            </div>
           </div>
           <div className="flex justify-end gap-2.5 pt-2">
             <Button

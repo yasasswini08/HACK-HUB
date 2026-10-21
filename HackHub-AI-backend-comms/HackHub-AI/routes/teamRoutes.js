@@ -30,6 +30,14 @@ const {
   addTeamMember,
   removeTeamMember,
   replaceTeamMember,
+  validateMemberAccount,
+  joinTeamByCode,
+  regenerateInviteCode,
+  revokeInviteCode,
+  getFinalizationStatus,
+  generateAiProposals,
+  applyAiProposals,
+  finalizeRoster,
 } = require("../controllers/teamController");
 
 // Import middleware
@@ -99,6 +107,72 @@ router.get(
   getMyTeam
 );
 
+
+// =============================================
+// GET /api/teams/:hackathonId/finalization-status
+// =============================================
+// Organizer, Judge, or Admin views team finalization overview (Requirement 4A)
+router.get(
+  "/:hackathonId/finalization-status",
+  protect,
+  authorize("organizer", "judge", "admin"),
+  getFinalizationStatus
+);
+
+// =============================================
+// POST /api/teams/:hackathonId/validate-member
+// =============================================
+// Validate a teammate email before adding (Requirement 1)
+router.post(
+  "/:hackathonId/validate-member",
+  protect,
+  authorize("student", "organizer", "admin"),
+  validateMemberAccount
+);
+
+// =============================================
+// POST /api/teams/:hackathonId/join-by-code
+// =============================================
+// Student joins a team using a 6-digit numeric invite code (Requirement 6B)
+router.post(
+  "/:hackathonId/join-by-code",
+  protect,
+  authorize("student"),
+  joinTeamByCode
+);
+
+// =============================================
+// POST /api/teams/:hackathonId/ai-proposals/generate
+// =============================================
+// Organizer generates AI team proposals from unassigned solo students (Requirement 4B)
+router.post(
+  "/:hackathonId/ai-proposals/generate",
+  protect,
+  authorize("organizer", "admin"),
+  generateAiProposals
+);
+
+// =============================================
+// POST /api/teams/:hackathonId/ai-proposals/apply
+// =============================================
+// Organizer applies accepted AI team proposals (Requirement 4B)
+router.post(
+  "/:hackathonId/ai-proposals/apply",
+  protect,
+  authorize("organizer", "admin"),
+  applyAiProposals
+);
+
+// =============================================
+// POST /api/teams/:hackathonId/finalize-roster
+// =============================================
+// Organizer finalizes entire team roster and locks membership (Requirement 4)
+router.post(
+  "/:hackathonId/finalize-roster",
+  protect,
+  authorize("organizer", "admin"),
+  finalizeRoster
+);
 
 // =============================================
 // GET /api/teams/:hackathonId
@@ -199,6 +273,28 @@ router.put(
   replaceTeamMember
 );
 
+
+// =============================================
+// POST /api/teams/:hackathonId/:teamId/invite-code/regenerate
+// =============================================
+// Team Leader or Organizer regenerates 6-digit invite code (Requirement 6C)
+router.post(
+  "/:hackathonId/:teamId/invite-code/regenerate",
+  protect,
+  authorize("student", "organizer", "admin"),
+  regenerateInviteCode
+);
+
+// =============================================
+// POST /api/teams/:hackathonId/:teamId/invite-code/revoke
+// =============================================
+// Team Leader or Organizer revokes 6-digit invite code (Requirement 6C)
+router.post(
+  "/:hackathonId/:teamId/invite-code/revoke",
+  protect,
+  authorize("student", "organizer", "admin"),
+  revokeInviteCode
+);
 
 // Export the router
 module.exports = router;

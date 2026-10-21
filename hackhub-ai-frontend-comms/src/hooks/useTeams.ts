@@ -51,4 +51,117 @@ export function useFinalizeTeams(hackathonId: string) {
   });
 }
 
+export function useAddTeamMember(hackathonId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ teamId, email }: { teamId: string; email: string }) =>
+      teamsApi.addMember(hackathonId, teamId, email),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["teams", "my", hackathonId] });
+      qc.invalidateQueries({ queryKey: ["teams", "hackathon", hackathonId] });
+      qc.invalidateQueries({ queryKey: ["student-workspace", hackathonId] });
+    },
+  });
+}
+
+export function useRemoveTeamMember(hackathonId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ teamId, memberId }: { teamId: string; memberId: string }) =>
+      teamsApi.removeMember(hackathonId, teamId, memberId),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["teams", "my", hackathonId] });
+      qc.invalidateQueries({ queryKey: ["teams", "hackathon", hackathonId] });
+      qc.invalidateQueries({ queryKey: ["student-workspace", hackathonId] });
+    },
+  });
+}
+
+export function useReplaceTeamMember(hackathonId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      teamId,
+      oldMemberId,
+      newMemberEmail,
+      reason,
+    }: {
+      teamId: string;
+      oldMemberId: string;
+      newMemberEmail: string;
+      reason?: string;
+    }) => teamsApi.replaceMember(hackathonId, teamId, oldMemberId, newMemberEmail, reason),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["teams", "my", hackathonId] });
+      qc.invalidateQueries({ queryKey: ["teams", "hackathon", hackathonId] });
+      qc.invalidateQueries({ queryKey: ["student-workspace", hackathonId] });
+    },
+  });
+}
+
+export function useRegenerateInviteCode(hackathonId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (teamId: string) => teamsApi.regenerateInviteCode(hackathonId, teamId),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["teams", "my", hackathonId] });
+      qc.invalidateQueries({ queryKey: ["student-workspace", hackathonId] });
+    },
+  });
+}
+
+export function useRevokeInviteCode(hackathonId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (teamId: string) => teamsApi.revokeInviteCode(hackathonId, teamId),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["teams", "my", hackathonId] });
+      qc.invalidateQueries({ queryKey: ["student-workspace", hackathonId] });
+    },
+  });
+}
+
+export function useFinalizationStatus(hackathonId: string | undefined) {
+  return useQuery({
+    queryKey: ["teams", "finalization-status", hackathonId],
+    queryFn: () => teamsApi.getFinalizationStatus(hackathonId as string),
+    enabled: !!hackathonId,
+  });
+}
+
+export function useGenerateAiProposals(hackathonId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () => teamsApi.generateAiProposals(hackathonId),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["teams", "finalization-status", hackathonId] });
+    },
+  });
+}
+
+export function useApplyAiProposals(hackathonId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (proposals: any[]) => teamsApi.applyAiProposals(hackathonId, proposals),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["teams", "hackathon", hackathonId] });
+      qc.invalidateQueries({ queryKey: ["teams", "finalization-status", hackathonId] });
+      qc.invalidateQueries({ queryKey: hackathonKeys.detail(hackathonId) });
+    },
+  });
+}
+
+export function useFinalizeRoster(hackathonId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () => teamsApi.finalizeRoster(hackathonId),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["teams", "hackathon", hackathonId] });
+      qc.invalidateQueries({ queryKey: ["teams", "finalization-status", hackathonId] });
+      qc.invalidateQueries({ queryKey: hackathonKeys.detail(hackathonId) });
+    },
+  });
+}
+
+
 
