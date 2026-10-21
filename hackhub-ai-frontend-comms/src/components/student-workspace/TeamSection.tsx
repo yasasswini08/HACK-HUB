@@ -92,7 +92,7 @@ export function TeamSection({ data, onNavigateSection }: TeamSectionProps) {
     team?.isFinalized ||
       hackathon?.teamsFormed ||
       hackathon?.lifecycleStage === "team_finalization" ||
-      ["problem_allocation", "hackathon_active", "evaluation", "results", "completed"].includes(
+      ["hackathon_active", "problem_allocation", "evaluation", "results", "completed"].includes(
         hackathon?.lifecycleStage || ""
       )
   );

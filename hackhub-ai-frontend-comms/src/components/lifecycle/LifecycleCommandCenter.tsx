@@ -164,6 +164,9 @@ export function LifecycleCommandCenter({
 
     let currentMapped = currentBackendStage;
     if (currentMapped === "draft") currentMapped = "created" as any;
+    if (typeof currentMapped === "string" && currentMapped.startsWith("round_")) {
+      currentMapped = "evaluation" as any;
+    }
 
     const currentIndex = progressionOrder.indexOf(currentMapped);
     const thisIndex = progressionOrder.indexOf(stepId);
@@ -281,10 +284,21 @@ export function LifecycleCommandCenter({
   });
 
   // 6. Problem Allocation (Problems assigned to teams)
-  const problemAllocStatus =
-    h.problemAllocationStatus === "confirmed"
-      ? "completed"
-      : getBaseStatus("problem_allocation");
+  const baseProblemAllocStatus = getBaseStatus("problem_allocation");
+  const problemAllocStatus = baseProblemAllocStatus;
+  let problemAllocBadgeText: string =
+    problemAllocStatus === "completed" ? "Completed" : problemAllocStatus === "current" ? "Current" : "Upcoming";
+
+  if (baseProblemAllocStatus === "current") {
+    if (h.problemAllocationStatus === "confirmed") {
+      problemAllocBadgeText = "Confirmed & Ready";
+    } else if (h.problemAllocationStatus === "previewed") {
+      problemAllocBadgeText = "Preview Ready";
+    } else {
+      problemAllocBadgeText = "Pending Allocation";
+    }
+  }
+
   stagesList.push({
     id: "problem_allocation",
     stageNumber: 6,
@@ -297,7 +311,7 @@ export function LifecycleCommandCenter({
     dateDisplay: formatDateTime(h.hackathonStart, false),
     durationDisplay: "1 day",
     status: problemAllocStatus,
-    statusBadgeText: problemAllocStatus === "completed" ? "Completed" : problemAllocStatus === "current" ? "Current" : "Upcoming",
+    statusBadgeText: problemAllocBadgeText,
     targetKey: "problem_allocation",
   });
 

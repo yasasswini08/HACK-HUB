@@ -30,10 +30,10 @@ export function ProblemSection({ data, onNavigateSection }: ProblemSectionProps)
           <Target className="h-7 w-7" />
         </div>
         <h3 className="text-xl font-bold text-[var(--hackhub-ink)] font-[var(--font-display)]">
-          Problem statement will appear here once allocation is completed
+          Problem Statement Not Yet Assigned
         </h3>
         <p className="text-sm text-[--color-muted] max-w-md mx-auto">
-          The organizer has not assigned a problem statement to your team yet, or problem allocation is still scheduled.
+          The organizer has not assigned a problem statement to your team yet. Please check back later.
         </p>
         <div className="pt-2">
           <Button
@@ -90,70 +90,91 @@ export function ProblemSection({ data, onNavigateSection }: ProblemSectionProps)
       {/* 3. Requirements, Constraints & Expected Deliverables */}
       <div className="grid gap-6 md:grid-cols-2">
         {/* Requirements */}
-        {problem.requirements && problem.requirements.length > 0 && (
+        {Boolean(problem.requirements && (Array.isArray(problem.requirements) ? problem.requirements.length > 0 : Boolean(String(problem.requirements).trim()))) && (
           <Card className="p-6">
             <h3 className="text-base font-bold text-[var(--hackhub-ink)] font-[var(--font-display)] mb-3 flex items-center gap-2">
               <CheckCircle2 className="h-4 w-4 text-emerald-600" />
               Requirements
             </h3>
             <ul className="space-y-2 text-xs sm:text-sm text-slate-700">
-              {problem.requirements.map((req, i) => (
-                <li key={i} className="flex items-start gap-2">
+              {Array.isArray(problem.requirements) ? (
+                problem.requirements.map((req, i) => (
+                  <li key={i} className="flex items-start gap-2">
+                    <span className="font-bold text-[var(--hackhub-orange)]">•</span>
+                    <span>{req}</span>
+                  </li>
+                ))
+              ) : (
+                <li className="flex items-start gap-2">
                   <span className="font-bold text-[var(--hackhub-orange)]">•</span>
-                  <span>{req}</span>
+                  <span>{String(problem.requirements)}</span>
                 </li>
-              ))}
+              )}
             </ul>
           </Card>
         )}
 
         {/* Constraints */}
-        {problem.constraints && problem.constraints.length > 0 && (
+        {Boolean(problem.constraints && (Array.isArray(problem.constraints) ? problem.constraints.length > 0 : Boolean(String(problem.constraints).trim()))) && (
           <Card className="p-6">
             <h3 className="text-base font-bold text-[var(--hackhub-ink)] font-[var(--font-display)] mb-3 flex items-center gap-2">
               <AlertTriangle className="h-4 w-4 text-amber-500" />
               Technical Constraints
             </h3>
             <ul className="space-y-2 text-xs sm:text-sm text-slate-700">
-              {problem.constraints.map((c, i) => (
-                <li key={i} className="flex items-start gap-2">
+              {Array.isArray(problem.constraints) ? (
+                problem.constraints.map((c, i) => (
+                  <li key={i} className="flex items-start gap-2">
+                    <span className="font-bold text-amber-600">•</span>
+                    <span>{c}</span>
+                  </li>
+                ))
+              ) : (
+                <li className="flex items-start gap-2">
                   <span className="font-bold text-amber-600">•</span>
-                  <span>{c}</span>
+                  <span>{String(problem.constraints)}</span>
                 </li>
-              ))}
+              )}
             </ul>
           </Card>
         )}
 
         {/* Deliverables */}
-        {problem.deliverables && problem.deliverables.length > 0 && (
+        {Boolean(problem.deliverables && (Array.isArray(problem.deliverables) ? problem.deliverables.length > 0 : Boolean(String(problem.deliverables).trim()))) && (
           <Card className="p-6">
             <h3 className="text-base font-bold text-[var(--hackhub-ink)] font-[var(--font-display)] mb-3 flex items-center gap-2">
               <FileText className="h-4 w-4 text-blue-600" />
               Expected Deliverables
             </h3>
             <ul className="space-y-2 text-xs sm:text-sm text-slate-700">
-              {problem.deliverables.map((del, i) => (
-                <li key={i} className="flex items-start gap-2">
+              {Array.isArray(problem.deliverables) ? (
+                problem.deliverables.map((del, i) => (
+                  <li key={i} className="flex items-start gap-2">
+                    <span className="font-bold text-blue-600">•</span>
+                    <span>{del}</span>
+                  </li>
+                ))
+              ) : (
+                <li className="flex items-start gap-2">
                   <span className="font-bold text-blue-600">•</span>
-                  <span>{del}</span>
+                  <span>{String(problem.deliverables)}</span>
                 </li>
-              ))}
+              )}
             </ul>
           </Card>
         )}
 
         {/* Evaluation Criteria for this problem */}
-        {problem.evaluationCriteria && problem.evaluationCriteria.length > 0 && (
+        {Boolean(problem.evaluationCriteria && Array.isArray(problem.evaluationCriteria) && problem.evaluationCriteria.length > 0) && (
           <Card className="p-6">
             <h3 className="text-base font-bold text-[var(--hackhub-ink)] font-[var(--font-display)] mb-3 flex items-center gap-2">
               <Target className="h-4 w-4 text-purple-600" />
               Evaluation Criteria Breakdown
             </h3>
             <div className="space-y-2 text-xs sm:text-sm">
-              {problem.evaluationCriteria.map((crit, i) => (
+              {problem.evaluationCriteria?.map((crit: any, i: number) => (
                 <div key={i} className="flex items-center justify-between border-b border-slate-100 pb-2">
-                  <span className="font-semibold text-slate-700">{crit.name}</span>
+                  <span className="font-semibold text-slate-700">{crit.name || crit.criterion || `Criterion ${i + 1}`}</span>
                   <Badge tone="primary">{crit.weight}%</Badge>
                 </div>
               ))}

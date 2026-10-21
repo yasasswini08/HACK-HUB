@@ -461,7 +461,7 @@ const validateInviteCode = async (hackathonId, studentId, inviteCode) => {
     team.isFinalized ||
     hackathon.teamsFormed ||
     hackathon.lifecycleStage === "team_finalization" ||
-    ["problem_allocation", "hackathon_active", "evaluation", "results", "completed"].includes(
+    ["hackathon_active", "problem_allocation", "evaluation", "results", "completed"].includes(
       hackathon.lifecycleStage
     )
   ) {
@@ -547,7 +547,7 @@ const joinByInviteCode = async (hackathonId, studentId, inviteCode) => {
     team.isFinalized ||
     hackathon.teamsFormed ||
     hackathon.lifecycleStage === "team_finalization" ||
-    ["problem_allocation", "hackathon_active", "evaluation", "results", "completed"].includes(
+    ["hackathon_active", "problem_allocation", "evaluation", "results", "completed"].includes(
       hackathon.lifecycleStage
     )
   ) {

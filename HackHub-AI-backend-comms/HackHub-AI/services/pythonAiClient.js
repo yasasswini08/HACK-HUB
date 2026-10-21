@@ -6,13 +6,34 @@
 // evidence-first code screening, originality, and ranking.
 // =============================================
 
-const PYTHON_AI_URL = (process.env.PYTHON_AI_SERVICE_URL || "http://127.0.0.1:8000").replace(/\/+$/, "");
+function resolvePythonAiUrl() {
+  const raw = (process.env.PYTHON_AI_SERVICE_URL || "").trim();
+  const fallback = "http://127.0.0.1:8000";
+  let url = raw || fallback;
+
+  // Strip trailing slashes
+  url = url.replace(/\/+$/, "");
+
+  // If configured URL includes trailing /api/v1 or /api, strip it
+  // to prevent doubling when routes like /api/v1/problem/analyze are invoked
+  if (url.endsWith("/api/v1")) {
+    url = url.slice(0, -"/api/v1".length);
+  } else if (url.endsWith("/api")) {
+    url = url.slice(0, -"/api".length);
+  }
+
+  return url;
+}
+
+const getPythonAiUrl = () => resolvePythonAiUrl();
 
 /**
  * Helper to call Python AI FastAPI endpoints with native fetch.
  */
 async function callPythonAi(endpoint, payload, timeoutMs = 25000) {
-  const url = `${PYTHON_AI_URL}${endpoint}`;
+  const baseUrl = resolvePythonAiUrl();
+  const cleanEndpoint = endpoint.startsWith("/") ? endpoint : `/${endpoint}`;
+  const url = `${baseUrl}${cleanEndpoint}`;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
 
@@ -57,15 +78,87 @@ async function callPythonAi(endpoint, payload, timeoutMs = 25000) {
 }
 
 /**
- * Checks if the Python AI service is reachable.
+ * Checks Python AI service health with structured diagnostics.
+ * Tries /health first, falls back to /api/v1/health.
  */
-async function checkPythonAiHealth() {
-  try {
-    const res = await fetch(`${PYTHON_AI_URL}/health`, { signal: AbortSignal.timeout(3000) });
-    return res.ok;
-  } catch (_) {
-    return false;
+async function getPythonAiHealthStatus(options = {}) {
+  const baseUrl = resolvePythonAiUrl();
+  const timeoutMs = options.timeoutMs || Number(process.env.PYTHON_AI_HEALTH_TIMEOUT_MS) || 8000;
+  const t0 = Date.now();
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  const headers = { Accept: "application/json" };
+  if (process.env.PYTHON_AI_SERVICE_KEY) {
+    headers["X-API-Key"] = process.env.PYTHON_AI_SERVICE_KEY;
   }
+
+  try {
+    let res = await fetch(`${baseUrl}/health`, {
+      method: "GET",
+      headers,
+      signal: controller.signal,
+    });
+
+    // If /health returns 404, attempt /api/v1/health fallback
+    if (res.status === 404) {
+      res = await fetch(`${baseUrl}/api/v1/health`, {
+        method: "GET",
+        headers,
+        signal: controller.signal,
+      });
+    }
+
+    clearTimeout(timer);
+    const latencyMs = Date.now() - t0;
+
+    if (res.ok) {
+      let data = null;
+      try {
+        data = await res.json();
+      } catch (_) {}
+
+      return {
+        ok: true,
+        status: res.status,
+        url: baseUrl,
+        latencyMs,
+        data,
+      };
+    }
+
+    return {
+      ok: false,
+      status: res.status,
+      url: baseUrl,
+      latencyMs,
+      error: `HTTP ${res.status} ${res.statusText || "Error"}`,
+    };
+  } catch (err) {
+    clearTimeout(timer);
+    const latencyMs = Date.now() - t0;
+    const isTimeout = err.name === "AbortError";
+    const errorMessage = isTimeout
+      ? `Timed out after ${timeoutMs}ms`
+      : err.message || "Connection refused";
+
+    return {
+      ok: false,
+      url: baseUrl,
+      latencyMs,
+      error: errorMessage,
+      code: err.code || (isTimeout ? "ETIMEDOUT" : "ECONNFAILED"),
+    };
+  }
+}
+
+/**
+ * Checks if the Python AI service is reachable (returns boolean).
+ */
+async function checkPythonAiHealth(options = {}) {
+  const result = await getPythonAiHealthStatus(options);
+  return result.ok;
 }
 
 /**
@@ -226,6 +319,9 @@ async function evaluateIdeaSubmission({
 }
 
 module.exports = {
+  resolvePythonAiUrl,
+  getPythonAiUrl,
+  getPythonAiHealthStatus,
   checkPythonAiHealth,
   analyzeProblemStatement,
   validateCriteria,

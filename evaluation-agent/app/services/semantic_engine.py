@@ -43,10 +43,9 @@ def load_model():
         elapsed = time.time() - t0
         logger.info(f"Model loaded in {elapsed:.2f}s: {model_name}")
     except Exception as e:
-        logger.error(f"Failed to load model {model_name}: {e}")
+        logger.warning(f"Could not initialize sentence-transformer model {model_name}: {e}. Fallback token similarity will be used.")
         _model = None
         _model_name = ""
-        raise
 
 
 def is_model_loaded() -> bool:
@@ -54,20 +53,27 @@ def is_model_loaded() -> bool:
 
 
 def get_model_name() -> str:
-    return _model_name
+    return _model_name or "token-jaccard-fallback"
 
 
 def compute_similarity(text_a: str, text_b: str) -> float:
     """
-    Compute cosine similarity between two texts using sentence embeddings.
+    Compute similarity between two texts. Uses sentence embeddings if loaded,
+    otherwise falls back to token Jaccard similarity.
     Returns a float between 0.0 and 1.0.
     """
-    model = get_model()
-    if model is None:
-        raise RuntimeError("Semantic model not loaded")
-
     if not text_a.strip() or not text_b.strip():
         return 0.0
+
+    model = get_model()
+    if model is None:
+        # Fallback Jaccard token similarity
+        tokens_a = set(text_a.lower().split())
+        tokens_b = set(text_b.lower().split())
+        union = tokens_a | tokens_b
+        if not union:
+            return 0.0
+        return float(len(tokens_a & tokens_b) / len(union))
 
     embeddings = model.encode([text_a, text_b], convert_to_numpy=True)
     # Cosine similarity

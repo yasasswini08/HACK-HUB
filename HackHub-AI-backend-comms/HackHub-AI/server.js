@@ -497,11 +497,14 @@ app.listen(PORT, async () => {
   // Check Python AI service connectivity
   try {
     const pythonAiClient = require("./services/pythonAiClient");
-    const isHealthy = await pythonAiClient.checkPythonAiHealth();
-    if (isHealthy) {
-      console.log("✅ Python AI Evaluation Agent is connected and healthy");
+    const healthResult = await pythonAiClient.getPythonAiHealthStatus();
+    if (healthResult.ok) {
+      console.log(`✅ Python AI Evaluation Agent is connected and healthy (${healthResult.url}, ${healthResult.latencyMs}ms)`);
     } else {
-      console.warn("⚠️  Python AI Evaluation Agent is not reachable — AI evaluation will use fallback scoring");
+      console.warn(`⚠️  Python AI Evaluation Agent is not reachable at ${healthResult.url} (${healthResult.error}) — AI evaluation will use fallback scoring`);
+      if (process.env.NODE_ENV === "production" && (healthResult.url.includes("127.0.0.1") || healthResult.url.includes("localhost"))) {
+        console.warn("💡 Tip: On Render, configure the PYTHON_AI_SERVICE_URL environment variable to your deployed Python service URL (e.g. https://<service-name>.onrender.com or internal service URL).");
+      }
     }
   } catch (err) {
     console.warn("⚠️  Python AI service check failed:", err.message);

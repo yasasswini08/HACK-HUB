@@ -69,7 +69,7 @@ const CANONICAL_STAGE_DEFINITIONS = [
     id: "team_finalization",
     displayLabel: "Team Finalization",
     order: 4,
-    allowedNextStages: ["hackathon_active", "problem_allocation"],
+    allowedNextStages: ["hackathon_active"],
     allowedPreviousStages: ["registration_closed"], // undo with reason
     prerequisites: "Participants have registered; teams are formed and reviewed",
     scheduleConstraint: "Between registrationDeadline and hackathonStart",
@@ -81,7 +81,7 @@ const CANONICAL_STAGE_DEFINITIONS = [
     id: "hackathon_active",
     displayLabel: "Hackathon Active",
     order: 5,
-    allowedNextStages: ["problem_allocation", "evaluation"],
+    allowedNextStages: ["problem_allocation"],
     allowedPreviousStages: ["team_finalization"], // undo with reason
     prerequisites: "Teams finalized; hackathon event is live and underway",
     scheduleConstraint: "Between hackathonStart and hackathonEnd",
@@ -93,9 +93,9 @@ const CANONICAL_STAGE_DEFINITIONS = [
     id: "problem_allocation",
     displayLabel: "Problem Allocation",
     order: 6,
-    allowedNextStages: ["evaluation", "hackathon_active"],
-    allowedPreviousStages: ["hackathon_active", "team_finalization"], // undo with reason
-    prerequisites: "Teams finalized; problem statements available and assigned",
+    allowedNextStages: ["evaluation", "round_1"],
+    allowedPreviousStages: ["hackathon_active"], // undo with reason
+    prerequisites: "Teams finalized; problem statements available and assigned to all participating teams",
     scheduleConstraint: "During live event prior to round evaluation",
     autoTransition: false,
     requiresConfirmation: true,
@@ -103,11 +103,11 @@ const CANONICAL_STAGE_DEFINITIONS = [
   },
   {
     id: "evaluation",
-    displayLabel: "Evaluation",
+    displayLabel: "Round 1",
     order: 7,
     allowedNextStages: ["results"],
-    allowedPreviousStages: ["problem_allocation", "hackathon_active"], // undo: reopen grace period
-    prerequisites: "Submission window closed; review rounds configured with judges",
+    allowedPreviousStages: ["problem_allocation"], // undo to problem allocation
+    prerequisites: "Problem statements allocated to all participating teams; review rounds configured with judges",
     scheduleConstraint: "hackathonEnd reached",
     autoTransition: false,
     requiresConfirmation: true,
@@ -144,6 +144,14 @@ const STAGE_DEFINITION_MAP = new Map(
   CANONICAL_STAGE_DEFINITIONS.map((s) => [s.id, s])
 );
 
+function normalizeStageName(stage) {
+  if (!stage) return "draft";
+  const s = String(stage).toLowerCase().trim();
+  if (s === "created") return "draft";
+  if (s.startsWith("round_")) return "evaluation";
+  return s;
+}
+
 /**
  * Returns allowed next stages for a hackathon based on authoritative server state.
  *
@@ -151,7 +159,8 @@ const STAGE_DEFINITION_MAP = new Map(
  * @returns {string[]} Array of allowed next stage IDs
  */
 function getAllowedNextStages(hackathon) {
-  const currentStage = hackathon?.lifecycleStage || "draft";
+  const rawStage = hackathon?.lifecycleStage || "draft";
+  const currentStage = normalizeStageName(rawStage);
   const def = STAGE_DEFINITION_MAP.get(currentStage);
   if (!def) return [];
 
@@ -173,7 +182,8 @@ function getAllowedNextStages(hackathon) {
  * @returns {string|null} The next canonical stage ID or null if completed
  */
 function getCanonicalNextStage(currentStage, hackathon) {
-  const idx = CANONICAL_STAGE_ORDER.indexOf(currentStage);
+  const normalized = normalizeStageName(currentStage);
+  const idx = CANONICAL_STAGE_ORDER.indexOf(normalized);
   if (idx < 0 || idx >= CANONICAL_STAGE_ORDER.length - 1) {
     return null;
   }
@@ -184,6 +194,7 @@ module.exports = {
   CANONICAL_STAGE_ORDER,
   CANONICAL_STAGE_DEFINITIONS,
   STAGE_DEFINITION_MAP,
+  normalizeStageName,
   getAllowedNextStages,
   getCanonicalNextStage,
 };

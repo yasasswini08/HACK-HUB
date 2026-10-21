@@ -182,7 +182,7 @@ async function startRound(hackathonId, roundId, organizerId) {
   const hackUpdate = {
     currentReviewRound: round._id,
     submissionStatus: "open",
-    lifecycleStage: round.roundNumber === 1 ? "hackathon_active" : "evaluation",
+    lifecycleStage: "evaluation",
   };
   if (hackathon && hackathon.status !== "completed") {
     hackUpdate.status = "ongoing";

@@ -43,7 +43,6 @@ const navByRole: Record<Role, NavItem[]> = {
     { to: "/student", label: "Dashboard", icon: <LayoutDashboard className="h-4 w-4" />, end: true },
     { to: "/student/hackathons", label: "Explore Hackathons", icon: <Trophy className="h-4 w-4" /> },
     { to: "/student/my-hackathons", label: "My Hackathons & Teams", icon: <ClipboardList className="h-4 w-4" /> },
-    { to: "/student/problem-library", label: "Problem Library", icon: <BookOpen className="h-4 w-4" /> },
     { to: "/student/originality-precheck", label: "Originality Pre-Check", icon: <ShieldCheck className="h-4 w-4" /> },
     { to: "/student/messages", label: "Messages", icon: <MessageSquare className="h-4 w-4" /> },
     { to: "/student/certificates", label: "Certificates", icon: <Award className="h-4 w-4" />, comingSoon: true },

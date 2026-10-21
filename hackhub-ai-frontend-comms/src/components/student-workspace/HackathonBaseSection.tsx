@@ -278,11 +278,12 @@ export function HackathonBaseSection({ data }: HackathonBaseSectionProps) {
       submission?.roundSubmissions?.find((rs) => rs.roundNumber === selectedRoundNumber) ||
       (submission?.roundNumber === selectedRoundNumber ? submission : null);
 
-    const assignedProblemFallback = team?.assignedProblem
-      ? typeof team.assignedProblem === "object"
+    const assignedProblemFallback =
+      team?.assignedProblem && typeof team.assignedProblem === "object"
         ? `${(team.assignedProblem as any).title || ""}${(team.assignedProblem as any).description ? ": " + (team.assignedProblem as any).description : ""}`
-        : ""
-      : "";
+        : data.problem
+        ? `${data.problem.title || ""}${data.problem.description ? ": " + data.problem.description : ""}`
+        : "";
 
     if (roundSub) {
       setForm({
@@ -356,7 +357,7 @@ export function HackathonBaseSection({ data }: HackathonBaseSectionProps) {
         implementationApproach: "",
       });
     }
-  }, [submission, selectedRoundNumber, team?.assignedProblem]);
+  }, [submission, selectedRoundNumber, team?.assignedProblem, data.problem]);
 
   const [confirmSubmitOpen, setConfirmSubmitOpen] = useState(false);
   const [historyModalOpen, setHistoryModalOpen] = useState(false);
@@ -713,23 +714,25 @@ export function HackathonBaseSection({ data }: HackathonBaseSectionProps) {
                   </div>
 
                   {/* Assigned Problem Statement Reference */}
-                  {team?.assignedProblem && typeof team.assignedProblem === "object" && (
+                  {(Boolean(team?.assignedProblem && typeof team.assignedProblem === "object") || Boolean(data.problem)) && (
                     <div className="rounded-lg border border-blue-200 bg-blue-50/80 p-3 text-xs text-blue-900 space-y-1">
                       <div className="flex items-center justify-between font-bold">
                         <span className="flex items-center gap-1.5 text-blue-950">
                           <FileText className="h-3.5 w-3.5 text-blue-600" />
-                          Assigned Problem Statement: {(team.assignedProblem as any).code || "PS"}
+                          Assigned Problem Statement: {(team?.assignedProblem as any)?.code || (data.problem as any)?.problemId || (data.problem as any)?.code || "PS"}
                         </span>
-                        {(team.assignedProblem as any).domain && (
+                        {((team?.assignedProblem as any)?.domain || (data.problem as any)?.domain) && (
                           <span className="text-[10px] bg-blue-100 text-blue-800 px-2 py-0.5 rounded-full">
-                            {(team.assignedProblem as any).domain}
+                            {(team?.assignedProblem as any)?.domain || (data.problem as any)?.domain}
                           </span>
                         )}
                       </div>
-                      <p className="font-semibold text-blue-950">{(team.assignedProblem as any).title}</p>
-                      <p className="text-[11px] text-blue-800/90 line-clamp-2">
-                        {(team.assignedProblem as any).description}
-                      </p>
+                      <p className="font-semibold text-blue-950">{(team?.assignedProblem as any)?.title || data.problem?.title}</p>
+                      {((team?.assignedProblem as any)?.description || data.problem?.description) && (
+                        <p className="text-[11px] text-blue-800/90 line-clamp-2">
+                          {(team?.assignedProblem as any)?.description || data.problem?.description}
+                        </p>
+                      )}
                     </div>
                   )}
 

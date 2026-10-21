@@ -41,6 +41,7 @@ export function StudentHackathonDetailPage() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const { toast } = useToast();
+  const { user } = useAuth();
   const { data, isLoading, isError, error, refetch } = useHackathon(id);
   const { data: myRegs } = useMyRegistrations();
   const { data: myTeamData } = useMyTeam(id);
@@ -154,7 +155,6 @@ export function StudentHackathonDetailPage() {
   const canWithdraw = myRegistration && !h.teamsFormed && new Date() < new Date(h.registrationDeadline);
   const canRegister = h.registrationStatus === "open" && !myRegistration && !inProgressRegistration;
 
-  const { user } = useAuth();
   const leaderId = team?.leader && typeof team.leader === "object" ? team.leader._id : (typeof team?.leader === "string" ? team.leader : null);
   const isLeader = (myTeamData as any)?.isLeader !== undefined
     ? Boolean((myTeamData as any).isLeader)

@@ -63,6 +63,7 @@ const PERMISSIONS = {
     "problem:delete",
     "problem:enableDisable",
     "problem:associateHackathon",
+    "problem:viewLibrary",
     "allocation:configureStrategy",
     "allocation:preview",
     "allocation:confirm",
@@ -91,6 +92,7 @@ const PERMISSIONS = {
     "hackathon:viewAssigned",
     "team:viewAssigned",
     "problem:viewAssigned",
+    "problem:viewLibrary",
     "problem:create", // organizer authorizes assigned judges to contribute problems
     "problem:edit",
     "problem:delete",
@@ -140,7 +142,7 @@ const PERMISSIONS = {
 // ---------------------------------------------
 const FORBIDDEN = {
   judge: ["qualification:configure", "qualification:finalize", "evaluation:createRound"],
-  student: ["evaluation:score", "qualification:configure"],
+  student: ["evaluation:score", "qualification:configure", "problem:viewLibrary"],
 };
 
 // ---------------------------------------------

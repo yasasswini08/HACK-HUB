@@ -44,5 +44,8 @@ app.include_router(extra.judge_accounts_router, prefix="/api/judge-accounts", ta
 app.include_router(extra.judge_accounts_router, prefix=f"{settings.API_V1_STR}/judge-accounts", tags=["Judge Accounts"])
 
 if __name__ == "__main__":
+    import os
     import uvicorn
-    uvicorn.run("app.main:app", host=settings.HOST, port=settings.PORT, reload=True)
+    port = int(os.environ.get("PORT", settings.PORT))
+    host = os.environ.get("HOST", settings.HOST)
+    uvicorn.run("app.main:app", host=host, port=port, reload=False)

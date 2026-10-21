@@ -317,12 +317,16 @@ const hackathonSchema = new mongoose.Schema(
     lifecycleStage: {
       type: String,
       enum: [
+        "created",
         "draft",
         "registration_open",
         "registration_closed",
         "team_finalization",
-        "problem_allocation",
         "hackathon_active",
+        "problem_allocation",
+        "round_1",
+        "round_2",
+        "round_3",
         "evaluation",
         "results",
         "completed",

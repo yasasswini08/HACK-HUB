@@ -565,8 +565,8 @@ const activateReviewRound = async (roundId, hackathonId, organizerId) => {
       if (hackathon.status !== "completed") {
         hackUpdate.status = "ongoing";
       }
-      if (hackathon.lifecycleStage !== "completed") {
-        hackUpdate.lifecycleStage = round.roundNumber === 1 ? "hackathon_active" : "evaluation";
+      if (hackathon.lifecycleStage !== "completed" && hackathon.lifecycleStage !== "results") {
+        hackUpdate.lifecycleStage = "evaluation";
       }
       await Hackathon.findByIdAndUpdate(
         hackathonId,

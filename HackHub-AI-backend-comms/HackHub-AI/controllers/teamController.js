@@ -1620,7 +1620,7 @@ const getFinalizationStatus = async (req, res, next) => {
     const formingCount = teams.filter((t) => !t.isFinalized).length;
 
     let finalizationState = "not_started";
-    if (totalTeams > 0 && finalizedCount === totalTeams && (hackathon.teamsFormed || ["team_finalization", "problem_allocation", "hackathon_active", "evaluation", "results", "completed"].includes(hackathon.lifecycleStage))) {
+    if (totalTeams > 0 && finalizedCount === totalTeams && (hackathon.teamsFormed || ["team_finalization", "hackathon_active", "problem_allocation", "evaluation", "results", "completed"].includes(hackathon.lifecycleStage))) {
       finalizationState = "finalized";
     } else if (formingCount > 0 || finalizedCount > 0 || hackathon.lifecycleStage === "team_finalization") {
       finalizationState = "in_progress";

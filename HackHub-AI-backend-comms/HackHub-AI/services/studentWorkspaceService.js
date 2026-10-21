@@ -59,6 +59,87 @@ const formatDuration = (targetDate, now = new Date()) => {
 };
 
 // ---------------------------------------------
+// Format student workspace problem helper
+// Ensures constraints, requirements, deliverables,
+// and evaluationCriteria are safely structured.
+// ---------------------------------------------
+function formatStudentWorkspaceProblem(p) {
+  if (!p) return null;
+
+  // Normalize constraints into an array of strings
+  let constraints = [];
+  if (Array.isArray(p.constraints)) {
+    constraints = p.constraints.filter(Boolean);
+  } else if (typeof p.constraints === "string" && p.constraints.trim()) {
+    constraints = p.constraints
+      .split(/\r?\n/)
+      .map((s) => s.trim().replace(/^[-*•]\s*/, ""))
+      .filter(Boolean);
+  }
+
+  // Normalize requirements into an array of strings
+  let requirements = [];
+  if (Array.isArray(p.requirements) && p.requirements.length > 0) {
+    requirements = p.requirements.filter(Boolean);
+  } else if (Array.isArray(p.functionalRequirements) && p.functionalRequirements.length > 0) {
+    requirements = p.functionalRequirements.filter(Boolean);
+  } else if (Array.isArray(p.objectives) && p.objectives.length > 0) {
+    requirements = p.objectives.filter(Boolean);
+  } else if (typeof p.requirements === "string" && p.requirements.trim()) {
+    requirements = p.requirements
+      .split(/\r?\n/)
+      .map((s) => s.trim().replace(/^[-*•]\s*/, ""))
+      .filter(Boolean);
+  }
+
+  // Normalize deliverables into an array of strings
+  let deliverables = [];
+  if (Array.isArray(p.deliverables) && p.deliverables.length > 0) {
+    deliverables = p.deliverables.filter(Boolean);
+  } else if (Array.isArray(p.acceptanceCriteria) && p.acceptanceCriteria.length > 0) {
+    deliverables = p.acceptanceCriteria.filter(Boolean);
+  } else if (typeof p.deliverables === "string" && p.deliverables.trim()) {
+    deliverables = p.deliverables
+      .split(/\r?\n/)
+      .map((s) => s.trim().replace(/^[-*•]\s*/, ""))
+      .filter(Boolean);
+  } else if (typeof p.expectedOutcome === "string" && p.expectedOutcome.trim()) {
+    deliverables = p.expectedOutcome
+      .split(/\r?\n/)
+      .map((s) => s.trim().replace(/^[-*•]\s*/, ""))
+      .filter(Boolean);
+  }
+
+  // Normalize evaluation criteria
+  let evaluationCriteria = [];
+  if (Array.isArray(p.evaluationCriteria)) {
+    evaluationCriteria = p.evaluationCriteria.map((crit) => ({
+      name: crit.name || crit.criterion || "Evaluation Criterion",
+      weight: Number(crit.weight) || 0,
+      description: crit.description || "",
+    }));
+  }
+
+  return {
+    _id: p._id ? p._id.toString() : (p.id || ""),
+    id: p._id ? p._id.toString() : (p.id || ""),
+    problemId: p.code || p.problemId || (p._id ? p._id.toString() : (p.id || "")),
+    title: p.title || "Allocated Problem",
+    organization: p.source || p.organization || "",
+    domain: p.domain || "",
+    description: p.description || "",
+    requirements,
+    constraints,
+    deliverables,
+    evaluationCriteria,
+    resources: Array.isArray(p.resources) ? p.resources : [],
+    faqs: Array.isArray(p.faqs) ? p.faqs : [],
+    attachments: Array.isArray(p.attachments) ? p.attachments : [],
+    isGeneral: Boolean(p.isGeneral),
+  };
+}
+
+// ---------------------------------------------
 // GET WORKSPACE DATA
 // ---------------------------------------------
 const getWorkspaceData = async (hackathonId, studentId) => {
@@ -289,13 +370,21 @@ const getWorkspaceData = async (hackathonId, studentId) => {
   // 5. Determine assigned Problem Statement
   let assignedProblem = null;
   if (team?.assignedProblem) {
-    assignedProblem = team.assignedProblem;
+    if (typeof team.assignedProblem === "object" && team.assignedProblem.title) {
+      assignedProblem = team.assignedProblem;
+    } else {
+      assignedProblem = await ProblemStatement.findById(team.assignedProblem).lean();
+    }
   } else if (hackathon.problemStatement) {
-    assignedProblem = {
-      title: "Hackathon Challenge",
-      description: hackathon.problemStatement,
-      isGeneral: true,
-    };
+    // Preserve legitimate public problem statement fallback only when hackathon does not maintain a dedicated problem bank pool
+    const hasProblemBankPool = await ProblemStatement.exists({ hackathons: hackathonId, status: "active" });
+    if (!hasProblemBankPool) {
+      assignedProblem = {
+        title: "Hackathon Challenge",
+        description: hackathon.problemStatement,
+        isGeneral: true,
+      };
+    }
   }
 
   // 6. Compute dynamic deadline indicator
@@ -652,7 +741,7 @@ const getWorkspaceData = async (hackathonId, studentId) => {
           }
         : null,
       isLeader: Boolean(isLeader),
-      problem: assignedProblem,
+      problem: formatStudentWorkspaceProblem(assignedProblem),
       submission: submission
         ? {
             _id: submission._id,
@@ -1026,4 +1115,5 @@ module.exports = {
   askAssistant,
   addHackathonResource,
   formatDuration,
+  formatStudentWorkspaceProblem,
 };

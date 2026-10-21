@@ -263,6 +263,8 @@ async function runTestSuite() {
     // ─────────────────────────────────────────────────────────────────
     try {
       console.log("Test 5: Advance from problem_allocation to evaluation");
+      // Satisfy allocation prerequisite
+      await Hackathon.findByIdAndUpdate(hackathon._id, { problemAllocationStatus: "confirmed" });
       const { req, res, next, getStatus, getData } = mockReqRes({
         user: { _id: organizer._id, role: "organizer" },
         params: { id: hackathon._id.toString() },

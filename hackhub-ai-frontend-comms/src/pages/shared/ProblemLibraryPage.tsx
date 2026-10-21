@@ -1,4 +1,5 @@
 import React, { useState } from "react";
+import { Navigate } from "react-router-dom";
 import { useAuth } from "@/hooks/useAuth";
 import { useToast } from "@/hooks/useToast";
 import { ProblemLibraryBrowser } from "@/components/problems/ProblemLibraryBrowser";
@@ -9,23 +10,24 @@ export function ProblemLibraryPage() {
   const { toast } = useToast();
   const [showCreateModal, setShowCreateModal] = useState(false);
 
-  // Students can browse, but cannot allocate or publish
-  const isStudent = role === "student";
+  // Problem Library is restricted to organizers, judges, and admins.
+  // Students must access only their team's assigned problem statement in their workspace.
+  if (role === "student") {
+    return <Navigate to="/student" replace />;
+  }
 
   return (
     <div className="space-y-6">
       <ProblemLibraryBrowser
-        readOnly={isStudent}
-        onOpenCustomCreate={!isStudent ? () => setShowCreateModal(true) : undefined}
+        readOnly={false}
+        onOpenCustomCreate={() => setShowCreateModal(true)}
       />
 
-      {!isStudent && (
-        <CreateCustomProblemModal
-          isOpen={showCreateModal}
-          onClose={() => setShowCreateModal(false)}
-          toast={toast}
-        />
-      )}
+      <CreateCustomProblemModal
+        isOpen={showCreateModal}
+        onClose={() => setShowCreateModal(false)}
+        toast={toast}
+      />
     </div>
   );
 }

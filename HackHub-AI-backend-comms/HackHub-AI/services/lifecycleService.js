@@ -35,6 +35,7 @@ const {
   CANONICAL_STAGE_ORDER,
   CANONICAL_STAGE_DEFINITIONS,
   STAGE_DEFINITION_MAP,
+  normalizeStageName,
   getAllowedNextStages,
   getCanonicalNextStage,
 } = require("../config/lifecycleStages");
@@ -65,15 +66,19 @@ const STAGE_ORDER = CANONICAL_STAGE_ORDER;
 // ---------------------------------------------
 const MANUAL_TRANSITIONS = {
   registration_closed: ["team_finalization"],
-  team_finalization: ["hackathon_active", "problem_allocation", "registration_closed"], // forward to active or problems; undo to registration
-  hackathon_active: ["problem_allocation", "evaluation", "team_finalization"], // forward to allocation or evaluation; undo to finalization
-  problem_allocation: ["evaluation", "hackathon_active", "team_finalization"], // forward to evaluation or active; undo to finalization
-  evaluation: ["results", "hackathon_active", "problem_allocation"], // forward to results; undo to building/problems
+  team_finalization: ["hackathon_active", "registration_closed"], // strictly to hackathon_active forward; undo to registration_closed
+  hackathon_active: ["problem_allocation", "team_finalization"], // strictly to problem_allocation forward; undo to team_finalization
+  problem_allocation: ["evaluation", "hackathon_active"], // strictly to evaluation forward; undo to hackathon_active
+  evaluation: ["results", "problem_allocation"], // forward to results; undo to problem_allocation
   results: ["completed", "evaluation"], // undo: re-review before finalizing
   completed: [],
 };
 
-const isForwardMove = (from, to) => STAGE_ORDER.indexOf(to) > STAGE_ORDER.indexOf(from);
+const isForwardMove = (from, to) => {
+  const normFrom = normalizeStageName(from);
+  const normTo = normalizeStageName(to);
+  return STAGE_ORDER.indexOf(normTo) > STAGE_ORDER.indexOf(normFrom);
+};
 
 // ---------------------------------------------
 // GUARDS — stage-specific preconditions beyond "is this
@@ -108,11 +113,60 @@ const GUARDS = {
       }
     }
   },
-  evaluation: (h) => {
+  evaluation: async (h) => {
     if (!h.hackathonEnd) {
       throw fail("Set a hackathon end date before starting evaluation.", 400);
     }
+
+    // Problem Allocation validation
+    const activeTeams = await Team.find({
+      hackathon: h._id,
+      status: { $nin: ["eliminated", "disqualified"] },
+    });
+
+    if (activeTeams.length > 0) {
+      const unassignedTeams = activeTeams.filter((t) => !t.assignedProblem);
+
+      // Case B: Not started (no teams allocated)
+      if (unassignedTeams.length === activeTeams.length) {
+        throw fail(
+          "Problem statements have not been allocated yet. Please allocate problem statements to all participating teams in the Problem Allocation stage before advancing to Round 1.",
+          400,
+          "PROBLEM_ALLOCATION_REQUIRED"
+        );
+      }
+
+      // Case C: Partially completed (some teams unassigned)
+      if (unassignedTeams.length > 0) {
+        const unassignedNames = unassignedTeams
+          .map((t) => t.teamName || `Team #${t.teamNumber || t._id}`)
+          .join(", ");
+        throw fail(
+          `Problem allocation is incomplete. ${unassignedTeams.length} team(s) do not have an assigned problem statement: ${unassignedNames}. Please allocate problems to all teams before advancing to Round 1.`,
+          400,
+          "PROBLEM_ALLOCATION_INCOMPLETE"
+        );
+      }
+
+      // Case A: All active teams assigned
+      if (h.problemAllocationStatus !== "confirmed") {
+        h.problemAllocationStatus = "confirmed";
+        await Hackathon.findByIdAndUpdate(h._id, { problemAllocationStatus: "confirmed" });
+      }
+    } else {
+      // If no teams exist in DB, verify problemAllocationStatus
+      if (h.problemAllocationStatus !== "confirmed") {
+        throw fail(
+          "Problem statements have not been allocated yet. Please allocate problem statements before advancing to Round 1.",
+          400,
+          "PROBLEM_ALLOCATION_REQUIRED"
+        );
+      }
+    }
   },
+  round_1: async (h) => GUARDS.evaluation(h),
+  round_2: async (h) => GUARDS.evaluation(h),
+  round_3: async (h) => GUARDS.evaluation(h),
   completed: (h) => {
     // Terminal completion
   },
@@ -178,21 +232,23 @@ const transitionLifecycle = async (hackathonId, organizerId, targetStage, reason
   }
 
   const currentStage = hackathon.lifecycleStage;
+  const normalizedCurrent = normalizeStageName(currentStage);
 
   // Resolve intended target stage using canonical workflow if not explicitly provided
-  const resolvedTarget = targetStage || getCanonicalNextStage(currentStage, hackathon);
+  const rawTarget = targetStage || getCanonicalNextStage(normalizedCurrent, hackathon);
+  const resolvedTarget = normalizeStageName(rawTarget);
   if (!resolvedTarget) {
     throw fail(`Cannot advance beyond terminal stage "${currentStage}".`, 400);
   }
 
   if (!STAGE_ORDER.includes(resolvedTarget)) {
-    throw fail(`Invalid lifecycle stage: "${resolvedTarget}"`, 400);
+    throw fail(`Invalid lifecycle stage: "${rawTarget || resolvedTarget}"`, 400);
   }
 
   const allowed = getAllowedNextStages(hackathon);
-  if (!allowed.includes(resolvedTarget)) {
+  if (!allowed.includes(resolvedTarget) && !allowed.includes(rawTarget)) {
     throw fail(
-      `Cannot move from "${currentStage}" to "${resolvedTarget}". Allowed next stage(s): ${allowed.join(", ") || "none"}.`,
+      `Cannot move from "${currentStage}" to "${rawTarget || resolvedTarget}". Allowed next stage(s): ${allowed.join(", ") || "none"}.`,
       400
     );
   }

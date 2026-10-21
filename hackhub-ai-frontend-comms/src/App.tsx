@@ -80,7 +80,7 @@ function App() {
           <Route path="/student/my-hackathons" element={<MyRegistrationsPage />} />
           <Route path="/student/my-teams" element={<Navigate to="/student/my-hackathons" replace />} />
           <Route path="/student/certificates" element={<CertificatesPage />} />
-          <Route path="/student/problem-library" element={<ProblemLibraryPage />} />
+          <Route path="/student/problem-library" element={<Navigate to="/student" replace />} />
           <Route path="/student/mentor" element={<MentorChatPage />} />
           <Route path="/student/messages" element={<MessagesPage />} />
           <Route path="/student/notifications" element={<NotificationsPage />} />

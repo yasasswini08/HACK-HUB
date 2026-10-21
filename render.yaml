@@ -1,0 +1,68 @@
+# =================================================================
+#        HackHub AI — Render Infrastructure as Code (render.yaml)
+# =================================================================
+# Complete Blueprint configuration for HackHub AI deployment on Render.
+# Deploys both the Node.js API backend and the Python FastAPI AI
+# Evaluation Engine with automated service discovery.
+# =================================================================
+
+services:
+  # ─────────────────────────────────────────────────────────────
+  # 1. HackHub AI — Node.js Express Backend
+  # ─────────────────────────────────────────────────────────────
+  - type: web
+    name: hackhub-backend
+    runtime: node
+    plan: free
+    rootDir: HackHub-AI-backend-comms/HackHub-AI
+    buildCommand: npm install
+    startCommand: node server.js
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: 5000
+      - key: MONGODB_URI
+        sync: false
+      - key: JWT_SECRET
+        generateValue: true
+      - key: FRONTEND_URL
+        value: https://hack-hub-gules.vercel.app
+      # Service-to-service discovery: Automatically injects the public URL of the Python AI service
+      - key: PYTHON_AI_SERVICE_URL
+        fromService:
+          type: web
+          name: hackhub-python-ai-service
+          property: host
+      - key: PYTHON_AI_SERVICE_KEY
+        sync: false
+      - key: PYTHON_AI_HEALTH_TIMEOUT_MS
+        value: "10000"
+      - key: GITHUB_CALLBACK_URL
+        value: https://hack-hub-0ort.onrender.com/api/auth/github/callback
+
+  # ─────────────────────────────────────────────────────────────
+  # 2. HackHub AI — Python FastAPI Evaluation Engine
+  # ─────────────────────────────────────────────────────────────
+  - type: web
+    name: hackhub-python-ai-service
+    runtime: python
+    plan: free
+    rootDir: HackHub-AI-backend-comms/python-ai-service
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    envVars:
+      - key: HOST
+        value: 0.0.0.0
+      - key: DEFAULT_LLM_PROVIDER
+        value: gemini
+      - key: GEMINI_MODEL
+        value: gemini-3.1-flash-lite
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GROK_API_KEY
+        sync: false
+      - key: XAI_API_KEY
+        sync: false
+      - key: SERVICE_API_KEY
+        sync: false
