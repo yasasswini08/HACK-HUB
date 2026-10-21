@@ -39,9 +39,10 @@ const {
   getCanonicalNextStage,
 } = require("../config/lifecycleStages");
 
-const fail = (message, statusCode = 400) => {
+const fail = (message, statusCode = 400, code = null) => {
   const err = new Error(message);
   err.statusCode = statusCode;
+  if (code) err.code = code;
   return err;
 };
 
@@ -164,9 +165,12 @@ const autoSyncLifecycleStage = async (hackathon, now = new Date()) => {
 // ---------------------------------------------
 // transitionLifecycle — the manual half. Organizer-
 // triggered stage change with full validation + audit
-// logging.
+// logging. Supports early activation schedule confirmation
+// via allowEarlyStart flag when starting before hackathonStart.
 // ---------------------------------------------
-const transitionLifecycle = async (hackathonId, organizerId, targetStage, reason) => {
+const transitionLifecycle = async (hackathonId, organizerId, targetStage, reason, options = {}) => {
+  const allowEarlyStart = typeof options === "object" ? !!options?.allowEarlyStart : !!options;
+
   const hackathon = await Hackathon.findById(hackathonId);
   if (!hackathon) throw fail("Hackathon not found", 404);
   if (hackathon.organizer.toString() !== organizerId.toString()) {
@@ -191,6 +195,26 @@ const transitionLifecycle = async (hackathonId, organizerId, targetStage, reason
       `Cannot move from "${currentStage}" to "${resolvedTarget}". Allowed next stage(s): ${allowed.join(", ") || "none"}.`,
       400
     );
+  }
+
+  // Schedule guard: If activating hackathon before scheduled start time,
+  // require explicit confirmation via allowEarlyStart: true
+  let isEarlyStart = false;
+  if (resolvedTarget === "hackathon_active") {
+    if (hackathon.hackathonStart && Date.now() < new Date(hackathon.hackathonStart).getTime()) {
+      isEarlyStart = true;
+      if (!allowEarlyStart) {
+        const err = fail(
+          `Hackathon is scheduled to start on ${new Date(hackathon.hackathonStart).toLocaleString()}. Early activation confirmation is required to start before the scheduled start time.`,
+          400,
+          "EARLY_ACTIVATION_CONFIRMATION_REQUIRED"
+        );
+        err.requiresConfirmation = true;
+        err.scheduledStart = hackathon.hackathonStart;
+        err.scheduledEnd = hackathon.hackathonEnd;
+        throw err;
+      }
+    }
   }
 
   // Backward moves ("undo") always require a reason, so
@@ -221,7 +245,17 @@ const transitionLifecycle = async (hackathonId, organizerId, targetStage, reason
 
   hackathon.lifecycleStage = resolvedTarget;
   hackathon.lifecycleStageEnteredAt = new Date();
+
+  // If entering hackathon_active, stamp actualStartedAt
+  if (resolvedTarget === "hackathon_active" && !hackathon.actualStartedAt) {
+    hackathon.actualStartedAt = new Date();
+  }
+
   await hackathon.save();
+
+  const transitionReason = isEarlyStart
+    ? (reason ? `${reason} (Early activation confirmed)` : "Early activation confirmed by organizer before scheduled start")
+    : (reason || "");
 
   await LifecycleEvent.create({
     hackathon: hackathon._id,
@@ -229,7 +263,7 @@ const transitionLifecycle = async (hackathonId, organizerId, targetStage, reason
     eventType: "stage_transition",
     previousStage: currentStage,
     newStage: resolvedTarget,
-    reason: reason || "",
+    reason: transitionReason,
   });
 
   return {
@@ -237,6 +271,8 @@ const transitionLifecycle = async (hackathonId, organizerId, targetStage, reason
     currentStage: resolvedTarget,
     allowedNextStages: getAllowedNextStages(hackathon),
     nextStage: getCanonicalNextStage(resolvedTarget, hackathon),
+    isEarlyStart,
+    actualStartedAt: hackathon.actualStartedAt,
   };
 };
 

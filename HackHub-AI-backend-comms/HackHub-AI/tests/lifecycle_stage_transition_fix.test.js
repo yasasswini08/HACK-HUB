@@ -57,7 +57,12 @@ function mockReqRes({ user, params = {}, body = {}, query = {} }) {
   const next = (err) => {
     if (err) {
       statusCode = err.statusCode || 500;
-      responseData = { success: false, message: err.message };
+      responseData = {
+        success: false,
+        message: err.message,
+        code: err.code,
+        requiresConfirmation: err.requiresConfirmation,
+      };
     }
   };
 
@@ -172,13 +177,28 @@ async function runTestSuite() {
 
     // ─────────────────────────────────────────────────────────────────
     // TEST 3: Advance stage from team_finalization to hackathon_active
+    // (Verifies schedule confirmation guard & early activation override)
     // ─────────────────────────────────────────────────────────────────
     try {
-      console.log("Test 3: Advance stage from team_finalization to hackathon_active");
-      const { req, res, next, getStatus, getData } = mockReqRes({
+      console.log("Test 3a: Advance to hackathon_active without allowEarlyStart rejects when start is in future");
+      const earlyAttempt = mockReqRes({
         user: { _id: organizer._id, role: "organizer" },
         params: { id: hackathon._id.toString() },
         body: { targetStage: "hackathon_active" },
+      });
+
+      await transitionLifecycle(earlyAttempt.req, earlyAttempt.res, earlyAttempt.next);
+      assert.strictEqual(earlyAttempt.getStatus(), 400, "Should return 400 when start is in the future");
+      const earlyData = earlyAttempt.getData();
+      assert.strictEqual(earlyData.code, "EARLY_ACTIVATION_CONFIRMATION_REQUIRED", "Error code must indicate confirmation required");
+      assert.strictEqual(earlyData.requiresConfirmation, true);
+      console.log("  ✓ PASS: Early activation correctly rejected without explicit confirmation\n");
+
+      console.log("Test 3b: Advance to hackathon_active with allowEarlyStart: true succeeds");
+      const { req, res, next, getStatus, getData } = mockReqRes({
+        user: { _id: organizer._id, role: "organizer" },
+        params: { id: hackathon._id.toString() },
+        body: { targetStage: "hackathon_active", allowEarlyStart: true },
       });
 
       await transitionLifecycle(req, res, next);
@@ -187,11 +207,13 @@ async function runTestSuite() {
       assert.strictEqual(resJson.success, true);
       assert.strictEqual(resJson.currentStage, "hackathon_active");
       assert.strictEqual(resJson.nextStage, "problem_allocation");
+      assert.strictEqual(resJson.isEarlyStart, true, "isEarlyStart flag should be true");
 
       // Verify DB persistence
       const reloaded = await Hackathon.findById(hackathon._id);
       assert.strictEqual(reloaded.lifecycleStage, "hackathon_active", "DB lifecycleStage must be hackathon_active");
       assert.strictEqual(reloaded.status, "ongoing", "DB status must be ongoing");
+      assert(reloaded.actualStartedAt instanceof Date, "actualStartedAt must be populated in DB");
 
       // Verify LifecycleEvent audit record
       const auditEvt = await LifecycleEvent.findOne({
@@ -200,8 +222,9 @@ async function runTestSuite() {
       });
       assert(auditEvt, "LifecycleEvent audit log entry must be created");
       assert.strictEqual(auditEvt.previousStage, "team_finalization");
+      assert(auditEvt.reason.includes("Early activation confirmed"), "Audit reason must record early activation");
 
-      console.log("  ✓ PASS: Advance to hackathon_active succeeded, persisted in DB, and logged in audit trail\n");
+      console.log("  ✓ PASS: Advance to hackathon_active with early start confirmed succeeded, actualStartedAt persisted, and logged in audit trail\n");
       passed++;
     } catch (err) {
       console.error("  ✗ FAIL Test 3:", err.message, "\n");

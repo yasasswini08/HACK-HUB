@@ -430,9 +430,13 @@ function OverviewTab({
   const forwardTransitions = allowed.filter((s) => STAGE_ORDER.indexOf(s) > currentIdx);
   const backwardTransitions = allowed.filter((s) => STAGE_ORDER.indexOf(s) < currentIdx);
 
-  const handleTransition = async (target: LifecycleStage, reason?: string) => {
+  const handleTransition = async (target: LifecycleStage, reason?: string, allowEarlyStart?: boolean) => {
     try {
-      await transitionMut.mutateAsync({ targetStage: target, reason: reason || undefined });
+      await transitionMut.mutateAsync({
+        targetStage: target,
+        reason: reason || undefined,
+        allowEarlyStart,
+      });
       toast(`Lifecycle moved to "${target.replace(/_/g, " ")}"`, "success");
       setConfirmTarget(null);
       setBackwardReason("");

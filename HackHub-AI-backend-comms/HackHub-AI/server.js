@@ -459,6 +459,8 @@ app.use((err, req, res, next) => {
   res.status(statusCode).json({
     success: false,
     message: err.message || "An unexpected server error occurred",
+    ...(err.code ? { code: err.code } : {}),
+    ...(err.requiresConfirmation ? { requiresConfirmation: true } : {}),
     // Show stack trace in development, hide it in production.
     // Set NODE_ENV=production in your .env for deployment.
     stack: process.env.NODE_ENV === "production" ? undefined : err.stack,

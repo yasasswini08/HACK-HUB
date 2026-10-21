@@ -45,8 +45,15 @@ export function useHackathonTimer(id: string | undefined) {
 export function useTransitionLifecycle(id: string) {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: ({ targetStage, reason }: { targetStage: LifecycleStage; reason?: string }) =>
-      hackathonsApi.transitionLifecycle(id, targetStage, reason),
+    mutationFn: ({
+      targetStage,
+      reason,
+      allowEarlyStart,
+    }: {
+      targetStage: LifecycleStage;
+      reason?: string;
+      allowEarlyStart?: boolean;
+    }) => hackathonsApi.transitionLifecycle(id, targetStage, reason, allowEarlyStart),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: hackathonKeys.detail(id) });
       qc.invalidateQueries({ queryKey: ["hackathons", id, "lifecycle-history"] });

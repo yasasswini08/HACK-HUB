@@ -118,11 +118,26 @@ export const hackathonsApi = {
   getTimer: (id: string) =>
     apiClient.get<{ success: boolean; timer: HackathonTimer }>(`/hackathons/${id}/timer`).then((r) => r.data),
 
-  transitionLifecycle: (id: string, targetStage: LifecycleStage, reason?: string) =>
+  transitionLifecycle: (
+    id: string,
+    targetStage: LifecycleStage,
+    reason?: string,
+    allowEarlyStart?: boolean
+  ) =>
     apiClient
-      .post<{ success: boolean; message: string; hackathon: Hackathon }>(`/hackathons/${id}/lifecycle/transition`, {
+      .post<{
+        success: boolean;
+        message: string;
+        hackathon: Hackathon;
+        currentStage?: LifecycleStage;
+        allowedNextStages?: LifecycleStage[];
+        nextStage?: LifecycleStage | null;
+        isEarlyStart?: boolean;
+        actualStartedAt?: string | null;
+      }>(`/hackathons/${id}/lifecycle/transition`, {
         targetStage,
         reason,
+        allowEarlyStart,
       })
       .then((r) => r.data),
 

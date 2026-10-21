@@ -99,6 +99,7 @@ export interface Hackathon {
   submissionDeadline: string | null;
   hackathonStart: string | null;
   hackathonEnd: string | null;
+  actualStartedAt?: string | null;
   numberOfRounds: number;
   status: HackathonStatus;
   lifecycleStage: LifecycleStage;

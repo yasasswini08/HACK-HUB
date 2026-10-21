@@ -974,8 +974,14 @@ const getTimer = async (req, res, next) => {
 // =============================================
 const transitionLifecycle = async (req, res, next) => {
   try {
-    const { targetStage, reason } = req.body;
-    const result = await lifecycleService.transitionLifecycle(req.params.id, req.user._id, targetStage, reason);
+    const { targetStage, reason, allowEarlyStart } = req.body;
+    const result = await lifecycleService.transitionLifecycle(
+      req.params.id,
+      req.user._id,
+      targetStage,
+      reason,
+      { allowEarlyStart: !!allowEarlyStart }
+    );
     const updatedHackathon = result.hackathon || result;
     res.status(200).json({
       success: true,
@@ -984,6 +990,8 @@ const transitionLifecycle = async (req, res, next) => {
       currentStage: result.currentStage || updatedHackathon.lifecycleStage,
       allowedNextStages: result.allowedNextStages,
       nextStage: result.nextStage,
+      isEarlyStart: result.isEarlyStart || false,
+      actualStartedAt: result.actualStartedAt || updatedHackathon.actualStartedAt,
     });
   } catch (error) {
     next(error);

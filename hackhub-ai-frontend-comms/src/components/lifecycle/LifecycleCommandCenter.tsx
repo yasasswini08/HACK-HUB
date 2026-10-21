@@ -12,6 +12,7 @@ import { Input } from "@/components/ui/Input";
 import { Label } from "@/components/ui/Label";
 import type { Hackathon, LifecycleStage, ReviewRound, Team, Registration, Submission, LifecycleEvent } from "@/types";
 import { formatDate, cn, toLocalDateTimeInput, fromLocalDateTimeInput } from "@/lib/utils";
+import { ScheduleConfirmationModal } from "./ScheduleConfirmationModal";
 
 export interface LifecycleCommandCenterProps {
   hackathon: Hackathon;
@@ -21,7 +22,7 @@ export interface LifecycleCommandCenterProps {
   submissions: Submission[];
   historyEvents?: LifecycleEvent[];
   isTransitioning?: boolean;
-  onTransition?: (targetStage: LifecycleStage, reason?: string) => Promise<void>;
+  onTransition?: (targetStage: LifecycleStage, reason?: string, allowEarlyStart?: boolean) => Promise<void>;
   onNavigateSection?: (section: any) => void;
   onUpdateDates?: (dates: { start?: string; deadline?: string }) => Promise<void>;
   onOpenEditDates?: () => void;
@@ -66,6 +67,7 @@ export function LifecycleCommandCenter({
   const [showEditStage, setShowEditStage] = useState(false);
   const [showTimelineModal, setShowTimelineModal] = useState(false);
   const [confirmAdvanceStage, setConfirmAdvanceStage] = useState<UnifiedStage | null>(null);
+  const [showScheduleModal, setShowScheduleModal] = useState(false);
 
   // Edit dates state
   const [editStartDate, setEditStartDate] = useState(
@@ -454,11 +456,31 @@ export function LifecycleCommandCenter({
       setConfirmAdvanceStage(null);
       return;
     }
+
+    // Schedule guard: If advancing to hackathon_active and start is in future, trigger schedule modal
+    if (
+      target.targetKey === "hackathon_active" &&
+      h.hackathonStart &&
+      Date.now() < new Date(h.hackathonStart).getTime()
+    ) {
+      setConfirmAdvanceStage(null);
+      setShowScheduleModal(true);
+      return;
+    }
+
     try {
       await onTransition(target.targetKey);
       setConfirmAdvanceStage(null);
     } catch (err: any) {
-      toast(err?.message || "Failed to advance stage", "error");
+      if (
+        err?.code === "EARLY_ACTIVATION_CONFIRMATION_REQUIRED" ||
+        err?.message?.includes("confirmation is required")
+      ) {
+        setConfirmAdvanceStage(null);
+        setShowScheduleModal(true);
+      } else {
+        toast(err?.message || "Failed to advance stage", "error");
+      }
     }
   };
 
@@ -910,7 +932,17 @@ export function LifecycleCommandCenter({
               <Button
                 type="button"
                 disabled={isTransitioning}
-                onClick={() => setConfirmAdvanceStage(nextStage)}
+                onClick={() => {
+                  if (
+                    nextStage.targetKey === "hackathon_active" &&
+                    h.hackathonStart &&
+                    Date.now() < new Date(h.hackathonStart).getTime()
+                  ) {
+                    setShowScheduleModal(true);
+                  } else {
+                    setConfirmAdvanceStage(nextStage);
+                  }
+                }}
                 className="w-full bg-[#18181B] hover:bg-black text-white py-2.5 rounded-xl font-bold text-xs flex items-center justify-center gap-2 transition-colors shadow-[2px_2px_0_var(--hackhub-ink)] disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 Advance Stage <ArrowRight className="h-3.5 w-3.5" />
@@ -1314,6 +1346,34 @@ export function LifecycleCommandCenter({
           </div>
         </div>
       </Dialog>
+
+      {/* 5. Schedule-Aware Hackathon Early Activation Confirmation Modal */}
+      <ScheduleConfirmationModal
+        isOpen={showScheduleModal}
+        onClose={() => setShowScheduleModal(false)}
+        hackathonStart={h.hackathonStart}
+        hackathonEnd={h.hackathonEnd}
+        isLoading={isTransitioning}
+        onEditSchedule={() => {
+          setShowScheduleModal(false);
+          if (onOpenEditDates) {
+            onOpenEditDates();
+          }
+        }}
+        onConfirmEarlyStart={async () => {
+          if (!onTransition) return;
+          try {
+            await onTransition(
+              "hackathon_active",
+              "Early activation confirmed by organizer before scheduled start",
+              true
+            );
+            setShowScheduleModal(false);
+          } catch (err: any) {
+            toast(err?.message || "Failed to start hackathon early", "error");
+          }
+        }}
+      />
     </div>
   );
 }

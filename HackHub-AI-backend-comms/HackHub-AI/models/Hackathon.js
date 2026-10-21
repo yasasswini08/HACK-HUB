@@ -360,6 +360,18 @@ const hackathonSchema = new mongoose.Schema(
     },
 
     // ------------------------------------------
+    // actualStartedAt: Timestamp when the hackathon
+    // was actually transitioned into hackathon_active.
+    // Distinct from hackathonStart (the scheduled start
+    // time), this records the real-world activation
+    // time (e.g. early activation by organizer).
+    // ------------------------------------------
+    actualStartedAt: {
+      type: Date,
+      default: null,
+    },
+
+    // ------------------------------------------
     // registrationFee: Amount the organizer requires
     // per team/participant to complete registration.
     // 0 means the hackathon is free — in that case the
