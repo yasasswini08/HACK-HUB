@@ -204,6 +204,18 @@ const validateMember = async (req, res, next) => {
   }
 };
 
+// @desc  Validate a 6-digit invite code (lookup & preview)
+// @route POST /api/registration-wizard/:hackathonId/validate-code
+// @access Private — Student only
+const validateCode = async (req, res, next) => {
+  try {
+    const result = await wizard.validateInviteCode(req.params.hackathonId, req.user._id, req.body.inviteCode);
+    res.status(200).json({ success: true, ...result });
+  } catch (error) {
+    next(error);
+  }
+};
+
 // @desc  Join team using 6-digit invite code (Requirement 6)
 // @route POST /api/registration-wizard/:hackathonId/join-by-code
 // @access Private — Student only
@@ -223,6 +235,7 @@ module.exports = {
   teamDetails,
   members,
   validateMember,
+  validateCode,
   joinByCode,
   skills,
   setStep,

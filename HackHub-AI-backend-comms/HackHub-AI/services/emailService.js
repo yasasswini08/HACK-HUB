@@ -509,10 +509,10 @@ const generateTeamInvitationEmail = ({
     ``,
     `How to join:`,
     `1. Log in to your existing HackHub account.`,
-    `2. Open the relevant hackathon.`,
-    `3. Navigate to the Join Team option.`,
+    `2. Open the hackathon registration for "${hackathon}".`,
+    `3. In Step 1 (Team Details), select the "Join with Code" option.`,
     `4. Enter the six-digit invite code shown above: ${code}`,
-    `5. Follow the instructions to complete joining or submit a join request.`,
+    `5. Verify the team details and confirm joining to proceed through Skills & Preferences and Review.`,
     ``,
     joinLink ? `Join Team Link: ${joinLink}` : ``,
     ``,
@@ -556,10 +556,10 @@ const generateTeamInvitationEmail = ({
         <h4 style="margin: 0 0 10px 0; font-size: 14px; text-transform: uppercase; color: #374151; font-weight: 700;">How to join:</h4>
         <ol style="margin: 0; padding-left: 20px; line-height: 1.8; font-size: 14px; color: #4B5563;">
           <li>Log in to your existing HackHub account.</li>
-          <li>Open the relevant hackathon: <strong>${hackathon}</strong>.</li>
-          <li>Navigate to the <strong>Join Team</strong> option.</li>
+          <li>Open the hackathon registration for: <strong>${hackathon}</strong>.</li>
+          <li>In <strong>Step 1 (Team Details)</strong>, select the <strong>Join with Code</strong> option.</li>
           <li>Enter the six-digit invite code shown above: <strong style="font-family: monospace; color: #1E3A8A;">${code}</strong>.</li>
-          <li>Follow the instructions to complete joining or submit a join request.</li>
+          <li>Verify the team details and confirm joining to proceed through Skills & Preferences and Review.</li>
         </ol>
       </div>
 

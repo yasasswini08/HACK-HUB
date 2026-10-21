@@ -51,6 +51,7 @@ import {
   useSetTeamDetails,
   useSetMembers,
   useValidateMember,
+  useValidateCode,
   useJoinByCode,
   useSetSkills,
   useSetWizardStep,
@@ -222,6 +223,18 @@ export function RegistrationWizardPage() {
   // Step 1 Join by 6-digit Code State
   const [joinCodeInput, setJoinCodeInput] = useState("");
   const [showJoinCodeModal, setShowJoinCodeModal] = useState(false);
+  const [validatedTeam, setValidatedTeam] = useState<{
+    id: string;
+    teamName: string;
+    description: string;
+    leaderName: string;
+    leaderEmail: string;
+    memberCount: number;
+    maxTeamSize: number;
+    isPaid: boolean;
+  } | null>(null);
+  const [joinCodeError, setJoinCodeError] = useState<string | null>(null);
+  const validateCodeMut = useValidateCode(hackathonId);
 
   // Step 3 Verified Teammates State
   interface VerifiedTeammate {
@@ -416,9 +429,15 @@ export function RegistrationWizardPage() {
     }
   };
 
+  const isLeader = Boolean(
+    team?.leader &&
+    user?._id &&
+    (typeof team.leader === "object" ? (team.leader as any)._id === user._id : team.leader === user._id)
+  );
+
   const handleBackFromSkills = async () => {
     try {
-      if (registration?.teamFormationMode === "existing_team") {
+      if (registration?.teamFormationMode === "existing_team" && isLeader) {
         await setStepMut.mutateAsync("team_details");
       } else {
         await setStepMut.mutateAsync("team_choice");
@@ -429,19 +448,44 @@ export function RegistrationWizardPage() {
     }
   };
 
-  const handleJoinByCode = async () => {
+  const handleValidateCode = async (codeOverride?: string) => {
+    const code = (codeOverride !== undefined ? codeOverride : joinCodeInput).trim();
+    setJoinCodeError(null);
+    setValidatedTeam(null);
+    if (!code || !/^\d{6}$/.test(code)) {
+      setJoinCodeError("Please enter a valid 6-digit numeric invite code (e.g. 004812).");
+      return;
+    }
+    try {
+      const res = await validateCodeMut.mutateAsync(code);
+      if (res.valid && res.team) {
+        setValidatedTeam(res.team);
+      } else {
+        setJoinCodeError(res.message || "Invalid invite code for this hackathon.");
+      }
+    } catch (err: any) {
+      const msg = err?.response?.data?.message || err?.message || "Failed to validate invite code.";
+      setJoinCodeError(msg);
+    }
+  };
+
+  const handleConfirmJoin = async () => {
     const code = joinCodeInput.trim();
-    if (!code || code.length !== 6) {
+    if (!code || !/^\d{6}$/.test(code)) {
       return toast("Please enter a valid 6-digit invite code", "error");
     }
     try {
       const res = await joinByCodeMut.mutateAsync(code);
-      toast(res.message || "Successfully joined team!", "success");
+      toast(res.message || `Successfully joined ${validatedTeam?.teamName || "team"}!`, "success");
       setShowJoinCodeModal(false);
       setJoinCodeInput("");
+      setValidatedTeam(null);
+      setJoinCodeError(null);
       refetch();
     } catch (err: any) {
-      toast(err?.response?.data?.message || err?.message || "Failed to join team", "error");
+      const msg = err?.response?.data?.message || err?.message || "Failed to join team";
+      setJoinCodeError(msg);
+      toast(msg, "error");
     }
   };
 
@@ -518,6 +562,18 @@ export function RegistrationWizardPage() {
   };
 
   const handleMembers = async () => {
+    if (registration?.teamFormationMode === "existing_team" && !isLeader) {
+      // Non-leader teammate reviews the roster and proceeds to confirmation
+      try {
+        const nextStep = (team?.isPaid || (h && h.registrationFee <= 0)) ? "confirmation" : "payment";
+        await setStepMut.mutateAsync(nextStep);
+        refetch();
+      } catch (err: any) {
+        toast(err?.response?.data?.message || err?.message || "Failed to continue", "error");
+      }
+      return;
+    }
+
     const totalCount = 1 + verifiedTeammates.length;
     if (h && totalCount < h.minTeamSize) {
       return toast(
@@ -704,7 +760,12 @@ export function RegistrationWizardPage() {
 
                   <button
                     type="button"
-                    onClick={() => setShowJoinCodeModal(true)}
+                    onClick={() => {
+                      setJoinCodeInput("");
+                      setValidatedTeam(null);
+                      setJoinCodeError(null);
+                      setShowJoinCodeModal(true);
+                    }}
                     disabled={joinByCodeMut.isPending || !h.teamFormationModes.includes("existing_team")}
                     className="flex flex-col items-start gap-2.5 rounded-xl border-2 border-[var(--hackhub-ink)] p-4 text-left transition-all hover:bg-emerald-50/50 hover:shadow-[2px_2px_0_var(--hackhub-ink)] disabled:opacity-40"
                   >
@@ -916,7 +977,13 @@ export function RegistrationWizardPage() {
                   )}
                   <div className="flex justify-between items-center">
                     <span className="font-bold text-[var(--hackhub-ink)]">Team Leader:</span>
-                    <span className="font-semibold">{user?.name} (You)</span>
+                    <span className="font-semibold">
+                      {isLeader
+                        ? `${user?.name || "Student"} (You)`
+                        : (typeof team?.leader === "object" && team.leader && "name" in team.leader
+                          ? (team.leader as any).name
+                          : "Team Leader")}
+                    </span>
                   </div>
                   <div className="flex justify-between items-center pt-1 border-t border-slate-200/60">
                     <span className="font-bold text-[var(--hackhub-ink)]">Current Roster:</span>
@@ -960,91 +1027,111 @@ export function RegistrationWizardPage() {
                   </div>
                 )}
 
-                {/* Verified Email Input */}
-                <div className="space-y-2">
-                  <Label className="text-xs font-bold uppercase tracking-wider text-[var(--hackhub-ink)]">
-                    Add Teammates by Registered Email
-                  </Label>
-                  <p className="text-xs text-[--color-muted]">
-                    Enter the email address of a registered HackHub student. Every added teammate must already have a valid HackHub account.
-                  </p>
-
-                  <div className="flex gap-2">
-                    <Input
-                      type="email"
-                      value={newTeammateEmail}
-                      onChange={(e) => {
-                        setNewTeammateEmail(e.target.value);
-                        if (teammateValidationError) setTeammateValidationError(null);
-                      }}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter") {
-                          e.preventDefault();
-                          handleVerifyAndAddTeammate();
-                        }
-                      }}
-                      placeholder="teammate@college.edu"
-                      disabled={isValidatingTeammate || (1 + verifiedTeammates.length) >= h.maxTeamSize}
-                    />
-                    <Button
-                      type="button"
-                      variant="outline"
-                      onClick={handleVerifyAndAddTeammate}
-                      disabled={isValidatingTeammate || !newTeammateEmail.trim() || (1 + verifiedTeammates.length) >= h.maxTeamSize}
-                      className="shrink-0 font-bold text-xs gap-1.5"
-                    >
-                      {isValidatingTeammate ? (
-                        <>
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" /> Verifying...
-                        </>
-                      ) : (
-                        <>
-                          <UserCheck className="h-3.5 w-3.5" /> Verify & Add
-                        </>
-                      )}
-                    </Button>
-                  </div>
-
-                  {/* Actionable Error Display */}
-                  {teammateValidationError && (
-                    <div className="rounded-xl border border-red-200 bg-red-50 p-3 text-xs text-red-900 flex items-start gap-2">
-                      <AlertCircle className="h-4 w-4 text-red-600 shrink-0 mt-0.5" />
-                      <div className="leading-relaxed font-medium">
-                        {teammateValidationError}
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Verified Teammates List */}
-                  <div className="pt-2 space-y-2">
-                    <p className="text-xs font-bold uppercase tracking-wider text-[var(--hackhub-ink)]">
-                      Confirmed Teammates ({verifiedTeammates.length})
+                {/* Verified Email Input (Leader Only) */}
+                {isLeader ? (
+                  <div className="space-y-2">
+                    <Label className="text-xs font-bold uppercase tracking-wider text-[var(--hackhub-ink)]">
+                      Add Teammates by Registered Email
+                    </Label>
+                    <p className="text-xs text-[--color-muted]">
+                      Enter the email address of a registered HackHub student. Every added teammate must already have a valid HackHub account.
                     </p>
-                    {verifiedTeammates.length === 0 ? (
-                      <div className="rounded-xl border border-dashed border-slate-200 p-4 text-center text-xs text-[--color-muted]">
-                        No teammates added yet. Add teammates above or share your 6-digit invite code.
+
+                    <div className="flex gap-2">
+                      <Input
+                        type="email"
+                        value={newTeammateEmail}
+                        onChange={(e) => {
+                          setNewTeammateEmail(e.target.value);
+                          if (teammateValidationError) setTeammateValidationError(null);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            handleVerifyAndAddTeammate();
+                          }
+                        }}
+                        placeholder="teammate@college.edu"
+                        disabled={isValidatingTeammate || (1 + verifiedTeammates.length) >= h.maxTeamSize}
+                      />
+                      <Button
+                        type="button"
+                        variant="outline"
+                        onClick={handleVerifyAndAddTeammate}
+                        disabled={isValidatingTeammate || !newTeammateEmail.trim() || (1 + verifiedTeammates.length) >= h.maxTeamSize}
+                        className="shrink-0 font-bold text-xs gap-1.5"
+                      >
+                        {isValidatingTeammate ? (
+                          <>
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" /> Verifying...
+                          </>
+                        ) : (
+                          <>
+                            <UserCheck className="h-3.5 w-3.5" /> Verify & Add
+                          </>
+                        )}
+                      </Button>
+                    </div>
+
+                    {/* Actionable Error Display */}
+                    {teammateValidationError && (
+                      <div className="rounded-xl border border-red-200 bg-red-50 p-3 text-xs text-red-900 flex items-start gap-2">
+                        <AlertCircle className="h-4 w-4 text-red-600 shrink-0 mt-0.5" />
+                        <div className="leading-relaxed font-medium">
+                          {teammateValidationError}
+                        </div>
                       </div>
-                    ) : (
-                      <div className="space-y-2">
-                        {verifiedTeammates.map((mate) => (
-                          <div
-                            key={mate.email}
-                            className="flex items-center justify-between rounded-xl border border-emerald-200 bg-emerald-50/50 p-2.5 text-xs"
-                          >
-                            <div className="flex items-center gap-2.5 min-w-0">
-                              <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-100 text-emerald-800 font-bold shrink-0">
-                                {mate.name.slice(0, 2).toUpperCase()}
-                              </div>
-                              <div className="min-w-0">
-                                <div className="flex items-center gap-1.5">
-                                  <span className="font-bold text-slate-800 truncate">{mate.name}</span>
+                    )}
+                  </div>
+                ) : (
+                  <div className="rounded-xl border border-blue-200 bg-blue-50/70 p-3.5 text-xs text-blue-900 flex items-start gap-2.5">
+                    <ShieldCheck className="h-4 w-4 text-blue-600 shrink-0 mt-0.5" />
+                    <div className="space-y-0.5">
+                      <p className="font-bold">Team Member Confirmed</p>
+                      <p className="text-[11px] text-blue-800">
+                        You have successfully joined <strong>{team?.teamName}</strong>. Review your team roster below and continue to confirm your participation.
+                      </p>
+                    </div>
+                  </div>
+                )}
+
+                {/* Verified Teammates List */}
+                <div className="pt-2 space-y-2">
+                  <p className="text-xs font-bold uppercase tracking-wider text-[var(--hackhub-ink)]">
+                    Confirmed Teammates ({verifiedTeammates.length})
+                  </p>
+                  {verifiedTeammates.length === 0 ? (
+                    <div className="rounded-xl border border-dashed border-slate-200 p-4 text-center text-xs text-[--color-muted]">
+                      No teammates added yet. Add teammates above or share your 6-digit invite code.
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      {verifiedTeammates.map((mate) => (
+                        <div
+                          key={mate.email}
+                          className="flex items-center justify-between rounded-xl border border-emerald-200 bg-emerald-50/50 p-2.5 text-xs"
+                        >
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-100 text-emerald-800 font-bold shrink-0">
+                              {mate.name.slice(0, 2).toUpperCase()}
+                            </div>
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5">
+                                <span className="font-bold text-slate-800 truncate">{mate.name}</span>
+                                {user?.email && mate.email.toLowerCase() === user.email.toLowerCase() ? (
+                                  <Badge tone="primary" className="text-[10px] py-0 px-1.5">
+                                    You
+                                  </Badge>
+                                ) : (
                                   <Badge tone="success" className="text-[10px] py-0 px-1.5">
                                     <Check className="h-2.5 w-2.5 mr-0.5 inline" /> Verified
                                   </Badge>
-                                </div>
-                                <span className="text-[11px] text-slate-500 truncate block">{mate.email}</span>
+                                )}
                               </div>
+                              <span className="text-[11px] text-slate-500 truncate block">{mate.email}</span>
                             </div>
+                          </div>
+                          {isLeader && (
                             <button
                               type="button"
                               onClick={() => handleRemoveTeammate(mate.email)}
@@ -1053,11 +1140,11 @@ export function RegistrationWizardPage() {
                             >
                               <X className="h-4 w-4" />
                             </button>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
               </div>
             ) : (
@@ -1249,12 +1336,12 @@ export function RegistrationWizardPage() {
         )}
 
         {/* ========================================================= */}
-        {/* STEP 5: COMPLETE (confirmation / finalized) */}
+        {/* STEP 4: CONFIRMATION (review / lock in) */}
         {/* ========================================================= */}
         {step === "confirmation" && (
           <div className="space-y-5">
             <div>
-              <CardTitle>Step 5 — Complete Registration</CardTitle>
+              <CardTitle>Step 4 — Confirm Registration</CardTitle>
               <CardDescription>
                 Review your final registration details, then lock in your spot.
               </CardDescription>
@@ -1329,7 +1416,7 @@ export function RegistrationWizardPage() {
         {registration?.status === "registered" && (
           <div className="flex flex-col items-center gap-4 py-6 text-center">
             <PartyPopper className="h-12 w-12 text-[var(--hackhub-orange)] animate-bounce" />
-            <CardTitle className="text-2xl font-bold">Registration Confirmed!</CardTitle>
+            <CardTitle className="text-2xl font-bold">Step 5 — Registration Confirmed!</CardTitle>
             <CardDescription className="max-w-md">
               You are officially registered for <strong>{h.title}</strong>. Your workspace is ready.
             </CardDescription>
@@ -1349,51 +1436,158 @@ export function RegistrationWizardPage() {
       {/* Dialog for Joining with 6-Digit Code */}
       <Dialog
         open={showJoinCodeModal}
-        onClose={() => !joinByCodeMut.isPending && setShowJoinCodeModal(false)}
+        onClose={() => !joinByCodeMut.isPending && !validateCodeMut.isPending && setShowJoinCodeModal(false)}
         title="Join Team with 6-Digit Code"
       >
         <div className="space-y-4 p-1">
           <p className="text-xs text-[--color-muted]">
-            Enter the 6-digit invite code provided by your team leader to immediately join their team roster.
+            Enter the 6-digit invite code provided by your team leader to verify the team and join their roster.
           </p>
+
           <div>
             <Label className="text-xs font-bold uppercase tracking-wider text-[var(--hackhub-ink)]">
               6-Digit Team Invite Code
             </Label>
-            <Input
-              value={joinCodeInput}
-              onChange={(e) => setJoinCodeInput(e.target.value.replace(/\D/g, "").slice(0, 6))}
-              placeholder="e.g. 481923"
-              className="mt-1 text-center font-mono tracking-widest text-lg font-bold"
-              maxLength={6}
-            />
+            <div className="mt-1 flex gap-2">
+              <Input
+                value={joinCodeInput}
+                onChange={(e) => {
+                  const val = e.target.value.replace(/\D/g, "").slice(0, 6);
+                  setJoinCodeInput(val);
+                  setValidatedTeam(null);
+                  setJoinCodeError(null);
+                  if (val.length === 6) {
+                    handleValidateCode(val);
+                  }
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    if (joinCodeInput.length === 6) {
+                      handleValidateCode();
+                    }
+                  }
+                }}
+                placeholder="e.g. 004812"
+                className="text-center font-mono tracking-widest text-lg font-bold"
+                maxLength={6}
+                autoFocus
+              />
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => handleValidateCode()}
+                disabled={validateCodeMut.isPending || joinCodeInput.length !== 6}
+                className="shrink-0 font-bold text-xs"
+              >
+                {validateCodeMut.isPending ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  "Verify"
+                )}
+              </Button>
+            </div>
+            <p className="text-[11px] text-[--color-muted] mt-1">
+              Preserves leading zeroes (e.g. 004812). Enter all 6 numeric digits.
+            </p>
           </div>
+
+          {/* Validation Error Alert */}
+          {joinCodeError && (
+            <div className="rounded-xl border border-red-200 bg-red-50 p-3 text-xs text-red-900 flex items-start gap-2">
+              <AlertCircle className="h-4 w-4 text-red-600 shrink-0 mt-0.5" />
+              <div className="leading-relaxed font-medium">
+                {joinCodeError}
+              </div>
+            </div>
+          )}
+
+          {/* Validated Team Preview Card */}
+          {validatedTeam && (
+            <div className="rounded-xl border-2 border-emerald-300 bg-emerald-50/70 p-4 space-y-3">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-1.5 text-emerald-800 font-bold text-xs uppercase tracking-wider">
+                  <ShieldCheck className="h-4 w-4 text-emerald-600" />
+                  <span>Team Found & Verified</span>
+                </div>
+                <Badge tone="success" className="text-[10px]">
+                  Available to Join
+                </Badge>
+              </div>
+
+              <div className="bg-white rounded-lg p-3 border border-emerald-200 space-y-1.5 text-xs">
+                <div className="flex justify-between items-center">
+                  <span className="text-[--color-muted] font-medium">Team Name:</span>
+                  <span className="font-bold text-[var(--hackhub-ink)] text-sm">{validatedTeam.teamName}</span>
+                </div>
+                <div className="flex justify-between items-center">
+                  <span className="text-[--color-muted] font-medium">Team Leader:</span>
+                  <span className="font-semibold text-slate-800">{validatedTeam.leaderName}</span>
+                </div>
+                <div className="flex justify-between items-center">
+                  <span className="text-[--color-muted] font-medium">Current Roster:</span>
+                  <span className="font-bold text-emerald-700">
+                    {validatedTeam.memberCount} / {validatedTeam.maxTeamSize} Members
+                  </span>
+                </div>
+                {validatedTeam.description && (
+                  <div className="pt-1 border-t border-slate-100 text-[11px] text-[--color-muted]">
+                    "{validatedTeam.description}"
+                  </div>
+                )}
+              </div>
+
+              <p className="text-xs text-emerald-950 font-medium">
+                Do you want to join <strong>{validatedTeam.teamName}</strong>? Your membership will be confirmed and you will continue to Skills & Preferences.
+              </p>
+            </div>
+          )}
+
           <div className="flex justify-end gap-2.5 pt-2">
             <Button
               type="button"
               variant="outline"
-              disabled={joinByCodeMut.isPending}
+              disabled={joinByCodeMut.isPending || validateCodeMut.isPending}
               onClick={() => setShowJoinCodeModal(false)}
               className="text-xs font-bold"
             >
               Cancel
             </Button>
-            <Button
-              type="button"
-              disabled={joinByCodeMut.isPending || joinCodeInput.trim().length !== 6}
-              onClick={handleJoinByCode}
-              className="bg-[var(--hackhub-orange)] hover:bg-[var(--hackhub-orange)]/90 text-white font-bold text-xs gap-1.5"
-            >
-              {joinByCodeMut.isPending ? (
-                <>
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" /> Joining...
-                </>
-              ) : (
-                <>
-                  <Check className="h-3.5 w-3.5" /> Join Team
-                </>
-              )}
-            </Button>
+            {validatedTeam ? (
+              <Button
+                type="button"
+                disabled={joinByCodeMut.isPending}
+                onClick={handleConfirmJoin}
+                className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs gap-1.5 shadow-sm"
+              >
+                {joinByCodeMut.isPending ? (
+                  <>
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" /> Joining...
+                  </>
+                ) : (
+                  <>
+                    <Check className="h-3.5 w-3.5" /> Confirm & Join Team
+                  </>
+                )}
+              </Button>
+            ) : (
+              <Button
+                type="button"
+                disabled={validateCodeMut.isPending || joinCodeInput.trim().length !== 6}
+                onClick={() => handleValidateCode()}
+                className="bg-[var(--hackhub-orange)] hover:bg-[var(--hackhub-orange)]/90 text-white font-bold text-xs gap-1.5"
+              >
+                {validateCodeMut.isPending ? (
+                  <>
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" /> Verifying...
+                  </>
+                ) : (
+                  <>
+                    <Key className="h-3.5 w-3.5" /> Verify Code
+                  </>
+                )}
+              </Button>
+            )}
           </div>
         </div>
       </Dialog>

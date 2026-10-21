@@ -34,6 +34,7 @@ const {
   teamDetails,
   members,
   validateMember,
+  validateCode,
   joinByCode,
   skills,
   setStep,
@@ -57,6 +58,7 @@ router.patch("/:hackathonId/team-choice", protect, authorize("student"), teamCho
 router.patch("/:hackathonId/team-details", protect, authorize("student"), teamDetails);
 router.patch("/:hackathonId/members", protect, authorize("student"), members);
 router.post("/:hackathonId/validate-member", protect, authorize("student"), validateMember);
+router.post("/:hackathonId/validate-code", protect, authorize("student"), validateCode);
 router.post("/:hackathonId/join-by-code", protect, authorize("student"), joinByCode);
 router.patch("/:hackathonId/skills", protect, authorize("student"), skills);
 router.patch("/:hackathonId/step", protect, authorize("student"), setStep);

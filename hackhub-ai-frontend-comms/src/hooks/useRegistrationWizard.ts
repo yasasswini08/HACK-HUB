@@ -55,6 +55,12 @@ export function useValidateMember(hackathonId: string) {
   });
 }
 
+export function useValidateCode(hackathonId: string) {
+  return useMutation({
+    mutationFn: (inviteCode: string) => registrationWizardApi.validateCode(hackathonId, inviteCode),
+  });
+}
+
 export function useJoinByCode(hackathonId: string) {
   const qc = useQueryClient();
   return useMutation({

@@ -24,7 +24,7 @@ const AuditLog = require("../models/AuditLog");
 const { sendMemberRemovedEmail, sendTeamInvitationEmail } = require("../services/emailService");
 const { notify } = require("../services/notificationService");
 const { generateUniqueInviteCode } = require("../utils/inviteCodeGenerator");
-const { joinByInviteCode, validateTeammate } = require("../services/registrationWizardService");
+const { joinByInviteCode, validateTeammate, validateInviteCode } = require("../services/registrationWizardService");
 const { generateAiTeamProposals, applyAcceptedProposals } = require("../services/aiTeamMatchingService");
 
 // The service contains legacy team formation logic.
@@ -1479,6 +1479,22 @@ const validateMemberAccount = async (req, res, next) => {
 };
 
 // =============================================
+// @desc    Validate 6-digit invite code (Requirement 6)
+// @route   POST /api/teams/:hackathonId/validate-code
+// @access  Private — Student only
+// =============================================
+const validateCode = async (req, res, next) => {
+  try {
+    const { hackathonId } = req.params;
+    const { inviteCode } = req.body;
+    const result = await validateInviteCode(hackathonId, req.user._id, inviteCode);
+    res.status(200).json({ success: true, ...result });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// =============================================
 // @desc    Join team using 6-digit invite code (Requirement 6)
 // @route   POST /api/teams/:hackathonId/join-by-code
 // @access  Private — Student only
@@ -2114,6 +2130,7 @@ module.exports = {
   removeTeamMember,
   replaceTeamMember,
   validateMemberAccount,
+  validateCode,
   inviteTeammateByEmail,
   updateTeamName,
   joinTeamByCode,

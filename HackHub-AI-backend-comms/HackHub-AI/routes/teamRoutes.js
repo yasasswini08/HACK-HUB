@@ -31,6 +31,7 @@ const {
   removeTeamMember,
   replaceTeamMember,
   validateMemberAccount,
+  validateCode,
   inviteTeammateByEmail,
   updateTeamName,
   joinTeamByCode,
@@ -165,6 +166,17 @@ router.patch(
   protect,
   authorize("student", "organizer", "admin"),
   updateTeamName
+);
+
+// =============================================
+// POST /api/teams/:hackathonId/validate-code
+// =============================================
+// Student validates 6-digit invite code before joining (Requirement 6)
+router.post(
+  "/:hackathonId/validate-code",
+  protect,
+  authorize("student"),
+  validateCode
 );
 
 // =============================================

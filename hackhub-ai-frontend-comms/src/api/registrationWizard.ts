@@ -51,6 +51,25 @@ export const registrationWizardApi = {
       )
       .then((r) => r.data),
 
+  validateCode: (hackathonId: string, inviteCode: string) =>
+    apiClient
+      .post<{
+        success: boolean;
+        valid: boolean;
+        team: {
+          id: string;
+          teamName: string;
+          description: string;
+          leaderName: string;
+          leaderEmail: string;
+          memberCount: number;
+          maxTeamSize: number;
+          isPaid: boolean;
+        };
+        message?: string;
+      }>(`/registration-wizard/${hackathonId}/validate-code`, { inviteCode })
+      .then((r) => r.data),
+
   joinByCode: (hackathonId: string, inviteCode: string) =>
     apiClient
       .post<{ success: boolean; message: string; registration: Registration; team: Team }>(
