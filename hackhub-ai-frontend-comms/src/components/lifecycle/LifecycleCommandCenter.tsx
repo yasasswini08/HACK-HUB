@@ -347,7 +347,7 @@ export function LifecycleCommandCenter({
       const nowMs = Date.now();
       const startAtMs = round.startAt ? new Date(round.startAt).getTime() : (round.startDate ? new Date(round.startDate).getTime() : 0);
       const deadlineMs = round.deadline ? new Date(round.deadline).getTime() : 0;
-      const isScheduled = round.submissionStatus === "open" && startAtMs > 0 && nowMs < startAtMs;
+      const isScheduled = startAtMs > 0 && nowMs < startAtMs;
       const isPastDeadline = deadlineMs > 0 && nowMs > deadlineMs;
       const isSubOpen = typeof round.isSubmissionOpen === "boolean"
         ? round.isSubmissionOpen

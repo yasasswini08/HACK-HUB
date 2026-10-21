@@ -207,6 +207,7 @@ export function fromLocalDateTimeInput(localInput?: string | null, tz?: string):
 /**
  * Formats a timestamp into an unambiguous, human-readable date & time string in the target timezone,
  * including timezone name/abbreviation when available.
+ * If the configured target timezone differs from the user's browser timezone, appends the local equivalent.
  */
 export function formatDateTimeWithTz(
   dateVal: string | Date | null | undefined,
@@ -231,7 +232,26 @@ export function formatDateTimeWithTz(
       timeZoneName: "short",
     });
 
-    return formatter.format(d);
+    const primary = formatter.format(d);
+    const browserTz = typeof Intl !== "undefined" ? Intl.DateTimeFormat().resolvedOptions().timeZone : "UTC";
+    if (browserTz && targetTz && browserTz !== targetTz) {
+      try {
+        const localFormatter = new Intl.DateTimeFormat("en-IN", {
+          timeZone: browserTz,
+          hour: "2-digit",
+          minute: "2-digit",
+          ...(withSeconds ? { second: "2-digit" } : {}),
+          hour12: true,
+          timeZoneName: "short",
+        });
+        const localTime = localFormatter.format(d);
+        return `${primary} (${localTime} local)`;
+      } catch {
+        return primary;
+      }
+    }
+
+    return primary;
   } catch {
     try {
       const d = typeof dateVal === "string" ? new Date(dateVal) : dateVal;

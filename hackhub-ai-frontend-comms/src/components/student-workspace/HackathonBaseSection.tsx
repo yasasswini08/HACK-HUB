@@ -88,34 +88,10 @@ function useCountdownTimer(
       return;
     }
 
-    if (submissionStatus === "closed") {
-      setTimeLeft({
-        days: 0,
-        hours: 0,
-        minutes: 0,
-        seconds: 0,
-        formatted: "Submissions Closed",
-        isExpired: true,
-      });
-      return;
-    }
-
-    if (!targetDeadline) {
-      setTimeLeft({
-        days: 0,
-        hours: 0,
-        minutes: 0,
-        seconds: 0,
-        formatted: "Closes at Round End",
-        isExpired: false,
-      });
-      return;
-    }
-
     const calc = () => {
       const now = new Date().getTime();
 
-      // Check if startAt is in the future
+      // Check if startAt is in the future (scheduled state)
       if (startAt) {
         const startTime = new Date(startAt).getTime();
         if (now < startTime) {
@@ -133,6 +109,30 @@ function useCountdownTimer(
           });
           return;
         }
+      }
+
+      if (submissionStatus === "closed") {
+        setTimeLeft({
+          days: 0,
+          hours: 0,
+          minutes: 0,
+          seconds: 0,
+          formatted: "Submissions Closed",
+          isExpired: true,
+        });
+        return;
+      }
+
+      if (!targetDeadline) {
+        setTimeLeft({
+          days: 0,
+          hours: 0,
+          minutes: 0,
+          seconds: 0,
+          formatted: "Closes at Round End",
+          isExpired: false,
+        });
+        return;
       }
 
       const target = new Date(targetDeadline).getTime();

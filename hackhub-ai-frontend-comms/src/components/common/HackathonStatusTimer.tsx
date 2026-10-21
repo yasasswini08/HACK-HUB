@@ -107,27 +107,33 @@ export function HackathonStatusTimer({
         const isFutureOpening = roundStartMs !== null && now < roundStartMs;
         const isPassedDeadline = roundEndMs !== null && now > roundEndMs;
 
+        // 1. If scheduled opening time is in the future, display Scheduled regardless of manual toggle
+        if (isFutureOpening) {
+          return {
+            label: `Round ${activeRound.roundNumber} Submissions Scheduled`,
+            tone: "amber",
+            icon: Clock,
+          };
+        }
+
+        // 2. If deadline passed, submissions are closed
+        if (isPassedDeadline) {
+          return {
+            label: `Round ${activeRound.roundNumber} Submissions Closed`,
+            tone: "amber",
+            icon: Lock,
+          };
+        }
+
+        // 3. During valid submission window: check organizer submissionStatus
         if (activeRound.submissionStatus === "open") {
-          if (isFutureOpening) {
-            return {
-              label: `Round ${activeRound.roundNumber} Submissions Scheduled`,
-              tone: "amber",
-              icon: Clock,
-            };
-          }
-          if (isPassedDeadline) {
-            return {
-              label: `Round ${activeRound.roundNumber} Submissions Closed`,
-              tone: "amber",
-              icon: Lock,
-            };
-          }
           return {
             label: `Round ${activeRound.roundNumber} Submissions Open`,
             tone: "orange",
             icon: Unlock,
           };
         }
+
         if (activeRound.submissionStatus === "closed") {
           if (role === "judge") {
             return {

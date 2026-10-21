@@ -1233,6 +1233,10 @@ const updateRoundSchedule = async (roundId, hackathonId, organizerId, scheduleDa
 
   if (timezone) {
     round.timezone = timezone;
+    if (hackathon && round.roundNumber === 1 && hackathon.timezone !== timezone) {
+      hackathon.timezone = timezone;
+      await hackathon.save();
+    }
   }
   if (purpose !== undefined) {
     round.purpose = purpose;

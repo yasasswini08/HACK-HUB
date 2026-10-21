@@ -52,7 +52,7 @@ const formatWindowTime = (d, tz) => {
   if (isNaN(dateObj.getTime())) return String(d);
   const targetTz = tz || "UTC";
   try {
-    return dateObj.toLocaleString("en-US", {
+    const primary = dateObj.toLocaleString("en-US", {
       timeZone: targetTz,
       year: "numeric",
       month: "2-digit",
@@ -63,6 +63,19 @@ const formatWindowTime = (d, tz) => {
       hour12: true,
       timeZoneName: "short",
     });
+
+    if (targetTz === "UTC") {
+      const istFormatted = dateObj.toLocaleString("en-US", {
+        timeZone: "Asia/Kolkata",
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+        hour12: true,
+      });
+      return `${primary} (${istFormatted} IST)`;
+    }
+
+    return primary;
   } catch (_) {}
   return dateObj.toLocaleString();
 };
@@ -87,36 +100,6 @@ const evaluateSubmissionAvailability = (targetRound, hackathon, now = new Date()
       statusCode: 400,
       reason: "ROUND_NOT_ACTIVE",
       message: `Round ${targetRound.roundNumber} ("${targetRound.title}") is not active. Submissions are only accepted when the round is active.`,
-    };
-  }
-
-  // Submission window: must be open
-  if (targetRound.submissionStatus !== "open") {
-    return {
-      isOpen: false,
-      statusCode: 400,
-      reason: "ROUND_SUBMISSIONS_CLOSED",
-      message: `Submissions for Round ${targetRound.roundNumber} ("${targetRound.title}") are currently closed. Wait for the Organizer to open submissions.`,
-    };
-  }
-
-  // Global hackathon submission gate
-  if (hackathon && hackathon.submissionStatus !== "open") {
-    return {
-      isOpen: false,
-      statusCode: 400,
-      reason: "PORTAL_CLOSED",
-      message: "The submission portal is currently closed. Wait for the Organizer to open submissions.",
-    };
-  }
-
-  // Global hackathon status gate
-  if (hackathon && !["open", "ongoing", "reviewing"].includes(hackathon.status)) {
-    return {
-      isOpen: false,
-      statusCode: 400,
-      reason: "HACKATHON_NOT_OPEN",
-      message: `Submissions are only accepted when hackathon status is "open", "ongoing", or "reviewing". Current status: "${hackathon.status}".`,
     };
   }
 
@@ -149,6 +132,36 @@ const evaluateSubmissionAvailability = (targetRound, hackathon, now = new Date()
         closedAt: deadline,
       };
     }
+  }
+
+  // Submission window: must be open
+  if (targetRound.submissionStatus !== "open") {
+    return {
+      isOpen: false,
+      statusCode: 400,
+      reason: "ROUND_SUBMISSIONS_CLOSED",
+      message: `Submissions for Round ${targetRound.roundNumber} ("${targetRound.title}") are currently closed. Wait for the Organizer to open submissions.`,
+    };
+  }
+
+  // Global hackathon submission gate
+  if (hackathon && hackathon.submissionStatus !== "open") {
+    return {
+      isOpen: false,
+      statusCode: 400,
+      reason: "PORTAL_CLOSED",
+      message: "The submission portal is currently closed. Wait for the Organizer to open submissions.",
+    };
+  }
+
+  // Global hackathon status gate
+  if (hackathon && !["open", "ongoing", "reviewing"].includes(hackathon.status)) {
+    return {
+      isOpen: false,
+      statusCode: 400,
+      reason: "HACKATHON_NOT_OPEN",
+      message: `Submissions are only accepted when hackathon status is "open", "ongoing", or "reviewing". Current status: "${hackathon.status}".`,
+    };
   }
 
   return {

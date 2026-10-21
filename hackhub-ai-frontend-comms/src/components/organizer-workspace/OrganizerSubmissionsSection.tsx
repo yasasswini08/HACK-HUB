@@ -158,9 +158,7 @@ export function OrganizerSubmissionsSection({
   // Active round live countdown string
   const activeRoundCountdown = useMemo(() => {
     if (!currentRound || currentRound.status !== "active") return null;
-    if (currentRound.submissionStatus === "closed") {
-      return { text: "Submissions Closed", isClosed: true, isExpired: false };
-    }
+
     const startMs = currentRound.startAt ? new Date(currentRound.startAt).getTime() : 0;
     if (startMs > now) {
       const diffStart = startMs - now;
@@ -172,18 +170,23 @@ export function OrganizerSubmissionsSection({
         text: `Window opens in ${hrs > 0 ? `${hrs}h ` : ""}${mins}m ${secs}s`,
         isClosed: false,
         isExpired: false,
+        isScheduled: true,
       };
     }
 
+    if (currentRound.submissionStatus === "closed") {
+      return { text: "Submissions Closed", isClosed: true, isExpired: false, isScheduled: false };
+    }
+
     const deadline = currentRound.endAt || currentRound.deadline;
-    if (!deadline) return { text: "No deadline configured", isClosed: false, isExpired: false };
+    if (!deadline) return { text: "No deadline configured", isClosed: false, isExpired: false, isScheduled: false };
 
     const target = new Date(deadline).getTime();
     if (isNaN(target)) return null;
 
     const diff = target - now;
     if (diff <= 0) {
-      return { text: "Deadline Passed", isClosed: false, isExpired: true };
+      return { text: "Deadline Passed", isClosed: false, isExpired: true, isScheduled: false };
     }
 
     const totalSeconds = Math.floor(diff / 1000);
@@ -200,7 +203,7 @@ export function OrganizerSubmissionsSection({
       text = `${String(hrs).padStart(2, "0")}:${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")} remaining`;
     }
 
-    return { text, isClosed: false, isExpired: false };
+    return { text, isClosed: false, isExpired: false, isScheduled: false };
   }, [currentRound, now]);
 
   // Sync schedule form when current round changes
@@ -218,8 +221,7 @@ export function OrganizerSubmissionsSection({
       const currentTime = new Date();
       const defaultStart = start || currentTime;
       const detectedBrowserTz = typeof Intl !== "undefined" ? Intl.DateTimeFormat().resolvedOptions().timeZone : "UTC";
-      const roundTz = (hackathon as any)?.timezone ||
-        (currentRound.timezone && currentRound.timezone !== "UTC" ? currentRound.timezone : detectedBrowserTz || "UTC");
+      const roundTz = currentRound.timezone || (hackathon as any)?.timezone || detectedBrowserTz || "UTC";
       const startDateStr = currentRound.startDate || formatDateByTimezone(defaultStart, roundTz);
       const startTimeStr = currentRound.startTime || formatTimeByTimezone(defaultStart, roundTz);
 
@@ -1024,10 +1026,23 @@ export function OrganizerSubmissionsSection({
               </Button>
               <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-bold bg-[#FFEAD5] text-[#B54708] border border-amber-300">
                 Round Status:{" "}
-                {isRoundActive ? "Active" : isRoundCompleted ? "Completed" : "Upcoming"}
+                {isRoundActive
+                  ? (activeRoundCountdown?.isScheduled ? "Scheduled" : "Active")
+                  : isRoundCompleted
+                  ? "Completed"
+                  : "Upcoming"}
               </span>
               {isRoundActive && (
-                <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-mono font-bold bg-[#F0F9FF] text-[#0284C7] border border-sky-300 shadow-2xs">
+                <span
+                  className={cn(
+                    "inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-mono font-bold border shadow-2xs",
+                    activeRoundCountdown?.isScheduled
+                      ? "bg-amber-50 text-amber-700 border-amber-300"
+                      : activeRoundCountdown?.isClosed
+                      ? "bg-rose-50 text-rose-700 border-rose-300"
+                      : "bg-[#F0F9FF] text-[#0284C7] border-sky-300"
+                  )}
+                >
                   <Clock className="h-3.5 w-3.5 animate-pulse" />
                   {activeRoundCountdown?.text || "Active"}
                 </span>
@@ -1298,6 +1313,17 @@ export function OrganizerSubmissionsSection({
                 Open Submissions
               </button>
             </div>
+
+            {/* Scheduled Notice if window has not reached startAt */}
+            {activeRoundCountdown?.isScheduled && currentRound.startAt && (
+              <p className="text-[11px] font-semibold text-amber-800 bg-amber-50 rounded-xl p-2.5 border-2 border-amber-200 flex items-center gap-2">
+                <Clock className="h-4 w-4 text-amber-600 shrink-0" />
+                <span>
+                  Submissions are scheduled to open on{" "}
+                  <strong>{formatDateTimeWithTz(currentRound.startAt, scheduleForm.timezone, true)}</strong> ({activeRoundCountdown.text}).
+                </span>
+              </p>
+            )}
 
             {/* Separate Action Buttons: Save Schedule & Start Round */}
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-2">

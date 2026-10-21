@@ -42,10 +42,8 @@ export function StageScheduleEditorModal({
   onSaveHackathonSchedule,
   toast,
 }: StageScheduleEditorModalProps) {
-  if (!stage) return null;
-
-  const isRound = Boolean(stage.rawRound || stage.id.startsWith("round_"));
-  const rawRound: ReviewRound | undefined = stage.rawRound;
+  const isRound = Boolean(stage?.rawRound || stage?.id?.startsWith("round_"));
+  const rawRound: ReviewRound | undefined = stage?.rawRound;
 
   // Form states
   const [startInput, setStartInput] = useState("");
@@ -69,7 +67,7 @@ export function StageScheduleEditorModal({
 
     const browserTz = typeof Intl !== "undefined" ? Intl.DateTimeFormat().resolvedOptions().timeZone : "UTC";
     const initialTz = isRound && rawRound
-      ? (rawRound.timezone && rawRound.timezone !== "UTC" ? rawRound.timezone : (h as any)?.timezone || browserTz || "UTC")
+      ? (rawRound.timezone || (h as any)?.timezone || browserTz || "UTC")
       : ((h as any)?.timezone || browserTz || "UTC");
     setTimezone(initialTz);
 
@@ -192,6 +190,7 @@ export function StageScheduleEditorModal({
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!stage) return;
     setFormError(null);
 
     if (!startInput) {
@@ -289,6 +288,8 @@ export function StageScheduleEditorModal({
       setIsSaving(false);
     }
   };
+
+  if (!stage) return null;
 
   return (
     <Dialog
