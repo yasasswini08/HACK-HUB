@@ -148,7 +148,7 @@ export interface LifecycleEvent {
   _id: string;
   hackathon: string;
   actor: { _id: string; name: string; email: string } | string;
-  eventType: "stage_transition" | "deadline_extended" | "deadline_reopened" | "note";
+  eventType: "stage_transition" | "deadline_extended" | "deadline_reopened" | "note" | "schedule_updated";
   previousStage: string | null;
   newStage: string | null;
   deadlineField: string;
@@ -524,6 +524,9 @@ export interface ReviewRound {
   roundType: RoundType;
   submissionType: SubmissionType;
   submissionStatus: "open" | "closed";
+  isSubmissionOpen?: boolean;
+  submissionAvailabilityReason?: string;
+  submissionAvailabilityMessage?: string;
   isPublished?: boolean;
   evaluationCriteria: EvaluationCriterion[];
   status: RoundStatus;

@@ -43,6 +43,113 @@ const ReviewRound = require("../models/ReviewRound");
 const SubmissionVersion = require("../models/SubmissionVersion");
 const { generateUniqueInviteCode } = require("../utils/inviteCodeGenerator");
 
+// =============================================
+// HELPER: formatWindowTime & evaluateSubmissionAvailability
+// =============================================
+const formatWindowTime = (d, tz) => {
+  if (!d) return "";
+  const dateObj = d instanceof Date ? d : new Date(d);
+  if (isNaN(dateObj.getTime())) return String(d);
+  if (tz) {
+    try {
+      return dateObj.toLocaleString("en-US", { timeZone: tz });
+    } catch (_) {}
+  }
+  return dateObj.toLocaleString();
+};
+
+const evaluateSubmissionAvailability = (targetRound, hackathon, now = new Date()) => {
+  const current = now instanceof Date ? now : new Date(now);
+  const currentTime = current.getTime();
+
+  if (!targetRound) {
+    return {
+      isOpen: false,
+      statusCode: 404,
+      reason: "ROUND_NOT_FOUND",
+      message: "Review round not found for this hackathon.",
+    };
+  }
+
+  // Round lifecycle: must be active
+  if (targetRound.status !== "active") {
+    return {
+      isOpen: false,
+      statusCode: 400,
+      reason: "ROUND_NOT_ACTIVE",
+      message: `Round ${targetRound.roundNumber} ("${targetRound.title}") is not active. Submissions are only accepted when the round is active.`,
+    };
+  }
+
+  // Submission window: must be open
+  if (targetRound.submissionStatus !== "open") {
+    return {
+      isOpen: false,
+      statusCode: 400,
+      reason: "ROUND_SUBMISSIONS_CLOSED",
+      message: `Submissions for Round ${targetRound.roundNumber} ("${targetRound.title}") are currently closed. Wait for the Organizer to open submissions.`,
+    };
+  }
+
+  // Global hackathon submission gate
+  if (hackathon && hackathon.submissionStatus !== "open") {
+    return {
+      isOpen: false,
+      statusCode: 400,
+      reason: "PORTAL_CLOSED",
+      message: "The submission portal is currently closed. Wait for the Organizer to open submissions.",
+    };
+  }
+
+  // Global hackathon status gate
+  if (hackathon && !["open", "ongoing", "reviewing"].includes(hackathon.status)) {
+    return {
+      isOpen: false,
+      statusCode: 400,
+      reason: "HACKATHON_NOT_OPEN",
+      message: `Submissions are only accepted when hackathon status is "open", "ongoing", or "reviewing". Current status: "${hackathon.status}".`,
+    };
+  }
+
+  // Round start time gate: cannot submit before submission window opens
+  if (targetRound.startAt) {
+    const startTime = new Date(targetRound.startAt).getTime();
+    if (currentTime < startTime) {
+      const tz = targetRound.timezone || (hackathon && hackathon.timezone) || null;
+      return {
+        isOpen: false,
+        statusCode: 400,
+        reason: "WINDOW_NOT_OPEN",
+        message: `Submissions for Round ${targetRound.roundNumber} ("${targetRound.title}") have not opened yet. Window opens on ${formatWindowTime(targetRound.startAt, tz)}.`,
+        opensAt: targetRound.startAt,
+      };
+    }
+  }
+
+  // Round deadline enforcement
+  const deadline = targetRound.deadline || targetRound.endAt;
+  if (deadline) {
+    const deadlineTime = new Date(deadline).getTime();
+    if (currentTime > deadlineTime) {
+      const tz = targetRound.timezone || (hackathon && hackathon.timezone) || null;
+      return {
+        isOpen: false,
+        statusCode: 400,
+        reason: "DEADLINE_PASSED",
+        message: `Submissions for Round ${targetRound.roundNumber} ("${targetRound.title}") closed on ${formatWindowTime(deadline, tz)}. The deadline has passed.`,
+        closedAt: deadline,
+      };
+    }
+  }
+
+  return {
+    isOpen: true,
+    statusCode: 200,
+    reason: "OPEN",
+    message: `Submissions for Round ${targetRound.roundNumber} ("${targetRound.title}") are open.`,
+  };
+};
+
 
 
 // =============================================
@@ -148,60 +255,19 @@ const runGates = async (hackathonId, studentId, options = {}) => {
   }
 
   if (checkSubmissionWindow) {
-    if (!targetRound) {
-      const err = new Error("Review round not found for this hackathon.");
-      err.statusCode = 404;
-      throw err;
-    }
-
-    // Round lifecycle: must be active
-    if (targetRound.status !== "active") {
-      const err = new Error(
-        `Round ${targetRound.roundNumber} ("${targetRound.title}") is not active. Submissions are only accepted when the round is active.`
-      );
-      err.statusCode = 400;
-      throw err;
-    }
-
-    // Submission window: must be open
-    if (targetRound.submissionStatus !== "open") {
-      const err = new Error(
-        `Submissions for Round ${targetRound.roundNumber} ("${targetRound.title}") are currently closed. Wait for the Organizer to open submissions.`
-      );
-      err.statusCode = 400;
-      throw err;
-    }
-
-    // Global hackathon submission gate
-    if (hackathon.submissionStatus !== "open") {
-      const err = new Error(
-        "The submission portal is currently closed. Wait for the Organizer to open submissions."
-      );
-      err.statusCode = 400;
-      throw err;
-    }
-
-    // Round start time gate: cannot submit before submission window opens
-    if (targetRound.startAt && new Date() < new Date(targetRound.startAt)) {
-      const err = new Error(
-        `Submissions for Round ${targetRound.roundNumber} ("${targetRound.title}") have not opened yet. Window opens on ${new Date(targetRound.startAt).toLocaleString()}.`
-      );
-      err.statusCode = 400;
-      throw err;
-    }
-
-    // Round deadline enforcement
-    const deadline = targetRound.deadline || targetRound.endAt;
-    if (deadline && new Date() > new Date(deadline)) {
-      try {
-        const { autoCompleteExpiredRound } = require("./roundTimerService");
-        autoCompleteExpiredRound(targetRound._id).catch(() => {});
-      } catch (_) {}
-
-      const err = new Error(
-        `Submissions for Round ${targetRound.roundNumber} ("${targetRound.title}") closed on ${new Date(deadline).toLocaleString()}. The deadline has passed.`
-      );
-      err.statusCode = 400;
+    const availability = evaluateSubmissionAvailability(targetRound, hackathon, new Date());
+    if (!availability.isOpen) {
+      if (availability.reason === "DEADLINE_PASSED" && targetRound?._id) {
+        try {
+          const { autoCompleteExpiredRound } = require("./roundTimerService");
+          autoCompleteExpiredRound(targetRound._id).catch(() => {});
+        } catch (_) {}
+      }
+      const err = new Error(availability.message);
+      err.statusCode = availability.statusCode || 400;
+      err.reason = availability.reason;
+      if (availability.opensAt) err.opensAt = availability.opensAt;
+      if (availability.closedAt) err.closedAt = availability.closedAt;
       throw err;
     }
   }
@@ -915,5 +981,7 @@ module.exports = {
   getSubmission,
   getSubmissionHistory,
   runGates,
+  evaluateSubmissionAvailability,
+  formatWindowTime,
 };
 

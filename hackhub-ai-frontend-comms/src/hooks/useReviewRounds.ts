@@ -172,12 +172,23 @@ export function useUpdateRoundSchedule(hackathonId: string) {
         timezone?: string;
         purpose?: string;
         description?: string;
+        title?: string;
+        submissionType?: string;
+        evaluatorType?: string;
+        roundMode?: "online" | "offline";
+        venueDetails?: string;
+        advancementPolicy?: string;
+        finalistCount?: number;
+        lastUpdatedAt?: string;
+        force?: boolean;
       };
     }) => reviewRoundsApi.updateSchedule(hackathonId, roundId, data),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["reviewRounds", hackathonId] });
       qc.invalidateQueries({ queryKey: hackathonKeys.detail(hackathonId) });
       qc.invalidateQueries({ queryKey: ["studentWorkspace", hackathonId] });
+      qc.invalidateQueries({ queryKey: ["lifecycleHistory", hackathonId] });
+      qc.invalidateQueries({ queryKey: ["lifecycleStages", hackathonId] });
     },
   });
 }

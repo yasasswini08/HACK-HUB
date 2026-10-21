@@ -213,6 +213,15 @@ export const reviewRoundsApi = {
       timezone?: string;
       purpose?: string;
       description?: string;
+      title?: string;
+      submissionType?: string;
+      evaluatorType?: string;
+      roundMode?: "online" | "offline";
+      venueDetails?: string;
+      advancementPolicy?: string;
+      finalistCount?: number;
+      lastUpdatedAt?: string;
+      force?: boolean;
     }
   ) =>
     apiClient

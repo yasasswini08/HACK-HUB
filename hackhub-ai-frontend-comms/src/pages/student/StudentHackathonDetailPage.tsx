@@ -419,10 +419,27 @@ export function StudentHackathonDetailPage() {
                     Your problem hasn't been assigned yet. The organizer will allocate problems soon.
                   </p>
                 ) : (
-                  <div className="rounded-xl border border-[--color-border] p-4 bg-gray-50">
-                    <p className="font-medium text-sm text-[--color-text]">
-                      You have been allocated a problem statement. (ID: {team.assignedProblem})
-                    </p>
+                  <div className="rounded-xl border-2 border-emerald-300 p-5 bg-emerald-50/40 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <span className="rounded-md bg-emerald-100 text-emerald-800 font-mono text-xs font-bold px-2 py-0.5 border border-emerald-300">
+                          {typeof team.assignedProblem === "object" ? (team.assignedProblem as any).code || "PS" : "PS"}
+                        </span>
+                        <h4 className="font-bold text-base text-gray-900">
+                          {typeof team.assignedProblem === "object" ? (team.assignedProblem as any).title : "Assigned Problem Statement"}
+                        </h4>
+                      </div>
+                      {typeof team.assignedProblem === "object" && (team.assignedProblem as any).domain && (
+                        <span className="rounded-full bg-blue-50 text-blue-700 text-xs font-semibold px-2.5 py-0.5 border border-blue-200">
+                          {(team.assignedProblem as any).domain}
+                        </span>
+                      )}
+                    </div>
+                    {typeof team.assignedProblem === "object" && (team.assignedProblem as any).description && (
+                      <p className="text-sm text-gray-700 leading-relaxed whitespace-pre-line">
+                        {(team.assignedProblem as any).description}
+                      </p>
+                    )}
                   </div>
                 )}
               </CardContent>

@@ -1,10 +1,10 @@
 import React, { useState } from "react";
 import {
-  Layers, Clock, ChevronRight, CheckCircle2, Users, Lock, UserPlus,
-  Rocket, Puzzle, Code2, Trophy, Target, FileCheck, Calendar, Settings,
+  Layers, Clock, ChevronRight, Users, Lock, Unlock, UserPlus,
+  Rocket, Code2, Trophy, FileCheck, Calendar, Settings,
   ArrowRight, Download, BookOpen, Megaphone, UserCheck, FileText,
-  AlertTriangle, X, Check, Presentation, ShieldCheck, Info, Sparkles,
-  Gavel, CheckCircle, Flag
+  AlertTriangle, X, Check, Presentation, Info, Sparkles,
+  Gavel, Flag, MapPin, Eye, ExternalLink
 } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { Dialog } from "@/components/ui/Dialog";
@@ -13,6 +13,9 @@ import { Label } from "@/components/ui/Label";
 import type { Hackathon, LifecycleStage, ReviewRound, Team, Registration, Submission, LifecycleEvent } from "@/types";
 import { formatDate, cn, toLocalDateTimeInput, fromLocalDateTimeInput } from "@/lib/utils";
 import { ScheduleConfirmationModal } from "./ScheduleConfirmationModal";
+import { StageScheduleEditorModal } from "./StageScheduleEditorModal";
+import { useUpdateRoundSchedule, useUpdateRoundSubmissionStatus, useActivateReviewRound, useCompleteReviewRound } from "@/hooks/useReviewRounds";
+import { useUpdateHackathon } from "@/hooks/useHackathons";
 
 export interface LifecycleCommandCenterProps {
   hackathon: Hackathon;
@@ -45,6 +48,16 @@ export interface UnifiedStage {
   statusBadgeText: string;
   rawRound?: ReviewRound;
   targetKey?: LifecycleStage;
+  submissionType?: string;
+  evaluatorType?: string;
+  roundMode?: "online" | "offline";
+  venueDetails?: string;
+  eligibleTeamsPolicy?: string;
+  prerequisites?: string;
+  autoTransitionText?: string;
+  submissionStatus?: "open" | "closed";
+  isSubmissionOpen?: boolean;
+  isSubmissionScheduled?: boolean;
 }
 
 export function LifecycleCommandCenter({
@@ -64,21 +77,20 @@ export function LifecycleCommandCenter({
   // Modal states
   const [showAuditTrail, setShowAuditTrail] = useState(false);
   const [showGuidelines, setShowGuidelines] = useState(false);
-  const [showEditStage, setShowEditStage] = useState(false);
   const [showTimelineModal, setShowTimelineModal] = useState(false);
   const [confirmAdvanceStage, setConfirmAdvanceStage] = useState<UnifiedStage | null>(null);
   const [showScheduleModal, setShowScheduleModal] = useState(false);
+  const [editingStage, setEditingStage] = useState<UnifiedStage | null>(null);
 
-  // Edit dates state
-  const [editStartDate, setEditStartDate] = useState(
-    toLocalDateTimeInput(h.registrationStartAt)
-  );
-  const [editEndDate, setEditEndDate] = useState(
-    toLocalDateTimeInput(h.registrationDeadline)
-  );
+  // Direct mutation hooks for schedule editing and round lifecycle
+  const updateRoundScheduleMut = useUpdateRoundSchedule(h._id);
+  const updateRoundSubmissionMut = useUpdateRoundSubmissionStatus(h._id);
+  const activateRoundMut = useActivateReviewRound(h._id);
+  const completeRoundMut = useCompleteReviewRound(h._id);
+  const updateHackathonMut = useUpdateHackathon(h._id);
 
   // ─────────────────────────────────────────────
-  // 1. DATE & TIME HELPERS
+  // 1. DATE, DURATION & COUNTDOWN HELPERS
   // ─────────────────────────────────────────────
   const formatDateTime = (dateStr?: string | null, includeTime = true) => {
     if (!dateStr) return "—";
@@ -103,22 +115,22 @@ export function LifecycleCommandCenter({
   };
 
   const calculateDuration = (startStr?: string | null, endStr?: string | null) => {
-    if (!startStr || !endStr) return "3 days";
+    if (!startStr || !endStr) return "Flexible";
     try {
       const s = new Date(startStr).getTime();
       const e = new Date(endStr).getTime();
-      if (isNaN(s) || isNaN(e) || e <= s) return "3 days";
+      if (isNaN(s) || isNaN(e) || e <= s) return "Flexible";
       const totalHours = Math.round((e - s) / (1000 * 60 * 60));
       if (totalHours < 24) return `${totalHours} hrs`;
       const days = Math.round(totalHours / 24);
-      return `${days} days`;
+      return `${days} ${days === 1 ? "day" : "days"}`;
     } catch {
-      return "3 days";
+      return "Flexible";
     }
   };
 
   const calculateCountdown = (targetStr?: string | null) => {
-    if (!targetStr) return { text: "2d 12h 30m", isPast: false };
+    if (!targetStr) return { text: "Flexible window", isPast: false };
     try {
       const target = new Date(targetStr).getTime();
       const now = Date.now();
@@ -130,83 +142,49 @@ export function LifecycleCommandCenter({
       if (days > 0) return { text: `${days}d ${hours}h ${minutes}m`, isPast: false };
       return { text: `${hours}h ${minutes}m`, isPast: false };
     } catch {
-      return { text: "2d 12h 30m", isPast: false };
+      return { text: "Active", isPast: false };
     }
   };
 
   // ─────────────────────────────────────────────
-  // 2. STAGE ORDER & STATUS DETERMINATION
+  // 2. AUTHORITATIVE STAGE GENERATION & ORDERING
   // ─────────────────────────────────────────────
-  // Canonical order matching required spec & reference UI:
-  // 1. Created (replaces "Draft")
-  // 2. Registration Open
-  // 3. Registration Closed
-  // 4. Team Finalization (immediately after Registration Closed)
-  // 5. Hackathon Active (Event live, teams view details and prepare)
-  // 6. Problem Allocation (Problems assigned to teams)
-  // 7..N. Configured Rounds (Dynamic from ReviewRound data)
-  // N+1. Results
-  
   const currentBackendStage: LifecycleStage = h.lifecycleStage || "draft";
+  const sortedRounds = [...rounds].sort((a, b) => (a.roundNumber || 0) - (b.roundNumber || 0));
 
-  const getBaseStatus = (stepId: string): "completed" | "current" | "upcoming" => {
-    const progressionOrder = [
-      "created",
-      "registration_open",
-      "registration_closed",
-      "team_finalization",
-      "hackathon_active",
-      "problem_allocation",
-      "evaluation",
-      "results",
-      "completed",
-    ];
+  // Determine current active review round if in evaluation stage
+  const activeRound = sortedRounds.find((r) => r.status === "active") ||
+    sortedRounds.find((r) => h.currentReviewRound && r._id.toString() === h.currentReviewRound.toString()) ||
+    sortedRounds.find((r) => r.status !== "completed") ||
+    sortedRounds[0];
 
-    let currentMapped = currentBackendStage;
-    if (currentMapped === "draft") {
-      if (h.registrationStatus === "open") {
-        currentMapped = "registration_open";
-      } else if (
-        h.registrationStatus === "closed" ||
-        h.registrationStatus === "full" ||
-        (h.registrationDeadline && new Date() >= new Date(h.registrationDeadline))
-      ) {
-        currentMapped = "registration_closed";
-      } else {
-        currentMapped = "created" as any;
-      }
-    } else if (currentMapped === "registration_open") {
-      if (
-        h.registrationStatus === "closed" ||
-        h.registrationStatus === "full" ||
-        h.registrationOverride === "closed_early" ||
-        (h.registrationDeadline && new Date() >= new Date(h.registrationDeadline))
-      ) {
-        currentMapped = "registration_closed";
-      }
-    }
-    if (typeof currentMapped === "string" && currentMapped.startsWith("round_")) {
-      currentMapped = "evaluation" as any;
+  const PRE_ROUND_SEQUENCE: LifecycleStage[] = [
+    "draft",
+    "registration_open",
+    "registration_closed",
+    "team_finalization",
+    "hackathon_active",
+    "problem_allocation",
+  ];
+
+  const getPreRoundStatus = (stageKey: LifecycleStage): "completed" | "current" | "upcoming" => {
+    // If backend stage has progressed into evaluation or later
+    if (["evaluation", "results", "completed"].includes(currentBackendStage) || currentBackendStage.startsWith("round_")) {
+      return "completed";
     }
 
-    const currentIndex = progressionOrder.indexOf(currentMapped);
-    const thisIndex = progressionOrder.indexOf(stepId);
+    const currentIdx = PRE_ROUND_SEQUENCE.indexOf(currentBackendStage);
+    const thisIdx = PRE_ROUND_SEQUENCE.indexOf(stageKey);
 
-    if (thisIndex < currentIndex) return "completed";
-    if (thisIndex === currentIndex) return "current";
+    if (thisIdx < currentIdx) return "completed";
+    if (thisIdx === currentIdx) return "current";
     return "upcoming";
   };
 
-  // ─────────────────────────────────────────────
-  // 3. DYNAMIC STAGES GENERATION
-  // ─────────────────────────────────────────────
-  const sortedRounds = [...rounds].sort((a, b) => a.roundNumber - b.roundNumber);
-  const activeRound = sortedRounds.find((r) => r.status === "active") || sortedRounds[0];
-
   const stagesList: UnifiedStage[] = [];
 
-  // 1. Created (Always "Created", never "Draft")
-  const isCreatedCurrent = currentBackendStage === "draft";
+  // Stage 1: Created (Always "Created", never "Draft")
+  const createdStatus = getPreRoundStatus("draft");
   stagesList.push({
     id: "created",
     stageNumber: 1,
@@ -217,14 +195,17 @@ export function LifecycleCommandCenter({
     icon: FileCheck,
     startDate: h.createdAt,
     dateDisplay: formatDateTime(h.createdAt, true),
-    durationDisplay: "Instant",
-    status: isCreatedCurrent ? "current" : "completed",
-    statusBadgeText: isCreatedCurrent ? "Current" : "Completed",
+    durationDisplay: "Milestone",
+    status: createdStatus,
+    statusBadgeText: createdStatus === "completed" ? "Completed" : "Current",
     targetKey: "draft",
+    eligibleTeamsPolicy: "Open to all students",
+    prerequisites: "Initial hackathon creation",
+    autoTransitionText: "Initial stage",
   });
 
-  // 2. Registration Open
-  const regOpenStatus = getBaseStatus("registration_open");
+  // Stage 2: Registration Open
+  const regOpenStatus = getPreRoundStatus("registration_open");
   stagesList.push({
     id: "registration_open",
     stageNumber: 2,
@@ -242,10 +223,13 @@ export function LifecycleCommandCenter({
     status: regOpenStatus,
     statusBadgeText: regOpenStatus === "completed" ? "Completed" : regOpenStatus === "current" ? "Current" : "Upcoming",
     targetKey: "registration_open",
+    eligibleTeamsPolicy: "Open public registration",
+    prerequisites: "Registration window begins",
+    autoTransitionText: "Auto-synced by registration schedule",
   });
 
-  // 3. Registration Closed
-  const regClosedStatus = getBaseStatus("registration_closed");
+  // Stage 3: Registration Closed
+  const regClosedStatus = getPreRoundStatus("registration_closed");
   stagesList.push({
     id: "registration_closed",
     stageNumber: 3,
@@ -255,22 +239,26 @@ export function LifecycleCommandCenter({
     longDescription: "Registration has officially closed. No new participants may register without manual organizer override.",
     icon: Lock,
     startDate: h.registrationDeadline,
+    endDate: h.hackathonStart || h.registrationDeadline,
     dateDisplay: formatDateTime(h.registrationDeadline, true),
     durationDisplay: "Milestone",
     status: regClosedStatus,
     statusBadgeText: regClosedStatus === "completed" ? "Completed" : regClosedStatus === "current" ? "Current" : "Upcoming",
     targetKey: "registration_closed",
+    eligibleTeamsPolicy: "Registered participants only",
+    prerequisites: "Registration deadline elapsed or closed early",
+    autoTransitionText: "Auto-synced on deadline",
   });
 
-  // 4. Team Finalization (Immediately after Registration Closed, before Problem Allocation)
-  const teamFinalStatus = getBaseStatus("team_finalization");
+  // Stage 4: Team Finalization
+  const teamFinalStatus = getPreRoundStatus("team_finalization");
   stagesList.push({
     id: "team_finalization",
     stageNumber: 4,
     name: "Team Finalization",
     cardTitle: "4. Team Finalization",
-    description: "Teams are being finalized and confirmed",
-    longDescription: "Registered teams are being reviewed and finalized. Organizers can approve/reject teams and make necessary changes.",
+    description: "Teams are finalized and confirmed",
+    longDescription: "Registered teams are being reviewed, locked, and finalized. Organizers approve team compositions before the event.",
     icon: Users,
     startDate: h.registrationDeadline,
     endDate: h.hackathonStart || h.registrationDeadline,
@@ -281,17 +269,20 @@ export function LifecycleCommandCenter({
     status: teamFinalStatus,
     statusBadgeText: teamFinalStatus === "completed" ? "Completed" : teamFinalStatus === "current" ? "Current" : "Upcoming",
     targetKey: "team_finalization",
+    eligibleTeamsPolicy: "Registered teams under review",
+    prerequisites: "Registration closed; minimum team requirements met",
+    autoTransitionText: "Manual organizer confirmation required",
   });
 
-  // 5. Hackathon Active (Event is live, teams can view details and prepare)
-  const hackActiveStatus = getBaseStatus("hackathon_active");
+  // Stage 5: Hackathon Active
+  const hackActiveStatus = getPreRoundStatus("hackathon_active");
   stagesList.push({
     id: "hackathon_active",
     stageNumber: 5,
     name: "Hackathon Active",
     cardTitle: "5. Hackathon Active",
-    description: "Event is live. Teams can view details and prepare.",
-    longDescription: "Event will be live and teams can view hackathon details, resources and prepare.",
+    description: "Event is live. Teams prepare and build.",
+    longDescription: "Event is live. Finalized teams can access workspace details, preparation materials, and project requirements.",
     icon: Rocket,
     startDate: h.hackathonStart,
     endDate: h.hackathonEnd,
@@ -302,15 +293,17 @@ export function LifecycleCommandCenter({
     status: hackActiveStatus,
     statusBadgeText: hackActiveStatus === "completed" ? "Completed" : hackActiveStatus === "current" ? "Current" : "Upcoming",
     targetKey: "hackathon_active",
+    eligibleTeamsPolicy: "Finalized participating teams only",
+    prerequisites: "Teams finalized; start time reached or early start confirmed",
+    autoTransitionText: "Manual start confirmation",
   });
 
-  // 6. Problem Allocation (Problems assigned to teams)
-  const baseProblemAllocStatus = getBaseStatus("problem_allocation");
-  const problemAllocStatus = baseProblemAllocStatus;
+  // Stage 6: Problem Allocation
+  const problemAllocStatus = getPreRoundStatus("problem_allocation");
   let problemAllocBadgeText: string =
     problemAllocStatus === "completed" ? "Completed" : problemAllocStatus === "current" ? "Current" : "Upcoming";
 
-  if (baseProblemAllocStatus === "current") {
+  if (problemAllocStatus === "current") {
     if (h.problemAllocationStatus === "confirmed") {
       problemAllocBadgeText = "Confirmed & Ready";
     } else if (h.problemAllocationStatus === "previewed") {
@@ -325,19 +318,23 @@ export function LifecycleCommandCenter({
     stageNumber: 6,
     name: "Problem Allocation",
     cardTitle: "6. Problem Allocation",
-    description: "Problems are assigned to teams",
-    longDescription: "Problems are assigned to teams according to domain requirements and participant skill profiles.",
+    description: "Problems assigned to teams",
+    longDescription: "Problem statements allocated and confirmed for all finalized teams prior to round evaluations.",
     icon: Layers,
     startDate: h.hackathonStart,
+    endDate: sortedRounds[0]?.startAt || (h.hackathonStart ? new Date(new Date(h.hackathonStart).getTime() + 86400000).toISOString() : null),
     dateDisplay: formatDateTime(h.hackathonStart, false),
     durationDisplay: "1 day",
     status: problemAllocStatus,
     statusBadgeText: problemAllocBadgeText,
     targetKey: "problem_allocation",
+    eligibleTeamsPolicy: "All finalized teams",
+    prerequisites: "Teams finalized; problem statements configured",
+    autoTransitionText: "Manual advancement after problems assigned",
   });
 
-  // 7..N: Configured Dynamic Review Rounds (After Problem Allocation, before Results)
-  const roundCount = sortedRounds.length > 0 ? sortedRounds.length : (h.numberOfRounds || 3);
+  // 7..N: Configured Dynamic Review Rounds
+  const roundCount = sortedRounds.length > 0 ? sortedRounds.length : (h.numberOfRounds || 1);
   let nextStageNumber = 7;
 
   if (sortedRounds.length > 0) {
@@ -345,65 +342,136 @@ export function LifecycleCommandCenter({
       let rStatus: "completed" | "current" | "upcoming" = "upcoming";
       let rBadge = "Upcoming";
 
-      if (round.status === "completed") {
+      const isEvalPhase = currentBackendStage === "evaluation" || currentBackendStage.startsWith("round_");
+
+      const nowMs = Date.now();
+      const startAtMs = round.startAt ? new Date(round.startAt).getTime() : (round.startDate ? new Date(round.startDate).getTime() : 0);
+      const deadlineMs = round.deadline ? new Date(round.deadline).getTime() : 0;
+      const isScheduled = round.submissionStatus === "open" && startAtMs > 0 && nowMs < startAtMs;
+      const isPastDeadline = deadlineMs > 0 && nowMs > deadlineMs;
+      const isSubOpen = typeof round.isSubmissionOpen === "boolean"
+        ? round.isSubmissionOpen
+        : (round.submissionStatus === "open" && !isScheduled && !isPastDeadline);
+
+      if (["results", "completed"].includes(currentBackendStage)) {
         rStatus = "completed";
         rBadge = "Completed";
-      } else if (round.status === "active" || (currentBackendStage === "evaluation" && round._id === activeRound?._id)) {
+      } else if (round.status === "completed") {
+        rStatus = "completed";
+        rBadge = "Completed";
+      } else if (
+        isEvalPhase &&
+        (round.status === "active" ||
+          (h.currentReviewRound && round._id.toString() === h.currentReviewRound.toString()) ||
+          round._id === activeRound?._id)
+      ) {
         rStatus = "current";
-        if (round.submissionStatus === "open") {
+        if (isSubOpen) {
           rBadge = "Submissions Open";
-        } else if (round.submissionStatus === "closed") {
+        } else if (isScheduled) {
+          rBadge = "Submissions Scheduled";
+        } else if (round.submissionStatus === "closed" || isPastDeadline) {
           rBadge = "Submissions Closed";
         } else {
           rBadge = "Active";
         }
+      } else if (round.status === "active") {
+        rStatus = "current";
+        rBadge = isSubOpen ? "Submissions Open" : isScheduled ? "Submissions Scheduled" : "Active";
       }
 
       const rIcon = round.roundType === "presentation" ? Presentation : Code2;
       const rDate = round.startDate || round.startAt || round.deadline;
+
+      const submissionTypeLabel =
+        round.submissionType === "github"
+          ? "GitHub Repository"
+          : round.submissionType === "video"
+          ? "Video Demonstration"
+          : round.submissionType === "presentation"
+          ? "Slide Deck Presentation"
+          : round.submissionType === "demo"
+          ? "Live Web App Demo"
+          : round.submissionType === "document"
+          ? "PDF / Technical Document"
+          : round.submissionType === "zip"
+          ? "Source Code Archive (ZIP)"
+          : round.submissionType || "Standard Submission";
+
+      const evaluatorTypeLabel =
+        round.evaluatorType === "judge"
+          ? "Human Judges"
+          : round.evaluatorType === "ai"
+          ? "Autonomous AI Evaluation"
+          : "Hybrid (AI + Human Judges)";
+
+      const roundEligibility =
+        round.roundNumber === 1
+          ? "All finalized participating teams"
+          : `Top ${round.finalistCount || 10} advancing finalists from Round ${round.roundNumber - 1}`;
+
+      const roundPrereq =
+        round.roundNumber === 1
+          ? "Problem statements allocated to all participating teams"
+          : `Completion and evaluation of Round ${round.roundNumber - 1}`;
 
       stagesList.push({
         id: `round_${round.roundNumber}`,
         stageNumber: nextStageNumber,
         name: `Round ${round.roundNumber}`,
         cardTitle: `${nextStageNumber}. Round ${round.roundNumber}`,
-        description: round.purpose || round.description || "As per domain configuration",
-        longDescription: `${round.title || `Round ${round.roundNumber}`} — Submission type: ${round.submissionType || "standard"}. Evaluator type: ${round.evaluatorType || "hybrid"}.`,
+        description: round.purpose || round.description || `Round ${round.roundNumber} evaluation`,
+        longDescription: `${round.title || `Round ${round.roundNumber}`} — Submission: ${submissionTypeLabel}. Evaluator: ${evaluatorTypeLabel}. Mode: ${round.roundMode === "offline" ? `In-Person (${round.venueDetails || "Venue"})` : "Online"}.`,
         icon: rIcon,
         startDate: round.startAt || (round.startDate ? new Date(round.startDate).toISOString() : null),
         endDate: round.endAt || round.deadline || (round.endDate ? new Date(round.endDate).toISOString() : null),
         dateDisplay: rDate ? formatDateTime(rDate as string, false) : "As per schedule",
-        durationDisplay: round.durationHours ? `${round.durationHours} hrs` : "48 hrs",
+        durationDisplay: round.durationHours ? `${round.durationHours} hrs` : calculateDuration(round.startAt, round.endAt),
         status: rStatus,
         statusBadgeText: rBadge,
         rawRound: round,
         targetKey: "evaluation",
+        submissionType: submissionTypeLabel,
+        evaluatorType: evaluatorTypeLabel,
+        roundMode: round.roundMode || "online",
+        venueDetails: round.venueDetails,
+        eligibleTeamsPolicy: roundEligibility,
+        prerequisites: roundPrereq,
+        autoTransitionText: "Auto-completes when deadline elapses",
+        submissionStatus: round.submissionStatus,
+        isSubmissionOpen: isSubOpen,
+        isSubmissionScheduled: isScheduled,
       });
 
       nextStageNumber++;
     });
   } else {
-    // Dynamic generation from hackathon configuration when ReviewRound records aren't persisted yet
+    // Dynamic generation from hackathon configuration when ReviewRound records are loading
     for (let i = 1; i <= roundCount; i++) {
       stagesList.push({
         id: `round_${i}`,
         stageNumber: nextStageNumber,
         name: `Round ${i}`,
         cardTitle: `${nextStageNumber}. Round ${i}`,
-        description: "As per domain configuration",
-        longDescription: `Configured Round ${i} for this hackathon domain.`,
+        description: "Evaluation and scoring round",
+        longDescription: `Round ${i} evaluation for this hackathon.`,
         icon: Code2,
         dateDisplay: "As configured",
         durationDisplay: "48 hrs",
         status: currentBackendStage === "evaluation" && i === 1 ? "current" : "upcoming",
         statusBadgeText: currentBackendStage === "evaluation" && i === 1 ? "Current" : "Upcoming",
         targetKey: "evaluation",
+        submissionType: "GitHub Repository",
+        evaluatorType: "Hybrid (AI + Human Judges)",
+        eligibleTeamsPolicy: i === 1 ? "All finalized teams" : `Top finalists from Round ${i - 1}`,
+        prerequisites: i === 1 ? "Problem allocation complete" : `Round ${i - 1} complete`,
+        autoTransitionText: "Auto-completes on deadline",
       });
       nextStageNumber++;
     }
   }
 
-  // Final Stage: Results (Always at the end)
+  // Stage: Results
   const resultsStatus =
     currentBackendStage === "completed"
       ? "completed"
@@ -420,11 +488,15 @@ export function LifecycleCommandCenter({
     longDescription: "Final evaluation scores are aggregated, leaderboards are verified, and official winner rankings are published.",
     icon: Trophy,
     startDate: h.hackathonEnd,
+    endDate: h.hackathonEnd,
     dateDisplay: formatDateTime(h.hackathonEnd, false),
     durationDisplay: "Final",
     status: resultsStatus,
     statusBadgeText: resultsStatus === "completed" ? "Completed" : resultsStatus === "current" ? "Current" : "Upcoming",
     targetKey: "results",
+    eligibleTeamsPolicy: "All evaluated teams / Finalists",
+    prerequisites: "All review rounds evaluated; leaderboard verified",
+    autoTransitionText: "Manual organizer publication",
   });
 
   // Stage: Completed (Terminal Stage)
@@ -438,21 +510,28 @@ export function LifecycleCommandCenter({
     longDescription: "The hackathon is officially closed. Final rankings, winners, and certificates are published.",
     icon: Flag,
     startDate: h.hackathonEnd,
+    endDate: h.hackathonEnd,
     dateDisplay: formatDateTime(h.hackathonEnd, false),
     durationDisplay: "Concluded",
     status: completedStatus,
     statusBadgeText: completedStatus === "current" ? "Current" : "Upcoming",
     targetKey: "completed",
+    eligibleTeamsPolicy: "All participating teams",
+    prerequisites: "Results published and hackathon archived",
+    autoTransitionText: "Terminal stage",
   });
 
   // ─────────────────────────────────────────────
-  // 4. CURRENT & NEXT STAGE CALCULATION
+  // 3. AUTHORITATIVE CURRENT & DYNAMIC NEXT STAGE
   // ─────────────────────────────────────────────
+  // Find current active stage from stagesList
   const currentStageIndex = stagesList.findIndex((s) => s.status === "current");
-  const currentStage = currentStageIndex >= 0 ? stagesList[currentStageIndex] : stagesList[3] || stagesList[0];
-  const activeIndex = currentStageIndex >= 0 ? currentStageIndex : 3;
+  const currentStage = currentStageIndex >= 0 ? stagesList[currentStageIndex] : stagesList[0];
+  const activeIndex = currentStageIndex >= 0 ? currentStageIndex : 0;
 
-  const nextStage = activeIndex < stagesList.length - 1
+  // Next stage is determined dynamically from canonical stage sequence
+  const isTerminalCompleted = currentBackendStage === "completed" || currentStage.id === "completed";
+  const nextStage: UnifiedStage | null = (!isTerminalCompleted && activeIndex < stagesList.length - 1)
     ? stagesList[activeIndex + 1]
     : null;
 
@@ -462,7 +541,7 @@ export function LifecycleCommandCenter({
     ? teams.filter((t) => t.status === "active").length || teams.length
     : null;
   const totalSubmissionsCount = submissions.length;
-  const totalRoundsCount = sortedRounds.length > 0 ? sortedRounds.length : (h.numberOfRounds || 3);
+  const totalRoundsCount = sortedRounds.length > 0 ? sortedRounds.length : (h.numberOfRounds || 1);
   const totalParticipantsCount = h.registrationCount || registrations.length || 0;
 
   // Progress Calculation: current stage fraction out of total stages
@@ -471,11 +550,17 @@ export function LifecycleCommandCenter({
   const progressPercent = Math.min(100, Math.round((currentStepNum / totalSteps) * 100));
 
   // Countdown for current stage
-  const countdownTarget = currentStage.endDate || currentStage.startDate || h.registrationDeadline;
+  const isUpcomingWindow = !!(
+    currentStage.startDate &&
+    new Date(currentStage.startDate).getTime() > Date.now()
+  );
+  const countdownTarget = isUpcomingWindow
+    ? currentStage.startDate
+    : (currentStage.endDate || currentStage.startDate || h.registrationDeadline);
   const countdown = calculateCountdown(countdownTarget);
 
   // ─────────────────────────────────────────────
-  // 5. ACTION HANDLERS
+  // 4. ACTION HANDLERS
   // ─────────────────────────────────────────────
   const handleDownloadTeamList = () => {
     if (teams.length === 0) {
@@ -503,13 +588,20 @@ export function LifecycleCommandCenter({
     toast("Team list downloaded successfully", "success");
   };
 
-  const handleAdvanceStage = async (target: UnifiedStage) => {
-    if (!onTransition || !target.targetKey) {
-      toast(`Ready to configure ${target.name}`, "info");
-      setConfirmAdvanceStage(null);
-      return;
+  const handleToggleSubmissions = async (round: ReviewRound) => {
+    const newStatus = round.submissionStatus === "open" ? "closed" : "open";
+    try {
+      await updateRoundSubmissionMut.mutateAsync({
+        roundId: round._id,
+        status: newStatus,
+      });
+      toast(`Submissions for "${round.title}" are now ${newStatus}`, "success");
+    } catch (e: any) {
+      toast(e?.message || "Failed to update submission status", "error");
     }
+  };
 
+  const handleAdvanceStage = async (target: UnifiedStage) => {
     // Schedule guard: If advancing to hackathon_active and start is in future, trigger schedule modal
     if (
       target.targetKey === "hackathon_active" &&
@@ -518,6 +610,33 @@ export function LifecycleCommandCenter({
     ) {
       setConfirmAdvanceStage(null);
       setShowScheduleModal(true);
+      return;
+    }
+
+    // If target is a subsequent ReviewRound and current round is still active
+    if (target.rawRound && currentStage.rawRound && currentStage.rawRound.status === "active") {
+      toast(`Round ${currentStage.rawRound.roundNumber} is still in progress. Complete Round ${currentStage.rawRound.roundNumber} before advancing to Round ${target.rawRound.roundNumber}.`, "info");
+      setConfirmAdvanceStage(null);
+      return;
+    }
+
+    // If target is a ReviewRound (e.g. Round 2) and current round is completed, activate it
+    if (target.rawRound && (!currentStage.rawRound || currentStage.rawRound.status === "completed")) {
+      try {
+        await activateRoundMut.mutateAsync(target.rawRound._id);
+        toast(`Round ${target.rawRound.roundNumber} activated successfully!`, "success");
+        setConfirmAdvanceStage(null);
+        return;
+      } catch (err: any) {
+        toast(err?.message || `Failed to activate Round ${target.rawRound.roundNumber}`, "error");
+        setConfirmAdvanceStage(null);
+        return;
+      }
+    }
+
+    if (!onTransition || !target.targetKey) {
+      toast(`Ready to configure ${target.name}`, "info");
+      setConfirmAdvanceStage(null);
       return;
     }
 
@@ -537,34 +656,7 @@ export function LifecycleCommandCenter({
     }
   };
 
-  const handleSaveDates = async () => {
-    if (!editStartDate || !editEndDate) {
-      toast("Please provide both start and end dates", "error");
-      return;
-    }
-    const isoStart = fromLocalDateTimeInput(editStartDate);
-    const isoDeadline = fromLocalDateTimeInput(editEndDate);
-    if (!isoStart || !isoDeadline) {
-      toast("Please enter valid dates and times", "error");
-      return;
-    }
-    if (new Date(isoStart) >= new Date(isoDeadline)) {
-      toast("Start date must be before deadline", "error");
-      return;
-    }
-    if (onUpdateDates) {
-      await onUpdateDates({
-        start: isoStart,
-        deadline: isoDeadline,
-      });
-      setShowEditStage(false);
-    } else {
-      toast("Date update service unavailable", "error");
-    }
-  };
-
   // Find the boundary between completed stages and the active stage
-  // (In reference image: a green circle with checkmark appears between card 3 and 4)
   const lastCompletedIndex = stagesList.reduce((acc, st, i) => (st.status === "completed" ? i : acc), -1);
 
   return (
@@ -584,7 +676,7 @@ export function LifecycleCommandCenter({
                 Lifecycle Command Center
               </h2>
               <p className="text-xs sm:text-sm text-[#64748B]">
-                Track and manage the complete lifecycle of this hackathon.
+                Track, schedule, and authoritatively advance the complete lifecycle of this hackathon.
               </p>
             </div>
           </div>
@@ -634,9 +726,10 @@ export function LifecycleCommandCenter({
                       else if (st.id === "hackathon_active" && onNavigateSection) onNavigateSection("submissions");
                       else if (st.id.startsWith("round_") && onNavigateSection) onNavigateSection("evaluation-config");
                       else if (st.id === "results" && onNavigateSection) onNavigateSection("results");
+                      else setEditingStage(st);
                     }}
                     className={cn(
-                      "flex flex-col justify-between p-3.5 rounded-xl border-2 transition-all cursor-pointer min-w-[145px] w-[145px] shrink-0 text-left select-none",
+                      "flex flex-col justify-between p-3.5 rounded-xl border-2 transition-all cursor-pointer min-w-[150px] w-[150px] shrink-0 text-left select-none relative group",
                       isCurrent
                         ? "border-[#FF4D26] bg-[#FFF5F2] shadow-[2px_2px_0_#FF4D26] -translate-y-0.5"
                         : isCompleted
@@ -730,13 +823,25 @@ export function LifecycleCommandCenter({
         <div className="lg:col-span-12 xl:col-span-5 rounded-2xl border-2 border-[var(--hackhub-ink)] bg-white p-5 sm:p-6 shadow-[2px_2px_0_var(--hackhub-ink)] flex flex-col justify-between">
           <div>
             {/* Header */}
-            <div className="flex items-center gap-2 pb-3 border-b border-gray-100">
-              <div className="h-7 w-7 rounded-lg bg-[#FFF5F2] border border-[#FF4D26] flex items-center justify-center text-[#FF4D26]">
-                <Users className="h-4 w-4" />
+            <div className="flex items-center justify-between pb-3 border-b border-gray-100">
+              <div className="flex items-center gap-2">
+                <div className="h-7 w-7 rounded-lg bg-[#FFF5F2] border border-[#FF4D26] flex items-center justify-center text-[#FF4D26]">
+                  <currentStage.icon className="h-4 w-4" />
+                </div>
+                <h3 className="text-sm font-bold text-gray-900 uppercase tracking-wider font-mono">
+                  Current Stage Details
+                </h3>
               </div>
-              <h3 className="text-sm font-bold text-gray-900 uppercase tracking-wider font-mono">
-                Current Stage Details
-              </h3>
+
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setEditingStage(currentStage)}
+                className="h-7 px-2.5 rounded-full border border-gray-300 text-[10px] font-bold text-gray-700 hover:bg-gray-50 flex items-center gap-1"
+              >
+                <Calendar className="h-3 w-3 text-[#0284C7]" /> Edit
+              </Button>
             </div>
 
             {/* Stage Title & Status */}
@@ -763,7 +868,7 @@ export function LifecycleCommandCenter({
                   <div>
                     <p className="text-[10px] uppercase font-bold text-gray-400 font-mono">Start Date</p>
                     <p className="font-semibold text-gray-800">
-                      {formatDateTime(currentStage.startDate || h.registrationDeadline, true)}
+                      {formatDateTime(currentStage.startDate, true)}
                     </p>
                   </div>
                 </div>
@@ -771,9 +876,9 @@ export function LifecycleCommandCenter({
                 <div className="flex items-start gap-2">
                   <Calendar className="h-3.5 w-3.5 text-gray-400 mt-0.5 shrink-0" />
                   <div>
-                    <p className="text-[10px] uppercase font-bold text-gray-400 font-mono">End Date</p>
+                    <p className="text-[10px] uppercase font-bold text-gray-400 font-mono">End Date / Deadline</p>
                     <p className="font-semibold text-gray-800">
-                      {formatDateTime(currentStage.endDate || h.hackathonStart, true)}
+                      {currentStage.endDate ? formatDateTime(currentStage.endDate, true) : "—"}
                     </p>
                   </div>
                 </div>
@@ -786,30 +891,77 @@ export function LifecycleCommandCenter({
                   </div>
                 </div>
 
-                <div className="flex items-start gap-2">
-                  <Users className="h-3.5 w-3.5 text-gray-400 mt-0.5 shrink-0" />
-                  <div>
-                    <p className="text-[10px] uppercase font-bold text-gray-400 font-mono">Registered Teams</p>
-                    <p className="font-semibold text-gray-800">{registeredTeamsCount}</p>
-                  </div>
-                </div>
+                {/* Stage-Specific Fields for Review Rounds */}
+                {currentStage.rawRound && (
+                  <>
+                    <div className="flex items-start gap-2">
+                      <Code2 className="h-3.5 w-3.5 text-gray-400 mt-0.5 shrink-0" />
+                      <div>
+                        <p className="text-[10px] uppercase font-bold text-gray-400 font-mono">Submission Type</p>
+                        <p className="font-semibold text-gray-800">{currentStage.submissionType || "GitHub Repository"}</p>
+                      </div>
+                    </div>
 
-                <div className="flex items-start gap-2">
-                  <UserCheck className="h-3.5 w-3.5 text-gray-400 mt-0.5 shrink-0" />
-                  <div>
-                    <p className="text-[10px] uppercase font-bold text-gray-400 font-mono">Finalized Teams</p>
-                    <p className="font-semibold text-gray-800">
-                      {finalizedTeamsCount !== null ? finalizedTeamsCount : "—"}
-                    </p>
-                  </div>
-                </div>
+                    <div className="flex items-start gap-2">
+                      <Gavel className="h-3.5 w-3.5 text-gray-400 mt-0.5 shrink-0" />
+                      <div>
+                        <p className="text-[10px] uppercase font-bold text-gray-400 font-mono">Evaluator Type</p>
+                        <p className="font-semibold text-gray-800">{currentStage.evaluatorType || "Hybrid"}</p>
+                      </div>
+                    </div>
+
+                    <div className="flex items-start gap-2">
+                      <Lock className="h-3.5 w-3.5 text-gray-400 mt-0.5 shrink-0" />
+                      <div>
+                        <p className="text-[10px] uppercase font-bold text-gray-400 font-mono">Submissions Window</p>
+                        <p className={cn(
+                          "font-bold",
+                          currentStage.isSubmissionOpen
+                            ? "text-emerald-600"
+                            : currentStage.isSubmissionScheduled
+                            ? "text-amber-600"
+                            : "text-gray-700"
+                        )}>
+                          {currentStage.isSubmissionOpen
+                            ? "Open for submissions"
+                            : currentStage.isSubmissionScheduled
+                            ? "Scheduled (Not yet open)"
+                            : "Closed"}
+                        </p>
+                      </div>
+                    </div>
+                  </>
+                )}
+
+                {/* Stage-Specific Fields for Non-Round Stages */}
+                {!currentStage.rawRound && (
+                  <>
+                    <div className="flex items-start gap-2">
+                      <Users className="h-3.5 w-3.5 text-gray-400 mt-0.5 shrink-0" />
+                      <div>
+                        <p className="text-[10px] uppercase font-bold text-gray-400 font-mono">Eligible Population</p>
+                        <p className="font-semibold text-gray-800">{currentStage.eligibleTeamsPolicy || "Registered participants"}</p>
+                      </div>
+                    </div>
+
+                    <div className="flex items-start gap-2">
+                      <UserCheck className="h-3.5 w-3.5 text-gray-400 mt-0.5 shrink-0" />
+                      <div>
+                        <p className="text-[10px] uppercase font-bold text-gray-400 font-mono">Finalized Teams</p>
+                        <p className="font-semibold text-gray-800">
+                          {finalizedTeamsCount !== null ? finalizedTeamsCount : "—"}
+                        </p>
+                      </div>
+                    </div>
+                  </>
+                )}
 
                 <div className="flex items-start gap-2">
                   <Settings className="h-3.5 w-3.5 text-gray-400 mt-0.5 shrink-0" />
                   <div>
                     <p className="text-[10px] uppercase font-bold text-gray-400 font-mono">Auto Transition</p>
                     <p className="font-semibold text-emerald-600">
-                      Enabled <span className="text-[10px] text-gray-500 font-normal">(as scheduled)</span>
+                      {currentStage.autoTransitionText || "Enabled"}
                     </p>
                   </div>
                 </div>
@@ -823,7 +975,9 @@ export function LifecycleCommandCenter({
                     <Clock className="h-4 w-4" />
                   </div>
                   <div>
-                    <p className="text-[10px] uppercase font-bold text-gray-500 font-mono">Ends In</p>
+                    <p className="text-[10px] uppercase font-bold text-gray-500 font-mono">
+                      {countdown.isPast ? "Status" : isUpcomingWindow ? "Opens In" : "Ends In"}
+                    </p>
                     <p className="text-lg font-black text-[#FF4D26] tracking-tight">
                       {countdown.text}
                     </p>
@@ -833,8 +987,32 @@ export function LifecycleCommandCenter({
                   </div>
                 </div>
 
-                {/* Quick Interactive Actions Stack */}
+                {/* Quick Interactive Actions Stack (Preserving all existing organizer actions) */}
                 <div className="space-y-1.5">
+                  {/* Round Submissions Quick Toggle (if active round) */}
+                  {currentStage.rawRound && (
+                    <button
+                      type="button"
+                      disabled={updateRoundSubmissionMut.isPending}
+                      onClick={() => currentStage.rawRound && handleToggleSubmissions(currentStage.rawRound)}
+                      className={cn(
+                        "w-full flex items-center justify-between px-3 py-2 rounded-lg border text-xs font-bold transition-colors shadow-2xs",
+                        currentStage.rawRound.submissionStatus === "open"
+                          ? "border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900"
+                          : "border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-900"
+                      )}
+                    >
+                      <span className="flex items-center gap-2">
+                        {currentStage.rawRound.submissionStatus === "open" ? (
+                          <><Lock className="h-3.5 w-3.5 text-amber-600" /> Close Submissions</>
+                        ) : (
+                          <><Unlock className="h-3.5 w-3.5 text-emerald-600" /> Open Submissions</>
+                        )}
+                      </span>
+                      <ChevronRight className="h-3.5 w-3.5 opacity-60" />
+                    </button>
+                  )}
+
                   <button
                     type="button"
                     onClick={() => onNavigateSection && onNavigateSection("teams")}
@@ -882,7 +1060,8 @@ export function LifecycleCommandCenter({
                   <button
                     type="button"
                     onClick={() => {
-                      toast("Direct announcement broadcast ready in conversations", "info");
+                      if (onNavigateSection) onNavigateSection("overview");
+                      toast("Announcement broadcast available in hackathon conversations", "info");
                     }}
                     className="w-full flex items-center justify-between px-3 py-2 rounded-lg border border-gray-200 bg-white hover:bg-gray-50 text-xs font-semibold text-gray-800 transition-colors shadow-2xs"
                   >
@@ -897,7 +1076,7 @@ export function LifecycleCommandCenter({
           </div>
         </div>
 
-        {/* PANEL 2: Next Stage (Col Span 3 on XL / Large) */}
+        {/* PANEL 2: Dynamic Next Stage Card (Primary Requirement) */}
         <div className="lg:col-span-6 xl:col-span-3 rounded-2xl border-2 border-[var(--hackhub-ink)] bg-white p-5 sm:p-6 shadow-[2px_2px_0_var(--hackhub-ink)] flex flex-col justify-between">
           <div>
             {/* Header */}
@@ -908,29 +1087,30 @@ export function LifecycleCommandCenter({
                   Next Stage
                 </h3>
               </div>
-              <span className="rounded-full bg-gray-100 px-2.5 py-0.5 text-[10px] font-bold text-gray-600">
-                Next
+              <span className="rounded-full bg-blue-50 border border-blue-200 px-2.5 py-0.5 text-[10px] font-bold text-blue-700">
+                {nextStage ? nextStage.statusBadgeText : "Concluded"}
               </span>
             </div>
 
             {nextStage ? (
               <>
                 {/* Next Stage Title */}
-                <h4 className="mt-4 text-lg font-bold text-gray-950 font-[var(--font-display)]">
+                <h4 className="mt-4 text-lg font-bold text-gray-950 font-[var(--font-display)] flex items-center gap-2">
+                  <nextStage.icon className="h-5 w-5 text-[#0284C7] shrink-0" />
                   {nextStage.name}
                 </h4>
                 <p className="mt-1 text-xs text-gray-500 leading-relaxed">
-                  {nextStage.longDescription || nextStage.description}
+                  {nextStage.description || nextStage.longDescription}
                 </p>
 
-                {/* Details List */}
-                <div className="mt-5 space-y-3 text-xs">
+                {/* Dynamic Details List for Actual Next Stage */}
+                <div className="mt-5 space-y-2.5 text-xs">
                   <div className="flex items-start gap-2">
                     <Calendar className="h-3.5 w-3.5 text-gray-400 mt-0.5 shrink-0" />
                     <div>
                       <p className="text-[10px] uppercase font-bold text-gray-400 font-mono">Start Date</p>
                       <p className="font-semibold text-gray-800">
-                        {formatDateTime(nextStage.startDate || h.hackathonStart, true)}
+                        {formatDateTime(nextStage.startDate, true)}
                       </p>
                     </div>
                   </div>
@@ -938,9 +1118,9 @@ export function LifecycleCommandCenter({
                   <div className="flex items-start gap-2">
                     <Calendar className="h-3.5 w-3.5 text-gray-400 mt-0.5 shrink-0" />
                     <div>
-                      <p className="text-[10px] uppercase font-bold text-gray-400 font-mono">End Date</p>
+                      <p className="text-[10px] uppercase font-bold text-gray-400 font-mono">End Date / Deadline</p>
                       <p className="font-semibold text-gray-800">
-                        {formatDateTime(nextStage.endDate || h.hackathonEnd, true)}
+                        {nextStage.endDate ? formatDateTime(nextStage.endDate, true) : "—"}
                       </p>
                     </div>
                   </div>
@@ -953,53 +1133,99 @@ export function LifecycleCommandCenter({
                     </div>
                   </div>
 
+                  {/* Stage-Specific Information for Next Stage if it is a Review Round */}
+                  {nextStage.rawRound && (
+                    <>
+                      <div className="flex items-start gap-2">
+                        <Code2 className="h-3.5 w-3.5 text-gray-400 mt-0.5 shrink-0" />
+                        <div>
+                          <p className="text-[10px] uppercase font-bold text-gray-400 font-mono">Submission Type</p>
+                          <p className="font-semibold text-gray-800">{nextStage.submissionType || "GitHub Repository"}</p>
+                        </div>
+                      </div>
+
+                      <div className="flex items-start gap-2">
+                        <Gavel className="h-3.5 w-3.5 text-gray-400 mt-0.5 shrink-0" />
+                        <div>
+                          <p className="text-[10px] uppercase font-bold text-gray-400 font-mono">Evaluator Type</p>
+                          <p className="font-semibold text-gray-800">{nextStage.evaluatorType || "Hybrid"}</p>
+                        </div>
+                      </div>
+
+                      <div className="flex items-start gap-2">
+                        <MapPin className="h-3.5 w-3.5 text-gray-400 mt-0.5 shrink-0" />
+                        <div>
+                          <p className="text-[10px] uppercase font-bold text-gray-400 font-mono">Delivery Mode</p>
+                          <p className="font-semibold text-gray-800">
+                            {nextStage.roundMode === "offline" ? `In-Person (${nextStage.venueDetails || "Venue"})` : "Online"}
+                          </p>
+                        </div>
+                      </div>
+                    </>
+                  )}
+
                   <div className="flex items-start gap-2">
                     <Users className="h-3.5 w-3.5 text-gray-400 mt-0.5 shrink-0" />
                     <div>
-                      <p className="text-[10px] uppercase font-bold text-gray-400 font-mono">Teams</p>
-                      <p className="font-semibold text-gray-800">Finalized teams only</p>
+                      <p className="text-[10px] uppercase font-bold text-gray-400 font-mono">Eligible Teams</p>
+                      <p className="font-semibold text-gray-800">{nextStage.eligibleTeamsPolicy || "Finalized teams"}</p>
                     </div>
                   </div>
 
                   <div className="flex items-start gap-2">
-                    <Settings className="h-3.5 w-3.5 text-gray-400 mt-0.5 shrink-0" />
+                    <Info className="h-3.5 w-3.5 text-gray-400 mt-0.5 shrink-0" />
                     <div>
-                      <p className="text-[10px] uppercase font-bold text-gray-400 font-mono">Auto Transition</p>
-                      <p className="font-semibold text-emerald-600">Enabled</p>
+                      <p className="text-[10px] uppercase font-bold text-gray-400 font-mono">Prerequisite</p>
+                      <p className="text-[11px] text-gray-600">{nextStage.prerequisites || "Prior stage completion"}</p>
                     </div>
                   </div>
                 </div>
               </>
             ) : (
               <div className="mt-8 text-center py-6 text-gray-400">
-                <Trophy className="h-8 w-8 mx-auto text-amber-400 mb-2" />
-                <p className="text-sm font-bold text-gray-700">Lifecycle Concluded</p>
-                <p className="text-xs text-gray-500">All stages of this hackathon are complete.</p>
+                <Trophy className="h-10 w-10 mx-auto text-amber-500 mb-2" />
+                <p className="text-sm font-bold text-gray-800">Lifecycle Concluded</p>
+                <p className="text-xs text-gray-500 mt-1">
+                  All lifecycle stages for this hackathon are complete. Winners and certificates are published.
+                </p>
               </div>
             )}
           </div>
 
-          {/* Action button */}
+          {/* Action buttons stack */}
           <div className="mt-6 pt-4 border-t border-gray-100 space-y-2">
             {nextStage ? (
-              <Button
-                type="button"
-                disabled={isTransitioning}
-                onClick={() => {
-                  if (
-                    nextStage.targetKey === "hackathon_active" &&
-                    h.hackathonStart &&
-                    Date.now() < new Date(h.hackathonStart).getTime()
-                  ) {
-                    setShowScheduleModal(true);
-                  } else {
-                    setConfirmAdvanceStage(nextStage);
-                  }
-                }}
-                className="w-full bg-[#18181B] hover:bg-black text-white py-2.5 rounded-xl font-bold text-xs flex items-center justify-center gap-2 transition-colors shadow-[2px_2px_0_var(--hackhub-ink)] disabled:opacity-50 disabled:cursor-not-allowed"
-              >
-                Advance Stage <ArrowRight className="h-3.5 w-3.5" />
-              </Button>
+              <>
+                <Button
+                  type="button"
+                  disabled={isTransitioning || activateRoundMut.isPending}
+                  onClick={() => {
+                    if (
+                      nextStage.targetKey === "hackathon_active" &&
+                      h.hackathonStart &&
+                      Date.now() < new Date(h.hackathonStart).getTime()
+                    ) {
+                      setShowScheduleModal(true);
+                    } else {
+                      setConfirmAdvanceStage(nextStage);
+                    }
+                  }}
+                  className="w-full bg-[#18181B] hover:bg-black text-white py-2.5 rounded-xl font-bold text-xs flex items-center justify-center gap-2 transition-colors shadow-[2px_2px_0_var(--hackhub-ink)] disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  Advance Stage <ArrowRight className="h-3.5 w-3.5" />
+                </Button>
+
+                {/* Primary Requirement: Edit Schedule Action for Next Stage */}
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setEditingStage(nextStage)}
+                  className="w-full text-xs font-bold border-2 border-[var(--hackhub-ink)] hover:bg-[#F0F9FF] shadow-[2px_2px_0_var(--hackhub-ink)] flex items-center justify-center gap-1.5"
+                >
+                  <Calendar className="h-3.5 w-3.5 text-[#0284C7]" /> Edit {nextStage.name} Schedule
+                </Button>
+              </>
             ) : (
               <Button
                 type="button"
@@ -1007,19 +1233,7 @@ export function LifecycleCommandCenter({
                 disabled
                 className="w-full text-xs font-bold"
               >
-                Finished
-              </Button>
-            )}
-
-            {onOpenEditDates && (
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={onOpenEditDates}
-                className="w-full text-xs font-bold border-gray-300 hover:bg-gray-50 flex items-center justify-center gap-1.5"
-              >
-                <Calendar className="h-3.5 w-3.5 text-[#0284C7]" /> Edit Schedule & Dates
+                Concluded
               </Button>
             )}
           </div>
@@ -1055,7 +1269,11 @@ export function LifecycleCommandCenter({
                 const isCompleted = st.status === "completed";
 
                 return (
-                  <div key={st.id} className="relative flex items-center justify-between gap-3 text-left">
+                  <div
+                    key={st.id}
+                    onClick={() => setEditingStage(st)}
+                    className="relative flex items-center justify-between gap-3 text-left cursor-pointer group"
+                  >
                     <div className="flex items-center gap-3 min-w-0">
                       {/* Node Indicator */}
                       <div
@@ -1075,7 +1293,7 @@ export function LifecycleCommandCenter({
                       <div className="min-w-0">
                         <p
                           className={cn(
-                            "text-xs font-bold truncate",
+                            "text-xs font-bold truncate group-hover:text-[#0284C7] transition-colors",
                             isCurrent ? "text-gray-950 font-black" : "text-gray-800"
                           )}
                         >
@@ -1117,7 +1335,6 @@ export function LifecycleCommandCenter({
           {/* Left: Circular Progress Ring */}
           <div className="flex items-center gap-4">
             <div className="relative h-18 w-18 shrink-0 flex items-center justify-center">
-              {/* SVG Doughnut Ring */}
               <svg className="h-full w-full -rotate-90" viewBox="0 0 36 36">
                 <path
                   className="text-gray-200"
@@ -1167,7 +1384,7 @@ export function LifecycleCommandCenter({
               </span>
             </div>
             <p className="mt-1 text-xs text-gray-500">
-              Overall progress from creation to results.
+              Overall progress from creation through final results.
             </p>
           </div>
         </div>
@@ -1232,12 +1449,27 @@ export function LifecycleCommandCenter({
           MODALS & DIALOGS
           ═══════════════════════════════════════════════════════════ */}
 
-      {/* 1. Audit Trail Dialog */}
+      {/* 1. Dynamic Stage Schedule Editor Modal (Primary Requirement) */}
+      <StageScheduleEditorModal
+        isOpen={Boolean(editingStage)}
+        onClose={() => setEditingStage(null)}
+        stage={editingStage}
+        hackathon={h}
+        onSaveRoundSchedule={async (roundId, data) => {
+          await updateRoundScheduleMut.mutateAsync({ roundId, data });
+        }}
+        onSaveHackathonSchedule={async (dates) => {
+          await updateHackathonMut.mutateAsync(dates);
+        }}
+        toast={toast}
+      />
+
+      {/* 2. Audit Trail Dialog */}
       <Dialog
         open={showAuditTrail}
         onClose={() => setShowAuditTrail(false)}
         title="Lifecycle Audit Trail"
-        description="Comprehensive audit log of all automatic and manual lifecycle stage changes."
+        description="Comprehensive audit log of all automatic and manual lifecycle stage changes and schedule updates."
       >
         <div className="space-y-4 max-h-[60vh] overflow-y-auto pr-1">
           {historyEvents.length === 0 ? (
@@ -1250,13 +1482,17 @@ export function LifecycleCommandCenter({
                 <div key={evt._id} className="p-3 text-xs space-y-1">
                   <div className="flex items-center justify-between">
                     <span className="font-bold text-gray-800">
-                      {evt.previousStage ? `${evt.previousStage.replace(/_/g, " ")} → ${evt.newStage?.replace(/_/g, " ")}` : evt.eventType}
+                      {evt.previousStage && evt.previousStage !== evt.newStage
+                        ? `${evt.previousStage.replace(/_/g, " ")} → ${evt.newStage?.replace(/_/g, " ")}`
+                        : evt.eventType === "schedule_updated" || evt.eventType === "deadline_extended"
+                        ? `Schedule Updated: ${evt.newStage?.replace(/_/g, " ") || evt.deadlineField || "Stage"}`
+                        : evt.eventType.replace(/_/g, " ")}
                     </span>
                     <span className="text-[10px] text-gray-400">
                       {new Date(evt.createdAt).toLocaleString()}
                     </span>
                   </div>
-                  {evt.reason && <p className="text-gray-600">Reason: {evt.reason}</p>}
+                  {evt.reason && <p className="text-gray-600">{evt.reason}</p>}
                 </div>
               ))}
             </div>
@@ -1270,27 +1506,30 @@ export function LifecycleCommandCenter({
         </div>
       </Dialog>
 
-      {/* 2. Advance / Edit Stage Dialog */}
+      {/* 3. Advance Stage Confirmation Dialog */}
       <Dialog
         open={!!confirmAdvanceStage}
         onClose={() => setConfirmAdvanceStage(null)}
         title="Manage Stage Progression"
-        description={`Configure or trigger advancement to "${confirmAdvanceStage?.name}".`}
+        description={`Confirm lifecycle transition to "${confirmAdvanceStage?.name}".`}
       >
         <div className="space-y-4 text-xs">
           <p className="text-gray-600">
-            You are reviewing <strong>{confirmAdvanceStage?.name}</strong>. Advancing will update permissions, portal visibility, and participant views.
+            You are advancing from <strong>{currentStage.name}</strong> to <strong>{confirmAdvanceStage?.name}</strong>.
+            This action will update workspace indicators, submission portals, and participant permissions.
           </p>
 
-          <div className="rounded-xl bg-[#F0F9FF] border border-[#BAE6FD] p-3 text-xs text-[#0369A1] flex items-start gap-2">
-            <Info className="h-4 w-4 shrink-0 mt-0.5" />
-            <div>
-              <p className="font-bold">Automated Guard Checks Active</p>
-              <p className="text-[11px] text-[#0284C7] mt-0.5">
-                The backend validates registration deadlines, team requirements, and round preconditions before committing any transition.
-              </p>
+          {confirmAdvanceStage?.prerequisites && (
+            <div className="rounded-xl bg-[#F0F9FF] border border-[#BAE6FD] p-3 text-xs text-[#0369A1] flex items-start gap-2">
+              <Info className="h-4 w-4 shrink-0 mt-0.5" />
+              <div>
+                <p className="font-bold">Prerequisite Check</p>
+                <p className="text-[11px] text-[#0284C7] mt-0.5">
+                  {confirmAdvanceStage.prerequisites}
+                </p>
+              </div>
             </div>
-          </div>
+          )}
 
           <div className="flex justify-end gap-2 pt-2">
             <Button variant="outline" size="sm" onClick={() => setConfirmAdvanceStage(null)}>
@@ -1298,7 +1537,7 @@ export function LifecycleCommandCenter({
             </Button>
             <Button
               size="sm"
-              loading={isTransitioning}
+              loading={isTransitioning || activateRoundMut.isPending}
               onClick={() => confirmAdvanceStage && handleAdvanceStage(confirmAdvanceStage)}
               className="bg-[#18181B] text-white"
             >
@@ -1308,7 +1547,7 @@ export function LifecycleCommandCenter({
         </div>
       </Dialog>
 
-      {/* 3. Guidelines Modal */}
+      {/* 4. Guidelines Modal */}
       <Dialog
         open={showGuidelines}
         onClose={() => setShowGuidelines(false)}
@@ -1345,7 +1584,7 @@ export function LifecycleCommandCenter({
         </div>
       </Dialog>
 
-      {/* 4. Full Stage Timeline View All Modal */}
+      {/* 5. Complete Stage Timeline View All Modal */}
       <Dialog
         open={showTimelineModal}
         onClose={() => setShowTimelineModal(false)}
@@ -1355,7 +1594,7 @@ export function LifecycleCommandCenter({
         <div className="space-y-4 max-h-[60vh] overflow-y-auto pr-1 text-xs">
           <div className="divide-y divide-gray-100 rounded-xl border border-gray-200">
             {stagesList.map((st) => (
-              <div key={st.id} className="p-3 flex items-center justify-between gap-4">
+              <div key={st.id} className="p-3 flex items-center justify-between gap-4 hover:bg-gray-50/70 transition-colors">
                 <div className="flex items-center gap-3">
                   <div
                     className={cn(
@@ -1376,18 +1615,32 @@ export function LifecycleCommandCenter({
                   </div>
                 </div>
 
-                <span
-                  className={cn(
-                    "px-2.5 py-0.5 text-[10px] font-bold rounded-full shrink-0",
-                    st.status === "current"
-                      ? "bg-[#FF4D26] text-white"
-                      : st.status === "completed"
-                      ? "bg-emerald-100 text-emerald-700 border border-emerald-300"
-                      : "bg-gray-100 text-gray-500"
-                  )}
-                >
-                  {st.statusBadgeText}
-                </span>
+                <div className="flex items-center gap-2">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => {
+                      setShowTimelineModal(false);
+                      setEditingStage(st);
+                    }}
+                    className="h-6 px-2 text-[10px] font-bold text-[#0284C7] hover:bg-blue-50"
+                  >
+                    Edit Schedule
+                  </Button>
+                  <span
+                    className={cn(
+                      "px-2.5 py-0.5 text-[10px] font-bold rounded-full shrink-0",
+                      st.status === "current"
+                        ? "bg-[#FF4D26] text-white"
+                        : st.status === "completed"
+                        ? "bg-emerald-100 text-emerald-700 border border-emerald-300"
+                        : "bg-gray-100 text-gray-500"
+                    )}
+                  >
+                    {st.statusBadgeText}
+                  </span>
+                </div>
               </div>
             ))}
           </div>
@@ -1400,7 +1653,7 @@ export function LifecycleCommandCenter({
         </div>
       </Dialog>
 
-      {/* 5. Schedule-Aware Hackathon Early Activation Confirmation Modal */}
+      {/* 6. Schedule-Aware Hackathon Early Activation Confirmation Modal */}
       <ScheduleConfirmationModal
         isOpen={showScheduleModal}
         onClose={() => setShowScheduleModal(false)}
@@ -1409,7 +1662,10 @@ export function LifecycleCommandCenter({
         isLoading={isTransitioning}
         onEditSchedule={() => {
           setShowScheduleModal(false);
-          if (onOpenEditDates) {
+          const hackActiveStage = stagesList.find((s) => s.id === "hackathon_active");
+          if (hackActiveStage) {
+            setEditingStage(hackActiveStage);
+          } else if (onOpenEditDates) {
             onOpenEditDates();
           }
         }}

@@ -20,6 +20,7 @@ const Hackathon = require("../models/Hackathon");
 const Team = require("../models/Team");
 const Registration = require("../models/Registration");
 const User = require("../models/User");
+const ProblemStatement = require("../models/ProblemStatement");
 const AuditLog = require("../models/AuditLog");
 const { sendMemberRemovedEmail, sendTeamInvitationEmail } = require("../services/emailService");
 const { notify } = require("../services/notificationService");
@@ -258,11 +259,12 @@ const getMyTeam = async (req, res, next) => {
     // ------------------------------------------
     // Step 4: Populate and return the team
     // ------------------------------------------
-    // Fetch the full team document with all members
-    // and leader populated so the student can see their teammates.
+    // Fetch the full team document with all members,
+    // leader, and assignedProblem populated so the student can see their teammates and problem statement.
     let team = await Team.findById(teamId)
       .populate("members", "name email skills interests preferredDomain experienceLevel")
-      .populate("leader", "name email skills");
+      .populate("leader", "name email skills")
+      .populate("assignedProblem", "title code description domain requiredSkills difficulty constraints expectedOutcome");
 
     // Safe backward-compatible recovery for existing teams without codes
     if (team && (!team.inviteCode || !/^\d{6}$/.test(String(team.inviteCode).trim()))) {
@@ -289,7 +291,8 @@ const getMyTeam = async (req, res, next) => {
         { new: true }
       )
         .populate("members", "name email skills interests preferredDomain experienceLevel")
-        .populate("leader", "name email skills");
+        .populate("leader", "name email skills")
+        .populate("assignedProblem", "title code description domain requiredSkills difficulty constraints expectedOutcome");
 
       if (updated) {
         team = updated;

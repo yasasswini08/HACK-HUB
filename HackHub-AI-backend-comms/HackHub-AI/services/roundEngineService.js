@@ -14,8 +14,8 @@ const User = require("../models/User");
 /**
  * Calculates authoritative remaining time and status for a round.
  */
-function computeRoundTimer(round) {
-  const now = new Date();
+function computeRoundTimer(round, nowOverride = new Date()) {
+  const now = nowOverride instanceof Date ? nowOverride : new Date(nowOverride);
   const startAt = round.startAt ? new Date(round.startAt) : null;
   const endAt = round.endAt || round.deadline ? new Date(round.endAt || round.deadline) : null;
 
@@ -36,7 +36,10 @@ function computeRoundTimer(round) {
       remainingSeconds = Math.max(0, Math.floor((startAt - now) / 1000));
     }
   } else if (round.status === "active") {
-    if (endAt && endAt > now) {
+    if (startAt && startAt > now) {
+      timerPhase = "upcoming";
+      remainingSeconds = Math.max(0, Math.floor((startAt - now) / 1000));
+    } else if (endAt && endAt > now) {
       timerPhase = "active";
       remainingSeconds = Math.max(0, Math.floor((endAt - now) / 1000));
     } else if (endAt && endAt <= now) {
@@ -54,6 +57,12 @@ function computeRoundTimer(round) {
   const seconds = remainingSeconds % 60;
   const formatted = `${String(hours).padStart(2, "0")}:${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
 
+  const isSubmissionOpen =
+    round.status === "active" &&
+    round.submissionStatus === "open" &&
+    (!startAt || now >= startAt) &&
+    (!endAt || now <= endAt);
+
   return {
     serverTime: now.toISOString(),
     status: round.status,
@@ -64,6 +73,7 @@ function computeRoundTimer(round) {
     startAt: round.startAt,
     endAt: round.endAt || round.deadline,
     isExpired: endAt ? now > endAt : false,
+    isSubmissionOpen,
   };
 }
 

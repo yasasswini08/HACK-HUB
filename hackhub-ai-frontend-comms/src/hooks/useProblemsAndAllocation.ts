@@ -103,10 +103,25 @@ export function useGenerateAllocationPreview(hackathonId: string) {
 export function useConfirmAllocation(hackathonId: string) {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (allocationId: string) => allocationsApi.confirm(hackathonId, allocationId),
+    mutationFn: ({ allocationId, previewToken }: { allocationId: string; previewToken?: string }) =>
+      allocationsApi.confirm(hackathonId, allocationId, previewToken ? { previewToken } : undefined),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: allocationKey(hackathonId) });
       qc.invalidateQueries({ queryKey: ["teams", hackathonId] });
+      qc.invalidateQueries({ queryKey: ["hackathons", hackathonId] });
+    },
+  });
+}
+
+export function useReassignProblemAllocation(hackathonId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (payload: { teamId: string; problemId: string; reason?: string }) =>
+      allocationsApi.reassign(hackathonId, payload),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: allocationKey(hackathonId) });
+      qc.invalidateQueries({ queryKey: ["teams", hackathonId] });
+      qc.invalidateQueries({ queryKey: problemsKey(hackathonId) });
     },
   });
 }

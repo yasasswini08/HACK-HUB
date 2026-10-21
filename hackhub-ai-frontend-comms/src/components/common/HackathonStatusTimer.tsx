@@ -101,7 +101,27 @@ export function HackathonStatusTimer({
             icon: CheckCircle2,
           };
         }
+
+        const roundStartMs = activeRound.startAt ? new Date(activeRound.startAt).getTime() : null;
+        const roundEndMs = activeRound.deadline || activeRound.endAt ? new Date(activeRound.deadline || activeRound.endAt!).getTime() : null;
+        const isFutureOpening = roundStartMs !== null && now < roundStartMs;
+        const isPassedDeadline = roundEndMs !== null && now > roundEndMs;
+
         if (activeRound.submissionStatus === "open") {
+          if (isFutureOpening) {
+            return {
+              label: `Round ${activeRound.roundNumber} Submissions Scheduled`,
+              tone: "amber",
+              icon: Clock,
+            };
+          }
+          if (isPassedDeadline) {
+            return {
+              label: `Round ${activeRound.roundNumber} Submissions Closed`,
+              tone: "amber",
+              icon: Lock,
+            };
+          }
           return {
             label: `Round ${activeRound.roundNumber} Submissions Open`,
             tone: "orange",
@@ -210,8 +230,14 @@ export function HackathonStatusTimer({
 
     // 2. Active Round Context
     if (activeRound) {
-      // If round is active with submissions open -> submission deadline
+      const roundStartMs = activeRound.startAt ? new Date(activeRound.startAt).getTime() : null;
+      const isFutureOpening = roundStartMs !== null && now < roundStartMs;
+
+      // If round is active with submissions open
       if (activeRound.submissionStatus === "open") {
+        if (isFutureOpening) {
+          return activeRound.startAt || null;
+        }
         return activeRound.deadline || activeRound.endAt || hackathon?.submissionDeadline || null;
       }
       // If submissions closed and in evaluation -> evaluation deadline or endAt
@@ -304,13 +330,30 @@ export function HackathonStatusTimer({
 
     const pad = (n: number) => String(n).padStart(2, "0");
 
+    const isFutureOpening = Boolean(
+      activeRound &&
+      activeRound.submissionStatus === "open" &&
+      activeRound.startAt &&
+      now < new Date(activeRound.startAt).getTime()
+    );
+
     let formattedTime = "";
-    if (days > 0) {
-      formattedTime = `${pad(days)}d ${pad(hours)}h ${pad(minutes)}m`;
-    } else if (hours > 0) {
-      formattedTime = `${pad(hours)}h ${pad(minutes)}m ${pad(seconds)}s remaining`;
+    if (isFutureOpening) {
+      if (days > 0) {
+        formattedTime = `Opens in ${pad(days)}d ${pad(hours)}h ${pad(minutes)}m`;
+      } else if (hours > 0) {
+        formattedTime = `Opens in ${pad(hours)}h ${pad(minutes)}m ${pad(seconds)}s`;
+      } else {
+        formattedTime = `Opens in ${pad(minutes)}m ${pad(seconds)}s`;
+      }
     } else {
-      formattedTime = `${pad(minutes)}m ${pad(seconds)}s remaining`;
+      if (days > 0) {
+        formattedTime = `${pad(days)}d ${pad(hours)}h ${pad(minutes)}m`;
+      } else if (hours > 0) {
+        formattedTime = `${pad(hours)}h ${pad(minutes)}m ${pad(seconds)}s remaining`;
+      } else {
+        formattedTime = `${pad(minutes)}m ${pad(seconds)}s remaining`;
+      }
     }
 
     return {

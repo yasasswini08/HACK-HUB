@@ -137,6 +137,15 @@ const generatePreview = async (hackathonId, organizerId, strategyOverride) => {
     throw fail("Not authorized. You can only allocate problems for hackathons you own.", 403);
   }
 
+  // Server-side lifecycle enforcement
+  if (hackathon.lifecycleStage !== "problem_allocation") {
+    throw fail(
+      `Problem allocation can only be performed during the 'problem_allocation' lifecycle stage. Current stage: '${hackathon.lifecycleStage}'.`,
+      400,
+      "LIFECYCLE_STAGE_INACTIVE"
+    );
+  }
+
   const strategy = strategyOverride || hackathon.problemAllocationStrategy || "ai_powered";
   if (!["random", "skill_based", "preference_based", "ai_powered"].includes(strategy)) {
     throw fail("Invalid allocation strategy", 400);
@@ -186,43 +195,45 @@ const generatePreview = async (hackathonId, organizerId, strategyOverride) => {
   const unassignedTeams = participatingTeams.filter((t) => !t.assignedProblem);
 
   // 5. If ALL eligible teams already have problem statements assigned
+  // Non-persisting preview: DO NOT create a confirmed allocation or mutate hackathon status!
   if (unassignedTeams.length === 0) {
     let existingAlloc = await ProblemAllocation.findOne({
       hackathon: hackathonId,
-      status: { $in: ["confirmed", "preview"] },
+      status: "confirmed",
     })
       .sort({ updatedAt: -1 })
       .populate("entries.team", "teamName teamNumber members")
       .populate("entries.problem", "title code domain difficulty");
 
     if (!existingAlloc) {
-      // Synthesize a confirmed allocation document so it is persisted
-      const entries = alreadyAssigned.map((team) => ({
-        team: team._id,
-        problem: team.assignedProblem,
-        matchReasons: ["Existing problem assignment"],
-        conflict: false,
-        conflictReason: "",
-      }));
+      // Synthesize non-persisting allocation view from team records
+      const assignedProbIds = alreadyAssigned.map((t) => t.assignedProblem).filter(Boolean);
+      const populatedProbs = await ProblemStatement.find({ _id: { $in: assignedProbIds } });
+      const probMap = new Map(populatedProbs.map((p) => [p._id.toString(), p]));
 
-      existingAlloc = await ProblemAllocation.create({
+      existingAlloc = {
+        _id: `confirmed-${hackathonId}`,
         hackathon: hackathonId,
         strategy,
-        entries,
+        entries: alreadyAssigned.map((team) => ({
+          team: {
+            _id: team._id,
+            teamName: team.teamName,
+            teamNumber: team.teamNumber,
+            members: team.members,
+          },
+          problem: probMap.get(team.assignedProblem.toString()) || team.assignedProblem,
+          matchReasons: ["Existing problem assignment"],
+          conflict: false,
+          conflictReason: "",
+        })),
         status: "confirmed",
         generatedBy: organizerId,
         confirmedBy: organizerId,
         confirmedAt: new Date(),
-      });
-
-      existingAlloc = await ProblemAllocation.findById(existingAlloc._id)
-        .populate("entries.team", "teamName teamNumber members")
-        .populate("entries.problem", "title code domain difficulty");
-    }
-
-    if (hackathon.problemAllocationStatus !== "confirmed") {
-      hackathon.problemAllocationStatus = "confirmed";
-      await Hackathon.findByIdAndUpdate(hackathonId, { problemAllocationStatus: "confirmed" });
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      };
     }
 
     return {
@@ -230,6 +241,13 @@ const generatePreview = async (hackathonId, organizerId, strategyOverride) => {
       unassignedCount: 0,
       allAssigned: true,
       message: "All eligible teams already have problem statements assigned. No additional assignments are needed.",
+      stats: {
+        totalEligibleTeams: participatingTeams.length,
+        assignedTeamsCount: alreadyAssigned.length,
+        unassignedTeamsCount: 0,
+        proposedAssignmentsCount: 0,
+        activeProblemsCount: problems.length,
+      },
     };
   }
 
@@ -349,108 +367,331 @@ const generatePreview = async (hackathonId, organizerId, strategyOverride) => {
   const validEntries = entries.filter((e) => e.problem !== null);
   const unassignedCount = entries.filter((e) => e.problem === null).length;
 
-  const allocation = await ProblemAllocation.create({
-    hackathon: hackathonId,
-    strategy,
-    entries: validEntries,
-    status: "preview",
-    generatedBy: organizerId,
-  });
+  // Store at most ONE preview proposal for this hackathon
+  // Upsert ensures generating multiple previews does not create duplicate records!
+  // Neither confirmed status nor hackathon lifecycle/status is mutated during preview.
+  const previewDoc = await ProblemAllocation.findOneAndUpdate(
+    { hackathon: hackathonId, status: "preview" },
+    {
+      $set: {
+        strategy,
+        entries: validEntries.map((e) => ({
+          team: e.team._id || e.team,
+          problem: e.problem ? (e.problem._id || e.problem) : null,
+          matchReasons: e.matchReasons,
+          conflict: e.conflict,
+          conflictReason: e.conflictReason,
+        })).filter((e) => e.problem != null),
+        generatedBy: organizerId,
+        confirmedBy: null,
+        confirmedAt: null,
+        updatedAt: new Date(),
+      },
+    },
+    { upsert: true, new: true, setDefaultsOnInsert: true }
+  );
 
-  hackathon.problemAllocationStatus = "previewed";
-  await hackathon.save();
-
-  const populated = await ProblemAllocation.findById(allocation._id)
+  const populated = await ProblemAllocation.findById(previewDoc._id)
     .populate("entries.team", "teamName teamNumber members")
     .populate("entries.problem", "title code domain difficulty");
 
-  return { allocation: populated, unassignedCount, allAssigned: false };
+  return {
+    allocation: populated,
+    unassignedCount,
+    allAssigned: false,
+    message:
+      unassignedCount > 0
+        ? `${unassignedCount} team(s) could not be matched — all problems are at capacity.`
+        : "Preview generated successfully. Review assignments before confirming.",
+    stats: {
+      totalEligibleTeams: participatingTeams.length,
+      assignedTeamsCount: alreadyAssigned.length,
+      unassignedTeamsCount: unassignedCount,
+      proposedAssignmentsCount: validEntries.length - alreadyAssigned.length,
+      activeProblemsCount: problems.length,
+    },
+    previewToken: `${previewDoc._id}:${previewDoc.updatedAt.getTime()}`,
+  };
 };
 
 // ---------------------------------------------
 // confirmAllocation
 // ---------------------------------------------
-const confirmAllocation = async (hackathonId, organizerId, allocationId) => {
+const confirmAllocation = async (hackathonId, organizerId, allocationId, options = {}) => {
   const hackathon = await Hackathon.findById(hackathonId);
   if (!hackathon) throw fail("Hackathon not found", 404);
   if (hackathon.organizer.toString() !== organizerId.toString()) {
     throw fail("Not authorized. You can only confirm allocations for hackathons you own.", 403);
   }
 
-  const allocation = await ProblemAllocation.findById(allocationId);
+  // 1. Strict Server-Side Lifecycle Enforcement
+  if (hackathon.lifecycleStage !== "problem_allocation") {
+    throw fail(
+      `Cannot confirm allocation: Hackathon is not in the 'problem_allocation' lifecycle stage. Current stage: '${hackathon.lifecycleStage}'.`,
+      400,
+      "LIFECYCLE_STAGE_INACTIVE"
+    );
+  }
+
+  // 2. Fetch the preview allocation to confirm
+  let allocation = null;
+  if (allocationId) {
+    allocation = await ProblemAllocation.findById(allocationId);
+  }
+  if (!allocation) {
+    allocation = await ProblemAllocation.findOne({ hackathon: hackathonId, status: "preview" }).sort({ updatedAt: -1 });
+  }
+
   if (!allocation || allocation.hackathon.toString() !== hackathonId.toString()) {
-    throw fail("Allocation not found for this hackathon", 404);
+    throw fail("Allocation proposal not found for this hackathon. Please generate a preview first.", 404, "ALLOCATION_NOT_FOUND");
   }
+
   if (allocation.status !== "preview") {
-    throw fail(`Cannot confirm an allocation in "${allocation.status}" status`, 400);
+    throw fail(`Cannot confirm an allocation in "${allocation.status}" status. Only previews can be confirmed.`, 400, "INVALID_STATUS");
   }
 
-  // Supersede any previously confirmed allocation for this
-  // hackathon — only one confirmed allocation is ever active.
-  await ProblemAllocation.updateMany(
-    { hackathon: hackathonId, status: "confirmed" },
-    { $set: { status: "superseded" } }
-  );
+  // 3. Stale preview & Concurrency protection: Revalidate teams and problems
+  const participatingTeams = await Team.find({
+    hackathon: hackathonId,
+    status: { $nin: ["eliminated", "disqualified"] },
+  });
+  const validTeamIds = new Set(participatingTeams.map((t) => t._id.toString()));
 
-  allocation.status = "confirmed";
-  allocation.confirmedBy = organizerId;
-  allocation.confirmedAt = new Date();
-  await allocation.save();
+  const activeProblems = await ProblemStatement.find({
+    hackathons: hackathonId,
+    status: "active",
+  });
+  const validProblemIds = new Set(activeProblems.map((p) => p._id.toString()));
 
   for (const entry of allocation.entries) {
-    if (entry.problem) {
-      await Team.findByIdAndUpdate(entry.team, {
-        assignedProblem: entry.problem,
-        isFinalized: true,
-        status: "active",
-      });
+    if (!validTeamIds.has(entry.team.toString())) {
+      throw fail(
+        "Allocation preview is stale: one or more teams have changed or are no longer eligible. Please regenerate preview.",
+        400,
+        "STALE_PREVIEW"
+      );
+    }
+    if (!validProblemIds.has(entry.problem.toString())) {
+      throw fail(
+        "Allocation preview is stale: one or more problem statements are no longer active in this hackathon. Please regenerate preview.",
+        400,
+        "STALE_PREVIEW"
+      );
     }
   }
 
-  hackathon.problemAllocationStatus = "confirmed";
-  hackathon.teamsFormed = true;
-  await hackathon.save();
+  // 4. Revalidate problem capacities
+  const problemCapacities = new Map(activeProblems.map((p) => [p._id.toString(), p.capacity]));
+  const problemUsage = new Map();
+  for (const entry of allocation.entries) {
+    const pId = entry.problem.toString();
+    const cap = problemCapacities.get(pId);
+    const count = (problemUsage.get(pId) || 0) + 1;
+    problemUsage.set(pId, count);
+    if (cap !== null && cap !== undefined && count > cap) {
+      throw fail(
+        `Problem capacity exceeded during confirmation for one or more problems. Please regenerate preview.`,
+        400,
+        "CAPACITY_EXCEEDED"
+      );
+    }
+  }
 
-  // Notify every member of every allocated team.
-  const teams = await Team.find({ _id: { $in: allocation.entries.map((e) => e.team) } }).populate("members", "_id");
-  const problemsById = new Map();
-  const populatedProblems = await ProblemStatement.find({ _id: { $in: allocation.entries.map((e) => e.problem) } });
-  populatedProblems.forEach((p) => problemsById.set(p._id.toString(), p));
+  // 5. Commit using session/transaction with graceful standalone fallback
+  const applyCommit = async (session = null) => {
+    const opts = session ? { session } : {};
 
-  for (const team of teams) {
-    const entry = allocation.entries.find((e) => e.team.toString() === team._id.toString());
-    const problem = entry ? problemsById.get(entry.problem.toString()) : null;
-    await notifyMany(team.members.map((m) => m._id), {
-      hackathon: hackathonId,
-      type: "problem_allocation",
-      title: "Your team's problem statement is ready",
-      body: problem ? `Your team has been assigned: ${problem.title}` : "Your team's problem statement has been assigned.",
-    });
+    // Supersede previously confirmed allocation
+    await ProblemAllocation.updateMany(
+      { hackathon: hackathonId, status: "confirmed" },
+      { $set: { status: "superseded" } },
+      opts
+    );
+
+    // Apply problem assignments to teams
+    for (const entry of allocation.entries) {
+      if (entry.problem) {
+        await Team.findByIdAndUpdate(
+          entry.team,
+          {
+            $set: {
+              assignedProblem: entry.problem,
+              isFinalized: true,
+              status: "active",
+            },
+          },
+          opts
+        );
+      }
+    }
+
+    allocation.status = "confirmed";
+    allocation.confirmedBy = organizerId;
+    allocation.confirmedAt = new Date();
+    await allocation.save(opts);
+
+    hackathon.problemAllocationStatus = "confirmed";
+    hackathon.teamsFormed = true;
+    await hackathon.save(opts);
+  };
+
+  const mongoose = require("mongoose");
+  let session = null;
+  try {
+    session = await mongoose.startSession();
+    session.startTransaction();
+    await applyCommit(session);
+    await session.commitTransaction();
+  } catch (err) {
+    if (session) {
+      try { await session.abortTransaction(); } catch (_) {}
+    }
+    if (err.message && (err.message.includes("replica set") || err.message.includes("Transaction numbers"))) {
+      await applyCommit(null);
+    } else {
+      throw err;
+    }
+  } finally {
+    if (session) session.endSession();
+  }
+
+  // 6. Notify every member of every allocated team (only after persistence succeeds)
+  try {
+    const teams = await Team.find({ _id: { $in: allocation.entries.map((e) => e.team) } }).populate("members", "_id");
+    const populatedProblems = await ProblemStatement.find({ _id: { $in: allocation.entries.map((e) => e.problem) } });
+    const problemsById = new Map(populatedProblems.map((p) => [p._id.toString(), p]));
+
+    for (const team of teams) {
+      const entry = allocation.entries.find((e) => e.team.toString() === team._id.toString());
+      const problem = entry ? problemsById.get(entry.problem.toString()) : null;
+      await notifyMany(team.members.map((m) => m._id), {
+        hackathon: hackathonId,
+        type: "problem_allocation",
+        title: "Your team's problem statement is ready",
+        body: problem ? `Your team has been assigned: ${problem.title}` : "Your team's problem statement has been assigned.",
+      });
+    }
+  } catch (notifyErr) {
+    console.warn("[confirmAllocation] Notification error:", notifyErr.message);
   }
 
   const populated = await ProblemAllocation.findById(allocation._id)
-    .populate("entries.team", "teamName teamNumber")
+    .populate("entries.team", "teamName teamNumber members")
     .populate("entries.problem", "title code domain difficulty");
 
   return populated;
 };
 
 // ---------------------------------------------
-// getActiveAllocation — latest preview or the
-// confirmed allocation, for the organizer's UI
+// reassignProblem — manual reassignment by organizer
 // ---------------------------------------------
-const getActiveAllocation = async (hackathonId) => {
+const reassignProblem = async (hackathonId, organizerId, teamId, problemId, reason = "") => {
+  const hackathon = await Hackathon.findById(hackathonId);
+  if (!hackathon) throw fail("Hackathon not found", 404);
+  if (hackathon.organizer.toString() !== organizerId.toString()) {
+    throw fail("Not authorized. You can only manage allocations for hackathons you own.", 403);
+  }
+
+  // Strict Server-Side Lifecycle Enforcement
+  if (hackathon.lifecycleStage !== "problem_allocation") {
+    throw fail(
+      `Cannot reassign problem statement: Problem Allocation is not the active lifecycle stage. Current stage: '${hackathon.lifecycleStage}'.`,
+      400,
+      "LIFECYCLE_STAGE_INACTIVE"
+    );
+  }
+
+  const team = await Team.findOne({
+    _id: teamId,
+    hackathon: hackathonId,
+    status: { $nin: ["eliminated", "disqualified"] },
+  }).populate("members", "_id");
+  if (!team) throw fail("Team not found or is not eligible for allocation in this hackathon", 404);
+
+  const problem = await ProblemStatement.findOne({
+    _id: problemId,
+    hackathons: hackathonId,
+    status: "active",
+  });
+  if (!problem) throw fail("Problem statement not found or is not active in this hackathon", 404);
+
+  if (problem.capacity !== null && problem.capacity !== undefined) {
+    const currentlyAssigned = await Team.countDocuments({
+      hackathon: hackathonId,
+      assignedProblem: problemId,
+      _id: { $ne: teamId },
+      status: { $nin: ["eliminated", "disqualified"] },
+    });
+    if (currentlyAssigned >= problem.capacity) {
+      throw fail(
+        `Problem '${problem.title}' has reached its maximum capacity of ${problem.capacity} teams.`,
+        400,
+        "CAPACITY_EXCEEDED"
+      );
+    }
+  }
+
+  team.assignedProblem = problemId;
+  team.isFinalized = true;
+  team.status = "active";
+  await team.save();
+
+  let activeAlloc = await ProblemAllocation.findOne({
+    hackathon: hackathonId,
+    status: "confirmed",
+  }).sort({ updatedAt: -1 });
+
+  const matchReasons = [`Reassigned by organizer: ${reason || "Manual reassignment"}`];
+  if (activeAlloc) {
+    const entryIdx = activeAlloc.entries.findIndex((e) => e.team.toString() === teamId.toString());
+    if (entryIdx >= 0) {
+      activeAlloc.entries[entryIdx].problem = problemId;
+      activeAlloc.entries[entryIdx].matchReasons = matchReasons;
+      activeAlloc.entries[entryIdx].conflict = false;
+      activeAlloc.entries[entryIdx].conflictReason = "";
+    } else {
+      activeAlloc.entries.push({
+        team: teamId,
+        problem: problemId,
+        matchReasons,
+        conflict: false,
+        conflictReason: "",
+      });
+    }
+    activeAlloc.updatedAt = new Date();
+    await activeAlloc.save();
+  }
+
+  // Invalidate any unconfirmed preview proposals
+  await ProblemAllocation.deleteMany({ hackathon: hackathonId, status: "preview" });
+
+  if (team.members && team.members.length > 0) {
+    try {
+      await notifyMany(team.members.map((m) => m._id), {
+        hackathon: hackathonId,
+        type: "problem_allocation",
+        title: "Problem statement updated",
+        body: `Your team's assigned problem statement has been updated to: ${problem.title}`,
+      });
+    } catch (nErr) {
+      console.warn("[reassignProblem] Notification error:", nErr.message);
+    }
+  }
+
+  const updatedAlloc = await getActiveAllocation(hackathonId);
+  return { success: true, team, problem, allocation: updatedAlloc };
+};
+
+// ---------------------------------------------
+// getActiveAllocation — latest confirmed allocation
+// or read-only preview if specifically requested
+// ---------------------------------------------
+const getActiveAllocation = async (hackathonId, includePreview = false) => {
   const confirmed = await ProblemAllocation.findOne({ hackathon: hackathonId, status: "confirmed" })
     .sort({ updatedAt: -1 })
-    .populate("entries.team", "teamName teamNumber")
+    .populate("entries.team", "teamName teamNumber members")
     .populate("entries.problem", "title code domain difficulty");
   if (confirmed) return confirmed;
-
-  const preview = await ProblemAllocation.findOne({ hackathon: hackathonId, status: "preview" })
-    .sort({ createdAt: -1 })
-    .populate("entries.team", "teamName teamNumber")
-    .populate("entries.problem", "title code domain difficulty");
-  if (preview) return preview;
 
   // Synthesize allocation if teams already have assignedProblem
   const assignedTeams = await Team.find({
@@ -469,7 +710,7 @@ const getActiveAllocation = async (hackathonId) => {
       strategy: "assigned",
       entries: assignedTeams.map((t) => ({
         _id: t._id,
-        team: { _id: t._id, teamName: t.teamName, teamNumber: t.teamNumber },
+        team: { _id: t._id, teamName: t.teamName, teamNumber: t.teamNumber, members: t.members },
         problem: t.assignedProblem,
         matchReasons: ["Assigned problem statement"],
         conflict: false,
@@ -480,7 +721,15 @@ const getActiveAllocation = async (hackathonId) => {
     };
   }
 
+  if (includePreview) {
+    const preview = await ProblemAllocation.findOne({ hackathon: hackathonId, status: "preview" })
+      .sort({ createdAt: -1 })
+      .populate("entries.team", "teamName teamNumber members")
+      .populate("entries.problem", "title code domain difficulty");
+    if (preview) return preview;
+  }
+
   return null;
 };
 
-module.exports = { generatePreview, confirmAllocation, getActiveAllocation };
+module.exports = { generatePreview, confirmAllocation, getActiveAllocation, reassignProblem };

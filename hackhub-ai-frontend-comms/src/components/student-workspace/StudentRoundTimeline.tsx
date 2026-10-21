@@ -268,6 +268,15 @@ export function StudentRoundProgressCard({
           const isCompleted = round.status === "completed";
           const isLast = idx === rounds.length - 1;
 
+          const nowMs = Date.now();
+          const startAtMs = round.startAt ? new Date(round.startAt).getTime() : 0;
+          const deadlineMs = round.deadline ? new Date(round.deadline).getTime() : 0;
+          const isPendingOpen = round.submissionStatus === "open" && startAtMs > 0 && nowMs < startAtMs;
+          const isPastDeadline = deadlineMs > 0 && nowMs > deadlineMs;
+          const isSubOpen = typeof round.isSubmissionOpen === "boolean"
+            ? round.isSubmissionOpen
+            : (round.submissionStatus === "open" && !isPendingOpen && !isPastDeadline);
+
           return (
             <div key={round._id || roundNum} className="relative flex items-start gap-3.5">
               {/* Connecting vertical line */}
@@ -341,13 +350,15 @@ export function StudentRoundProgressCard({
                 ) : (
                   <div className="space-y-1 text-[11px] text-slate-600 font-medium mt-1">
                     <div className="flex items-center gap-1.5">
-                      {round.submissionStatus === "open" ? (
+                      {isSubOpen ? (
                         <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
+                      ) : isPendingOpen ? (
+                        <Clock className="h-3.5 w-3.5 text-amber-600 shrink-0" />
                       ) : (
                         <Circle className="h-3.5 w-3.5 text-slate-400 shrink-0" />
                       )}
                       <span>
-                        Submission {round.submissionStatus === "open" ? "Open" : "Closed"}
+                        Submission {isSubOpen ? "Open" : isPendingOpen ? "Scheduled" : "Closed"}
                       </span>
                     </div>
 

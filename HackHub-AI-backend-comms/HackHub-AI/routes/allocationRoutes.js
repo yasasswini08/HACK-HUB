@@ -18,12 +18,14 @@
 const express = require("express");
 const router = express.Router();
 
-const { preview, confirm, getActive } = require("../controllers/allocationController");
+const { preview, confirm, getActive, reassign } = require("../controllers/allocationController");
 const { protect } = require("../middleware/authMiddleware");
 const { can } = require("../middleware/roleMiddleware");
 
 router.post("/:hackathonId/preview", protect, can("allocation:preview"), preview);
 router.post("/:hackathonId/:allocationId/confirm", protect, can("allocation:confirm"), confirm);
+router.post("/:hackathonId/confirm", protect, can("allocation:confirm"), confirm);
+router.post("/:hackathonId/reassign", protect, can("allocation:confirm"), reassign);
 router.get("/:hackathonId", protect, can("allocation:preview"), getActive);
 
 module.exports = router;

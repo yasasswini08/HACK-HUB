@@ -24,6 +24,7 @@ const Conversation = require("../models/Conversation");
 const Message = require("../models/Message");
 const User = require("../models/User");
 const resultsService = require("./resultsService");
+const { evaluateSubmissionAvailability } = require("./submissionService");
 const { computeRegistrationStatus } = require("../utils/registrationTiming");
 const { generateUniqueInviteCode } = require("../utils/inviteCodeGenerator");
 
@@ -391,6 +392,9 @@ const getWorkspaceData = async (hackathonId, studentId) => {
   const regStatus = computeRegistrationStatus(hackathon, now);
   const stage = hackathon.lifecycleStage || "draft";
 
+  const activeRound = reviewRounds.find((r) => r.status === "active") ||
+    reviewRounds.find((r) => hackathon.currentReviewRound && r._id.toString() === hackathon.currentReviewRound.toString());
+
   let activeDeadline = null;
   let deadlinePhase = stage;
   let deadlineLabel = "No active deadline";
@@ -403,8 +407,22 @@ const getWorkspaceData = async (hackathonId, studentId) => {
     activeDeadline = hackathon.hackathonStart;
     deadlinePhase = "countdown_to_start";
     deadlineLabel = "Hackathon starts in";
+  } else if (activeRound) {
+    if (activeRound.startAt && now.getTime() < new Date(activeRound.startAt).getTime()) {
+      activeDeadline = activeRound.startAt;
+      deadlinePhase = "round_scheduled";
+      deadlineLabel = `${activeRound.title || `Round ${activeRound.roundNumber}`} opens in`;
+    } else {
+      activeDeadline = activeRound.endAt || activeRound.deadline || hackathon.hackathonEnd;
+      if (activeRound.submissionStatus === "open") {
+        deadlinePhase = "submission";
+        deadlineLabel = `${activeRound.title || `Round ${activeRound.roundNumber}`} submissions close in`;
+      } else {
+        deadlinePhase = "evaluation";
+        deadlineLabel = `${activeRound.title || `Round ${activeRound.roundNumber}`} evaluation ends in`;
+      }
+    }
   } else if (stage === "hackathon_active") {
-    // Current active round deadline or hackathonEnd or submissionDeadline
     activeDeadline = hackathon.hackathonEnd || hackathon.submissionDeadline;
     deadlinePhase = "submission";
     deadlineLabel = "Submission closes in";
@@ -516,9 +534,9 @@ const getWorkspaceData = async (hackathonId, studentId) => {
   };
 
   // 8. Compute "Your Next Action"
-  const activeRound = (reviewRounds || []).find((r) => r.status === "active");
   const round1 = (reviewRounds || []).find((r) => r.roundNumber === 1);
   const targetActiveRound = activeRound || (round1?.status === "active" ? round1 : null);
+  const targetAvailability = targetActiveRound ? evaluateSubmissionAvailability(targetActiveRound, hackathon, now) : null;
   const hasSubmittedTargetRound = targetActiveRound && submission?.roundSubmissions?.some((rs) => rs.roundNumber === targetActiveRound.roundNumber);
 
   let nextAction = {
@@ -528,7 +546,14 @@ const getWorkspaceData = async (hackathonId, studentId) => {
     actionButton: "View Workspace",
   };
 
-  if (targetActiveRound && (!submission || submission.status === "draft" || !hasSubmittedTargetRound)) {
+  if (targetActiveRound && targetAvailability && !targetAvailability.isOpen && targetAvailability.reason === "WINDOW_NOT_OPEN") {
+    nextAction = {
+      title: targetActiveRound.roundNumber === 1 ? "Round 1 Submissions Scheduled" : `Round ${targetActiveRound.roundNumber} Scheduled`,
+      description: targetAvailability.message,
+      linkSection: "base",
+      actionButton: "Prepare Submission",
+    };
+  } else if (targetActiveRound && (!submission || submission.status === "draft" || !hasSubmittedTargetRound)) {
     if (isLeader) {
       nextAction = {
         title: targetActiveRound.roundNumber === 1 ? "Submit Idea for Round 1" : `Submit Round ${targetActiveRound.roundNumber} Deliverables`,
@@ -799,37 +824,43 @@ const getWorkspaceData = async (hackathonId, studentId) => {
         email: j.email,
         expertise: j.skills || j.expertise || ["Judge & Mentor"],
       })),
-      reviewRounds: reviewRounds.map((r) => ({
-        _id: r._id,
-        roundNumber: r.roundNumber,
-        reviewOrder: r.reviewOrder || r.roundNumber,
-        title: r.title,
-        description: r.description,
-        evaluatorType: r.evaluatorType || "judge",
-        roundType: r.roundType,
-        submissionType: r.submissionType,
-        submissionRequirements: r.submissionRequirements,
-        status: r.status,
-        submissionStatus: r.submissionStatus,
-        isPublished: r.isPublished || false,
-        deadline: r.deadline || r.endAt || null,
-        durationHours: r.durationHours || 48,
-        timezone: r.timezone || "UTC",
-        startDate: r.startDate || "",
-        startTime: r.startTime || "",
-        endDate: r.endDate || "",
-        endTime: r.endTime || "",
-        startAt: r.startAt || null,
-        endAt: r.endAt || null,
-        evaluationCriteria: (r.evaluationCriteria || []).map((c) => ({
-          key: c.key,
-          name: c.name,
-          description: c.description,
-          maxScore: c.maxScore,
-          weight: c.weight,
-          mandatory: c.mandatory,
-        })),
-      })),
+      reviewRounds: reviewRounds.map((r) => {
+        const availability = evaluateSubmissionAvailability(r, hackathon, now);
+        return {
+          _id: r._id,
+          roundNumber: r.roundNumber,
+          reviewOrder: r.reviewOrder || r.roundNumber,
+          title: r.title,
+          description: r.description,
+          evaluatorType: r.evaluatorType || "judge",
+          roundType: r.roundType,
+          submissionType: r.submissionType,
+          submissionRequirements: r.submissionRequirements,
+          status: r.status,
+          submissionStatus: r.submissionStatus,
+          isSubmissionOpen: availability.isOpen,
+          submissionAvailabilityReason: availability.reason,
+          submissionAvailabilityMessage: availability.message,
+          isPublished: r.isPublished || false,
+          deadline: r.deadline || r.endAt || null,
+          durationHours: r.durationHours || 48,
+          timezone: r.timezone || "UTC",
+          startDate: r.startDate || "",
+          startTime: r.startTime || "",
+          endDate: r.endDate || "",
+          endTime: r.endTime || "",
+          startAt: r.startAt ? new Date(r.startAt).toISOString() : null,
+          endAt: r.endAt ? new Date(r.endAt).toISOString() : null,
+          evaluationCriteria: (r.evaluationCriteria || []).map((c) => ({
+            key: c.key,
+            name: c.name,
+            description: c.description,
+            maxScore: c.maxScore,
+            weight: c.weight,
+            mandatory: c.mandatory,
+          })),
+        };
+      }),
       results: myResult || { published: false },
       announcements: announcements.map((a) => ({
         _id: a._id,
@@ -886,9 +917,9 @@ const getWorkspaceData = async (hackathonId, studentId) => {
         {
           key: "registration",
           name: "Registration",
-          status: ["team_formation", "problem_allocation", "submission", "hackathon_active", "evaluation", "results", "completed"].includes(stage)
+          status: ["team_finalization", "team_formation", "hackathon_active", "problem_allocation", "evaluation", "results", "completed"].includes(stage) || (typeof stage === "string" && stage.startsWith("round_"))
             ? "completed"
-            : stage === "registration"
+            : ["registration_open", "registration_closed", "registration", "draft"].includes(stage)
             ? "current"
             : "upcoming",
           action: "View Registration",
@@ -897,9 +928,9 @@ const getWorkspaceData = async (hackathonId, studentId) => {
         {
           key: "team_formation",
           name: "Team Formation",
-          status: ["problem_allocation", "submission", "hackathon_active", "evaluation", "results", "completed"].includes(stage)
+          status: ["hackathon_active", "problem_allocation", "evaluation", "results", "completed"].includes(stage) || (typeof stage === "string" && stage.startsWith("round_"))
             ? "completed"
-            : stage === "team_formation"
+            : ["team_finalization", "team_formation"].includes(stage)
             ? "current"
             : "upcoming",
           action: "View Team",
@@ -908,7 +939,7 @@ const getWorkspaceData = async (hackathonId, studentId) => {
         {
           key: "problem_allocation",
           name: "Problem Allocation",
-          status: ["submission", "hackathon_active", "evaluation", "results", "completed"].includes(stage)
+          status: ["evaluation", "results", "completed"].includes(stage) || (typeof stage === "string" && stage.startsWith("round_"))
             ? "completed"
             : stage === "problem_allocation"
             ? "current"
@@ -919,9 +950,9 @@ const getWorkspaceData = async (hackathonId, studentId) => {
         {
           key: "submission",
           name: "Project Submission",
-          status: ["hackathon_active", "evaluation", "results", "completed"].includes(stage)
+          status: ["results", "completed"].includes(stage)
             ? "completed"
-            : stage === "submission"
+            : (stage === "hackathon_active" || stage === "evaluation" || (typeof stage === "string" && stage.startsWith("round_")) || stage === "submission")
             ? "current"
             : "upcoming",
           action: "Go to Base",
@@ -932,7 +963,7 @@ const getWorkspaceData = async (hackathonId, studentId) => {
           name: "Judging & Screening",
           status: ["results", "completed"].includes(stage)
             ? "completed"
-            : stage === "evaluation" || stage === "hackathon_active"
+            : (stage === "evaluation" || (typeof stage === "string" && stage.startsWith("round_")))
             ? "current"
             : "upcoming",
           action: "View Evaluation",

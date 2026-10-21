@@ -228,10 +228,36 @@ export function HackathonBaseSection({ data }: HackathonBaseSectionProps) {
     : { isLocked: false, lockReason: "", isQualified: true, roundSub: null, currentStanding: null };
 
   const isTeamEliminated = team?.status === "eliminated";
-  const isSelectedRoundSubmissionsOpen = selectedRound?.submissionStatus === "open";
+  const now = Date.now();
+  const roundStartMs = selectedRound?.startAt ? new Date(selectedRound.startAt).getTime() : null;
+  const roundDeadline = selectedRound?.deadline || selectedRound?.endAt || hackathon?.submissionDeadline;
+  const roundDeadlineMs = roundDeadline ? new Date(roundDeadline).getTime() : null;
+
+  const isWindowNotOpenYet = Boolean(roundStartMs !== null && now < roundStartMs);
+  const isWindowExpired = Boolean(roundDeadlineMs !== null && now > roundDeadlineMs);
+
   const isSelectedRoundActive = selectedRound?.status === "active";
-  const isLocked =
-    roundInfo.isLocked || !isSelectedRoundSubmissionsOpen || !isSelectedRoundActive;
+  const isSelectedRoundSubmissionsOpen =
+    selectedRound?.submissionStatus === "open" &&
+    isSelectedRoundActive &&
+    !isWindowNotOpenYet &&
+    !isWindowExpired;
+
+  let windowLockReason = "";
+  if (isWindowNotOpenYet && selectedRound?.startAt) {
+    const formattedDate = new Date(selectedRound.startAt).toLocaleString();
+    windowLockReason = `Submissions for Round ${selectedRound.roundNumber} ("${selectedRound.title}") have not opened yet. Window opens on ${formattedDate}.`;
+  } else if (isWindowExpired && roundDeadline) {
+    const formattedDate = new Date(roundDeadline).toLocaleString();
+    windowLockReason = `Submissions for Round ${selectedRound.roundNumber} ("${selectedRound.title}") closed on ${formattedDate}. The deadline has passed.`;
+  } else if (selectedRound?.submissionStatus === "closed") {
+    windowLockReason = `Submissions for Round ${selectedRound.roundNumber} are currently closed.`;
+  } else if (!isSelectedRoundActive) {
+    windowLockReason = `Round ${selectedRound?.roundNumber || selectedRoundNumber} is not active.`;
+  }
+
+  const isLocked = roundInfo.isLocked || !isSelectedRoundSubmissionsOpen;
+  const effectiveLockReason = roundInfo.lockReason || windowLockReason;
 
   // Authoritative Team Leader identification
   const { user } = useAuth();
@@ -246,7 +272,6 @@ export function HackathonBaseSection({ data }: HackathonBaseSectionProps) {
   const isInputDisabled = isLocked || !isLeader;
 
   // Countdown timer derived from persisted deadline or end date
-  const roundDeadline = selectedRound?.deadline || selectedRound?.endAt || hackathon?.submissionDeadline;
   const countdown = useCountdownTimer(
     roundDeadline,
     selectedRound?.status,
@@ -386,7 +411,7 @@ export function HackathonBaseSection({ data }: HackathonBaseSectionProps) {
       return;
     }
     if (isLocked) {
-      toast(roundInfo.lockReason || "Submissions for this round are locked.", "error");
+      toast(effectiveLockReason || "Submissions for this round are locked.", "error");
       return;
     }
     try {
@@ -422,7 +447,7 @@ export function HackathonBaseSection({ data }: HackathonBaseSectionProps) {
       return;
     }
     if (isLocked) {
-      toast(roundInfo.lockReason || "Submissions for this round are locked.", "error");
+      toast(effectiveLockReason || "Submissions for this round are locked.", "error");
       return;
     }
 
@@ -583,18 +608,24 @@ export function HackathonBaseSection({ data }: HackathonBaseSectionProps) {
           <div
             className={cn(
               "inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold border",
-              selectedRound.submissionStatus === "open"
+              isSelectedRoundSubmissionsOpen
                 ? "bg-[#D1E9FF] text-[#175CD3] border-blue-300"
+                : isWindowNotOpenYet
+                ? "bg-amber-100 text-amber-800 border-amber-300"
                 : "bg-slate-100 text-slate-600 border-slate-300"
             )}
           >
             <span
               className={cn(
                 "h-2 w-2 rounded-full",
-                selectedRound.submissionStatus === "open" ? "bg-[#2E90FA]" : "bg-slate-400"
+                isSelectedRoundSubmissionsOpen
+                  ? "bg-[#2E90FA]"
+                  : isWindowNotOpenYet
+                  ? "bg-amber-500"
+                  : "bg-slate-400"
               )}
             />
-            Submission {selectedRound.submissionStatus === "open" ? "Open" : "Closed"}
+            Submission {isSelectedRoundSubmissionsOpen ? "Open" : isWindowNotOpenYet ? "Scheduled" : "Closed"}
           </div>
 
           <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-[#FEF0C7] text-[#B54708] border border-amber-300">
@@ -621,13 +652,19 @@ export function HackathonBaseSection({ data }: HackathonBaseSectionProps) {
         </div>
       )}
 
-      {/* Lock banner if round is not accessible */}
-      {roundInfo.isLocked && (
+      {/* Lock banner if round is not accessible or window not open / expired */}
+      {isLocked && (
         <div className="rounded-xl border-2 border-amber-300 bg-amber-50 p-4 text-xs font-medium text-amber-900 flex items-start gap-3 shadow-[2px_2px_0_#FCD34D]">
           <Lock className="h-4 w-4 text-amber-700 shrink-0 mt-0.5" />
           <div>
-            <p className="font-bold text-sm">Round {selectedRoundNumber} is Currently Locked</p>
-            <p className="mt-0.5 text-amber-800">{roundInfo.lockReason}</p>
+            <p className="font-bold text-sm">
+              {isWindowNotOpenYet
+                ? `Round ${selectedRoundNumber} Submissions Not Open Yet`
+                : isWindowExpired
+                ? `Round ${selectedRoundNumber} Submissions Closed`
+                : `Round ${selectedRoundNumber} is Currently Locked`}
+            </p>
+            <p className="mt-0.5 text-amber-800">{effectiveLockReason}</p>
           </div>
         </div>
       )}

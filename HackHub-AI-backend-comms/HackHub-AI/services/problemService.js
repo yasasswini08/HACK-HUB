@@ -159,6 +159,12 @@ const updateProblem = async (user, problemId, updates) => {
   });
 
   await problem.save();
+
+  // Invalidate any active preview allocations because problem data has changed
+  if (problem.hackathons && problem.hackathons.length > 0) {
+    await ProblemAllocation.deleteMany({ hackathon: { $in: problem.hackathons }, status: "preview" }).catch(() => {});
+  }
+
   return problem;
 };
 
@@ -178,6 +184,12 @@ const setProblemStatus = async (user, problemId, status) => {
     details: `Status changed to ${status}`,
   });
   await problem.save();
+
+  // Invalidate previews that may have referenced this problem
+  if (problem.hackathons && problem.hackathons.length > 0) {
+    await ProblemAllocation.deleteMany({ hackathon: { $in: problem.hackathons }, status: "preview" }).catch(() => {});
+  }
+
   return problem;
 };
 
@@ -221,6 +233,7 @@ const removeFromHackathon = async (user, problemId, hackathonId) => {
     details: `Disassociated from hackathon ${hackathonId}`,
   });
   await problem.save();
+  await ProblemAllocation.deleteMany({ hackathon: hackathonId, status: "preview" }).catch(() => {});
   return problem;
 };
 

@@ -55,27 +55,54 @@ import { formatDate, cn } from "@/lib/utils";
 import type { Hackathon, ReviewRound } from "@/types";
 
 function formatDateByTimezone(d: Date, tz: string = "UTC"): string {
-  if (tz === "UTC") {
-    const year = d.getUTCFullYear();
-    const month = String(d.getUTCMonth() + 1).padStart(2, "0");
-    const day = String(d.getUTCDate()).padStart(2, "0");
+  if (!d || isNaN(d.getTime())) return "";
+  try {
+    const formatter = new Intl.DateTimeFormat("en-US", {
+      timeZone: tz || "UTC",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    });
+    const parts = formatter.formatToParts(d);
+    const p: Record<string, string> = {};
+    for (const part of parts) p[part.type] = part.value;
+    return `${p.year}-${p.month}-${p.day}`;
+  } catch {
+    const pad = (n: number) => String(n).padStart(2, "0");
+    if (tz === "UTC") {
+      return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`;
+    }
+    const year = d.getFullYear();
+    const month = pad(d.getMonth() + 1);
+    const day = pad(d.getDate());
     return `${year}-${month}-${day}`;
   }
-  const year = d.getFullYear();
-  const month = String(d.getMonth() + 1).padStart(2, "0");
-  const day = String(d.getDate()).padStart(2, "0");
-  return `${year}-${month}-${day}`;
 }
 
 function formatTimeByTimezone(d: Date, tz: string = "UTC"): string {
-  if (tz === "UTC") {
-    const hours = String(d.getUTCHours()).padStart(2, "0");
-    const minutes = String(d.getUTCMinutes()).padStart(2, "0");
+  if (!d || isNaN(d.getTime())) return "";
+  try {
+    const formatter = new Intl.DateTimeFormat("en-US", {
+      timeZone: tz || "UTC",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+    });
+    const parts = formatter.formatToParts(d);
+    const p: Record<string, string> = {};
+    for (const part of parts) p[part.type] = part.value;
+    let h = p.hour;
+    if (h === "24") h = "00";
+    return `${h}:${p.minute}`;
+  } catch {
+    const pad = (n: number) => String(n).padStart(2, "0");
+    if (tz === "UTC") {
+      return `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`;
+    }
+    const hours = pad(d.getHours());
+    const minutes = pad(d.getMinutes());
     return `${hours}:${minutes}`;
   }
-  const hours = String(d.getHours()).padStart(2, "0");
-  const minutes = String(d.getMinutes()).padStart(2, "0");
-  return `${hours}:${minutes}`;
 }
 
 function parseDateTimeByTimezone(dateStr: string, timeStr: string, tz: string = "UTC"): Date | null {
@@ -85,13 +112,44 @@ function parseDateTimeByTimezone(dateStr: string, timeStr: string, tz: string = 
   const timeParts = (timeStr || "00:00").split(":").map(Number);
   const hours = isNaN(timeParts[0]) ? 0 : timeParts[0];
   const minutes = isNaN(timeParts[1]) ? 0 : timeParts[1];
-  if (tz === "UTC") {
+
+  if (!tz || tz === "UTC") {
     const ms = Date.UTC(parts[0], parts[1] - 1, parts[2], hours, minutes, 0, 0);
     const d = new Date(ms);
     return isNaN(d.getTime()) ? null : d;
   }
-  const d = new Date(parts[0], parts[1] - 1, parts[2], hours, minutes, 0, 0);
-  return isNaN(d.getTime()) ? null : d;
+
+  const utcGuess = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2], hours, minutes, 0, 0));
+  try {
+    const formatter = new Intl.DateTimeFormat("en-US", {
+      timeZone: tz,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hour12: false,
+    });
+    const fParts = formatter.formatToParts(utcGuess);
+    const p: Record<string, string> = {};
+    for (const part of fParts) p[part.type] = part.value;
+    let tzHours = parseInt(p.hour, 10);
+    if (tzHours === 24) tzHours = 0;
+    const tzDate = new Date(Date.UTC(
+      parseInt(p.year, 10),
+      parseInt(p.month, 10) - 1,
+      parseInt(p.day, 10),
+      tzHours,
+      parseInt(p.minute, 10),
+      parseInt(p.second, 10)
+    ));
+    const offsetMs = tzDate.getTime() - utcGuess.getTime();
+    return new Date(utcGuess.getTime() - offsetMs);
+  } catch {
+    const d = new Date(parts[0], parts[1] - 1, parts[2], hours, minutes, 0, 0);
+    return isNaN(d.getTime()) ? null : d;
+  }
 }
 
 const formatLocalDate = (d: Date) => formatDateByTimezone(d, "UTC");
