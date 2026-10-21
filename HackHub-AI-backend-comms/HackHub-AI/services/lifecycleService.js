@@ -194,7 +194,7 @@ const autoSyncLifecycleStage = async (hackathon, now = new Date()) => {
     nextStage = "registration_open";
   } else if (
     (regStatus === "closed" || regStatus === "full") &&
-    hackathon.lifecycleStage === "registration_open"
+    ["draft", "registration_open"].includes(hackathon.lifecycleStage)
   ) {
     nextStage = "registration_closed";
   }

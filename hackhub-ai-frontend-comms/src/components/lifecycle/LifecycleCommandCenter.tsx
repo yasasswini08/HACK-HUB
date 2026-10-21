@@ -241,10 +241,10 @@ export function LifecycleCommandCenter({
     description: "Registration window ended",
     longDescription: "Registration has officially closed. No new participants may register without manual organizer override.",
     icon: Lock,
-    startDate: h.registrationDeadline,
-    endDate: h.hackathonStart || h.registrationDeadline,
+    startDate: h.registrationStartAt,
+    endDate: h.registrationDeadline,
     dateDisplay: formatDateTime(h.registrationDeadline, true),
-    durationDisplay: "Milestone",
+    durationDisplay: calculateDuration(h.registrationStartAt, h.registrationDeadline),
     status: regClosedStatus,
     statusBadgeText: regClosedStatus === "completed" ? "Completed" : regClosedStatus === "current" ? "Current" : "Upcoming",
     targetKey: "registration_closed",
@@ -327,7 +327,7 @@ export function LifecycleCommandCenter({
     startDate: h.hackathonStart,
     endDate: sortedRounds[0]?.startAt || (h.hackathonStart ? new Date(new Date(h.hackathonStart).getTime() + 86400000).toISOString() : null),
     dateDisplay: formatDateTime(h.hackathonStart, false),
-    durationDisplay: "1 day",
+    durationDisplay: calculateDuration(h.hackathonStart, sortedRounds[0]?.startAt || (h.hackathonStart ? new Date(new Date(h.hackathonStart).getTime() + 86400000).toISOString() : null)),
     status: problemAllocStatus,
     statusBadgeText: problemAllocBadgeText,
     targetKey: "problem_allocation",
@@ -378,13 +378,16 @@ export function LifecycleCommandCenter({
         } else {
           rBadge = "Active";
         }
-      } else if (round.status === "active") {
-        rStatus = "current";
-        rBadge = isSubOpen ? "Submissions Open" : isScheduled ? "Submissions Scheduled" : "Active";
       }
 
       const rIcon = round.roundType === "presentation" ? Presentation : Code2;
-      const rDate = round.startDate || round.startAt || round.deadline;
+      const rStart = round.startAt || (round.startDate ? new Date(round.startDate).toISOString() : null);
+      const rEnd = round.endAt || round.deadline || (round.endDate ? new Date(round.endDate).toISOString() : null);
+      const rDateDisplay = rStart && rEnd
+        ? `${formatDate(rStart, false, effectiveTz)} – ${formatDate(rEnd, false, effectiveTz)}`
+        : rStart || rEnd
+        ? formatDateTime((rStart || rEnd) as string, false)
+        : "As per schedule";
 
       const submissionTypeLabel =
         round.submissionType === "github"
@@ -428,7 +431,7 @@ export function LifecycleCommandCenter({
         icon: rIcon,
         startDate: round.startAt || (round.startDate ? new Date(round.startDate).toISOString() : null),
         endDate: round.endAt || round.deadline || (round.endDate ? new Date(round.endDate).toISOString() : null),
-        dateDisplay: rDate ? formatDateTime(rDate as string, false) : "As per schedule",
+        dateDisplay: rDateDisplay,
         durationDisplay: round.durationHours ? `${round.durationHours} hrs` : calculateDuration(round.startAt, round.endAt),
         status: rStatus,
         statusBadgeText: rBadge,
@@ -626,8 +629,33 @@ export function LifecycleCommandCenter({
       return;
     }
 
-    // If target is a ReviewRound (e.g. Round 2) and current round is completed, activate it
-    if (target.rawRound && (!currentStage.rawRound || currentStage.rawRound.status === "completed")) {
+    // Advancing into evaluation/Round 1 from a pre-round stage (e.g. problem_allocation)
+    if (target.targetKey === "evaluation" && currentBackendStage !== "evaluation" && !currentBackendStage.startsWith("round_")) {
+      if (!onTransition) {
+        toast(`Ready to configure ${target.name}`, "info");
+        setConfirmAdvanceStage(null);
+        return;
+      }
+      try {
+        await onTransition("evaluation");
+        if (target.rawRound && target.rawRound.status !== "active") {
+          try {
+            await activateRoundMut.mutateAsync(target.rawRound._id);
+          } catch (actErr: any) {
+            console.warn("Round activation follow-up note:", actErr?.message);
+          }
+        }
+        setConfirmAdvanceStage(null);
+        return;
+      } catch (err: any) {
+        toast(err?.message || "Failed to advance to evaluation stage", "error");
+        setConfirmAdvanceStage(null);
+        return;
+      }
+    }
+
+    // If target is a subsequent ReviewRound (e.g. Round 2) within evaluation phase and current round is completed, activate it
+    if (target.rawRound && currentStage.rawRound && currentStage.rawRound.status === "completed") {
       try {
         await activateRoundMut.mutateAsync(target.rawRound._id);
         toast(`Round ${target.rawRound.roundNumber} activated successfully!`, "success");

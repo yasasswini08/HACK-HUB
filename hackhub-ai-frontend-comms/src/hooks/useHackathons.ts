@@ -59,6 +59,8 @@ export function useTransitionLifecycle(id: string) {
       qc.invalidateQueries({ queryKey: ["hackathons", id, "lifecycle-history"] });
       qc.invalidateQueries({ queryKey: ["allocation", id] });
       qc.invalidateQueries({ queryKey: ["teams", id] });
+      qc.invalidateQueries({ queryKey: ["reviewRounds", id] });
+      qc.invalidateQueries({ queryKey: ["studentWorkspace", id] });
     },
     onError: () => {
       // Invalidate queries to sync authoritative server state on any rejection (Case D)
@@ -128,6 +130,8 @@ export function useUpdateHackathon(id: string) {
       qc.invalidateQueries({ queryKey: hackathonKeys.detail(id) });
       qc.invalidateQueries({ queryKey: hackathonKeys.all });
       qc.invalidateQueries({ queryKey: ["hackathons", id, "lifecycle-history"] });
+      qc.invalidateQueries({ queryKey: ["reviewRounds", id] });
+      qc.invalidateQueries({ queryKey: ["studentWorkspace", id] });
     },
   });
 }

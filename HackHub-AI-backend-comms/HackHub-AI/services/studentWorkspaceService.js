@@ -972,7 +972,7 @@ const getWorkspaceData = async (hackathonId, studentId) => {
         {
           key: "results",
           name: "Final Results",
-          status: stage === "results" || stage === "completed" ? "completed" : "upcoming",
+          status: stage === "results" ? "current" : stage === "completed" ? "completed" : "upcoming",
           action: "View Results",
           actionSection: "results",
         },

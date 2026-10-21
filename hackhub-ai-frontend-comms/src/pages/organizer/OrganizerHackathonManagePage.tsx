@@ -448,10 +448,11 @@ function OverviewTab({
   };
 
   const openEditDates = () => {
-    setRegStartInput(toLocalDateTimeInput(h.registrationStartAt));
-    setRegEndInput(toLocalDateTimeInput(h.registrationDeadline));
-    setHackStartInput(toLocalDateTimeInput(h.hackathonStart));
-    setHackEndInput(toLocalDateTimeInput(h.hackathonEnd));
+    const tz = (h as any)?.timezone || "UTC";
+    setRegStartInput(toLocalDateTimeInput(h.registrationStartAt, tz));
+    setRegEndInput(toLocalDateTimeInput(h.registrationDeadline, tz));
+    setHackStartInput(toLocalDateTimeInput(h.hackathonStart, tz));
+    setHackEndInput(toLocalDateTimeInput(h.hackathonEnd, tz));
     setEditDatesOpen(true);
   };
 
@@ -460,10 +461,11 @@ function OverviewTab({
       return toast("All 4 dates are required (Registration Start, Deadline, Hackathon Start, End)", "error");
     }
 
-    const regStartIso = fromLocalDateTimeInput(regStartInput);
-    const regEndIso = fromLocalDateTimeInput(regEndInput);
-    const hackStartIso = fromLocalDateTimeInput(hackStartInput);
-    const hackEndIso = fromLocalDateTimeInput(hackEndInput);
+    const tz = (h as any)?.timezone || "UTC";
+    const regStartIso = fromLocalDateTimeInput(regStartInput, tz);
+    const regEndIso = fromLocalDateTimeInput(regEndInput, tz);
+    const hackStartIso = fromLocalDateTimeInput(hackStartInput, tz);
+    const hackEndIso = fromLocalDateTimeInput(hackEndInput, tz);
 
     if (!regStartIso || !regEndIso || !hackStartIso || !hackEndIso) {
       return toast("Please enter valid dates and times", "error");
@@ -477,7 +479,13 @@ function OverviewTab({
     if (regStart >= regEnd) {
       return toast("Registration start must precede registration deadline", "error");
     }
-    if (regEnd > hackStart) {
+
+    const isRegAlreadyClosed =
+      h.registrationStatus === "closed" ||
+      h.registrationOverride === "closed_early" ||
+      !["draft", "registration_open"].includes(h.lifecycleStage);
+
+    if (!isRegAlreadyClosed && regEnd > hackStart) {
       return toast("Registration deadline cannot exceed hackathon start time", "error");
     }
     if (hackStart >= hackEnd) {
@@ -485,9 +493,10 @@ function OverviewTab({
     }
 
     try {
+      const effectiveRegEndIso = isRegAlreadyClosed && regEnd > hackStart ? hackStartIso : regEndIso;
       await updateHackathonMut.mutateAsync({
         registrationStartAt: regStartIso,
-        registrationDeadline: regEndIso,
+        registrationDeadline: effectiveRegEndIso,
         hackathonStart: hackStartIso,
         hackathonEnd: hackEndIso,
         reason: "Registration and hackathon dates updated by organizer",

@@ -126,9 +126,12 @@ export function StageScheduleEditorModal({
       } else if (stage.id === "team_finalization") {
         setStartInput(toLocalDateTimeInput(h.registrationDeadline, initialTz));
         setEndInput(toLocalDateTimeInput(h.hackathonStart, initialTz));
-      } else if (stage.id === "hackathon_active" || stage.id === "problem_allocation") {
+      } else if (stage.id === "hackathon_active") {
         setStartInput(toLocalDateTimeInput(h.hackathonStart, initialTz));
         setEndInput(toLocalDateTimeInput(h.hackathonEnd, initialTz));
+      } else if (stage.id === "problem_allocation") {
+        setStartInput(toLocalDateTimeInput(stage.startDate || h.hackathonStart, initialTz));
+        setEndInput(toLocalDateTimeInput(stage.endDate || h.hackathonEnd, initialTz));
       } else if (stage.id === "results" || stage.id === "completed") {
         setStartInput(toLocalDateTimeInput(h.hackathonEnd, initialTz));
         setEndInput(toLocalDateTimeInput(h.hackathonEnd, initialTz));
@@ -159,6 +162,9 @@ export function StageScheduleEditorModal({
       const startIso = fromLocalDateTimeInput(startInput, timezone);
       const endIso = fromLocalDateTimeInput(endInput, timezone);
       if (!startIso || !endIso) return "—";
+      if (stage?.id === "results" || stage?.id === "completed") {
+        return "Final Milestone";
+      }
       const s = new Date(startIso).getTime();
       const e = new Date(endIso).getTime();
       if (isNaN(s) || isNaN(e) || e <= s) return "Invalid range (end must be after start)";
@@ -173,7 +179,7 @@ export function StageScheduleEditorModal({
     } catch {
       return "—";
     }
-  }, [startInput, endInput, timezone]);
+  }, [startInput, endInput, timezone, stage?.id]);
 
   const handleDurationPreset = (hours: number) => {
     if (!startInput) {
@@ -208,12 +214,14 @@ export function StageScheduleEditorModal({
     const isoStart = fromLocalDateTimeInput(startInput, timezone);
     const isoEnd = fromLocalDateTimeInput(endInput, timezone);
 
+    const isMilestone = stage.id === "results" || stage.id === "completed";
+
     if (!isoStart) {
       setFormError("Please enter a valid start date and time.");
       return;
     }
 
-    if (isoEnd && new Date(isoStart).getTime() >= new Date(isoEnd).getTime()) {
+    if (!isMilestone && isoEnd && new Date(isoStart).getTime() >= new Date(isoEnd).getTime()) {
       setFormError("End date and time must be strictly after start date and time.");
       return;
     }
@@ -261,15 +269,25 @@ export function StageScheduleEditorModal({
           reason: `Schedule for ${stage.name} updated by organizer`,
         };
 
+        const isRegAlreadyClosed =
+          h.registrationStatus === "closed" ||
+          h.registrationOverride === "closed_early" ||
+          !["draft", "registration_open"].includes(h.lifecycleStage);
+
         if (stage.id === "registration_open" || stage.id === "registration_closed") {
           payload.registrationStartAt = isoStart;
           payload.registrationDeadline = isoEnd;
         } else if (stage.id === "team_finalization") {
-          payload.registrationDeadline = isoStart;
+          if (!isRegAlreadyClosed) {
+            payload.registrationDeadline = isoStart;
+          }
           payload.hackathonStart = isoEnd;
-        } else if (stage.id === "hackathon_active" || stage.id === "problem_allocation") {
+        } else if (stage.id === "hackathon_active") {
           payload.hackathonStart = isoStart;
           payload.hackathonEnd = isoEnd;
+        } else if (stage.id === "problem_allocation") {
+          payload.hackathonStart = isoStart;
+          // Note: Problem allocation end is when review rounds start; do not overwrite hackathonEnd
         } else if (stage.id === "results" || stage.id === "completed") {
           payload.hackathonEnd = isoStart || isoEnd;
         } else {
