@@ -251,6 +251,9 @@ const transitionLifecycle = async (hackathonId, organizerId, targetStage, reason
     if (resolvedTarget === "registration_closed" && hackathon.registrationStatus !== "closed") {
       hackathon.registrationStatus = "closed";
       hackathon.registrationOverride = "closed_early";
+      if (hackathon.registrationDeadline && new Date() < new Date(hackathon.registrationDeadline)) {
+        hackathon.registrationDeadline = new Date();
+      }
       await hackathon.save();
     }
     if (["hackathon_active", "problem_allocation"].includes(resolvedTarget)) {
@@ -345,6 +348,17 @@ const transitionLifecycle = async (hackathonId, organizerId, targetStage, reason
   if (resolvedTarget === "registration_closed") {
     hackathon.registrationStatus = "closed";
     hackathon.registrationOverride = "closed_early";
+    if (hackathon.registrationDeadline && new Date() < new Date(hackathon.registrationDeadline)) {
+      hackathon.registrationDeadline = new Date();
+    }
+  } else if (resolvedTarget === "team_finalization") {
+    if (hackathon.registrationStatus !== "closed") {
+      hackathon.registrationStatus = "closed";
+      hackathon.registrationOverride = "closed_early";
+    }
+    if (hackathon.registrationDeadline && new Date() < new Date(hackathon.registrationDeadline)) {
+      hackathon.registrationDeadline = new Date();
+    }
   } else if (resolvedTarget === "registration_open") {
     hackathon.registrationStatus = "open";
     hackathon.registrationOverride = "none";

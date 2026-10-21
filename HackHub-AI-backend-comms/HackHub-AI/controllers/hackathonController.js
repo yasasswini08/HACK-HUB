@@ -357,6 +357,13 @@ const updateHackathon = async (req, res, next) => {
       });
     }
 
+    const isRegAlreadyClosed =
+      hackathon.registrationStatus === "closed" ||
+      hackathon.registrationOverride === "closed_early" ||
+      !["draft", "registration_open"].includes(hackathon.lifecycleStage);
+
+    const isExplicitlyUpdatingRegDeadline = req.body.registrationDeadline !== undefined;
+
     if (nextRegStart && nextRegDeadline && nextRegStart >= nextRegDeadline) {
       return res.status(400).json({
         success: false,
@@ -364,11 +371,23 @@ const updateHackathon = async (req, res, next) => {
       });
     }
 
-    if (nextRegDeadline && nextHackathonStart && nextRegDeadline > nextHackathonStart) {
-      return res.status(400).json({
-        success: false,
-        message: "Registration deadline must be on or before the hackathon start date and time",
-      });
+    // Registration deadline must be on or before hackathon start ONLY IF:
+    // 1) The organizer is explicitly updating the registration deadline, OR
+    // 2) Registration has NOT closed yet (still draft or open).
+    // If registration has already closed and the organizer is editing hackathonStart for upcoming stages,
+    // the stale pre-closure registration deadline must not block setting the hackathon start.
+    if (nextRegDeadline && nextHackathonStart) {
+      if (isExplicitlyUpdatingRegDeadline || !isRegAlreadyClosed) {
+        if (nextRegDeadline > nextHackathonStart) {
+          return res.status(400).json({
+            success: false,
+            message: "Registration deadline must be on or before the hackathon start date and time",
+          });
+        }
+      } else if (isRegAlreadyClosed && hackathon.registrationDeadline && hackathon.registrationDeadline > nextHackathonStart) {
+        // Registration is already closed. Harmonize persisted registrationDeadline so it does not linger after hackathonStart.
+        req.body.registrationDeadline = nextHackathonStart;
+      }
     }
 
     if (nextHackathonStart && nextHackathonEnd && nextHackathonStart >= nextHackathonEnd) {
@@ -624,6 +643,9 @@ const updateRegistrationStatus = async (req, res, next) => {
     }
 
     hackathon.registrationOverride = registrationStatus === "closed" ? "closed_early" : "none";
+    if (registrationStatus === "closed" && hackathon.registrationDeadline && new Date() < new Date(hackathon.registrationDeadline)) {
+      hackathon.registrationDeadline = new Date();
+    }
     await syncRegistrationStatus(hackathon);
 
     res.status(200).json({

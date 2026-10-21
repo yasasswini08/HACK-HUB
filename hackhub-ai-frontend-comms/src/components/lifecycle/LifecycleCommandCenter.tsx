@@ -92,12 +92,15 @@ export function LifecycleCommandCenter({
   // ─────────────────────────────────────────────
   // 1. DATE, DURATION & COUNTDOWN HELPERS
   // ─────────────────────────────────────────────
+  const effectiveTz = (h as any)?.timezone || "UTC";
+
   const formatDateTime = (dateStr?: string | null, includeTime = true) => {
     if (!dateStr) return "—";
     try {
       const d = new Date(dateStr);
       if (isNaN(d.getTime())) return "—";
       const options: Intl.DateTimeFormatOptions = {
+        timeZone: effectiveTz,
         month: "short",
         day: "numeric",
         year: "numeric",
@@ -106,9 +109,9 @@ export function LifecycleCommandCenter({
         options.hour = "2-digit";
         options.minute = "2-digit";
         options.hour12 = true;
+        options.timeZoneName = "short";
       }
-      const formatted = d.toLocaleDateString("en-US", options);
-      return includeTime ? `${formatted} IST` : formatted;
+      return d.toLocaleDateString("en-US", options);
     } catch {
       return "—";
     }
@@ -217,7 +220,7 @@ export function LifecycleCommandCenter({
     startDate: h.registrationStartAt,
     endDate: h.registrationDeadline,
     dateDisplay: h.registrationStartAt && h.registrationDeadline
-      ? `${formatDate(h.registrationStartAt, false)} – ${formatDate(h.registrationDeadline, false)}`
+      ? `${formatDate(h.registrationStartAt, false, effectiveTz)} – ${formatDate(h.registrationDeadline, false, effectiveTz)}`
       : "As scheduled",
     durationDisplay: calculateDuration(h.registrationStartAt, h.registrationDeadline),
     status: regOpenStatus,
@@ -263,7 +266,7 @@ export function LifecycleCommandCenter({
     startDate: h.registrationDeadline,
     endDate: h.hackathonStart || h.registrationDeadline,
     dateDisplay: h.registrationDeadline && h.hackathonStart
-      ? `${formatDate(h.registrationDeadline, false)} – ${formatDate(h.hackathonStart, false)}`
+      ? `${formatDate(h.registrationDeadline, false, effectiveTz)} – ${formatDate(h.hackathonStart, false, effectiveTz)}`
       : formatDateTime(h.registrationDeadline, false),
     durationDisplay: calculateDuration(h.registrationDeadline, h.hackathonStart),
     status: teamFinalStatus,
@@ -287,7 +290,7 @@ export function LifecycleCommandCenter({
     startDate: h.hackathonStart,
     endDate: h.hackathonEnd,
     dateDisplay: h.hackathonStart && h.hackathonEnd
-      ? `${formatDate(h.hackathonStart, false)} – ${formatDate(h.hackathonEnd, false)}`
+      ? `${formatDate(h.hackathonStart, false, effectiveTz)} – ${formatDate(h.hackathonEnd, false, effectiveTz)}`
       : "As scheduled",
     durationDisplay: calculateDuration(h.hackathonStart, h.hackathonEnd),
     status: hackActiveStatus,

@@ -156,8 +156,11 @@ export function StageScheduleEditorModal({
   const derivedDuration = React.useMemo(() => {
     if (!startInput || !endInput) return "—";
     try {
-      const s = new Date(startInput).getTime();
-      const e = new Date(endInput).getTime();
+      const startIso = fromLocalDateTimeInput(startInput, timezone);
+      const endIso = fromLocalDateTimeInput(endInput, timezone);
+      if (!startIso || !endIso) return "—";
+      const s = new Date(startIso).getTime();
+      const e = new Date(endIso).getTime();
       if (isNaN(s) || isNaN(e) || e <= s) return "Invalid range (end must be after start)";
       const totalMinutes = Math.round((e - s) / (1000 * 60));
       const hours = Math.floor(totalMinutes / 60);
@@ -170,7 +173,7 @@ export function StageScheduleEditorModal({
     } catch {
       return "—";
     }
-  }, [startInput, endInput]);
+  }, [startInput, endInput, timezone]);
 
   const handleDurationPreset = (hours: number) => {
     if (!startInput) {

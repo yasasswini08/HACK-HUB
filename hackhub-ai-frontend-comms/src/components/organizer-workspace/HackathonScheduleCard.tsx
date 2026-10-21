@@ -111,7 +111,12 @@ export function HackathonScheduleCard({
       return;
     }
 
-    if (regEndDate > hackStartDate) {
+    const isRegAlreadyClosed =
+      hackathon.registrationStatus === "closed" ||
+      hackathon.registrationOverride === "closed_early" ||
+      !["draft", "registration_open"].includes(hackathon.lifecycleStage);
+
+    if (!isRegAlreadyClosed && regEndDate > hackStartDate) {
       const msg = "Registration deadline must be on or before hackathon start time.";
       setErrorMsg(msg);
       toast(msg, "error");
@@ -126,9 +131,10 @@ export function HackathonScheduleCard({
     }
 
     try {
+      const effectiveRegEndIso = isRegAlreadyClosed && regEndDate > hackStartDate ? hackStartIso : regEndIso;
       await updateHackathonMut.mutateAsync({
         registrationStartAt: regStartIso,
-        registrationDeadline: regEndIso,
+        registrationDeadline: effectiveRegEndIso,
         hackathonStart: hackStartIso,
         hackathonEnd: hackEndIso,
         reason: "Hackathon schedule dates updated by organizer",

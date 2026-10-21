@@ -5,16 +5,20 @@ export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
 }
 
-export function formatDate(date: string | Date | null | undefined, withTime = true): string {
+export function formatDate(date: string | Date | null | undefined, withTime = true, tz?: string): string {
   if (!date) return "—";
   const d = new Date(date);
   if (Number.isNaN(d.getTime())) return "—";
-  return d.toLocaleString("en-IN", {
+  const options: Intl.DateTimeFormatOptions = {
     day: "2-digit",
     month: "short",
     year: "numeric",
     ...(withTime ? { hour: "2-digit", minute: "2-digit" } : {}),
-  });
+  };
+  if (tz) {
+    options.timeZone = tz;
+  }
+  return d.toLocaleString("en-IN", options);
 }
 
 export function timeRemaining(deadline: string | Date): string {
