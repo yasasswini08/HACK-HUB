@@ -1302,43 +1302,113 @@ const finalizeRoster = async (req, res, next) => {
     }
 
     const minTeamSize = hackathon.minTeamSize || 2;
+    const maxTeamSize = hackathon.maxTeamSize || 4;
     const teams = await Team.find({ hackathon: hackathonId });
 
-    // Verify all teams meet minTeamSize
-    const undersizedTeams = teams.filter((t) => (t.members || []).length < minTeamSize);
-    if (undersizedTeams.length > 0) {
+    if (teams.length === 0) {
       return res.status(400).json({
         success: false,
-        message: `Cannot finalize roster: ${undersizedTeams.length} team(s) have fewer than the minimum allowed size of ${minTeamSize} members. (${undersizedTeams.map((t) => t.teamName).join(", ")})`,
+        message: "No teams exist to finalize for this hackathon.",
       });
     }
 
-    // Mark all teams finalized
-    const result = await Team.updateMany(
-      { hackathon: hackathonId },
-      { $set: { isFinalized: true, status: "active", finalizedAt: new Date() } }
-    );
-
-    hackathon.teamsFormed = true;
-    if (hackathon.lifecycleStage === "registration_closed" || hackathon.lifecycleStage === "draft" || hackathon.lifecycleStage === "registration_open") {
-      hackathon.lifecycleStage = "team_finalization";
-      hackathon.lifecycleStageEnteredAt = new Date();
-    }
-    await hackathon.save();
-
-    // Audit Log
-    try {
-      await AuditLog.create({
-        hackathon: hackathonId,
-        actor: req.user._id,
-        action: "TEAM_FINALIZED",
-        details: {
-          finalizedCount: result.modifiedCount,
-          totalTeams: teams.length,
-        },
-        timestamp: new Date(),
+    // Repeated finalization check (safe idempotent response)
+    const pendingTeams = teams.filter((t) => !t.isFinalized || t.status !== "active");
+    if (pendingTeams.length === 0) {
+      const populated = await Team.find({ hackathon: hackathonId })
+        .populate("members", "name email skills")
+        .populate("leader", "name email")
+        .sort({ teamNumber: 1 });
+      return res.status(200).json({
+        success: true,
+        message: "All teams are already finalized and locked.",
+        finalizedCount: 0,
+        alreadyFinalized: true,
+        teams: populated,
       });
-    } catch (_) {}
+    }
+
+    // Validate every applicable team against configured minTeamSize and maxTeamSize
+    const invalidTeams = [];
+    for (const t of teams) {
+      const count = (t.members || []).length;
+      if (count < minTeamSize) {
+        invalidTeams.push({
+          _id: t._id.toString(),
+          teamName: t.teamName,
+          teamNumber: t.teamNumber,
+          memberCount: count,
+          minRequired: minTeamSize,
+          maxAllowed: maxTeamSize,
+          reason: `Team has ${count} member(s), minimum required is ${minTeamSize}`,
+        });
+      } else if (count > maxTeamSize) {
+        invalidTeams.push({
+          _id: t._id.toString(),
+          teamName: t.teamName,
+          teamNumber: t.teamNumber,
+          memberCount: count,
+          minRequired: minTeamSize,
+          maxAllowed: maxTeamSize,
+          reason: `Team has ${count} member(s), maximum allowed is ${maxTeamSize}`,
+        });
+      }
+    }
+
+    if (invalidTeams.length > 0) {
+      return res.status(400).json({
+        success: false,
+        message: `Cannot finalize roster: ${invalidTeams.length} team(s) do not meet configured size constraints (${minTeamSize}-${maxTeamSize} members).`,
+        invalidTeams,
+      });
+    }
+
+    // All-or-nothing execution with runInTransaction
+    const { runInTransaction } = require("../utils/transactionHelper");
+    let modifiedCount = 0;
+
+    await runInTransaction(async (session) => {
+      const opts = session ? { session } : {};
+
+      const updateRes = await Team.updateMany(
+        { hackathon: hackathonId },
+        { $set: { isFinalized: true, status: "active", finalizedAt: new Date() } },
+        opts
+      );
+      modifiedCount = updateRes.modifiedCount;
+
+      hackathon.teamsFormed = true;
+      if (
+        hackathon.lifecycleStage === "registration_closed" ||
+        hackathon.lifecycleStage === "draft" ||
+        hackathon.lifecycleStage === "registration_open"
+      ) {
+        hackathon.lifecycleStage = "team_finalization";
+        hackathon.lifecycleStageEnteredAt = new Date();
+      }
+      await hackathon.save(opts);
+
+      // Audit Log
+      try {
+        await AuditLog.create(
+          [
+            {
+              hackathon: hackathonId,
+              actor: req.user._id,
+              action: "TEAM_FINALIZED",
+              details: {
+                finalizedCount: modifiedCount,
+                totalTeams: teams.length,
+              },
+              timestamp: new Date(),
+            },
+          ],
+          opts
+        );
+      } catch (auditErr) {
+        console.warn("[finalizeRoster] Audit log note:", auditErr.message);
+      }
+    });
 
     const updatedTeams = await Team.find({ hackathon: hackathonId })
       .populate("members", "name email skills")
@@ -1347,8 +1417,8 @@ const finalizeRoster = async (req, res, next) => {
 
     res.status(200).json({
       success: true,
-      message: `Team roster finalized successfully. ${result.modifiedCount} team(s) locked.`,
-      finalizedCount: result.modifiedCount,
+      message: `Team roster finalized successfully. ${modifiedCount} team(s) locked.`,
+      finalizedCount: modifiedCount,
       teams: updatedTeams,
     });
   } catch (error) {

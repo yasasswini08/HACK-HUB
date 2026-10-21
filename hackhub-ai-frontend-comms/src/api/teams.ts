@@ -146,9 +146,20 @@ export const teamsApi = {
 
   finalizeRoster: (hackathonId: string) =>
     apiClient
-      .post<{ success: boolean; message: string; finalizedCount: number; teams: Team[] }>(
-        `/teams/${hackathonId}/finalize-roster`
-      )
+      .post<{
+        success: boolean;
+        message: string;
+        finalizedCount: number;
+        alreadyFinalized?: boolean;
+        teams: Team[];
+        invalidTeams?: Array<{
+          _id: string;
+          teamName: string;
+          teamNumber?: number;
+          memberCount: number;
+          reason: string;
+        }>;
+      }>(`/teams/${hackathonId}/finalize-roster`)
       .then((r) => r.data),
 };
 

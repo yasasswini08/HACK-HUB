@@ -671,6 +671,49 @@ async function runTestSuite() {
     assert(statusCtx.getStatus() === 200, "getFinalizationStatus succeeds");
     assert(statusCtx.getData().finalizationState === "in_progress", "Finalization state is 'in_progress' prior to roster finalization");
 
+    // Unauthorized user cannot finalize roster (403 Forbidden)
+    const unauthorizedFinalizeCtx = mockReqRes({ user: nonLeaderStudent, params: { hackathonId: hackathon._id.toString() } });
+    await finalizeRoster(unauthorizedFinalizeCtx.req, unauthorizedFinalizeCtx.res, unauthorizedFinalizeCtx.next);
+    assert(unauthorizedFinalizeCtx.getStatus() === 403, "Unauthorized user cannot finalize team roster (403 Forbidden)");
+
+    // Test invalid team prevents partial finalization (All-or-nothing guarantee)
+    const invalidTestHackathon = await Hackathon.create({
+      title: `Invalid Size Hackathon ${timestamp}`,
+      organizer: organizer._id,
+      minTeamSize: 2,
+      maxTeamSize: 4,
+      maxRegistrations: 50,
+      registrationStartAt: new Date(now.getTime() - 3600000),
+      registrationDeadline: new Date(now.getTime() + 86400000),
+      hackathonStart: new Date(now.getTime() + 90000000),
+      hackathonEnd: new Date(now.getTime() + 180000000),
+      lifecycleStage: "registration_open",
+    });
+    const validTeamA = await Team.create({
+      hackathon: invalidTestHackathon._id,
+      teamNumber: 1,
+      teamName: "Valid Team A",
+      members: [leader._id, registeredMember1._id],
+      leader: leader._id,
+    });
+    const undersizedTeamB = await Team.create({
+      hackathon: invalidTestHackathon._id,
+      teamNumber: 2,
+      teamName: "Undersized Team B",
+      members: [registeredMember2._id], // only 1 member when min is 2!
+      leader: registeredMember2._id,
+    });
+
+    const failedFinalizeCtx = mockReqRes({ user: organizer, params: { hackathonId: invalidTestHackathon._id.toString() } });
+    await finalizeRoster(failedFinalizeCtx.req, failedFinalizeCtx.res, failedFinalizeCtx.next);
+    assert(failedFinalizeCtx.getStatus() === 400, "Finalization rejected when any team violates minTeamSize");
+    assert(failedFinalizeCtx.getData().invalidTeams?.length === 1, "Returns structured invalidTeams containing the undersized team");
+    assert(failedFinalizeCtx.getData().invalidTeams[0].teamName === "Undersized Team B", "Identifies the exact affected team name");
+
+    // All-or-nothing check: Valid Team A must NOT be partially finalized!
+    const validTeamAfter = await Team.findById(validTeamA._id);
+    assert(!validTeamAfter.isFinalized, "Valid Team A remains isFinalized: false (all-or-nothing: no partial finalization)");
+
     // Finalize roster
     const finalizeCtx = mockReqRes({ user: organizer, params: { hackathonId: hackathon._id.toString() } });
     await finalizeRoster(finalizeCtx.req, finalizeCtx.res, finalizeCtx.next);
@@ -678,6 +721,51 @@ async function runTestSuite() {
       console.log("finalizeCtx error:", finalizeCtx.getStatus(), finalizeCtx.getData());
     }
     assert(finalizeCtx.getStatus() === 200, "Organizer finalized team roster");
+
+    // Repeated finalization request handled safely (idempotent)
+    const repeatedFinalizeCtx = mockReqRes({ user: organizer, params: { hackathonId: hackathon._id.toString() } });
+    await finalizeRoster(repeatedFinalizeCtx.req, repeatedFinalizeCtx.res, repeatedFinalizeCtx.next);
+    assert(repeatedFinalizeCtx.getStatus() === 200, "Repeated finalization call succeeds with 200");
+    assert(repeatedFinalizeCtx.getData().alreadyFinalized === true, "Repeated finalization indicates alreadyFinalized: true");
+    assert(repeatedFinalizeCtx.getData().finalizedCount === 0, "Repeated finalization returns finalizedCount: 0");
+
+    // Concurrent finalization requests safety test
+    const concurrentHackathon = await Hackathon.create({
+      title: `Concurrent Finalize Hackathon ${timestamp}`,
+      organizer: organizer._id,
+      minTeamSize: 2,
+      maxTeamSize: 4,
+      maxRegistrations: 50,
+      registrationStartAt: new Date(now.getTime() - 3600000),
+      registrationDeadline: new Date(now.getTime() + 86400000),
+      hackathonStart: new Date(now.getTime() + 90000000),
+      hackathonEnd: new Date(now.getTime() + 180000000),
+      lifecycleStage: "registration_open",
+    });
+    await Team.create({
+      hackathon: concurrentHackathon._id,
+      teamNumber: 1,
+      teamName: "Conc Team 1",
+      members: [leader._id, registeredMember1._id],
+      leader: leader._id,
+    });
+    await Team.create({
+      hackathon: concurrentHackathon._id,
+      teamNumber: 2,
+      teamName: "Conc Team 2",
+      members: [registeredMember2._id, nonLeaderStudent._id],
+      leader: registeredMember2._id,
+    });
+
+    const ctx1 = mockReqRes({ user: organizer, params: { hackathonId: concurrentHackathon._id.toString() } });
+    const ctx2 = mockReqRes({ user: organizer, params: { hackathonId: concurrentHackathon._id.toString() } });
+    await Promise.all([
+      finalizeRoster(ctx1.req, ctx1.res, ctx1.next),
+      finalizeRoster(ctx2.req, ctx2.res, ctx2.next),
+    ]);
+    assert(ctx1.getStatus() === 200 && ctx2.getStatus() === 200, "Concurrent finalization requests both complete with 200 without race corruption");
+    const concHackReload = await Hackathon.findById(concurrentHackathon._id);
+    assert(concHackReload.teamsFormed === true && concHackReload.lifecycleStage === "team_finalization", "Lifecycle stage correctly persisted as team_finalization");
 
     // Verify all teams locked
     const finalizedTeams = await Team.find({ hackathon: hackathon._id });
