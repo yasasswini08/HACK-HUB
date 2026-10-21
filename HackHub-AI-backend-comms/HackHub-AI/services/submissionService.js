@@ -41,6 +41,7 @@ const Submission = require("../models/Submission");
 const Team = require("../models/Team");
 const ReviewRound = require("../models/ReviewRound");
 const SubmissionVersion = require("../models/SubmissionVersion");
+const { generateUniqueInviteCode } = require("../utils/inviteCodeGenerator");
 
 
 
@@ -224,6 +225,7 @@ const runGates = async (hackathonId, studentId, options = {}) => {
     if (!hackathon.minTeamSize || hackathon.minTeamSize <= 1) {
       const student = await User.findById(studentId);
       const teamCount = await Team.countDocuments({ hackathon: hackathonId });
+      const autoInviteCode = await generateUniqueInviteCode(hackathonId);
       const autoTeam = await Team.create({
         hackathon: hackathonId,
         teamNumber: teamCount + 1,
@@ -234,6 +236,9 @@ const runGates = async (hackathonId, studentId, options = {}) => {
         createdBy: studentId,
         status: "active",
         currentQualifiedRound: 1,
+        inviteCode: autoInviteCode,
+        inviteCodeStatus: "active",
+        inviteCodeCreatedAt: new Date(),
       });
       registration.team = autoTeam;
       await Registration.findByIdAndUpdate(registration._id, { team: autoTeam._id });

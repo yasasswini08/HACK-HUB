@@ -37,6 +37,7 @@ const mongoose = require("mongoose");
 const Hackathon = require("../models/Hackathon");
 const Registration = require("../models/Registration");
 const Team = require("../models/Team");
+const { generateUniqueInviteCode } = require("../utils/inviteCodeGenerator");
 
 
 // =============================================
@@ -414,6 +415,7 @@ const formTeams = async (hackathonId) => {
         // Extract the MongoDB User _id from each
         // populated student object in this bucket
         const memberIds = bucket.map((entry) => entry.student._id);
+        const inviteCode = await generateUniqueInviteCode(hackathonId);
 
         // Create the Team document
         // We pass [session] as the second argument to
@@ -428,6 +430,9 @@ const formTeams = async (hackathonId) => {
               formedByAI: true,
               formationMode: "ai",
               status: "active",
+              inviteCode,
+              inviteCodeStatus: "active",
+              inviteCodeCreatedAt: new Date(),
             },
           ],
           { session }

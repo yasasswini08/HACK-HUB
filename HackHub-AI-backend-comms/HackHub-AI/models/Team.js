@@ -415,8 +415,8 @@ teamSchema
   });
 
 
-// Pre-save hook: Ensure leader is assigned if members exist
-teamSchema.pre("save", function (next) {
+// Pre-save hook: Ensure leader is assigned if members exist, and generate 6-digit invite code if missing
+teamSchema.pre("save", async function () {
   if (!this.leader && Array.isArray(this.members) && this.members.length > 0) {
     if (this.createdBy && this.members.some((m) => m && m.toString() === this.createdBy.toString())) {
       this.leader = this.createdBy;
@@ -424,7 +424,29 @@ teamSchema.pre("save", function (next) {
       this.leader = this.members[0];
     }
   }
-  next();
+
+  // Ensure persistent 6-digit invite code exists for the team
+  if (!this.inviteCode && this.hackathon) {
+    try {
+      const { generateUniqueInviteCode } = require("../utils/inviteCodeGenerator");
+      this.inviteCode = await generateUniqueInviteCode(this.hackathon);
+      if (!this.inviteCodeStatus) {
+        this.inviteCodeStatus = "active";
+      }
+      if (!this.inviteCodeCreatedAt) {
+        this.inviteCodeCreatedAt = new Date();
+      }
+    } catch (_) {
+      const { generateRaw6DigitCode } = require("../utils/inviteCodeGenerator");
+      this.inviteCode = generateRaw6DigitCode();
+      if (!this.inviteCodeStatus) {
+        this.inviteCodeStatus = "active";
+      }
+      if (!this.inviteCodeCreatedAt) {
+        this.inviteCodeCreatedAt = new Date();
+      }
+    }
+  }
 });
 
 // Instance method to resolve authoritative leader ID string

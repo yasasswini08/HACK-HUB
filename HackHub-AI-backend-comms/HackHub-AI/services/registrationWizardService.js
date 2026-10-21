@@ -457,7 +457,7 @@ const joinByInviteCode = async (hackathonId, studentId, inviteCode) => {
   }
 
   // Check finalization lock
-  if (team.isFinalized || team.status === "active") {
+  if (team.isFinalized) {
     throw fail("Team membership is locked because this team has been finalized by the organizer.", 400);
   }
 
@@ -842,6 +842,7 @@ const finalizeRegistration = async (hackathonId, studentId) => {
   ) {
     const student = await User.findById(studentId);
     const teamCount = await Team.countDocuments({ hackathon: hackathonId });
+    const autoInviteCode = await generateUniqueInviteCode(hackathonId);
     const autoTeam = await Team.create({
       hackathon: hackathonId,
       teamNumber: teamCount + 1,
@@ -851,12 +852,15 @@ const finalizeRegistration = async (hackathonId, studentId) => {
       formedByAI: false,
       createdBy: studentId,
       status: "active",
+      inviteCode: autoInviteCode,
+      inviteCodeStatus: "active",
+      inviteCodeCreatedAt: new Date(),
     });
     registration.team = autoTeam._id;
     await registration.save();
   }
 
-  if (registration.team) {
+  if (registration.team && hackathon.minTeamSize === 1 && hackathon.maxTeamSize === 1) {
     await Team.findByIdAndUpdate(registration.team, { status: "active" });
   }
 
@@ -945,6 +949,14 @@ const getWizardState = async (hackathonId, studentId) => {
   const team = registration.team
     ? await Team.findById(registration.team).populate("members", "name email skills")
     : null;
+
+  if (team && (!team.inviteCode || !/^\d{6}$/.test(String(team.inviteCode).trim()))) {
+    team.inviteCode = await generateUniqueInviteCode(hackathonId);
+    team.inviteCodeStatus = "active";
+    team.inviteCodeCreatedAt = new Date();
+    await team.save();
+  }
+
   const payment = registration.payment ? await Payment.findById(registration.payment) : null;
 
   return { registration, team, payment };

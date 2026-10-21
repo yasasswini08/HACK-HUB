@@ -25,6 +25,7 @@ const Message = require("../models/Message");
 const User = require("../models/User");
 const resultsService = require("./resultsService");
 const { computeRegistrationStatus } = require("../utils/registrationTiming");
+const { generateUniqueInviteCode } = require("../utils/inviteCodeGenerator");
 
 const fail = (message, statusCode = 400) => {
   const err = new Error(message);
@@ -114,6 +115,7 @@ const getWorkspaceData = async (hackathonId, studentId) => {
   if (!team && registration && registration.status === "registered" && (!hackathon.minTeamSize || hackathon.minTeamSize <= 1)) {
     const studentUser = await User.findById(studentId);
     const teamCount = await Team.countDocuments({ hackathon: hackathonId });
+    const autoInviteCode = await generateUniqueInviteCode(hackathonId);
     const autoTeam = await Team.create({
       hackathon: hackathonId,
       teamNumber: teamCount + 1,
@@ -125,6 +127,9 @@ const getWorkspaceData = async (hackathonId, studentId) => {
       leader: studentId,
       status: "active",
       currentQualifiedRound: 1,
+      inviteCode: autoInviteCode,
+      inviteCodeStatus: "active",
+      inviteCodeCreatedAt: new Date(),
     });
     await Registration.findByIdAndUpdate(registration._id, { team: autoTeam._id });
     team = await Team.findById(autoTeam._id)
@@ -132,6 +137,44 @@ const getWorkspaceData = async (hackathonId, studentId) => {
       .populate("assignedProblem")
       .populate("leader", "name email skills college bio")
       .lean();
+  }
+
+  // Safe backward-compatible recovery for existing teams without codes
+  if (team && (!team.inviteCode || !/^\d{6}$/.test(String(team.inviteCode).trim()))) {
+    const isRosterEligible = !team.isFinalized && team.status !== "finalized" && (!team.members || team.members.length < (hackathon.maxTeamSize || 4));
+    const newInviteCode = await generateUniqueInviteCode(hackathonId);
+    const updatedTeam = await Team.findOneAndUpdate(
+      {
+        _id: team._id,
+        $or: [
+          { inviteCode: null },
+          { inviteCode: { $exists: false } },
+          { inviteCode: "" },
+          { inviteCode: { $not: /^\d{6}$/ } },
+        ],
+      },
+      {
+        $set: {
+          inviteCode: newInviteCode,
+          inviteCodeStatus: isRosterEligible ? "active" : "revoked",
+          inviteCodeCreatedAt: new Date(),
+        },
+      },
+      { new: true }
+    ).lean();
+
+    if (updatedTeam?.inviteCode) {
+      team.inviteCode = updatedTeam.inviteCode;
+      team.inviteCodeStatus = updatedTeam.inviteCodeStatus;
+      team.inviteCodeCreatedAt = updatedTeam.inviteCodeCreatedAt;
+    } else {
+      const refreshedTeam = await Team.findById(team._id).select("inviteCode inviteCodeStatus inviteCodeCreatedAt").lean();
+      if (refreshedTeam?.inviteCode) {
+        team.inviteCode = refreshedTeam.inviteCode;
+        team.inviteCodeStatus = refreshedTeam.inviteCodeStatus;
+        team.inviteCodeCreatedAt = refreshedTeam.inviteCodeCreatedAt;
+      }
+    }
   }
 
   // Resolve authoritative team leadership
@@ -595,10 +638,17 @@ const getWorkspaceData = async (hackathonId, studentId) => {
             description: team.description || "",
             currentQualifiedRound: team.currentQualifiedRound || 1,
             roundStatus: team.roundStatus || [],
-            isFinalized: Boolean(team.isFinalized || team.status === "active"),
+            isFinalized: Boolean(team.isFinalized),
             finalizedAt: team.finalizedAt || null,
             isPaid: Boolean(team.isPaid),
             payment: team.payment || null,
+            inviteCode: team.inviteCode || null,
+            joinCode: team.inviteCode || team.joinCode || null,
+            inviteCodeStatus: team.inviteCodeStatus || "active",
+            inviteCodeCreatedAt: team.inviteCodeCreatedAt || null,
+            invitations: team.invitations || [],
+            createdAt: team.createdAt || null,
+            updatedAt: team.updatedAt || null,
           }
         : null,
       isLeader: Boolean(isLeader),

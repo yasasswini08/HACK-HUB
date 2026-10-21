@@ -259,9 +259,41 @@ const getMyTeam = async (req, res, next) => {
     // ------------------------------------------
     // Fetch the full team document with all members
     // and leader populated so the student can see their teammates.
-    const team = await Team.findById(teamId)
+    let team = await Team.findById(teamId)
       .populate("members", "name email skills interests preferredDomain experienceLevel")
       .populate("leader", "name email skills");
+
+    // Safe backward-compatible recovery for existing teams without codes
+    if (team && (!team.inviteCode || !/^\d{6}$/.test(String(team.inviteCode).trim()))) {
+      const hackathon = await Hackathon.findById(hackathonId).select("maxTeamSize");
+      const isRosterEligible = !team.isFinalized && team.status !== "finalized" && (!team.members || team.members.length < (hackathon?.maxTeamSize || 4));
+      const newCode = await generateUniqueInviteCode(hackathonId);
+      const updated = await Team.findOneAndUpdate(
+        {
+          _id: team._id,
+          $or: [
+            { inviteCode: null },
+            { inviteCode: { $exists: false } },
+            { inviteCode: "" },
+            { inviteCode: { $not: /^\d{6}$/ } },
+          ],
+        },
+        {
+          $set: {
+            inviteCode: newCode,
+            inviteCodeStatus: isRosterEligible ? "active" : "revoked",
+            inviteCodeCreatedAt: new Date(),
+          },
+        },
+        { new: true }
+      )
+        .populate("members", "name email skills interests preferredDomain experienceLevel")
+        .populate("leader", "name email skills");
+
+      if (updated) {
+        team = updated;
+      }
+    }
 
     const leaderId = team ? team.getLeaderId() : null;
     const isLeader = Boolean(leaderId && leaderId.toString() === req.user._id.toString());
@@ -541,7 +573,7 @@ const changeTeamLeader = async (req, res, next) => {
 const addTeamMember = async (req, res, next) => {
   try {
     const { hackathonId, teamId } = req.params;
-    const { email } = req.body;
+    const email = req.body.email || req.body.recipientEmail;
 
     if (!email || !email.trim()) {
       return res.status(400).json({ success: false, message: "Member email is required." });
@@ -1093,7 +1125,7 @@ const inviteTeammateByEmail = async (req, res, next) => {
   try {
     const { hackathonId } = req.params;
     let { teamId } = req.params;
-    const { email } = req.body;
+    const email = req.body.email || req.body.recipientEmail;
 
     if (!email || !email.trim()) {
       return res.status(400).json({ success: false, message: "Teammate email is required." });
@@ -1147,7 +1179,6 @@ const inviteTeammateByEmail = async (req, res, next) => {
     // Lock check: Must NOT be finalized
     if (
       team.isFinalized ||
-      team.status === "active" ||
       hackathon.teamsFormed ||
       hackathon.lifecycleStage === "team_finalization" ||
       ["problem_allocation", "hackathon_active", "evaluation", "results", "completed"].includes(
@@ -1439,7 +1470,7 @@ const updateTeamName = async (req, res, next) => {
 const validateMemberAccount = async (req, res, next) => {
   try {
     const { hackathonId } = req.params;
-    const { email } = req.body;
+    const email = req.body.email || req.body.recipientEmail;
     const result = await validateTeammate(hackathonId, req.user._id, email);
     res.status(200).json({ success: true, ...result });
   } catch (error) {
@@ -1487,7 +1518,7 @@ const regenerateInviteCode = async (req, res, next) => {
       return res.status(403).json({ success: false, message: "Only the Team Leader can regenerate the team code." });
     }
 
-    if (team.isFinalized || team.status === "active") {
+    if (team.isFinalized) {
       return res.status(400).json({ success: false, message: "Cannot regenerate code for a finalized team." });
     }
 
@@ -1528,7 +1559,7 @@ const revokeInviteCode = async (req, res, next) => {
       return res.status(403).json({ success: false, message: "Only the Team Leader can revoke the team code." });
     }
 
-    if (team.isFinalized || team.status === "active") {
+    if (team.isFinalized) {
       return res.status(400).json({ success: false, message: "Cannot revoke code for a finalized team." });
     }
 
