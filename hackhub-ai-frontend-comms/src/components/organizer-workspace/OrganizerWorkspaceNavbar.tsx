@@ -9,6 +9,7 @@ import {
   Sparkles,
   Check,
   Lock,
+  Unlock,
 } from "lucide-react";
 import { useAuth } from "@/hooks/useAuth";
 import { NotificationBell } from "@/components/notifications/NotificationBell";
@@ -48,10 +49,31 @@ export function OrganizerWorkspaceNavbar({
           isUrgent: false,
         };
       }
-      if (activeRound.submissionStatus === "closed") {
+      const roundStartMs = activeRound.startAt ? new Date(activeRound.startAt).getTime() : null;
+      const roundEndMs = activeRound.deadline || activeRound.endAt ? new Date(activeRound.deadline || activeRound.endAt!).getTime() : null;
+      const isFutureOpening = roundStartMs !== null && now < roundStartMs;
+      const isPassedDeadline = roundEndMs !== null && now > roundEndMs;
+
+      if (isFutureOpening) {
+        return {
+          text: `Round ${activeRound.roundNumber} Submissions Scheduled`,
+          icon: <Clock className="h-4 w-4 text-amber-500" />,
+          isUrgent: false,
+        };
+      }
+
+      if (isPassedDeadline || activeRound.submissionStatus === "closed") {
         return {
           text: `Round ${activeRound.roundNumber} Submissions Closed`,
           icon: <Lock className="h-4 w-4 text-slate-500" />,
+          isUrgent: false,
+        };
+      }
+
+      if (activeRound.submissionStatus === "open") {
+        return {
+          text: `Round ${activeRound.roundNumber} Submissions Open`,
+          icon: <Unlock className="h-4 w-4 text-emerald-500" />,
           isUrgent: false,
         };
       }

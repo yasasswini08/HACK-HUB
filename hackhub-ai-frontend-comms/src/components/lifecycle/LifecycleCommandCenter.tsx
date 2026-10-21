@@ -589,13 +589,16 @@ export function LifecycleCommandCenter({
   };
 
   const handleToggleSubmissions = async (round: ReviewRound) => {
-    const newStatus = round.submissionStatus === "open" ? "closed" : "open";
+    const isCurrentlyOpenAndActive =
+      round.submissionStatus === "open" &&
+      (!round.startAt || Date.now() >= new Date(round.startAt).getTime());
+    const newStatus = isCurrentlyOpenAndActive ? "closed" : "open";
     try {
       await updateRoundSubmissionMut.mutateAsync({
         roundId: round._id,
         status: newStatus,
       });
-      toast(`Submissions for "${round.title}" are now ${newStatus}`, "success");
+      toast(`Submissions for "${round.title}" are now ${newStatus.toUpperCase()}`, "success");
     } catch (e: any) {
       toast(e?.message || "Failed to update submission status", "error");
     }
@@ -997,13 +1000,15 @@ export function LifecycleCommandCenter({
                       onClick={() => currentStage.rawRound && handleToggleSubmissions(currentStage.rawRound)}
                       className={cn(
                         "w-full flex items-center justify-between px-3 py-2 rounded-lg border text-xs font-bold transition-colors shadow-2xs",
-                        currentStage.rawRound.submissionStatus === "open"
+                        currentStage.rawRound.submissionStatus === "open" &&
+                        (!currentStage.rawRound.startAt || Date.now() >= new Date(currentStage.rawRound.startAt).getTime())
                           ? "border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900"
                           : "border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-900"
                       )}
                     >
                       <span className="flex items-center gap-2">
-                        {currentStage.rawRound.submissionStatus === "open" ? (
+                        {currentStage.rawRound.submissionStatus === "open" &&
+                        (!currentStage.rawRound.startAt || Date.now() >= new Date(currentStage.rawRound.startAt).getTime()) ? (
                           <><Lock className="h-3.5 w-3.5 text-amber-600" /> Close Submissions</>
                         ) : (
                           <><Unlock className="h-3.5 w-3.5 text-emerald-600" /> Open Submissions</>

@@ -293,22 +293,91 @@ const updateRoundSubmissionStatus = async (req, res) => {
       });
     }
 
-    // Update round submission status
-    round.submissionStatus = status;
-    await round.save();
+    const now = new Date();
 
-    // Sync global hackathon submission status for backward compat
-    hackathon.submissionStatus = status;
     if (status === "open") {
+      const durMinutes =
+        Number(round.durationMinutes) ||
+        (Number(round.durationHours) ? Math.round(Number(round.durationHours) * 60) : 60);
+
+      const isFutureScheduled = Boolean(round.startAt && new Date(round.startAt).getTime() > now.getTime());
+      const isDeadlinePassed = Boolean(
+        (round.endAt || round.deadline) && new Date(round.endAt || round.deadline).getTime() <= now.getTime()
+      );
+
+      // If the round was scheduled in the future, or its deadline passed, or startAt is missing:
+      // Manual opening by organizer explicitly starts the submission window NOW for the configured duration.
+      if (isFutureScheduled || isDeadlinePassed || !round.startAt) {
+        round.startAt = now;
+        const computedEnd = new Date(now.getTime() + durMinutes * 60000);
+        round.endAt = computedEnd;
+        round.deadline = computedEnd;
+
+        const roundTz = round.timezone || hackathon.timezone || "UTC";
+        const { formatDateInTimezone, formatTimeInTimezone } = require("../services/reviewRoundService");
+        round.startDate = formatDateInTimezone(now, roundTz);
+        round.startTime = formatTimeInTimezone(now, roundTz);
+        round.endDate = formatDateInTimezone(computedEnd, roundTz);
+        round.endTime = formatTimeInTimezone(computedEnd, roundTz);
+      }
+
+      // Update round submission status
+      round.submissionStatus = "open";
+      await round.save();
+
+      // Sync global hackathon submission status for backward compat
+      hackathon.submissionStatus = "open";
       hackathon.currentReviewRound = round._id;
+      if (hackathon.status !== "completed") {
+        hackathon.status = "ongoing";
+      }
+      if (hackathon.lifecycleStage !== "completed" && hackathon.lifecycleStage !== "results") {
+        hackathon.lifecycleStage = "evaluation";
+      }
+      await hackathon.save();
+
+      // Restart server-side timer enforcement with updated deadline
+      if (round.endAt) {
+        try {
+          const { startTimerCheck } = require("../services/roundTimerService");
+          startTimerCheck(round._id);
+        } catch (_) {}
+      }
+    } else {
+      // status === "closed"
+      round.submissionStatus = "closed";
+      await round.save();
+
+      hackathon.submissionStatus = "closed";
+      await hackathon.save();
     }
-    await hackathon.save();
+
+    // Record AuditLog
+    try {
+      const AuditLog = require("../models/AuditLog");
+      await AuditLog.create({
+        hackathon: hackathon._id,
+        round: round._id,
+        actor: req.user._id,
+        action: status === "open" ? "ROUND_SUBMISSIONS_OPENED" : "ROUND_SUBMISSIONS_CLOSED",
+        details: {
+          roundNumber: round.roundNumber,
+          title: round.title,
+          startAt: round.startAt,
+          endAt: round.endAt,
+          submissionStatus: round.submissionStatus,
+        },
+      });
+    } catch (_) {}
 
     res.status(200).json({
       success: true,
       message: `Submissions for "${round.title}" are now ${status}.`,
       roundSubmissionStatus: round.submissionStatus,
       hackathonSubmissionStatus: hackathon.submissionStatus,
+      startAt: round.startAt,
+      endAt: round.endAt,
+      deadline: round.deadline,
     });
   } catch (error) {
     const statusCode = error.statusCode || 500;

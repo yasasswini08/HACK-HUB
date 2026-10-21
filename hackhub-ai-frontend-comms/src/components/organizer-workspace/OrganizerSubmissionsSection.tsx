@@ -515,7 +515,9 @@ export function OrganizerSubmissionsSection({
     try {
       await subMut.mutateAsync({ roundId, status: targetStatus });
       toast(
-        `Submissions for Round ${currentRound?.roundNumber || ""} are now ${targetStatus.toUpperCase()}`,
+        targetStatus === "open"
+          ? `Submissions for Round ${currentRound?.roundNumber || ""} are now OPEN!`
+          : `Submissions for Round ${currentRound?.roundNumber || ""} are now CLOSED.`,
         "success"
       );
       await refetchRounds();
@@ -1281,11 +1283,14 @@ export function OrganizerSubmissionsSection({
             <div className="grid grid-cols-2 gap-3">
               <button
                 type="button"
-                disabled={currentRound.submissionStatus === "closed" || subMut.isPending}
+                disabled={
+                  (currentRound.submissionStatus === "closed" && !activeRoundCountdown?.isScheduled) ||
+                  subMut.isPending
+                }
                 onClick={() => handleToggleSubmission(currentRound._id, "closed")}
                 className={cn(
                   "flex items-center justify-center gap-2 py-2.5 rounded-xl border-2 font-bold text-xs transition-all",
-                  currentRound.submissionStatus === "closed"
+                  currentRound.submissionStatus === "closed" && !activeRoundCountdown?.isScheduled
                     ? "border-red-400 bg-red-50 text-red-700 shadow-[2px_2px_0_#F87171]"
                     : "border-slate-300 bg-white text-slate-600 hover:bg-slate-50"
                 )}
@@ -1297,20 +1302,20 @@ export function OrganizerSubmissionsSection({
               <button
                 type="button"
                 disabled={
-                  currentRound.submissionStatus === "open" ||
+                  (currentRound.submissionStatus === "open" && !activeRoundCountdown?.isScheduled) ||
                   !isRoundActive ||
                   subMut.isPending
                 }
                 onClick={() => handleToggleSubmission(currentRound._id, "open")}
                 className={cn(
                   "flex items-center justify-center gap-2 py-2.5 rounded-xl border-2 font-bold text-xs transition-all",
-                  currentRound.submissionStatus === "open"
+                  currentRound.submissionStatus === "open" && !activeRoundCountdown?.isScheduled
                     ? "border-emerald-500 bg-emerald-100 text-emerald-800 shadow-[2px_2px_0_#10B981]"
                     : "border-emerald-300 bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
                 )}
               >
                 <Play className="h-3.5 w-3.5 text-emerald-600" />
-                Open Submissions
+                {activeRoundCountdown?.isScheduled ? "Open Submissions Now" : "Open Submissions"}
               </button>
             </div>
 
