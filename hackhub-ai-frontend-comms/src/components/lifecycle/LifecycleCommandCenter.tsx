@@ -4,7 +4,7 @@ import {
   Rocket, Puzzle, Code2, Trophy, Target, FileCheck, Calendar, Settings,
   ArrowRight, Download, BookOpen, Megaphone, UserCheck, FileText,
   AlertTriangle, X, Check, Presentation, ShieldCheck, Info, Sparkles,
-  Gavel, CheckCircle
+  Gavel, CheckCircle, Flag
 } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { Dialog } from "@/components/ui/Dialog";
@@ -163,7 +163,28 @@ export function LifecycleCommandCenter({
     ];
 
     let currentMapped = currentBackendStage;
-    if (currentMapped === "draft") currentMapped = "created" as any;
+    if (currentMapped === "draft") {
+      if (h.registrationStatus === "open") {
+        currentMapped = "registration_open";
+      } else if (
+        h.registrationStatus === "closed" ||
+        h.registrationStatus === "full" ||
+        (h.registrationDeadline && new Date() >= new Date(h.registrationDeadline))
+      ) {
+        currentMapped = "registration_closed";
+      } else {
+        currentMapped = "created" as any;
+      }
+    } else if (currentMapped === "registration_open") {
+      if (
+        h.registrationStatus === "closed" ||
+        h.registrationStatus === "full" ||
+        h.registrationOverride === "closed_early" ||
+        (h.registrationDeadline && new Date() >= new Date(h.registrationDeadline))
+      ) {
+        currentMapped = "registration_closed";
+      }
+    }
     if (typeof currentMapped === "string" && currentMapped.startsWith("round_")) {
       currentMapped = "evaluation" as any;
     }
@@ -404,6 +425,24 @@ export function LifecycleCommandCenter({
     status: resultsStatus,
     statusBadgeText: resultsStatus === "completed" ? "Completed" : resultsStatus === "current" ? "Current" : "Upcoming",
     targetKey: "results",
+  });
+
+  // Stage: Completed (Terminal Stage)
+  const completedStatus = currentBackendStage === "completed" ? "current" : "upcoming";
+  stagesList.push({
+    id: "completed",
+    stageNumber: nextStageNumber + 1,
+    name: "Completed",
+    cardTitle: `${nextStageNumber + 1}. Completed`,
+    description: "Hackathon fully concluded",
+    longDescription: "The hackathon is officially closed. Final rankings, winners, and certificates are published.",
+    icon: Flag,
+    startDate: h.hackathonEnd,
+    dateDisplay: formatDateTime(h.hackathonEnd, false),
+    durationDisplay: "Concluded",
+    status: completedStatus,
+    statusBadgeText: completedStatus === "current" ? "Current" : "Upcoming",
+    targetKey: "completed",
   });
 
   // ─────────────────────────────────────────────

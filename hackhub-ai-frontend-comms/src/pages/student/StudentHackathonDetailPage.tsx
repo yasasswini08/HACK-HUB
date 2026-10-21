@@ -3,7 +3,7 @@ import { useParams, Link, useNavigate } from "react-router-dom";
 import {
   Calendar, Users, Layers, ArrowLeft, UserCheck, LogOut as WithdrawIcon,
   ListChecks, FileText, Trophy, Code2, Video, Presentation, Link as LinkIcon, MessageSquare, Info,
-  Sparkles, ShieldCheck, CheckCircle2, AlertTriangle, Rocket, Lock, Key
+  Sparkles, ShieldCheck, CheckCircle2, AlertTriangle, Rocket, Lock
 } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/Card";
 import { Button } from "@/components/ui/Button";
@@ -36,7 +36,6 @@ import { PreCheckResult } from "@/api/originality";
 import { NotificationBell } from "@/components/notifications/NotificationBell";
 import { ProfileDropdown } from "@/components/layout/ProfileDropdown";
 import { useAuth } from "@/hooks/useAuth";
-import { JoinTeamModal } from "@/components/student/JoinTeamModal";
 
 export function StudentHackathonDetailPage() {
   const { id } = useParams<{ id: string }>();
@@ -66,7 +65,6 @@ export function StudentHackathonDetailPage() {
   const [confirmSubmitOpen, setConfirmSubmitOpen] = useState(false);
   const [preCheckModalOpen, setPreCheckModalOpen] = useState(false);
   const [preCheckResult, setPreCheckResult] = useState<PreCheckResult | null>(null);
-  const [joinModalOpen, setJoinModalOpen] = useState(false);
 
   const handleRunPreCheck = async () => {
     if (!form.githubLink && !form.title) {
@@ -156,7 +154,6 @@ export function StudentHackathonDetailPage() {
   
   const canWithdraw = myRegistration && !h.teamsFormed && new Date() < new Date(h.registrationDeadline);
   const canRegister = h.registrationStatus === "open" && !myRegistration && !inProgressRegistration;
-  const canJoinWithCode = !myRegistration && !team && h.registrationStatus === "open";
 
   const leaderId = team?.leader && typeof team.leader === "object" ? team.leader._id : (typeof team?.leader === "string" ? team.leader : null);
   const isLeader = (myTeamData as any)?.isLeader !== undefined
@@ -271,31 +268,22 @@ export function StudentHackathonDetailPage() {
           </div>
           <div className="shrink-0 flex flex-col gap-2">
             {/* Registration CTA - clear separation */}
-            <div className="bg-[var(--hackhub-cream)] p-4 rounded-[24px] border-2 border-[var(--hackhub-ink)] flex flex-col items-center gap-3 w-full sm:w-auto min-w-[200px]">
+            <div className="bg-[var(--hackhub-cream)] p-4 rounded-[24px] border-2 border-[var(--hackhub-ink)] flex flex-col items-center gap-3">
               <h3 className="font-bold font-[var(--font-display)]">Registration</h3>
               {canRegister && (
-                <Button onClick={handleRegister} className="w-full justify-center">
+                <Button onClick={handleRegister}>
                   <UserCheck className="h-4 w-4" /> Register now
                 </Button>
               )}
-              {canJoinWithCode && (
-                <Button
-                  variant="outline"
-                  onClick={() => setJoinModalOpen(true)}
-                  className="w-full justify-center gap-2 border-2 border-[var(--hackhub-ink)] font-bold text-[var(--hackhub-ink)] hover:bg-[var(--hackhub-orange)] hover:text-white hover:border-[var(--hackhub-orange)] rounded-xl"
-                >
-                  <Key className="h-4 w-4" /> Join with Code
-                </Button>
-              )}
-              {inProgressRegistration && !team && (
-                <Button onClick={handleRegister} variant="outline" className="w-full justify-center">
+              {inProgressRegistration && (
+                <Button onClick={handleRegister} variant="outline">
                   <UserCheck className="h-4 w-4" /> Continue registration
                 </Button>
               )}
               {myRegistration && (
-                <div className="flex flex-col gap-2 w-full">
-                  <Badge tone="success" className="justify-center">You're registered</Badge>
-                  <Link to={`/student/hackathons/${h._id}/base`} className="w-full">
+                <div className="flex flex-col gap-2">
+                  <Badge tone="success">You're registered</Badge>
+                  <Link to={`/student/hackathons/${h._id}/base`}>
                     <Button className="w-full gap-2 bg-[var(--hackhub-orange)] hover:bg-[#e05324] text-white font-bold shadow-[2px_2px_0_var(--hackhub-ink)]">
                       <Rocket className="h-4 w-4" /> Open Workspace
                     </Button>
@@ -303,11 +291,11 @@ export function StudentHackathonDetailPage() {
                 </div>
               )}
               {canWithdraw && (
-                <Button variant="outline" onClick={handleWithdraw} loading={withdrawMut.isPending} className="w-full justify-center">
+                <Button variant="outline" onClick={handleWithdraw} loading={withdrawMut.isPending}>
                   <WithdrawIcon className="h-4 w-4" /> Withdraw
                 </Button>
               )}
-              {!canRegister && !canJoinWithCode && !inProgressRegistration && !myRegistration && (
+              {!canRegister && !inProgressRegistration && !myRegistration && (
                 <span className="text-sm text-gray-500">
                   {h.registrationStatus === "full" ? "Capacity Full" : 
                    h.registrationStatus === "closed" ? "Registration Closed" : 
@@ -665,14 +653,6 @@ export function StudentHackathonDetailPage() {
         </>
       )}
       </div>
-
-      <JoinTeamModal
-        open={joinModalOpen}
-        onClose={() => setJoinModalOpen(false)}
-        hackathonId={h._id}
-        hackathonTitle={h.title}
-        onSuccess={() => refetch()}
-      />
     </div>
   );
 }

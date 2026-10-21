@@ -376,6 +376,104 @@ async function runTestSuite() {
       failed++;
     }
 
+    // ─────────────────────────────────────────────────────────────────
+    // TEST 9: Idempotent self-transition (registration_closed -> registration_closed)
+    // ─────────────────────────────────────────────────────────────────
+    try {
+      console.log("Test 9: Idempotent self-transition (registration_closed -> registration_closed) succeeds without error");
+      await Hackathon.findByIdAndUpdate(hackathon._id, {
+        lifecycleStage: "registration_closed",
+        registrationStatus: "closed",
+      });
+
+      const { req, res, next, getStatus, getData } = mockReqRes({
+        user: { _id: organizer._id, role: "organizer" },
+        params: { id: hackathon._id.toString() },
+        body: { targetStage: "registration_closed" },
+      });
+
+      await transitionLifecycle(req, res, next);
+      assert.strictEqual(getStatus(), 200, "Idempotent self-transition should return 200 OK");
+      const resJson = getData();
+      assert.strictEqual(resJson.success, true);
+      assert.strictEqual(resJson.currentStage, "registration_closed");
+
+      console.log("  ✓ PASS: Idempotent self-transition safely handled without error\n");
+      passed++;
+    } catch (err) {
+      console.error("  ✗ FAIL Test 9:", err.message, "\n");
+      failed++;
+    }
+
+    // ─────────────────────────────────────────────────────────────────
+    // TEST 10: Manual transition from registration_open to registration_closed
+    // ─────────────────────────────────────────────────────────────────
+    try {
+      console.log("Test 10: Manual transition from registration_open to registration_closed");
+      await Hackathon.findByIdAndUpdate(hackathon._id, {
+        lifecycleStage: "registration_open",
+        registrationStatus: "open",
+        registrationStartAt: new Date(Date.now() - 1 * 86400000),
+        registrationDeadline: new Date(Date.now() + 7 * 86400000),
+        registrationOverride: "none",
+      });
+
+      const { req, res, next, getStatus, getData } = mockReqRes({
+        user: { _id: organizer._id, role: "organizer" },
+        params: { id: hackathon._id.toString() },
+        body: { targetStage: "registration_closed" },
+      });
+
+      await transitionLifecycle(req, res, next);
+      assert.strictEqual(getStatus(), 200, "Should return 200 OK");
+      const resJson = getData();
+      assert.strictEqual(resJson.success, true);
+      assert.strictEqual(resJson.currentStage, "registration_closed");
+
+      const reloaded = await Hackathon.findById(hackathon._id);
+      assert.strictEqual(reloaded.lifecycleStage, "registration_closed");
+      assert.strictEqual(reloaded.registrationStatus, "closed");
+      assert.strictEqual(reloaded.registrationOverride, "closed_early");
+
+      console.log("  ✓ PASS: Successfully moved from registration_open to registration_closed and marked closed_early\n");
+      passed++;
+    } catch (err) {
+      console.error("  ✗ FAIL Test 10:", err.message, "\n");
+      failed++;
+    }
+
+    // ─────────────────────────────────────────────────────────────────
+    // TEST 11: Advance from results to completed
+    // ─────────────────────────────────────────────────────────────────
+    try {
+      console.log("Test 11: Advance from results to completed");
+      await Hackathon.findByIdAndUpdate(hackathon._id, {
+        lifecycleStage: "results",
+      });
+
+      const { req, res, next, getStatus, getData } = mockReqRes({
+        user: { _id: organizer._id, role: "organizer" },
+        params: { id: hackathon._id.toString() },
+        body: { targetStage: "completed" },
+      });
+
+      await transitionLifecycle(req, res, next);
+      assert.strictEqual(getStatus(), 200, "Should return 200 OK");
+      const resJson = getData();
+      assert.strictEqual(resJson.success, true);
+      assert.strictEqual(resJson.currentStage, "completed");
+
+      const reloaded = await Hackathon.findById(hackathon._id);
+      assert.strictEqual(reloaded.lifecycleStage, "completed");
+      assert.strictEqual(reloaded.status, "completed");
+
+      console.log("  ✓ PASS: Successfully transitioned to terminal completed stage\n");
+      passed++;
+    } catch (err) {
+      console.error("  ✗ FAIL Test 11:", err.message, "\n");
+      failed++;
+    }
+
     // Clean up test data
     await Hackathon.deleteMany({ _id: hackathon._id });
     await User.deleteMany({ _id: { $in: [organizer._id, unauthorizedUser._id] } });

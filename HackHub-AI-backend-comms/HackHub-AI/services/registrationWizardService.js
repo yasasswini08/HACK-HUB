@@ -322,7 +322,7 @@ const setMembers = async (hackathonId, studentId, memberEmails = []) => {
   }
 
   // For each requested teammate not already in team.members, record invitation and send invite
-  const joinUrl = `${getFrontendUrl()}/student/hackathons/${hackathonId}`;
+  const joinUrl = `${getFrontendUrl()}/student/hackathons/${hackathonId}/register`;
   for (const teammate of resolvedUsers) {
     const isAlreadyMember = confirmedMemberSet.has(teammate._id.toString());
     if (isAlreadyMember) {
@@ -371,7 +371,7 @@ const setMembers = async (hackathonId, studentId, memberEmails = []) => {
           type: "team_invitation",
           title: `Team Invitation: ${team.teamName}`,
           body: `${leaderUser?.name || "Team Leader"} has invited you to join "${team.teamName}" for ${hackathon.title}. Your 6-digit invite code is: ${team.inviteCode}`,
-          actionUrl: `/student/hackathons/${hackathonId}`,
+          actionUrl: `/student/hackathons/${hackathonId}/register`,
         });
       } catch (_) {}
 

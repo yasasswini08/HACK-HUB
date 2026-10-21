@@ -85,8 +85,8 @@ import { HackathonScheduleCard } from "@/components/organizer-workspace/Hackatho
 
 // Mirrors backend/HackHub-AI/services/lifecycleService.js
 const LIFECYCLE_TRANSITIONS: Record<LifecycleStage, LifecycleStage[]> = {
-  draft: [],
-  registration_open: [],
+  draft: ["registration_open"],
+  registration_open: ["registration_closed"],
   registration_closed: ["team_finalization"],
   team_finalization: ["hackathon_active", "registration_closed"],
   hackathon_active: ["problem_allocation", "team_finalization"],

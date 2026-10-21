@@ -1273,7 +1273,7 @@ const inviteTeammateByEmail = async (req, res, next) => {
     }
 
     // Send the invitation email using existing email service
-    const joinUrl = `${getFrontendUrl()}/student/hackathons/${hackathonId}`;
+    const joinUrl = `${getFrontendUrl()}/student/hackathons/${hackathonId}/register`;
 
     const emailResult = await sendTeamInvitationEmail({
       toEmail: candidate.email,
@@ -1324,7 +1324,7 @@ const inviteTeammateByEmail = async (req, res, next) => {
         type: "team_invitation",
         title: `Team Invitation: ${team.teamName}`,
         body: `${req.user.name} has invited you to join "${team.teamName}" for ${hackathon.title}. Your 6-digit invite code is: ${team.inviteCode}`,
-        actionUrl: `/student/hackathons/${hackathonId}`,
+        actionUrl: `/student/hackathons/${hackathonId}/register`,
       });
     } catch (_) {}
 

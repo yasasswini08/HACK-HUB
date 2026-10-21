@@ -791,9 +791,9 @@ export function RegistrationWizardPage() {
                       <Key className="h-5 w-5" />
                     </div>
                     <div>
-                      <span className="font-bold text-[var(--hackhub-ink)] block text-sm">Join with Code</span>
+                      <span className="font-bold text-[var(--hackhub-ink)] block text-sm">Join Team</span>
                       <span className="text-xs text-[--color-muted] mt-1 block">
-                        Enter a 6-digit invite code provided by your team leader.
+                        Enter a 6-digit invite code provided by your team leader to join their roster.
                       </span>
                     </div>
                   </button>

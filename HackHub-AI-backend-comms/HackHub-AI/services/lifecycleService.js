@@ -65,6 +65,8 @@ const STAGE_ORDER = CANONICAL_STAGE_ORDER;
 // autoSyncLifecycleStage below).
 // ---------------------------------------------
 const MANUAL_TRANSITIONS = {
+  draft: ["registration_open"],
+  registration_open: ["registration_closed"],
   registration_closed: ["team_finalization"],
   team_finalization: ["hackathon_active", "registration_closed"], // strictly to hackathon_active forward; undo to registration_closed
   hackathon_active: ["problem_allocation", "team_finalization"], // strictly to problem_allocation forward; undo to team_finalization
@@ -231,6 +233,9 @@ const transitionLifecycle = async (hackathonId, organizerId, targetStage, reason
     throw fail("Not authorized. Only the organizer who owns this hackathon can change its lifecycle stage.", 403);
   }
 
+  // Auto-sync schedule-driven stages (draft <-> registration_open <-> registration_closed)
+  await autoSyncLifecycleStage(hackathon);
+
   const currentStage = hackathon.lifecycleStage;
   const normalizedCurrent = normalizeStageName(currentStage);
 
@@ -239,6 +244,24 @@ const transitionLifecycle = async (hackathonId, organizerId, targetStage, reason
   const resolvedTarget = normalizeStageName(rawTarget);
   if (!resolvedTarget) {
     throw fail(`Cannot advance beyond terminal stage "${currentStage}".`, 400);
+  }
+
+  // Idempotent self-transition: If already in the target stage, return success safely
+  if (resolvedTarget === normalizedCurrent) {
+    if (resolvedTarget === "registration_closed" && hackathon.registrationStatus !== "closed") {
+      hackathon.registrationStatus = "closed";
+      hackathon.registrationOverride = "closed_early";
+      await hackathon.save();
+    }
+    return {
+      hackathon,
+      currentStage: resolvedTarget,
+      allowedNextStages: getAllowedNextStages(hackathon),
+      nextStage: getCanonicalNextStage(resolvedTarget, hackathon),
+      isEarlyStart: false,
+      actualStartedAt: hackathon.actualStartedAt,
+      idempotent: true,
+    };
   }
 
   if (!STAGE_ORDER.includes(resolvedTarget)) {
@@ -297,6 +320,14 @@ const transitionLifecycle = async (hackathonId, organizerId, targetStage, reason
   };
   if (STAGE_STATUS_MAP[resolvedTarget]) {
     hackathon.status = STAGE_STATUS_MAP[resolvedTarget];
+  }
+
+  if (resolvedTarget === "registration_closed") {
+    hackathon.registrationStatus = "closed";
+    hackathon.registrationOverride = "closed_early";
+  } else if (resolvedTarget === "registration_open") {
+    hackathon.registrationStatus = "open";
+    hackathon.registrationOverride = "none";
   }
 
   hackathon.lifecycleStage = resolvedTarget;
