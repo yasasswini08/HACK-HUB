@@ -57,9 +57,13 @@ router.put("/profile", protect, updateProfile);
 
 // GET /api/auth/activate/:token — Public (validate activation token)
 router.get("/activate/:token", validateActivationToken);
+router.get("/verify/:token", validateActivationToken);
+router.get("/verify-account/:token", validateActivationToken);
 
 // POST /api/auth/activate/:token — Public (set password + activate)
 router.post("/activate/:token", activateAccount);
+router.post("/verify/:token", activateAccount);
+router.post("/verify-account/:token", activateAccount);
 
 
 // Export the router so server.js can use it

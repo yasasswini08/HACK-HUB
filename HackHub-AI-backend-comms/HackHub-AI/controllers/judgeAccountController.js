@@ -16,7 +16,7 @@ const bcrypt = require("bcryptjs");
 const mongoose = require("mongoose");
 const User = require("../models/User");
 const Hackathon = require("../models/Hackathon");
-const { sendJudgeInvitation } = require("../services/emailService");
+const { sendJudgeInvitation, sendJudgeAssignmentNotice } = require("../services/emailService");
 
 
 // =============================================
@@ -33,6 +33,14 @@ const createJudge = async (req, res, next) => {
       return res.status(400).json({
         success: false,
         message: "Judge name and email are required.",
+      });
+    }
+
+    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+    if (!emailRegex.test(email.trim())) {
+      return res.status(400).json({
+        success: false,
+        message: "Please provide a valid email address.",
       });
     }
 
@@ -100,17 +108,81 @@ const createJudge = async (req, res, next) => {
           });
         }
 
+        const baseUrl = process.env.FRONTEND_URL || "https://hack-hub-gules.vercel.app";
+        const hackathonTitle = hackathons.map((h) => h.title).join(", ");
+
+        // Case A: Existing Judge is already verified (active)
+        if (user.accountStatus === "active") {
+          const workspaceUrl = `${baseUrl}/judge`;
+          const emailResult = await sendJudgeAssignmentNotice({
+            toEmail: user.email,
+            judgeName: user.name,
+            hackathonTitle,
+            workspaceUrl,
+          });
+
+          return res.status(200).json({
+            success: true,
+            message: `Existing verified judge "${user.name}" assigned to ${hackathons.length > 1 ? hackathons.length + " hackathons" : "this hackathon"}.`,
+            judge: {
+              id: user._id,
+              name: user.name,
+              email: user.email,
+              accountStatus: "active",
+              invitationEmailStatus: emailResult.status,
+              isExisting: true,
+              isVerified: true,
+            },
+            emailStatus: emailResult.status,
+          });
+        }
+
+        // Case B: Existing Judge is pending activation — refresh token & resend verification email
+        const rawToken = crypto.randomBytes(32).toString("hex");
+        const hashedToken = crypto
+          .createHash("sha256")
+          .update(rawToken)
+          .digest("hex");
+
+        user.activationToken = hashedToken;
+        user.activationTokenExpires = new Date(Date.now() + 72 * 60 * 60 * 1000);
+        user.invitationEmailStatus = "pending";
+        await user.save();
+
+        const activationUrl = `${baseUrl}/activate/${rawToken}`;
+        const emailResult = await sendJudgeInvitation({
+          toEmail: user.email,
+          judgeName: user.name,
+          hackathonTitle,
+          activationUrl,
+        });
+
+        user.invitationEmailStatus = emailResult.status;
+        user.invitationEmailMessageId = emailResult.messageId || "";
+        user.invitationEmailProvider = emailResult.provider || "";
+        user.lastInvitationSentAt = new Date();
+        user.invitationEmailError = emailResult.status === "sent" ? "" : (emailResult.error || "Email delivery failed");
+        await user.save();
+
         return res.status(200).json({
           success: true,
-          message: `Existing judge "${user.name}" assigned to ${hackathons.length > 1 ? hackathons.length + " hackathons" : "this hackathon"}.`,
+          message: emailResult.status === "sent"
+            ? `Existing pending judge "${user.name}" assigned and verification email resent.`
+            : `Existing judge assigned, but verification email could not be sent (${emailResult.error || "Delivery failed"}). Please retry or share the activation link.`,
           judge: {
             id: user._id,
             name: user.name,
             email: user.email,
-            accountStatus: user.accountStatus || "active",
-            invitationEmailStatus: user.invitationEmailStatus || (user.accountStatus === "active" ? "sent" : "pending"),
+            accountStatus: user.accountStatus,
+            invitationEmailStatus: user.invitationEmailStatus,
+            invitationEmailError: user.invitationEmailError,
+            invitationEmailMessageId: user.invitationEmailMessageId,
+            invitationEmailProvider: user.invitationEmailProvider,
             isExisting: true,
+            isVerified: false,
           },
+          emailStatus: emailResult.status,
+          ...(emailResult.status === "failed" ? { activationUrl } : {}),
         });
       }
 

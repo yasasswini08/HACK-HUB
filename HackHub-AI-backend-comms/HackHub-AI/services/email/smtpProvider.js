@@ -16,7 +16,8 @@ class SmtpProvider {
   constructor({ host, port, user, pass, from }) {
     this.name = "smtp";
     this.host = host;
-    this.port = Number(port) || 587;
+    const parsedPort = Number(port);
+    this.port = parsedPort || (host === "smtp.gmail.com" ? 465 : 587);
     this.user = user;
     this.pass = pass;
     this.from = from || user;
@@ -35,9 +36,9 @@ class SmtpProvider {
         user: this.user,
         pass: this.pass,
       },
-      connectionTimeout: 4000,
-      greetingTimeout: 4000,
-      socketTimeout: 5000,
+      connectionTimeout: 10000,
+      greetingTimeout: 10000,
+      socketTimeout: 10000,
     });
 
     return this.transporter;
@@ -56,7 +57,7 @@ class SmtpProvider {
     const fromAddress = from || this.from;
     const recipients = Array.isArray(to) ? to.join(", ") : to;
 
-    console.log(`[emailService] Sending email via local SMTP (${this.host}:${this.port}) to: ${recipients}`);
+    console.log(`[emailService] Sending email via local SMTP (${this.host}:${this.port}, secure: ${this.port === 465}) to: ${recipients}`);
 
     try {
       const sendPromise = transporter.sendMail({
@@ -68,7 +69,7 @@ class SmtpProvider {
       });
 
       const timeoutPromise = new Promise((_, reject) => {
-        setTimeout(() => reject(new Error("Connection timeout")), 4500);
+        setTimeout(() => reject(new Error("Connection timeout")), 12000);
       });
 
       const info = await Promise.race([sendPromise, timeoutPromise]);

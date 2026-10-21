@@ -73,8 +73,10 @@ function createEmailProvider() {
     });
   }
 
-  // 5. Explicit SMTP override ONLY if explicitly requested via EMAIL_PROVIDER=smtp (never default)
-  if (process.env.EMAIL_PROVIDER === "smtp" && !isProduction && isSmtpConfigured()) {
+  // 5. SMTP Provider when configured or explicitly requested via EMAIL_PROVIDER=smtp
+  const explicitProvider = (process.env.EMAIL_PROVIDER || "").toLowerCase();
+  const isOptedOut = explicitProvider === "none" || explicitProvider === "null";
+  if (!isOptedOut && (explicitProvider === "smtp" || isSmtpConfigured())) {
     return new SmtpProvider({
       host: process.env.SMTP_HOST,
       port: process.env.SMTP_PORT,

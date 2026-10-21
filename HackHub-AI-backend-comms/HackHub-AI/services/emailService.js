@@ -99,35 +99,104 @@ const sendRegistrationConfirmation = async ({ toEmail, hackathon, registration, 
 // sendJudgeInvitation — judge activation email with one-time link
 // ---------------------------------------------
 const sendJudgeInvitation = async ({ toEmail, judgeName, hackathonTitle, activationUrl }) => {
-  const subject = `You've been invited as a Judge — HackHub AI`;
+  const subject = `Verify Your HackHub Judge Account`;
 
   const text = [
     `Hello ${judgeName},`,
     ``,
-    `You have been invited to be a Judge for "${hackathonTitle}" on HackHub AI.`,
+    `You have been invited to serve as an official Judge for "${hackathonTitle}" on HackHub AI.`,
     ``,
-    `To activate your account and set your password, click the link below:`,
+    `To verify your judge account and set your password, please click the link below:`,
     `${activationUrl}`,
     ``,
-    `This link will expire in 72 hours.`,
+    `Important details:`,
+    `  - Hackathon: ${hackathonTitle}`,
+    `  - Security: This activation link is unique to you and will expire in 72 hours.`,
+    `  - Role: Hackathon Judge (evaluation & scoring)`,
     ``,
-    `If you did not expect this invitation, you can safely ignore this email.`,
+    `If you did not expect this invitation or believe this was sent in error, please disregard this email.`,
+    ``,
+    `Best regards,`,
+    `The HackHub AI Team`,
   ].join("\n");
 
   const html = `
-    <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; color: #1F2937;">
-      <h2 style="color: #FF6B35; margin-bottom: 8px;">Judge Invitation — HackHub AI</h2>
-      <p>Hello <strong>${judgeName}</strong>,</p>
-      <p>You have been invited to be a <strong>Judge</strong> for <strong>${hackathonTitle}</strong> on HackHub AI.</p>
-      <p>To activate your account and set your password, click the button below:</p>
-      <div style="margin: 24px 0;">
-        <a href="${activationUrl}" style="display:inline-block;padding:12px 24px;background:#FF6B35;color:white;text-decoration:none;border-radius:8px;font-weight:bold;font-size:15px;">Activate Judge Account</a>
+    <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; max-width: 600px; margin: 0 auto; color: #1F2937; line-height: 1.6;">
+      <div style="background: #111827; padding: 24px 32px; border-radius: 12px 12px 0 0; text-align: center;">
+        <h1 style="color: #FFFFFF; font-size: 22px; margin: 0; font-weight: 700; letter-spacing: -0.5px;">HackHub AI</h1>
+        <p style="color: #9CA3AF; font-size: 14px; margin: 6px 0 0 0;">Judge Account Verification</p>
       </div>
-      <p style="font-size: 13px; color: #6B7280; line-height: 1.5;">
-        Or copy and paste this link into your browser:<br/>
-        <a href="${activationUrl}" style="color: #FF6B35; word-break: break-all;">${activationUrl}</a>
-      </p>
-      <p style="color:#9CA3AF;font-size:12px;margin-top:24px;border-top:1px solid #E5E7EB;padding-top:12px;">This link will expire in 72 hours. If you did not expect this invitation, you can safely ignore this email.</p>
+      <div style="background: #FFFFFF; padding: 32px; border: 1px solid #E5E7EB; border-top: none; border-radius: 0 0 12px 12px;">
+        <h2 style="color: #111827; font-size: 18px; margin-top: 0;">Welcome, ${judgeName}!</h2>
+        <p>You have been invited by the organizer to serve as an official Judge for <strong>${hackathonTitle}</strong> on HackHub AI.</p>
+        <p>Please verify your judge account and set up your secure password to access the Judge Workspace and begin reviewing project submissions.</p>
+        
+        <div style="margin: 28px 0; text-align: center;">
+          <a href="${activationUrl}" style="display: inline-block; padding: 14px 28px; background-color: #FF6B35; color: #FFFFFF; text-decoration: none; border-radius: 8px; font-weight: 600; font-size: 15px; box-shadow: 0 4px 6px rgba(255, 107, 53, 0.25);">
+            Verify Judge Account & Set Password
+          </a>
+        </div>
+
+        <div style="background: #F9FAFB; border: 1px solid #E5E7EB; border-radius: 8px; padding: 16px; margin: 24px 0;">
+          <p style="font-size: 13px; color: #4B5563; margin: 0 0 8px 0; font-weight: 600;">Button not working? Copy and paste this URL into your browser:</p>
+          <a href="${activationUrl}" style="font-size: 12px; color: #FF6B35; word-break: break-all; text-decoration: underline;">${activationUrl}</a>
+        </div>
+
+        <ul style="font-size: 13px; color: #6B7280; padding-left: 20px; margin: 20px 0; line-height: 1.7;">
+          <li><strong>Hackathon:</strong> ${hackathonTitle}</li>
+          <li><strong>Expiry notice:</strong> This link is valid for <strong>72 hours</strong>.</li>
+          <li><strong>Security:</strong> Do not share this link with anyone else.</li>
+        </ul>
+
+        <p style="color: #9CA3AF; font-size: 12px; margin-top: 28px; border-top: 1px solid #F3F4F6; padding-top: 16px;">
+          If you were not expecting this invitation, you can safely ignore this email. No account will be activated without your confirmation.
+        </p>
+      </div>
+    </div>
+  `;
+
+  return sendEmail({ to: toEmail, subject, html, text });
+};
+
+// ---------------------------------------------
+// sendJudgeAssignmentNotice — notification email for existing verified judges
+// ---------------------------------------------
+const sendJudgeAssignmentNotice = async ({ toEmail, judgeName, hackathonTitle, workspaceUrl }) => {
+  const subject = `You have been assigned to judge ${hackathonTitle} — HackHub AI`;
+
+  const text = [
+    `Hello ${judgeName},`,
+    ``,
+    `You have been assigned as an official Judge for "${hackathonTitle}" on HackHub AI.`,
+    ``,
+    `Since you already have an active HackHub judge account, you can access your Judge Workspace directly:`,
+    `${workspaceUrl}`,
+    ``,
+    `Best regards,`,
+    `The HackHub AI Team`,
+  ].join("\n");
+
+  const html = `
+    <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; max-width: 600px; margin: 0 auto; color: #1F2937; line-height: 1.6;">
+      <div style="background: #111827; padding: 24px 32px; border-radius: 12px 12px 0 0; text-align: center;">
+        <h1 style="color: #FFFFFF; font-size: 22px; margin: 0; font-weight: 700;">HackHub AI</h1>
+        <p style="color: #9CA3AF; font-size: 14px; margin: 6px 0 0 0;">New Hackathon Assignment</p>
+      </div>
+      <div style="background: #FFFFFF; padding: 32px; border: 1px solid #E5E7EB; border-top: none; border-radius: 0 0 12px 12px;">
+        <h2 style="color: #111827; font-size: 18px; margin-top: 0;">Hello, ${judgeName}!</h2>
+        <p>You have been assigned as an official Judge for <strong>${hackathonTitle}</strong> on HackHub AI.</p>
+        <p>Your account is already active. You can log in and view the hackathon in your Judge Workspace.</p>
+        
+        <div style="margin: 28px 0; text-align: center;">
+          <a href="${workspaceUrl}" style="display: inline-block; padding: 14px 28px; background-color: #FF6B35; color: #FFFFFF; text-decoration: none; border-radius: 8px; font-weight: 600; font-size: 15px;">
+            Go to Judge Workspace
+          </a>
+        </div>
+
+        <p style="font-size: 13px; color: #6B7280;">
+          Direct link: <a href="${workspaceUrl}" style="color: #FF6B35; word-break: break-all;">${workspaceUrl}</a>
+        </p>
+      </div>
     </div>
   `;
 
@@ -568,6 +637,7 @@ module.exports = {
   sendEmail,
   sendRegistrationConfirmation,
   sendJudgeInvitation,
+  sendJudgeAssignmentNotice,
   sendAnnouncementEmail,
   sendSubmissionConfirmationEmail,
   sendNotificationEmail,

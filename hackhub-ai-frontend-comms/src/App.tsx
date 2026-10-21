@@ -55,6 +55,8 @@ function App() {
       <Route path="/github/callback" element={<GithubOAuthCallbackPage />} />
       <Route path="/forgot-password" element={<ForgotPasswordPage />} />
       <Route path="/activate/:token" element={<JudgeActivationPage />} />
+      <Route path="/verify/:token" element={<JudgeActivationPage />} />
+      <Route path="/verify-account/:token" element={<JudgeActivationPage />} />
 
       {/* Student */}
       <Route element={<ProtectedRoute allowedRoles={["student"]} />}>
