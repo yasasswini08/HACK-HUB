@@ -44,7 +44,7 @@ import { useAuth } from "@/hooks/useAuth";
 import { submissionsApi } from "@/api/submissions";
 import { useToast } from "@/hooks/useToast";
 import { useReviewRounds } from "@/hooks/useReviewRounds";
-import { cn } from "@/lib/utils";
+import { cn, formatDateTimeWithTz } from "@/lib/utils";
 import type { StudentWorkspaceData } from "@/api/studentWorkspace";
 import type { PreCheckResult } from "@/api/originality";
 import type { SubmissionVersion, ReviewRound } from "@/types";
@@ -245,10 +245,12 @@ export function HackathonBaseSection({ data }: HackathonBaseSectionProps) {
 
   let windowLockReason = "";
   if (isWindowNotOpenYet && selectedRound?.startAt) {
-    const formattedDate = new Date(selectedRound.startAt).toLocaleString();
+    const roundTz = selectedRound.timezone || (hackathon as any)?.timezone;
+    const formattedDate = formatDateTimeWithTz(selectedRound.startAt, roundTz, true);
     windowLockReason = `Submissions for Round ${selectedRound.roundNumber} ("${selectedRound.title}") have not opened yet. Window opens on ${formattedDate}.`;
   } else if (isWindowExpired && roundDeadline) {
-    const formattedDate = new Date(roundDeadline).toLocaleString();
+    const roundTz = selectedRound.timezone || (hackathon as any)?.timezone;
+    const formattedDate = formatDateTimeWithTz(roundDeadline, roundTz, true);
     windowLockReason = `Submissions for Round ${selectedRound.roundNumber} ("${selectedRound.title}") closed on ${formattedDate}. The deadline has passed.`;
   } else if (selectedRound?.submissionStatus === "closed") {
     windowLockReason = `Submissions for Round ${selectedRound.roundNumber} are currently closed.`;

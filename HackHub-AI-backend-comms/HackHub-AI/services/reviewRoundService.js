@@ -883,7 +883,7 @@ const ensureHackathonRounds = async (hackathonId, userId = null, options = {}) =
           deadline: roundEnd,
           durationHours: roundDurationHours,
           durationMinutes: roundDurationHours * 60,
-          timezone: "UTC",
+          timezone: (hackathon && hackathon.timezone) || "UTC",
           startDate: startDateStr,
           startTime: "09:00",
           endDate: endDateStr,
@@ -1114,11 +1114,14 @@ const updateRoundSchedule = async (roundId, hackathonId, organizerId, scheduleDa
     // Duration was explicitly provided, and no explicit end date/time was sent:
     // Compute endAt strictly from startAt + effectiveDurationMinutes
     let startDateObj;
-    if (startAt) {
-      startDateObj = new Date(startAt);
-    } else if (startDate) {
+    if (startDate) {
       const timeStr = startTime || round.startTime || "00:00";
       startDateObj = parseZonedDateTime(startDate, timeStr, effectiveTimezone);
+    } else if (startAt) {
+      startDateObj = new Date(startAt);
+    } else if (round.startDate) {
+      const timeStr = round.startTime || "00:00";
+      startDateObj = parseZonedDateTime(round.startDate, timeStr, effectiveTimezone);
     } else if (round.startAt) {
       startDateObj = new Date(round.startAt);
     } else {
@@ -1149,14 +1152,20 @@ const updateRoundSchedule = async (roundId, hackathonId, organizerId, scheduleDa
     let startDateObj = null;
     let endDateObj = null;
 
-    if (startAt) {
+    if (startDate) {
+      const timeStr = startTime || round.startTime || "00:00";
+      startDateObj = parseZonedDateTime(startDate, timeStr, effectiveTimezone);
+    } else if (startAt) {
       startDateObj = new Date(startAt);
     } else if (round.startDate) {
       const timeStr = round.startTime ? round.startTime : "00:00";
       startDateObj = parseZonedDateTime(round.startDate, timeStr, effectiveTimezone);
     }
 
-    if (endAt) {
+    if (endDate) {
+      const timeStr = endTime || round.endTime || "23:59";
+      endDateObj = parseZonedDateTime(endDate, timeStr, effectiveTimezone);
+    } else if (endAt) {
       endDateObj = new Date(endAt);
     } else if (round.endDate) {
       const timeStr = round.endTime ? round.endTime : "23:59";

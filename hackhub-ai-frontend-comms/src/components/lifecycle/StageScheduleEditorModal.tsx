@@ -1,14 +1,20 @@
 import React, { useState, useEffect } from "react";
 import {
   Calendar, Clock, AlertTriangle, Layers, Code2, Presentation,
-  Sparkles, Gavel, ShieldCheck, Check, X, MapPin, Users
+  Sparkles, Gavel, ShieldCheck, Check, X, MapPin, Users, Globe
 } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { Dialog } from "@/components/ui/Dialog";
 import { Input } from "@/components/ui/Input";
 import { Label } from "@/components/ui/Label";
 import type { Hackathon, ReviewRound } from "@/types";
-import { toLocalDateTimeInput, fromLocalDateTimeInput } from "@/lib/utils";
+import {
+  toLocalDateTimeInput,
+  fromLocalDateTimeInput,
+  formatDateByTimezone,
+  formatTimeByTimezone,
+} from "@/lib/utils";
+import { getTimezoneOptions } from "@/lib/timezones";
 import type { UnifiedStage } from "./LifecycleCommandCenter";
 
 interface StageScheduleEditorModalProps {
@@ -61,10 +67,15 @@ export function StageScheduleEditorModal({
     if (!isOpen || !stage) return;
     setFormError(null);
 
+    const browserTz = typeof Intl !== "undefined" ? Intl.DateTimeFormat().resolvedOptions().timeZone : "UTC";
+    const initialTz = isRound && rawRound
+      ? (rawRound.timezone && rawRound.timezone !== "UTC" ? rawRound.timezone : (h as any)?.timezone || browserTz || "UTC")
+      : ((h as any)?.timezone || browserTz || "UTC");
+    setTimezone(initialTz);
+
     if (isRound && rawRound) {
       setTitle(rawRound.title || stage.name);
       setDescription(rawRound.description || rawRound.purpose || stage.description || "");
-      setTimezone(rawRound.timezone || "UTC");
       setSubmissionType(rawRound.submissionType || "github");
       setEvaluatorType(rawRound.evaluatorType || "judge");
       setRoundMode(rawRound.roundMode || "online");
@@ -75,33 +86,33 @@ export function StageScheduleEditorModal({
       // Start date resolution
       let startVal = "";
       if (rawRound.startAt) {
-        startVal = toLocalDateTimeInput(rawRound.startAt);
+        startVal = toLocalDateTimeInput(rawRound.startAt, initialTz);
       } else if (rawRound.startDate) {
         startVal = `${rawRound.startDate}T${rawRound.startTime || "09:00"}`;
       } else if (stage.startDate) {
-        startVal = toLocalDateTimeInput(stage.startDate);
+        startVal = toLocalDateTimeInput(stage.startDate, initialTz);
       } else if (h.hackathonStart) {
-        startVal = toLocalDateTimeInput(h.hackathonStart);
+        startVal = toLocalDateTimeInput(h.hackathonStart, initialTz);
       }
       setStartInput(startVal);
 
       // End date resolution
       let endVal = "";
       if (rawRound.endAt) {
-        endVal = toLocalDateTimeInput(rawRound.endAt);
+        endVal = toLocalDateTimeInput(rawRound.endAt, initialTz);
       } else if (rawRound.deadline) {
-        endVal = toLocalDateTimeInput(rawRound.deadline);
+        endVal = toLocalDateTimeInput(rawRound.deadline, initialTz);
       } else if (rawRound.endDate) {
         endVal = `${rawRound.endDate}T${rawRound.endTime || "18:00"}`;
       } else if (stage.endDate) {
-        endVal = toLocalDateTimeInput(stage.endDate);
+        endVal = toLocalDateTimeInput(stage.endDate, initialTz);
       } else if (startVal) {
         // Default to startVal + 48 hours
         try {
-          const s = new Date(fromLocalDateTimeInput(startVal) || "");
+          const s = new Date(fromLocalDateTimeInput(startVal, initialTz) || "");
           if (!isNaN(s.getTime())) {
             const e = new Date(s.getTime() + 48 * 3600 * 1000);
-            endVal = toLocalDateTimeInput(e.toISOString());
+            endVal = toLocalDateTimeInput(e.toISOString(), initialTz);
           }
         } catch (_) {}
       }
@@ -110,26 +121,38 @@ export function StageScheduleEditorModal({
       // Non-round stage initialization
       setTitle(stage.name);
       setDescription(stage.description);
-      setTimezone("UTC");
 
       if (stage.id === "registration_open" || stage.id === "registration_closed") {
-        setStartInput(toLocalDateTimeInput(h.registrationStartAt));
-        setEndInput(toLocalDateTimeInput(h.registrationDeadline));
+        setStartInput(toLocalDateTimeInput(h.registrationStartAt, initialTz));
+        setEndInput(toLocalDateTimeInput(h.registrationDeadline, initialTz));
       } else if (stage.id === "team_finalization") {
-        setStartInput(toLocalDateTimeInput(h.registrationDeadline));
-        setEndInput(toLocalDateTimeInput(h.hackathonStart));
+        setStartInput(toLocalDateTimeInput(h.registrationDeadline, initialTz));
+        setEndInput(toLocalDateTimeInput(h.hackathonStart, initialTz));
       } else if (stage.id === "hackathon_active" || stage.id === "problem_allocation") {
-        setStartInput(toLocalDateTimeInput(h.hackathonStart));
-        setEndInput(toLocalDateTimeInput(h.hackathonEnd));
+        setStartInput(toLocalDateTimeInput(h.hackathonStart, initialTz));
+        setEndInput(toLocalDateTimeInput(h.hackathonEnd, initialTz));
       } else if (stage.id === "results" || stage.id === "completed") {
-        setStartInput(toLocalDateTimeInput(h.hackathonEnd));
-        setEndInput(toLocalDateTimeInput(h.hackathonEnd));
+        setStartInput(toLocalDateTimeInput(h.hackathonEnd, initialTz));
+        setEndInput(toLocalDateTimeInput(h.hackathonEnd, initialTz));
       } else {
-        setStartInput(toLocalDateTimeInput(stage.startDate));
-        setEndInput(toLocalDateTimeInput(stage.endDate));
+        setStartInput(toLocalDateTimeInput(stage.startDate, initialTz));
+        setEndInput(toLocalDateTimeInput(stage.endDate, initialTz));
       }
     }
   }, [isOpen, stage, rawRound, h, isRound]);
+
+  const handleTimezoneChange = (newTz: string) => {
+    const currentTz = timezone;
+    setTimezone(newTz);
+    if (startInput) {
+      const startIso = fromLocalDateTimeInput(startInput, currentTz);
+      if (startIso) setStartInput(toLocalDateTimeInput(startIso, newTz));
+    }
+    if (endInput) {
+      const endIso = fromLocalDateTimeInput(endInput, currentTz);
+      if (endIso) setEndInput(toLocalDateTimeInput(endIso, newTz));
+    }
+  };
 
   // Dynamic Duration Calculation
   const derivedDuration = React.useMemo(() => {
@@ -157,10 +180,12 @@ export function StageScheduleEditorModal({
       return;
     }
     try {
-      const s = new Date(startInput).getTime();
+      const startIso = fromLocalDateTimeInput(startInput, timezone);
+      if (!startIso) return;
+      const s = new Date(startIso).getTime();
       if (isNaN(s)) return;
       const end = new Date(s + hours * 3600 * 1000);
-      setEndInput(toLocalDateTimeInput(end.toISOString()));
+      setEndInput(toLocalDateTimeInput(end.toISOString(), timezone));
       setFormError(null);
     } catch (_) {}
   };
@@ -178,8 +203,8 @@ export function StageScheduleEditorModal({
       return;
     }
 
-    const isoStart = fromLocalDateTimeInput(startInput);
-    const isoEnd = fromLocalDateTimeInput(endInput);
+    const isoStart = fromLocalDateTimeInput(startInput, timezone);
+    const isoEnd = fromLocalDateTimeInput(endInput, timezone);
 
     if (!isoStart) {
       setFormError("Please enter a valid start date and time.");
@@ -208,6 +233,10 @@ export function StageScheduleEditorModal({
         const payload: any = {
           startAt: isoStart,
           endAt: isoEnd,
+          startDate: formatDateByTimezone(isoStart, timezone),
+          startTime: formatTimeByTimezone(isoStart, timezone),
+          endDate: isoEnd ? formatDateByTimezone(isoEnd, timezone) : undefined,
+          endTime: isoEnd ? formatTimeByTimezone(isoEnd, timezone) : undefined,
           title: title.trim(),
           purpose: description.trim(),
           description: description.trim(),
@@ -323,6 +352,25 @@ export function StageScheduleEditorModal({
             </div>
           </div>
         )}
+
+        {/* Timezone Selector */}
+        <div>
+          <Label htmlFor="stage-modal-timezone" className="text-[11px] font-bold text-gray-700 flex items-center gap-1.5">
+            <Globe className="h-3.5 w-3.5 text-gray-400" /> Schedule Timezone
+          </Label>
+          <select
+            id="stage-modal-timezone"
+            value={timezone}
+            onChange={(e) => handleTimezoneChange(e.target.value)}
+            className="mt-1 w-full rounded-md border border-gray-200 bg-white px-2.5 py-1.5 text-xs font-medium focus:border-[#FF4D26] focus:outline-hidden"
+          >
+            {getTimezoneOptions().map((tz) => (
+              <option key={tz.value} value={tz.value}>
+                {tz.label}
+              </option>
+            ))}
+          </select>
+        </div>
 
         {/* Date & Time Range Grid */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 pt-1">

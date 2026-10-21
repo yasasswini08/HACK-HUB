@@ -270,6 +270,12 @@ const hackathonSchema = new mongoose.Schema(
       instructions: { type: String, trim: true, default: "" },
     },
 
+    timezone: {
+      type: String,
+      trim: true,
+      default: "UTC",
+    },
+
 
     // ------------------------------------------
     // status: DEPRECATED coarse lifecycle marker kept

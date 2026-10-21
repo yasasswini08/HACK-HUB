@@ -50,11 +50,20 @@ const formatWindowTime = (d, tz) => {
   if (!d) return "";
   const dateObj = d instanceof Date ? d : new Date(d);
   if (isNaN(dateObj.getTime())) return String(d);
-  if (tz) {
-    try {
-      return dateObj.toLocaleString("en-US", { timeZone: tz });
-    } catch (_) {}
-  }
+  const targetTz = tz || "UTC";
+  try {
+    return dateObj.toLocaleString("en-US", {
+      timeZone: targetTz,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hour12: true,
+      timeZoneName: "short",
+    });
+  } catch (_) {}
   return dateObj.toLocaleString();
 };
 

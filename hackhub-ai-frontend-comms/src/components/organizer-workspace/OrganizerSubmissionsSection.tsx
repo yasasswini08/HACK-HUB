@@ -29,6 +29,7 @@ import {
   Save,
   Trophy,
   FileText,
+  Globe,
 } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/Card";
 import { Button } from "@/components/ui/Button";
@@ -51,110 +52,16 @@ import {
 } from "@/hooks/useReviewRounds";
 import { useHackathonTeams } from "@/hooks/useTeams";
 import { useToast } from "@/hooks/useToast";
-import { formatDate, cn } from "@/lib/utils";
+import {
+  formatDate,
+  cn,
+  formatDateByTimezone,
+  formatTimeByTimezone,
+  parseDateTimeByTimezone,
+  formatDateTimeWithTz,
+} from "@/lib/utils";
+import { getTimezoneOptions, getTimezoneLabel } from "@/lib/timezones";
 import type { Hackathon, ReviewRound } from "@/types";
-
-function formatDateByTimezone(d: Date, tz: string = "UTC"): string {
-  if (!d || isNaN(d.getTime())) return "";
-  try {
-    const formatter = new Intl.DateTimeFormat("en-US", {
-      timeZone: tz || "UTC",
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-    });
-    const parts = formatter.formatToParts(d);
-    const p: Record<string, string> = {};
-    for (const part of parts) p[part.type] = part.value;
-    return `${p.year}-${p.month}-${p.day}`;
-  } catch {
-    const pad = (n: number) => String(n).padStart(2, "0");
-    if (tz === "UTC") {
-      return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`;
-    }
-    const year = d.getFullYear();
-    const month = pad(d.getMonth() + 1);
-    const day = pad(d.getDate());
-    return `${year}-${month}-${day}`;
-  }
-}
-
-function formatTimeByTimezone(d: Date, tz: string = "UTC"): string {
-  if (!d || isNaN(d.getTime())) return "";
-  try {
-    const formatter = new Intl.DateTimeFormat("en-US", {
-      timeZone: tz || "UTC",
-      hour: "2-digit",
-      minute: "2-digit",
-      hour12: false,
-    });
-    const parts = formatter.formatToParts(d);
-    const p: Record<string, string> = {};
-    for (const part of parts) p[part.type] = part.value;
-    let h = p.hour;
-    if (h === "24") h = "00";
-    return `${h}:${p.minute}`;
-  } catch {
-    const pad = (n: number) => String(n).padStart(2, "0");
-    if (tz === "UTC") {
-      return `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`;
-    }
-    const hours = pad(d.getHours());
-    const minutes = pad(d.getMinutes());
-    return `${hours}:${minutes}`;
-  }
-}
-
-function parseDateTimeByTimezone(dateStr: string, timeStr: string, tz: string = "UTC"): Date | null {
-  if (!dateStr) return null;
-  const parts = dateStr.split("-").map(Number);
-  if (parts.length < 3 || isNaN(parts[0]) || isNaN(parts[1]) || isNaN(parts[2])) return null;
-  const timeParts = (timeStr || "00:00").split(":").map(Number);
-  const hours = isNaN(timeParts[0]) ? 0 : timeParts[0];
-  const minutes = isNaN(timeParts[1]) ? 0 : timeParts[1];
-
-  if (!tz || tz === "UTC") {
-    const ms = Date.UTC(parts[0], parts[1] - 1, parts[2], hours, minutes, 0, 0);
-    const d = new Date(ms);
-    return isNaN(d.getTime()) ? null : d;
-  }
-
-  const utcGuess = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2], hours, minutes, 0, 0));
-  try {
-    const formatter = new Intl.DateTimeFormat("en-US", {
-      timeZone: tz,
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-      hour: "2-digit",
-      minute: "2-digit",
-      second: "2-digit",
-      hour12: false,
-    });
-    const fParts = formatter.formatToParts(utcGuess);
-    const p: Record<string, string> = {};
-    for (const part of fParts) p[part.type] = part.value;
-    let tzHours = parseInt(p.hour, 10);
-    if (tzHours === 24) tzHours = 0;
-    const tzDate = new Date(Date.UTC(
-      parseInt(p.year, 10),
-      parseInt(p.month, 10) - 1,
-      parseInt(p.day, 10),
-      tzHours,
-      parseInt(p.minute, 10),
-      parseInt(p.second, 10)
-    ));
-    const offsetMs = tzDate.getTime() - utcGuess.getTime();
-    return new Date(utcGuess.getTime() - offsetMs);
-  } catch {
-    const d = new Date(parts[0], parts[1] - 1, parts[2], hours, minutes, 0, 0);
-    return isNaN(d.getTime()) ? null : d;
-  }
-}
-
-const formatLocalDate = (d: Date) => formatDateByTimezone(d, "UTC");
-const formatLocalTime = (d: Date) => formatTimeByTimezone(d, "UTC");
-const parseLocalDateTime = (dateStr: string, timeStr: string) => parseDateTimeByTimezone(dateStr, timeStr, "UTC");
 
 const DURATION_PRESETS: { label: string; value: number; unit: "minutes" | "hours" | "days" }[] = [
   { label: "1m", value: 1, unit: "minutes" },
@@ -225,6 +132,7 @@ export function OrganizerSubmissionsSection({
   }, [rounds, selectedRoundId]);
 
   // Schedule form state
+  const browserTz = typeof Intl !== "undefined" ? Intl.DateTimeFormat().resolvedOptions().timeZone : "UTC";
   const [scheduleForm, setScheduleForm] = useState({
     startDate: "",
     startTime: "10:00",
@@ -232,7 +140,7 @@ export function OrganizerSubmissionsSection({
     endTime: "10:00",
     durationMinutes: 2880,
     durationHours: 48,
-    timezone: (hackathon as any)?.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
+    timezone: (hackathon as any)?.timezone || browserTz || "UTC",
     purpose: "",
     description: "",
   });
@@ -253,6 +161,20 @@ export function OrganizerSubmissionsSection({
     if (currentRound.submissionStatus === "closed") {
       return { text: "Submissions Closed", isClosed: true, isExpired: false };
     }
+    const startMs = currentRound.startAt ? new Date(currentRound.startAt).getTime() : 0;
+    if (startMs > now) {
+      const diffStart = startMs - now;
+      const totalSeconds = Math.floor(diffStart / 1000);
+      const hrs = Math.floor(totalSeconds / 3600);
+      const mins = Math.floor((totalSeconds % 3600) / 60);
+      const secs = totalSeconds % 60;
+      return {
+        text: `Window opens in ${hrs > 0 ? `${hrs}h ` : ""}${mins}m ${secs}s`,
+        isClosed: false,
+        isExpired: false,
+      };
+    }
+
     const deadline = currentRound.endAt || currentRound.deadline;
     if (!deadline) return { text: "No deadline configured", isClosed: false, isExpired: false };
 
@@ -295,7 +217,9 @@ export function OrganizerSubmissionsSection({
 
       const currentTime = new Date();
       const defaultStart = start || currentTime;
-      const roundTz = currentRound.timezone || (hackathon as any)?.timezone || "UTC";
+      const detectedBrowserTz = typeof Intl !== "undefined" ? Intl.DateTimeFormat().resolvedOptions().timeZone : "UTC";
+      const roundTz = (hackathon as any)?.timezone ||
+        (currentRound.timezone && currentRound.timezone !== "UTC" ? currentRound.timezone : detectedBrowserTz || "UTC");
       const startDateStr = currentRound.startDate || formatDateByTimezone(defaultStart, roundTz);
       const startTimeStr = currentRound.startTime || formatTimeByTimezone(defaultStart, roundTz);
 
@@ -347,12 +271,31 @@ export function OrganizerSubmissionsSection({
         endTime: endTimeStr,
         durationMinutes: totalMinutes,
         durationHours: Number((totalMinutes / 60).toFixed(2)),
-        timezone: currentRound.timezone || (hackathon as any)?.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
+        timezone: roundTz,
         purpose: currentRound.purpose || "",
         description: currentRound.description || "",
       });
     }
   }, [currentRound, (hackathon as any)?.timezone]);
+
+  // Handle timezone change -> reformat dates/times for the newly selected timezone
+  const handleTimezoneChange = (newTz: string) => {
+    setScheduleForm((prev) => {
+      const start = parseDateTimeByTimezone(prev.startDate, prev.startTime, prev.timezone);
+      const end = parseDateTimeByTimezone(prev.endDate, prev.endTime, prev.timezone);
+      if (start && end) {
+        return {
+          ...prev,
+          timezone: newTz,
+          startDate: formatDateByTimezone(start, newTz),
+          startTime: formatTimeByTimezone(start, newTz),
+          endDate: formatDateByTimezone(end, newTz),
+          endTime: formatTimeByTimezone(end, newTz),
+        };
+      }
+      return { ...prev, timezone: newTz };
+    });
+  };
 
   // Handle duration input change -> auto recalculate end date/time
   const handleDurationInputChange = (valStr: string, unit: "minutes" | "hours" | "days") => {
@@ -1109,11 +1052,31 @@ export function OrganizerSubmissionsSection({
 
           {/* Section 1: Schedule & Submission Window */}
           <div className="space-y-4">
-            <div className="flex items-center gap-2">
-              <Calendar className="h-4 w-4 text-[var(--hackhub-ink)]" />
-              <h3 className="font-extrabold text-sm text-[var(--hackhub-ink)] font-[var(--font-display)]">
-                Schedule & Submission Window
-              </h3>
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-2 border-b border-slate-200">
+              <div className="flex items-center gap-2">
+                <Calendar className="h-4 w-4 text-[var(--hackhub-ink)]" />
+                <h3 className="font-extrabold text-sm text-[var(--hackhub-ink)] font-[var(--font-display)]">
+                  Schedule & Submission Window
+                </h3>
+              </div>
+              <div className="flex items-center gap-2">
+                <Globe className="h-3.5 w-3.5 text-slate-500 shrink-0" />
+                <Label htmlFor="schedule-timezone-select" className="text-[11px] font-bold text-slate-600 whitespace-nowrap">
+                  Timezone:
+                </Label>
+                <select
+                  id="schedule-timezone-select"
+                  value={scheduleForm.timezone}
+                  onChange={(e) => handleTimezoneChange(e.target.value)}
+                  className="text-xs font-semibold px-2.5 py-1 rounded-lg border-2 border-[var(--hackhub-ink)]/30 bg-white text-slate-800 shadow-sm focus:outline-none focus:border-[#FF6534]"
+                >
+                  {getTimezoneOptions().map((tz) => (
+                    <option key={tz.value} value={tz.value}>
+                      {tz.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
             </div>
 
             {/* 4 Inputs Grid */}
@@ -1261,8 +1224,8 @@ export function OrganizerSubmissionsSection({
                     <span className="text-xs font-bold text-slate-700 block">
                       Time Window Preview
                     </span>
-                    <span className="text-[10px] text-slate-500 font-mono">
-                      {scheduleForm.timezone}
+                    <span className="text-[10px] text-blue-700 font-bold font-mono">
+                      {getTimezoneLabel(scheduleForm.timezone)}
                     </span>
                   </div>
                 </div>
