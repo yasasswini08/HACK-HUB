@@ -31,6 +31,13 @@ const LifecycleEvent = require("../models/LifecycleEvent");
 const Registration = require("../models/Registration");
 const Team = require("../models/Team");
 const { computeRegistrationStatus } = require("../utils/registrationTiming");
+const {
+  CANONICAL_STAGE_ORDER,
+  CANONICAL_STAGE_DEFINITIONS,
+  STAGE_DEFINITION_MAP,
+  getAllowedNextStages,
+  getCanonicalNextStage,
+} = require("../config/lifecycleStages");
 
 const fail = (message, statusCode = 400) => {
   const err = new Error(message);
@@ -39,21 +46,9 @@ const fail = (message, statusCode = 400) => {
 };
 
 // ---------------------------------------------
-// The full forward order of the lifecycle. Used to
-// derive "is this a forward or backward move" for any
-// requested transition.
+// The full forward order of the lifecycle.
 // ---------------------------------------------
-const STAGE_ORDER = [
-  "draft",
-  "registration_open",
-  "registration_closed",
-  "team_finalization",
-  "problem_allocation",
-  "hackathon_active",
-  "evaluation",
-  "results",
-  "completed",
-];
+const STAGE_ORDER = CANONICAL_STAGE_ORDER;
 
 // ---------------------------------------------
 // MANUAL_TRANSITIONS — explicit allow-list of stage
@@ -105,7 +100,7 @@ const GUARDS = {
   },
   hackathon_active: (h) => {
     if (h.problemAllocationStatus !== "confirmed") {
-      throw fail("Cannot start the hackathon before problem allocation has been confirmed.", 400);
+      throw fail("Cannot start the hackathon before problem allocation has been confirmed. Please complete problem allocation first.", 400);
     }
   },
   evaluation: (h) => {
@@ -176,15 +171,22 @@ const transitionLifecycle = async (hackathonId, organizerId, targetStage, reason
     throw fail("Not authorized. Only the organizer who owns this hackathon can change its lifecycle stage.", 403);
   }
 
-  if (!STAGE_ORDER.includes(targetStage)) {
-    throw fail(`Invalid lifecycle stage: "${targetStage}"`, 400);
+  const currentStage = hackathon.lifecycleStage;
+
+  // Resolve intended target stage using canonical workflow if not explicitly provided
+  const resolvedTarget = targetStage || getCanonicalNextStage(currentStage, hackathon);
+  if (!resolvedTarget) {
+    throw fail(`Cannot advance beyond terminal stage "${currentStage}".`, 400);
   }
 
-  const currentStage = hackathon.lifecycleStage;
-  const allowed = MANUAL_TRANSITIONS[currentStage] || [];
-  if (!allowed.includes(targetStage)) {
+  if (!STAGE_ORDER.includes(resolvedTarget)) {
+    throw fail(`Invalid lifecycle stage: "${resolvedTarget}"`, 400);
+  }
+
+  const allowed = getAllowedNextStages(hackathon);
+  if (!allowed.includes(resolvedTarget)) {
     throw fail(
-      `Cannot move from "${currentStage}" to "${targetStage}". Allowed next stage(s): ${allowed.join(", ") || "none"}.`,
+      `Cannot move from "${currentStage}" to "${resolvedTarget}". Allowed next stage(s): ${allowed.join(", ") || "none"}.`,
       400
     );
   }
@@ -193,11 +195,11 @@ const transitionLifecycle = async (hackathonId, organizerId, targetStage, reason
   // the audit trail explains why the organizer stepped
   // back — forward moves are self-explanatory from the
   // stage name alone and don't need one.
-  if (!isForwardMove(currentStage, targetStage) && !reason) {
-    throw fail(`A reason is required to move backward from "${currentStage}" to "${targetStage}".`, 400);
+  if (!isForwardMove(currentStage, resolvedTarget) && !reason) {
+    throw fail(`A reason is required to move backward from "${currentStage}" to "${resolvedTarget}".`, 400);
   }
 
-  const guard = GUARDS[targetStage];
+  const guard = GUARDS[resolvedTarget];
   if (guard) await guard(hackathon);
 
   const STAGE_STATUS_MAP = {
@@ -211,11 +213,11 @@ const transitionLifecycle = async (hackathonId, organizerId, targetStage, reason
     results: "completed",
     completed: "completed",
   };
-  if (STAGE_STATUS_MAP[targetStage]) {
-    hackathon.status = STAGE_STATUS_MAP[targetStage];
+  if (STAGE_STATUS_MAP[resolvedTarget]) {
+    hackathon.status = STAGE_STATUS_MAP[resolvedTarget];
   }
 
-  hackathon.lifecycleStage = targetStage;
+  hackathon.lifecycleStage = resolvedTarget;
   hackathon.lifecycleStageEnteredAt = new Date();
   await hackathon.save();
 
@@ -224,11 +226,35 @@ const transitionLifecycle = async (hackathonId, organizerId, targetStage, reason
     actor: organizerId,
     eventType: "stage_transition",
     previousStage: currentStage,
-    newStage: targetStage,
+    newStage: resolvedTarget,
     reason: reason || "",
   });
 
-  return hackathon;
+  return {
+    hackathon,
+    currentStage: resolvedTarget,
+    allowedNextStages: getAllowedNextStages(hackathon),
+    nextStage: getCanonicalNextStage(resolvedTarget, hackathon),
+  };
+};
+
+// ---------------------------------------------
+// getLifecycleStages — returns authoritative stages & transitions
+// ---------------------------------------------
+const getLifecycleStages = async (hackathonId, organizerId) => {
+  const hackathon = await Hackathon.findById(hackathonId);
+  if (!hackathon) throw fail("Hackathon not found", 404);
+  if (organizerId && hackathon.organizer.toString() !== organizerId.toString()) {
+    throw fail("Not authorized to view lifecycle stages.", 403);
+  }
+
+  return {
+    currentStage: hackathon.lifecycleStage,
+    allowedNextStages: getAllowedNextStages(hackathon),
+    nextStage: getCanonicalNextStage(hackathon.lifecycleStage, hackathon),
+    stages: CANONICAL_STAGE_DEFINITIONS,
+    stageOrder: CANONICAL_STAGE_ORDER,
+  };
 };
 
 // ---------------------------------------------
@@ -280,7 +306,12 @@ const getTimer = (hackathon, now = new Date()) => {
 
 module.exports = {
   STAGE_ORDER,
+  CANONICAL_STAGE_ORDER,
+  CANONICAL_STAGE_DEFINITIONS,
   MANUAL_TRANSITIONS,
+  getAllowedNextStages,
+  getCanonicalNextStage,
+  getLifecycleStages,
   autoSyncLifecycleStage,
   transitionLifecycle,
   getHistory,

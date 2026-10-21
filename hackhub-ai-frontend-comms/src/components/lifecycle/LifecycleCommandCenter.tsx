@@ -140,8 +140,8 @@ export function LifecycleCommandCenter({
   // 2. Registration Open
   // 3. Registration Closed
   // 4. Team Finalization (immediately after Registration Closed)
-  // 5. Hackathon Active (before Problem Allocation)
-  // 6. Problem Allocation
+  // 5. Problem Allocation (after Team Finalization, before Hackathon Active)
+  // 6. Hackathon Active (when hacking begins)
   // 7..N. Configured Rounds (Dynamic from ReviewRound data)
   // N+1. Results
   
@@ -153,8 +153,8 @@ export function LifecycleCommandCenter({
       "registration_open",
       "registration_closed",
       "team_finalization",
-      "hackathon_active",
       "problem_allocation",
+      "hackathon_active",
       "evaluation",
       "results",
       "completed",
@@ -236,7 +236,7 @@ export function LifecycleCommandCenter({
     targetKey: "registration_closed",
   });
 
-  // 4. Team Finalization (Immediately after Registration Closed, before Hackathon Active)
+  // 4. Team Finalization (Immediately after Registration Closed, before Problem Allocation)
   const teamFinalStatus = getBaseStatus("team_finalization");
   stagesList.push({
     id: "team_finalization",
@@ -257,15 +257,39 @@ export function LifecycleCommandCenter({
     targetKey: "team_finalization",
   });
 
-  // 5. Hackathon Active (Before Problem Allocation)
+  // 5. Problem Allocation (After Team Finalization, before Hackathon Active)
+  const problemAllocStatus =
+    h.problemAllocationStatus === "confirmed"
+      ? "completed"
+      : getBaseStatus("problem_allocation");
+  stagesList.push({
+    id: "problem_allocation",
+    stageNumber: 5,
+    name: "Problem Allocation",
+    cardTitle: "5. Problem Allocation",
+    description: "Problems are assigned to teams",
+    longDescription: "Problems are assigned to teams according to domain requirements and participant skill profiles.",
+    icon: Layers,
+    startDate: h.registrationDeadline || h.hackathonStart,
+    endDate: h.hackathonStart,
+    dateDisplay: h.registrationDeadline && h.hackathonStart
+      ? `${formatDate(h.registrationDeadline, false)} – ${formatDate(h.hackathonStart, false)}`
+      : formatDateTime(h.hackathonStart || h.registrationDeadline, false),
+    durationDisplay: calculateDuration(h.registrationDeadline, h.hackathonStart) || "1 day",
+    status: problemAllocStatus,
+    statusBadgeText: problemAllocStatus === "completed" ? "Completed" : problemAllocStatus === "current" ? "Current" : "Upcoming",
+    targetKey: "problem_allocation",
+  });
+
+  // 6. Hackathon Active (After Problem Allocation, when hacking begins)
   const hackActiveStatus = getBaseStatus("hackathon_active");
   stagesList.push({
     id: "hackathon_active",
-    stageNumber: 5,
+    stageNumber: 6,
     name: "Hackathon Active",
-    cardTitle: "5. Hackathon Active",
-    description: "Event is live. Teams can view details and prepare.",
-    longDescription: "Event will be live and teams can view hackathon details, resources and prepare.",
+    cardTitle: "6. Hackathon Active",
+    description: "Event is live. Teams are actively hacking.",
+    longDescription: "Event is live and teams can view hackathon details, resources, allocated problems, and submit work for rounds.",
     icon: Rocket,
     startDate: h.hackathonStart,
     endDate: h.hackathonEnd,
@@ -276,27 +300,6 @@ export function LifecycleCommandCenter({
     status: hackActiveStatus,
     statusBadgeText: hackActiveStatus === "completed" ? "Completed" : hackActiveStatus === "current" ? "Current" : "Upcoming",
     targetKey: "hackathon_active",
-  });
-
-  // 6. Problem Allocation (After Hackathon Active, before Rounds)
-  const problemAllocStatus =
-    h.problemAllocationStatus === "confirmed"
-      ? "completed"
-      : getBaseStatus("problem_allocation");
-  stagesList.push({
-    id: "problem_allocation",
-    stageNumber: 6,
-    name: "Problem Allocation",
-    cardTitle: "6. Problem Allocation",
-    description: "Problems are assigned to teams",
-    longDescription: "Problems are assigned to teams according to domain requirements and participant skill profiles.",
-    icon: Layers,
-    startDate: h.hackathonStart,
-    dateDisplay: formatDateTime(h.hackathonStart, false),
-    durationDisplay: "1 day",
-    status: problemAllocStatus,
-    statusBadgeText: problemAllocStatus === "completed" ? "Completed" : problemAllocStatus === "current" ? "Current" : "Upcoming",
-    targetKey: "problem_allocation",
   });
 
   // 7..N: Configured Dynamic Review Rounds (After Problem Allocation, before Results)
@@ -556,6 +559,7 @@ export function LifecycleCommandCenter({
                       if (st.id === "team_finalization" && onNavigateSection) onNavigateSection("teams");
                       else if ((st.id === "registration_open" || st.id === "registration_closed") && onNavigateSection) onNavigateSection("registrations");
                       else if (st.id === "problem_allocation" && onNavigateSection) onNavigateSection("problems");
+                      else if (st.id === "hackathon_active" && onNavigateSection) onNavigateSection("submissions");
                       else if (st.id.startsWith("round_") && onNavigateSection) onNavigateSection("evaluation-config");
                       else if (st.id === "results" && onNavigateSection) onNavigateSection("results");
                     }}
@@ -908,8 +912,9 @@ export function LifecycleCommandCenter({
             {nextStage ? (
               <Button
                 type="button"
+                disabled={isTransitioning}
                 onClick={() => setConfirmAdvanceStage(nextStage)}
-                className="w-full bg-[#18181B] hover:bg-black text-white py-2.5 rounded-xl font-bold text-xs flex items-center justify-center gap-2 transition-colors shadow-[2px_2px_0_var(--hackhub-ink)]"
+                className="w-full bg-[#18181B] hover:bg-black text-white py-2.5 rounded-xl font-bold text-xs flex items-center justify-center gap-2 transition-colors shadow-[2px_2px_0_var(--hackhub-ink)] disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 Advance Stage <ArrowRight className="h-3.5 w-3.5" />
               </Button>

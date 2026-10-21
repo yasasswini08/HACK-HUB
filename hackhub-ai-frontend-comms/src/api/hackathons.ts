@@ -126,6 +126,18 @@ export const hackathonsApi = {
       })
       .then((r) => r.data),
 
+  getLifecycleStages: (id: string) =>
+    apiClient
+      .get<{
+        success: boolean;
+        currentStage: LifecycleStage;
+        allowedNextStages: LifecycleStage[];
+        nextStage: LifecycleStage | null;
+        stages: any[];
+        stageOrder: LifecycleStage[];
+      }>(`/hackathons/${id}/lifecycle/stages`)
+      .then((r) => r.data),
+
   getLifecycleHistory: (id: string) =>
     apiClient
       .get<{ success: boolean; count: number; events: LifecycleEvent[] }>(`/hackathons/${id}/lifecycle/history`)

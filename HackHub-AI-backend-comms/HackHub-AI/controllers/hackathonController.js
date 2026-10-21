@@ -975,8 +975,30 @@ const getTimer = async (req, res, next) => {
 const transitionLifecycle = async (req, res, next) => {
   try {
     const { targetStage, reason } = req.body;
-    const hackathon = await lifecycleService.transitionLifecycle(req.params.id, req.user._id, targetStage, reason);
-    res.status(200).json({ success: true, message: `Moved to "${targetStage}".`, hackathon });
+    const result = await lifecycleService.transitionLifecycle(req.params.id, req.user._id, targetStage, reason);
+    const updatedHackathon = result.hackathon || result;
+    res.status(200).json({
+      success: true,
+      message: `Moved to "${updatedHackathon.lifecycleStage}".`,
+      hackathon: updatedHackathon,
+      currentStage: result.currentStage || updatedHackathon.lifecycleStage,
+      allowedNextStages: result.allowedNextStages,
+      nextStage: result.nextStage,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// =============================================
+// @desc    Get canonical lifecycle stages & allowed transitions
+// @route   GET /api/hackathons/:id/lifecycle/stages
+// @access  Private — Organizer only (must be the owner)
+// =============================================
+const getLifecycleStages = async (req, res, next) => {
+  try {
+    const data = await lifecycleService.getLifecycleStages(req.params.id, req.user._id);
+    res.status(200).json({ success: true, ...data });
   } catch (error) {
     next(error);
   }
@@ -1015,5 +1037,6 @@ module.exports = {
   getAssignedHackathons,
   getTimer,
   transitionLifecycle,
+  getLifecycleStages,
   getLifecycleHistory,
 };

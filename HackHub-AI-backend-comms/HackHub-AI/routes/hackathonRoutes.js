@@ -41,6 +41,7 @@ const {
   getAssignedHackathons,
   getTimer,
   transitionLifecycle,
+  getLifecycleStages,
   getLifecycleHistory,
 } = require("../controllers/hackathonController");
 
@@ -171,6 +172,15 @@ router.post(
   protect,
   authorize("organizer"),
   transitionLifecycle
+);
+
+// GET /api/hackathons/:id/lifecycle/stages
+// Organizer views the canonical stage definitions and allowed transitions.
+router.get(
+  "/:id/lifecycle/stages",
+  protect,
+  authorize("organizer"),
+  getLifecycleStages
 );
 
 // GET /api/hackathons/:id/lifecycle/history
