@@ -13,6 +13,7 @@ const Hackathon = require("../models/Hackathon");
 const Team = require("../models/Team");
 const Registration = require("../models/Registration");
 const User = require("../models/User");
+const { getFrontendUrl } = require("../utils/frontendUrl");
 const Notification = require("../models/Notification");
 const { sendRoundStartEmail } = require("./emailService");
 const { notify } = require("./notificationService");
@@ -135,10 +136,10 @@ async function dispatchRoundStartNotifications(roundId) {
     for (const recipient of recipientMap.values()) {
       const workspaceUrl =
         recipient.role === "judge"
-          ? `${process.env.FRONTEND_URL || "https://hack-hub-gules.vercel.app"}/judge/hackathons/${hackathon._id}/workspace`
+          ? `${getFrontendUrl()}/judge/hackathons/${hackathon._id}/workspace`
           : recipient.role === "organizer"
-          ? `${process.env.FRONTEND_URL || "https://hack-hub-gules.vercel.app"}/organizer/hackathons/${hackathon._id}/workspace`
-          : `${process.env.FRONTEND_URL || "https://hack-hub-gules.vercel.app"}/student/hackathons/${hackathon._id}/workspace`;
+          ? `${getFrontendUrl()}/organizer/hackathons/${hackathon._id}/workspace`
+          : `${getFrontendUrl()}/student/hackathons/${hackathon._id}/workspace`;
 
       // 1. Send Email (asynchronous / non-blocking per recipient)
       sendRoundStartEmail({

@@ -17,6 +17,7 @@ const mongoose = require("mongoose");
 const User = require("../models/User");
 const Hackathon = require("../models/Hackathon");
 const { sendJudgeInvitation, sendJudgeAssignmentNotice } = require("../services/emailService");
+const { buildJudgeActivationUrl, buildJudgeWorkspaceUrl, getFrontendUrl } = require("../utils/frontendUrl");
 
 
 // =============================================
@@ -108,12 +109,11 @@ const createJudge = async (req, res, next) => {
           });
         }
 
-        const baseUrl = process.env.FRONTEND_URL || "https://hack-hub-gules.vercel.app";
         const hackathonTitle = hackathons.map((h) => h.title).join(", ");
 
         // Case A: Existing Judge is already verified (active)
         if (user.accountStatus === "active") {
-          const workspaceUrl = `${baseUrl}/judge`;
+          const workspaceUrl = buildJudgeWorkspaceUrl();
           const emailResult = await sendJudgeAssignmentNotice({
             toEmail: user.email,
             judgeName: user.name,
@@ -149,7 +149,7 @@ const createJudge = async (req, res, next) => {
         user.invitationEmailStatus = "pending";
         await user.save();
 
-        const activationUrl = `${baseUrl}/activate/${rawToken}`;
+        const activationUrl = buildJudgeActivationUrl(rawToken);
         const emailResult = await sendJudgeInvitation({
           toEmail: user.email,
           judgeName: user.name,
@@ -220,8 +220,7 @@ const createJudge = async (req, res, next) => {
     }
 
     // Build activation URL
-    const baseUrl = process.env.FRONTEND_URL || "https://hack-hub-gules.vercel.app";
-    const activationUrl = `${baseUrl}/activate/${rawToken}`;
+    const activationUrl = buildJudgeActivationUrl(rawToken);
 
     // Send invitation email (guaranteed bounded timeout, never throws)
     const hackathonTitle = hackathons.map((h) => h.title).join(", ");
@@ -384,8 +383,7 @@ const resendActivation = async (req, res, next) => {
     await judge.save();
 
     // Send new invitation (bounded timeout, never throws)
-    const baseUrl = process.env.FRONTEND_URL || "https://hack-hub-gules.vercel.app";
-    const activationUrl = `${baseUrl}/activate/${rawToken}`;
+    const activationUrl = buildJudgeActivationUrl(rawToken);
 
     const emailResult = await sendJudgeInvitation({
       toEmail: judge.email,

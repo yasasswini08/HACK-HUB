@@ -292,7 +292,7 @@ async function runTestSuite() {
     // Verify email was sent with valid link
     testAssert(interceptedEmail !== null, "sendJudgeInvitation was called");
     testAssert(interceptedEmail.to === newJudgeEmail, "Email dispatched to new judge's address");
-    const activationLinkMatch = interceptedEmail.html.match(/activate\/([a-f0-9]{64})/);
+    const activationLinkMatch = interceptedEmail.html.match(/(?:activate\/|token=)([a-f0-9]{64})/);
     testAssert(activationLinkMatch !== null, "Activation email contains 64-char hex token in URL");
     const rawToken = activationLinkMatch ? activationLinkMatch[1] : null;
 
@@ -343,7 +343,7 @@ async function runTestSuite() {
     testAssert(interceptedEmail !== null, "Verification email resent to pending judge");
 
     // Extract new raw token
-    const newActivationLinkMatch = interceptedEmail.html.match(/activate\/([a-f0-9]{64})/);
+    const newActivationLinkMatch = interceptedEmail.html.match(/(?:activate\/|token=)([a-f0-9]{64})/);
     const refreshedRawToken = newActivationLinkMatch ? newActivationLinkMatch[1] : null;
 
     // -------------------------------------------------------------
@@ -372,7 +372,7 @@ async function runTestSuite() {
     await resendActivation(mock.req, mock.res, mock.next);
     testAssert(mock.getStatus() === 200, "Resend succeeds after debounce window");
     testAssert(interceptedEmail !== null, "Resend dispatches new verification email");
-    const resentLinkMatch = interceptedEmail.html.match(/activate\/([a-f0-9]{64})/);
+    const resentLinkMatch = interceptedEmail.html.match(/(?:activate\/|token=)([a-f0-9]{64})/);
     const finalRawToken = resentLinkMatch ? resentLinkMatch[1] : null;
 
     // -------------------------------------------------------------

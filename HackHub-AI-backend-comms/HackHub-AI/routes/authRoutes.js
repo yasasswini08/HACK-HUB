@@ -55,15 +55,25 @@ router.get("/me", protect, getMe);
 // PUT /api/auth/profile — Private (updates permitted profile fields, prevents GitHub tampering)
 router.put("/profile", protect, updateProfile);
 
-// GET /api/auth/activate/:token — Public (validate activation token)
+// GET /api/auth/activate/:token (and aliases / query param formats) — Public (validate activation token)
 router.get("/activate/:token", validateActivationToken);
+router.get("/activate", validateActivationToken);
+router.get("/judge/activate/:token", validateActivationToken);
+router.get("/judge/activate", validateActivationToken);
 router.get("/verify/:token", validateActivationToken);
+router.get("/verify", validateActivationToken);
 router.get("/verify-account/:token", validateActivationToken);
+router.get("/verify-account", validateActivationToken);
 
-// POST /api/auth/activate/:token — Public (set password + activate)
+// POST /api/auth/activate/:token (and aliases / query param formats) — Public (set password + activate)
 router.post("/activate/:token", activateAccount);
+router.post("/activate", activateAccount);
+router.post("/judge/activate/:token", activateAccount);
+router.post("/judge/activate", activateAccount);
 router.post("/verify/:token", activateAccount);
+router.post("/verify", activateAccount);
 router.post("/verify-account/:token", activateAccount);
+router.post("/verify-account", activateAccount);
 
 
 // Export the router so server.js can use it

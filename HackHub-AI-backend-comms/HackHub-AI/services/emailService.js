@@ -15,6 +15,7 @@
 // =============================================
 
 const { getEmailProvider, isSmtpConfigured } = require("./email");
+const { getFrontendUrl } = require("../utils/frontendUrl");
 
 /**
  * Returns safe diagnostic information about the active email transport.
@@ -375,7 +376,7 @@ const sendRoundStartEmail = async ({
     const startDisplay = startTime ? new Date(startTime).toLocaleString() : "Now active";
     const deadlineDisplay = deadline ? new Date(deadline).toLocaleString() : "As per round timeline";
     const reqDisplay = roundRequirements || "Review instructions and complete all required deliverables.";
-    const workspaceUrl = actionUrl || `${process.env.FRONTEND_URL || "https://hack-hub-gules.vercel.app"}/student/hackathons/${hackathonId}/workspace`;
+    const workspaceUrl = actionUrl || `${getFrontendUrl()}/student/hackathons/${hackathonId}/workspace`;
 
     const text = [
       `Hi ${firstName},`,
@@ -496,7 +497,7 @@ const generateTeamInvitationEmail = ({
   const team = teamName || "your team";
   const hackathon = hackathonName || "the hackathon";
   const code = String(teamInviteCode || "").padStart(6, "0");
-  const joinLink = joinUrl || `${process.env.FRONTEND_URL || "https://hack-hub-gules.vercel.app"}/student/hackathons`;
+  const joinLink = joinUrl || `${getFrontendUrl()}/student/hackathons`;
 
   const subject = `You're Invited to Join ${team} on HackHub`;
 

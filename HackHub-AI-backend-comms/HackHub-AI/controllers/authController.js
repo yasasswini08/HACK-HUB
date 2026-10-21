@@ -399,31 +399,56 @@ const getMe = async (req, res, next) => {
 // =============================================
 // @desc    Validate an activation token
 // @route   GET /api/auth/activate/:token
+//          GET /api/auth/judge/activate?token=...
 // @access  Public
 // =============================================
 const validateActivationToken = async (req, res, next) => {
   try {
+    const rawToken = (req.params.token || req.query.token || req.body?.token || "").trim();
+
+    if (!rawToken) {
+      return res.status(400).json({
+        success: false,
+        message: "Activation token is required. Please check that you opened the complete activation link.",
+      });
+    }
+
     const hashedToken = crypto
       .createHash("sha256")
-      .update(req.params.token)
+      .update(rawToken)
       .digest("hex");
 
     const user = await User.findOne({
       activationToken: hashedToken,
       activationTokenExpires: { $gt: Date.now() },
       accountStatus: "pending_activation",
-    }).select("name email");
+    }).select("name email role");
 
     if (!user) {
+      // Check if the token exists but has expired
+      const expiredUser = await User.findOne({
+        activationToken: hashedToken,
+        activationTokenExpires: { $lte: Date.now() },
+      });
+
+      if (expiredUser) {
+        return res.status(400).json({
+          success: false,
+          isExpired: true,
+          message: "This activation link has expired (links are valid for 72 hours). Please contact the hackathon organizer to request a new invitation.",
+        });
+      }
+
       return res.status(400).json({
         success: false,
-        message: "This activation link is invalid or has expired.",
+        isInvalidOrUsed: true,
+        message: "This activation link is invalid or has already been used. If you have already activated your account, please log in with your credentials.",
       });
     }
 
     res.status(200).json({
       success: true,
-      user: { name: user.name, email: user.email },
+      user: { name: user.name, email: user.email, role: user.role },
     });
   } catch (error) {
     next(error);
@@ -434,10 +459,20 @@ const validateActivationToken = async (req, res, next) => {
 // =============================================
 // @desc    Activate account (set password)
 // @route   POST /api/auth/activate/:token
+//          POST /api/auth/judge/activate
 // @access  Public
 // =============================================
 const activateAccount = async (req, res, next) => {
   try {
+    const rawToken = (req.params.token || req.query.token || req.body?.token || "").trim();
+
+    if (!rawToken) {
+      return res.status(400).json({
+        success: false,
+        message: "Activation token is required. Please reopen the link from your email.",
+      });
+    }
+
     const { password, confirmPassword } = req.body;
 
     if (!password || !confirmPassword) {
@@ -461,7 +496,7 @@ const activateAccount = async (req, res, next) => {
 
     const hashedToken = crypto
       .createHash("sha256")
-      .update(req.params.token)
+      .update(rawToken)
       .digest("hex");
 
     const user = await User.findOne({
@@ -471,9 +506,23 @@ const activateAccount = async (req, res, next) => {
     });
 
     if (!user) {
+      const expiredUser = await User.findOne({
+        activationToken: hashedToken,
+        activationTokenExpires: { $lte: Date.now() },
+      });
+
+      if (expiredUser) {
+        return res.status(400).json({
+          success: false,
+          isExpired: true,
+          message: "This activation link has expired. Please contact the hackathon organizer for a new invitation.",
+        });
+      }
+
       return res.status(400).json({
         success: false,
-        message: "This activation link is invalid or has expired.",
+        isInvalidOrUsed: true,
+        message: "This activation link is invalid or has already been used. If you have already activated your account, please log in.",
       });
     }
 
@@ -481,7 +530,7 @@ const activateAccount = async (req, res, next) => {
     const salt = await bcrypt.genSalt(10);
     user.password = await bcrypt.hash(password, salt);
 
-    // Activate account and clear token
+    // Activate account and clear token (strictly single-use)
     user.accountStatus = "active";
     user.activationToken = undefined;
     user.activationTokenExpires = undefined;

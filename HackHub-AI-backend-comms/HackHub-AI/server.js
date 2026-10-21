@@ -37,6 +37,7 @@ const cors = require("cors");
 // Our custom database connection function
 // from config/db.js
 const connectDB = require("./config/db");
+const { validateEnvironment, getFrontendUrl, CANONICAL_PRODUCTION_FRONTEND } = require("./utils/frontendUrl");
 
 
 // ---------------------------------------------
@@ -152,6 +153,8 @@ const app = express();
 //   4. Configurable origins via CORS_ORIGINS / FRONTEND_URL env vars
 // ---------------------------------------------
 const rawAllowed = [
+  getFrontendUrl(),
+  CANONICAL_PRODUCTION_FRONTEND,
   process.env.FRONTEND_URL,
   process.env.CORS_ORIGIN,
   ...(process.env.CORS_ORIGINS ? process.env.CORS_ORIGINS.split(",") : []),
@@ -159,6 +162,7 @@ const rawAllowed = [
   "http://localhost:3000",
   "http://127.0.0.1:5173",
   "https://hack-hub-gules.vercel.app",
+  "https://hackhub-ai.vercel.app",
 ]
   .filter(Boolean)
   .map((s) => s.trim().replace(/\/+$/, ""));
@@ -470,6 +474,7 @@ const PORT = process.env.PORT || 5000;
 
 app.listen(PORT, async () => {
   console.log(`🚀 Server is running on http://localhost:${PORT}`);
+  validateEnvironment();
 
   // Restore active round timers that may have been lost on restart
   try {

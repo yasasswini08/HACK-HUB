@@ -5,6 +5,7 @@
 const jwt = require("jsonwebtoken");
 const githubOAuthService = require("../services/githubOAuthService");
 const githubChangeRequestService = require("../services/githubChangeRequestService");
+const { getFrontendUrl } = require("../utils/frontendUrl");
 
 const getGithubAuthUrl = async (req, res, next) => {
   try {
@@ -49,12 +50,7 @@ const handleGithubGetCallback = async (req, res, next) => {
     } catch (_) {}
   }
   if (!targetFrontend) {
-    const base =
-      process.env.FRONTEND_URL ||
-      (process.env.NODE_ENV === "production"
-        ? "https://hackhub-ai.vercel.app"
-        : "http://localhost:5173");
-    targetFrontend = base.replace(/\/+$/, "") + "/github/callback";
+    targetFrontend = `${getFrontendUrl()}/github/callback`;
   }
 
   if (error) {

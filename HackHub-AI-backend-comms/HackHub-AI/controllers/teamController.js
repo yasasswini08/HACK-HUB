@@ -26,6 +26,7 @@ const { notify } = require("../services/notificationService");
 const { generateUniqueInviteCode } = require("../utils/inviteCodeGenerator");
 const { joinByInviteCode, validateTeammate, validateInviteCode } = require("../services/registrationWizardService");
 const { generateAiTeamProposals, applyAcceptedProposals } = require("../services/aiTeamMatchingService");
+const { getFrontendUrl } = require("../utils/frontendUrl");
 
 // The service contains legacy team formation logic.
 const { formTeams: runFormTeams } = require("../services/teamFormationService");
@@ -1272,7 +1273,7 @@ const inviteTeammateByEmail = async (req, res, next) => {
     }
 
     // Send the invitation email using existing email service
-    const joinUrl = `${process.env.FRONTEND_URL || "https://hack-hub-gules.vercel.app"}/student/hackathons/${hackathonId}/register`;
+    const joinUrl = `${getFrontendUrl()}/student/hackathons/${hackathonId}/register`;
 
     const emailResult = await sendTeamInvitationEmail({
       toEmail: candidate.email,
