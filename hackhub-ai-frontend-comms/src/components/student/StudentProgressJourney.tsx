@@ -12,7 +12,7 @@ interface StudentProgressJourneyProps {
 
 const STAGE_ORDER: LifecycleStage[] = [
   "draft", "registration_open", "registration_closed", "team_finalization",
-  "problem_allocation", "hackathon_active", "evaluation", "results", "completed"
+  "hackathon_active", "problem_allocation", "evaluation", "results", "completed"
 ];
 const stageIndex = (s: LifecycleStage) => STAGE_ORDER.indexOf(s);
 const isAtLeast = (current: LifecycleStage, target: LifecycleStage) => stageIndex(current) >= stageIndex(target);

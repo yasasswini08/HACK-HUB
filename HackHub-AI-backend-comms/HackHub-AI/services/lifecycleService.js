@@ -64,10 +64,10 @@ const STAGE_ORDER = CANONICAL_STAGE_ORDER;
 // ---------------------------------------------
 const MANUAL_TRANSITIONS = {
   registration_closed: ["team_finalization"],
-  team_finalization: ["problem_allocation", "registration_closed"], // undo: reopen for team review
-  problem_allocation: ["hackathon_active", "team_finalization"], // undo: allocation wasn't confirmed yet
-  hackathon_active: ["evaluation"],
-  evaluation: ["results", "hackathon_active"], // undo: reopen building period for a grace period
+  team_finalization: ["hackathon_active", "problem_allocation", "registration_closed"], // forward to active or problems; undo to registration
+  hackathon_active: ["problem_allocation", "evaluation", "team_finalization"], // forward to allocation or evaluation; undo to finalization
+  problem_allocation: ["evaluation", "hackathon_active", "team_finalization"], // forward to evaluation or active; undo to finalization
+  evaluation: ["results", "hackathon_active", "problem_allocation"], // forward to results; undo to building/problems
   results: ["completed", "evaluation"], // undo: re-review before finalizing
   completed: [],
 };
@@ -98,9 +98,13 @@ const GUARDS = {
       await Hackathon.findByIdAndUpdate(h._id, { registrationCount: regCount });
     }
   },
-  hackathon_active: (h) => {
-    if (h.problemAllocationStatus !== "confirmed") {
-      throw fail("Cannot start the hackathon before problem allocation has been confirmed. Please complete problem allocation first.", 400);
+  hackathon_active: async (h) => {
+    // When activating hackathon, ensure teams exist
+    if (!h.teamsFormed) {
+      const teamCount = await Team.countDocuments({ hackathon: h._id });
+      if (teamCount === 0 && (h.registrationCount || 0) === 0) {
+        throw fail("Cannot activate hackathon before teams are formed.", 400);
+      }
     }
   },
   evaluation: (h) => {
@@ -109,9 +113,7 @@ const GUARDS = {
     }
   },
   completed: (h) => {
-    if (h.problemAllocationStatus !== "confirmed") {
-      throw fail("Cannot complete a hackathon that never confirmed a problem allocation.", 400);
-    }
+    // Terminal completion
   },
 };
 

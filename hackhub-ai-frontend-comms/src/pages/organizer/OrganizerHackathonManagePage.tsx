@@ -88,17 +88,17 @@ const LIFECYCLE_TRANSITIONS: Record<LifecycleStage, LifecycleStage[]> = {
   draft: [],
   registration_open: [],
   registration_closed: ["team_finalization"],
-  team_finalization: ["problem_allocation", "registration_closed"],
-  problem_allocation: ["hackathon_active", "team_finalization"],
-  hackathon_active: ["evaluation"],
-  evaluation: ["results", "hackathon_active"],
+  team_finalization: ["hackathon_active", "problem_allocation", "registration_closed"],
+  hackathon_active: ["problem_allocation", "evaluation", "team_finalization"],
+  problem_allocation: ["evaluation", "hackathon_active", "team_finalization"],
+  evaluation: ["results", "hackathon_active", "problem_allocation"],
   results: ["completed", "evaluation"],
   completed: [],
 };
 
 const STAGE_ORDER: LifecycleStage[] = [
   "draft", "registration_open", "registration_closed", "team_finalization",
-  "problem_allocation", "hackathon_active", "evaluation", "results", "completed",
+  "hackathon_active", "problem_allocation", "evaluation", "results", "completed",
 ];
 
 export function OrganizerHackathonManagePage() {

@@ -9,8 +9,8 @@
 // 2. registration_open
 // 3. registration_closed
 // 4. team_finalization
-// 5. problem_allocation
-// 6. hackathon_active
+// 5. hackathon_active
+// 6. problem_allocation
 // 7. evaluation
 // 8. results
 // 9. completed
@@ -21,8 +21,8 @@ const CANONICAL_STAGE_ORDER = [
   "registration_open",
   "registration_closed",
   "team_finalization",
-  "problem_allocation",
   "hackathon_active",
+  "problem_allocation",
   "evaluation",
   "results",
   "completed",
@@ -69,7 +69,7 @@ const CANONICAL_STAGE_DEFINITIONS = [
     id: "team_finalization",
     displayLabel: "Team Finalization",
     order: 4,
-    allowedNextStages: ["problem_allocation"],
+    allowedNextStages: ["hackathon_active", "problem_allocation"],
     allowedPreviousStages: ["registration_closed"], // undo with reason
     prerequisites: "Participants have registered; teams are formed and reviewed",
     scheduleConstraint: "Between registrationDeadline and hackathonStart",
@@ -78,35 +78,35 @@ const CANONICAL_STAGE_DEFINITIONS = [
     description: "Organizer reviews, locks, and finalizes participating teams",
   },
   {
-    id: "problem_allocation",
-    displayLabel: "Problem Allocation",
-    order: 5,
-    allowedNextStages: ["hackathon_active"],
-    allowedPreviousStages: ["team_finalization"], // undo with reason
-    prerequisites: "Teams finalized; problem statements available and assigned",
-    scheduleConstraint: "Prior to or at hackathonStart",
-    autoTransition: false,
-    requiresConfirmation: true,
-    description: "Problem statements allocated and confirmed for all finalized teams",
-  },
-  {
     id: "hackathon_active",
     displayLabel: "Hackathon Active",
-    order: 6,
-    allowedNextStages: ["evaluation"],
-    allowedPreviousStages: [],
-    prerequisites: "Problem allocation confirmed; hacking and building live",
+    order: 5,
+    allowedNextStages: ["problem_allocation", "evaluation"],
+    allowedPreviousStages: ["team_finalization"], // undo with reason
+    prerequisites: "Teams finalized; hackathon event is live and underway",
     scheduleConstraint: "Between hackathonStart and hackathonEnd",
     autoTransition: false,
     requiresConfirmation: true,
-    description: "Event is live; teams actively develop project deliverables",
+    description: "Event is live; teams view details, prepare, and actively build",
+  },
+  {
+    id: "problem_allocation",
+    displayLabel: "Problem Allocation",
+    order: 6,
+    allowedNextStages: ["evaluation", "hackathon_active"],
+    allowedPreviousStages: ["hackathon_active", "team_finalization"], // undo with reason
+    prerequisites: "Teams finalized; problem statements available and assigned",
+    scheduleConstraint: "During live event prior to round evaluation",
+    autoTransition: false,
+    requiresConfirmation: true,
+    description: "Problem statements allocated and confirmed for all finalized teams",
   },
   {
     id: "evaluation",
     displayLabel: "Evaluation",
     order: 7,
     allowedNextStages: ["results"],
-    allowedPreviousStages: ["hackathon_active"], // undo: reopen grace period
+    allowedPreviousStages: ["problem_allocation", "hackathon_active"], // undo: reopen grace period
     prerequisites: "Submission window closed; review rounds configured with judges",
     scheduleConstraint: "hackathonEnd reached",
     autoTransition: false,
@@ -162,14 +162,6 @@ function getAllowedNextStages(hackathon) {
     allowed.push(...def.allowedPreviousStages);
   }
 
-  // Flexibility: If problem allocation is already confirmed during team finalization,
-  // allow direct advancement to hackathon_active
-  if (currentStage === "team_finalization" && hackathon.problemAllocationStatus === "confirmed") {
-    if (!allowed.includes("hackathon_active")) {
-      allowed.unshift("hackathon_active");
-    }
-  }
-
   return [...new Set(allowed)];
 }
 
@@ -181,11 +173,6 @@ function getAllowedNextStages(hackathon) {
  * @returns {string|null} The next canonical stage ID or null if completed
  */
 function getCanonicalNextStage(currentStage, hackathon) {
-  // If problem allocation already confirmed during team finalization, direct next can be hackathon_active
-  if (currentStage === "team_finalization" && hackathon?.problemAllocationStatus === "confirmed") {
-    return "hackathon_active";
-  }
-
   const idx = CANONICAL_STAGE_ORDER.indexOf(currentStage);
   if (idx < 0 || idx >= CANONICAL_STAGE_ORDER.length - 1) {
     return null;

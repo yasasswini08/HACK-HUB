@@ -140,8 +140,8 @@ export function LifecycleCommandCenter({
   // 2. Registration Open
   // 3. Registration Closed
   // 4. Team Finalization (immediately after Registration Closed)
-  // 5. Problem Allocation (after Team Finalization, before Hackathon Active)
-  // 6. Hackathon Active (when hacking begins)
+  // 5. Hackathon Active (Event live, teams view details and prepare)
+  // 6. Problem Allocation (Problems assigned to teams)
   // 7..N. Configured Rounds (Dynamic from ReviewRound data)
   // N+1. Results
   
@@ -153,8 +153,8 @@ export function LifecycleCommandCenter({
       "registration_open",
       "registration_closed",
       "team_finalization",
-      "problem_allocation",
       "hackathon_active",
+      "problem_allocation",
       "evaluation",
       "results",
       "completed",
@@ -257,39 +257,15 @@ export function LifecycleCommandCenter({
     targetKey: "team_finalization",
   });
 
-  // 5. Problem Allocation (After Team Finalization, before Hackathon Active)
-  const problemAllocStatus =
-    h.problemAllocationStatus === "confirmed"
-      ? "completed"
-      : getBaseStatus("problem_allocation");
-  stagesList.push({
-    id: "problem_allocation",
-    stageNumber: 5,
-    name: "Problem Allocation",
-    cardTitle: "5. Problem Allocation",
-    description: "Problems are assigned to teams",
-    longDescription: "Problems are assigned to teams according to domain requirements and participant skill profiles.",
-    icon: Layers,
-    startDate: h.registrationDeadline || h.hackathonStart,
-    endDate: h.hackathonStart,
-    dateDisplay: h.registrationDeadline && h.hackathonStart
-      ? `${formatDate(h.registrationDeadline, false)} – ${formatDate(h.hackathonStart, false)}`
-      : formatDateTime(h.hackathonStart || h.registrationDeadline, false),
-    durationDisplay: calculateDuration(h.registrationDeadline, h.hackathonStart) || "1 day",
-    status: problemAllocStatus,
-    statusBadgeText: problemAllocStatus === "completed" ? "Completed" : problemAllocStatus === "current" ? "Current" : "Upcoming",
-    targetKey: "problem_allocation",
-  });
-
-  // 6. Hackathon Active (After Problem Allocation, when hacking begins)
+  // 5. Hackathon Active (Event is live, teams can view details and prepare)
   const hackActiveStatus = getBaseStatus("hackathon_active");
   stagesList.push({
     id: "hackathon_active",
-    stageNumber: 6,
+    stageNumber: 5,
     name: "Hackathon Active",
-    cardTitle: "6. Hackathon Active",
-    description: "Event is live. Teams are actively hacking.",
-    longDescription: "Event is live and teams can view hackathon details, resources, allocated problems, and submit work for rounds.",
+    cardTitle: "5. Hackathon Active",
+    description: "Event is live. Teams can view details and prepare.",
+    longDescription: "Event will be live and teams can view hackathon details, resources and prepare.",
     icon: Rocket,
     startDate: h.hackathonStart,
     endDate: h.hackathonEnd,
@@ -300,6 +276,27 @@ export function LifecycleCommandCenter({
     status: hackActiveStatus,
     statusBadgeText: hackActiveStatus === "completed" ? "Completed" : hackActiveStatus === "current" ? "Current" : "Upcoming",
     targetKey: "hackathon_active",
+  });
+
+  // 6. Problem Allocation (Problems assigned to teams)
+  const problemAllocStatus =
+    h.problemAllocationStatus === "confirmed"
+      ? "completed"
+      : getBaseStatus("problem_allocation");
+  stagesList.push({
+    id: "problem_allocation",
+    stageNumber: 6,
+    name: "Problem Allocation",
+    cardTitle: "6. Problem Allocation",
+    description: "Problems are assigned to teams",
+    longDescription: "Problems are assigned to teams according to domain requirements and participant skill profiles.",
+    icon: Layers,
+    startDate: h.hackathonStart,
+    dateDisplay: formatDateTime(h.hackathonStart, false),
+    durationDisplay: "1 day",
+    status: problemAllocStatus,
+    statusBadgeText: problemAllocStatus === "completed" ? "Completed" : problemAllocStatus === "current" ? "Current" : "Upcoming",
+    targetKey: "problem_allocation",
   });
 
   // 7..N: Configured Dynamic Review Rounds (After Problem Allocation, before Results)
