@@ -304,6 +304,55 @@ const teamSchema = new mongoose.Schema(
     },
 
     // ------------------------------------------
+    // Active & Historical Teammate Invitations (Dual Invitation System)
+    // ------------------------------------------
+    invitations: [
+      {
+        recipientEmail: {
+          type: String,
+          trim: true,
+          lowercase: true,
+          required: true,
+        },
+        recipient: {
+          type: mongoose.Schema.Types.ObjectId,
+          ref: "User",
+          default: null,
+        },
+        recipientName: {
+          type: String,
+          default: "",
+        },
+        status: {
+          type: String,
+          enum: ["pending", "accepted", "rejected", "cancelled", "expired"],
+          default: "pending",
+        },
+        inviteCode: {
+          type: String,
+          trim: true,
+        },
+        invitedBy: {
+          type: mongoose.Schema.Types.ObjectId,
+          ref: "User",
+        },
+        sentAt: {
+          type: Date,
+          default: Date.now,
+        },
+        emailStatus: {
+          type: String,
+          enum: ["sent", "failed", "pending", "skipped"],
+          default: "pending",
+        },
+        emailMessageId: {
+          type: String,
+          default: null,
+        },
+      },
+    ],
+
+    // ------------------------------------------
     // Audit log for roster mutations before finalization
     // ------------------------------------------
     membershipHistory: [

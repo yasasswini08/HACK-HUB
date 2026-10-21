@@ -511,6 +511,24 @@ const joinByInviteCode = async (hackathonId, studentId, inviteCode) => {
     throw fail("Unable to join team: team reached capacity or was finalized concurrently.", 400);
   }
 
+  // Update invitation status if a pending invitation exists for this student
+  try {
+    let invUpdated = false;
+    (updatedTeam.invitations || []).forEach((inv) => {
+      if (
+        inv.status === "pending" &&
+        (inv.recipient?.toString() === studentId.toString() ||
+          inv.recipientEmail === student.email?.toLowerCase())
+      ) {
+        inv.status = "accepted";
+        invUpdated = true;
+      }
+    });
+    if (invUpdated) {
+      await updatedTeam.save();
+    }
+  } catch (_) {}
+
   // Update or create student's registration
   let registration = await Registration.findOne({ student: studentId, hackathon: hackathonId });
   if (!registration) {

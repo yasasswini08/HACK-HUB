@@ -21,7 +21,7 @@ const Team = require("../models/Team");
 const Registration = require("../models/Registration");
 const User = require("../models/User");
 const AuditLog = require("../models/AuditLog");
-const { sendMemberRemovedEmail } = require("../services/emailService");
+const { sendMemberRemovedEmail, sendTeamInvitationEmail } = require("../services/emailService");
 const { notify } = require("../services/notificationService");
 const { generateUniqueInviteCode } = require("../utils/inviteCodeGenerator");
 const { joinByInviteCode, validateTeammate } = require("../services/registrationWizardService");
@@ -232,7 +232,21 @@ const getMyTeam = async (req, res, next) => {
     // ------------------------------------------
     // If the Organizer has not triggered team
     // formation yet, registration.team will be null.
-    if (!registration.team) {
+    // Also check direct membership fallback if registration.team wasn't linked yet.
+    let teamId = registration.team ? (registration.team._id || registration.team) : null;
+    if (!teamId) {
+      const fallbackTeam = await Team.findOne({
+        hackathon: hackathonId,
+        $or: [{ members: req.user._id }, { leader: req.user._id }, { createdBy: req.user._id }],
+      });
+      if (fallbackTeam) {
+        teamId = fallbackTeam._id;
+        registration.team = fallbackTeam._id;
+        await registration.save().catch(() => {});
+      }
+    }
+
+    if (!teamId) {
       return res.status(200).json({
         success: true,
         message: "Teams have not been formed yet. Please check back later.",
@@ -245,7 +259,7 @@ const getMyTeam = async (req, res, next) => {
     // ------------------------------------------
     // Fetch the full team document with all members
     // and leader populated so the student can see their teammates.
-    const team = await Team.findById(registration.team._id)
+    const team = await Team.findById(teamId)
       .populate("members", "name email skills interests preferredDomain experienceLevel")
       .populate("leader", "name email skills");
 
@@ -1070,6 +1084,354 @@ const replaceTeamMember = async (req, res, next) => {
 };
 
 // =============================================
+// @desc    Invite a teammate through email (Dual Invitation System)
+// @route   POST /api/teams/:hackathonId/:teamId/invite
+//          POST /api/teams/:hackathonId/invite
+// @access  Private — Team Leader, Organizer, or Admin
+// =============================================
+const inviteTeammateByEmail = async (req, res, next) => {
+  try {
+    const { hackathonId } = req.params;
+    let { teamId } = req.params;
+    const { email } = req.body;
+
+    if (!email || !email.trim()) {
+      return res.status(400).json({ success: false, message: "Teammate email is required." });
+    }
+
+    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+    if (!emailRegex.test(email.trim())) {
+      return res.status(400).json({ success: false, message: "Please provide a valid email address." });
+    }
+
+    const hackathon = await Hackathon.findById(hackathonId);
+    if (!hackathon) {
+      return res.status(404).json({ success: false, message: "Hackathon not found" });
+    }
+
+    // Resolve team
+    let team = null;
+    if (teamId) {
+      team = await Team.findOne({ _id: teamId, hackathon: hackathonId }).populate(
+        "members",
+        "name email skills interests preferredDomain experienceLevel"
+      );
+    } else {
+      team = await Team.findOne({
+        hackathon: hackathonId,
+        $or: [{ leader: req.user._id }, { createdBy: req.user._id }, { members: req.user._id }],
+      }).populate("members", "name email skills interests preferredDomain experienceLevel");
+      if (team) {
+        teamId = team._id.toString();
+      }
+    }
+
+    if (!team) {
+      return res.status(404).json({ success: false, message: "Team not found" });
+    }
+
+    // Role check: Only Team Leader, Organizer, or Admin
+    const leaderId = team.getLeaderId();
+    const isLeader = leaderId && leaderId.toString() === req.user._id.toString();
+    const isOrganizer =
+      (req.user.role === "organizer" && hackathon.organizer.toString() === req.user._id.toString()) ||
+      req.user.role === "admin";
+
+    if (!isLeader && !isOrganizer) {
+      return res.status(403).json({
+        success: false,
+        message: "Only the Team Leader can invite teammates.",
+      });
+    }
+
+    // Lock check: Must NOT be finalized
+    if (
+      team.isFinalized ||
+      team.status === "active" ||
+      hackathon.teamsFormed ||
+      hackathon.lifecycleStage === "team_finalization" ||
+      ["problem_allocation", "hackathon_active", "evaluation", "results", "completed"].includes(
+        hackathon.lifecycleStage
+      )
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "Team membership is locked. Finalized teams cannot invite new members.",
+      });
+    }
+
+    // Max team size check
+    const currentMemberCount = Array.isArray(team.members) ? team.members.length : 0;
+    if (currentMemberCount >= hackathon.maxTeamSize) {
+      return res.status(400).json({
+        success: false,
+        message: `Team has reached the maximum allowed size of ${hackathon.maxTeamSize} members.`,
+      });
+    }
+
+    const normalizedEmail = email.trim().toLowerCase();
+
+    // Prevent team leader adding/inviting themselves
+    if (req.user.email && req.user.email.toLowerCase() === normalizedEmail) {
+      return res.status(400).json({
+        success: false,
+        message: "You cannot invite yourself (you are already the team leader).",
+      });
+    }
+
+    // Find student by email: User must be registered on HackHub
+    const candidate = await User.findOne({ email: normalizedEmail, role: "student" });
+    if (!candidate) {
+      return res.status(404).json({
+        success: false,
+        message: "This email is not registered on HackHub. Ask your teammate to create an account before inviting them.",
+      });
+    }
+
+    if (candidate._id.toString() === req.user._id.toString()) {
+      return res.status(400).json({
+        success: false,
+        message: "You cannot invite yourself (you are already the team leader).",
+      });
+    }
+
+    // Check if already in this team
+    const alreadyInTeam = team.members.some(
+      (m) => (m._id ? m._id.toString() : m.toString()) === candidate._id.toString()
+    );
+    if (alreadyInTeam) {
+      return res.status(400).json({
+        success: false,
+        message: `${candidate.name} is already a member of this team.`,
+      });
+    }
+
+    // Conflict check: Candidate must not be in another team for this hackathon
+    const conflictTeam = await Team.findOne({
+      hackathon: hackathonId,
+      _id: { $ne: team._id },
+      members: candidate._id,
+    });
+    if (conflictTeam) {
+      return res.status(400).json({
+        success: false,
+        message: `${candidate.name} is already registered with another team ("${conflictTeam.teamName}") for this hackathon.`,
+      });
+    }
+
+    // Check for existing active/pending invitation to prevent duplicate invitations
+    const existingInvite = (team.invitations || []).find(
+      (inv) =>
+        inv.status === "pending" &&
+        (inv.recipientEmail === normalizedEmail ||
+          (inv.recipient && inv.recipient.toString() === candidate._id.toString()))
+    );
+    if (existingInvite) {
+      return res.status(400).json({
+        success: false,
+        message: `An active invitation has already been sent to ${candidate.email}.`,
+      });
+    }
+
+    // Ensure team has a valid active 6-digit invite code
+    if (!team.inviteCode || team.inviteCodeStatus !== "active") {
+      team.inviteCode = await generateUniqueInviteCode(hackathonId);
+      team.inviteCodeStatus = "active";
+      team.inviteCodeCreatedAt = new Date();
+    }
+
+    // Send the invitation email using existing email service
+    const joinUrl = `${process.env.FRONTEND_URL || "https://hack-hub-gules.vercel.app"}/student/hackathons/${hackathonId}/register`;
+
+    const emailResult = await sendTeamInvitationEmail({
+      toEmail: candidate.email,
+      participantName: candidate.name,
+      teamLeaderName: req.user.name,
+      teamName: team.teamName,
+      hackathonName: hackathon.title,
+      teamInviteCode: team.inviteCode,
+      joinUrl,
+    });
+
+    if (
+      emailResult &&
+      emailResult.status === "failed" &&
+      emailResult.provider !== "none" &&
+      emailResult.provider !== "unconfigured"
+    ) {
+      return res.status(500).json({
+        success: false,
+        message: "Failed to send invitation email via provider. Please try again later.",
+        error: emailResult.error || "Email delivery failed",
+      });
+    }
+
+    // Record invitation in team.invitations
+    if (!team.invitations) {
+      team.invitations = [];
+    }
+    const invitationDoc = {
+      recipientEmail: normalizedEmail,
+      recipient: candidate._id,
+      recipientName: candidate.name,
+      status: "pending",
+      inviteCode: team.inviteCode,
+      invitedBy: req.user._id,
+      sentAt: new Date(),
+      emailStatus: emailResult?.status || "sent",
+      emailMessageId: emailResult?.messageId || null,
+    };
+    team.invitations.push(invitationDoc);
+    await team.save();
+
+    // In-app notification
+    try {
+      await notify({
+        recipient: candidate._id,
+        hackathon: hackathonId,
+        type: "team_invitation",
+        title: `Team Invitation: ${team.teamName}`,
+        body: `${req.user.name} has invited you to join "${team.teamName}" for ${hackathon.title}. Your 6-digit invite code is: ${team.inviteCode}`,
+        actionUrl: `/student/hackathons/${hackathonId}/register`,
+      });
+    } catch (_) {}
+
+    // Record in AuditLog
+    try {
+      await AuditLog.create({
+        hackathon: hackathonId,
+        actor: req.user._id,
+        action: "TEAM_INVITATION_SENT",
+        details: {
+          teamId: team._id,
+          teamName: team.teamName,
+          recipientId: candidate._id,
+          recipientEmail: candidate.email,
+          inviteCode: team.inviteCode,
+        },
+        timestamp: new Date(),
+      });
+    } catch (_) {}
+
+    const updatedTeam = await Team.findById(team._id)
+      .populate("members", "name email skills interests preferredDomain experienceLevel")
+      .populate("leader", "name email skills");
+
+    res.status(200).json({
+      success: true,
+      message: `Invitation Sent Successfully. An invitation containing the team code has been sent to ${candidate.email}.`,
+      inviteCode: team.inviteCode,
+      invitation: invitationDoc,
+      team: updatedTeam,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// =============================================
+// @desc    Update team name before finalization
+// @route   PATCH /api/teams/:hackathonId/:teamId/name
+// @access  Private — Team Leader, Organizer, or Admin
+// =============================================
+const updateTeamName = async (req, res, next) => {
+  try {
+    const { hackathonId, teamId } = req.params;
+    const { teamName } = req.body;
+
+    if (!teamName || !teamName.trim()) {
+      return res.status(400).json({ success: false, message: "Team name cannot be empty." });
+    }
+
+    const trimmedName = teamName.trim();
+    if (trimmedName.length < 2 || trimmedName.length > 50) {
+      return res.status(400).json({ success: false, message: "Team name must be between 2 and 50 characters." });
+    }
+
+    const hackathon = await Hackathon.findById(hackathonId);
+    if (!hackathon) {
+      return res.status(404).json({ success: false, message: "Hackathon not found" });
+    }
+
+    const team = await Team.findOne({ _id: teamId, hackathon: hackathonId });
+    if (!team) {
+      return res.status(404).json({ success: false, message: "Team not found" });
+    }
+
+    const leaderId = team.getLeaderId();
+    const isLeader = leaderId && leaderId.toString() === req.user._id.toString();
+    const isOrganizer =
+      (req.user.role === "organizer" && hackathon.organizer.toString() === req.user._id.toString()) ||
+      req.user.role === "admin";
+
+    if (!isLeader && !isOrganizer) {
+      return res.status(403).json({
+        success: false,
+        message: "Only the Team Leader or Organizer can edit the team name.",
+      });
+    }
+
+    if (
+      team.isFinalized ||
+      team.status === "active" ||
+      hackathon.teamsFormed ||
+      hackathon.lifecycleStage === "team_finalization" ||
+      ["problem_allocation", "hackathon_active", "evaluation", "results", "completed"].includes(
+        hackathon.lifecycleStage
+      )
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "Team details are locked. Finalized teams cannot change their name.",
+      });
+    }
+
+    // Name uniqueness check within hackathon
+    const duplicate = await Team.findOne({
+      hackathon: hackathonId,
+      _id: { $ne: team._id },
+      teamName: { $regex: new RegExp(`^${trimmedName}$`, "i") },
+    });
+    if (duplicate) {
+      return res.status(400).json({
+        success: false,
+        message: `A team named "${trimmedName}" already exists in this hackathon. Please choose a different name.`,
+      });
+    }
+
+    const previousName = team.teamName;
+    team.teamName = trimmedName;
+    await team.save();
+
+    try {
+      await AuditLog.create({
+        hackathon: hackathonId,
+        actor: req.user._id,
+        action: "TEAM_NAME_UPDATED",
+        details: {
+          teamId: team._id,
+          previousName,
+          newName: trimmedName,
+        },
+        timestamp: new Date(),
+      });
+    } catch (_) {}
+
+    const updatedTeam = await Team.findById(team._id)
+      .populate("members", "name email skills interests preferredDomain experienceLevel")
+      .populate("leader", "name email skills");
+
+    res.status(200).json({
+      success: true,
+      message: "Team name updated successfully.",
+      team: updatedTeam,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// =============================================
 // @desc    Validate a teammate account (Requirement 1)
 // @route   POST /api/teams/:hackathonId/validate-member
 // @access  Private — Authenticated students / organizers
@@ -1206,11 +1568,11 @@ const getFinalizationStatus = async (req, res, next) => {
     }).populate("student", "name email skills technologyPreferences domainInterests preferredDomain experienceLevel");
 
     const totalTeams = teams.length;
-    const finalizedCount = teams.filter((t) => t.isFinalized || t.status === "active").length;
-    const formingCount = teams.filter((t) => !t.isFinalized && t.status === "forming").length;
+    const finalizedCount = teams.filter((t) => t.isFinalized === true).length;
+    const formingCount = teams.filter((t) => !t.isFinalized).length;
 
     let finalizationState = "not_started";
-    if (finalizedCount > 0 && finalizedCount === totalTeams) {
+    if (totalTeams > 0 && finalizedCount === totalTeams && (hackathon.teamsFormed || ["team_finalization", "problem_allocation", "hackathon_active", "evaluation", "results", "completed"].includes(hackathon.lifecycleStage))) {
       finalizationState = "finalized";
     } else if (formingCount > 0 || finalizedCount > 0 || hackathon.lifecycleStage === "team_finalization") {
       finalizationState = "in_progress";
@@ -1313,7 +1675,7 @@ const finalizeRoster = async (req, res, next) => {
     }
 
     // Repeated finalization check (safe idempotent response)
-    const pendingTeams = teams.filter((t) => !t.isFinalized || t.status !== "active");
+    const pendingTeams = teams.filter((t) => !t.isFinalized);
     if (pendingTeams.length === 0) {
       const populated = await Team.find({ hackathon: hackathonId })
         .populate("members", "name email skills")
@@ -1466,14 +1828,11 @@ const reassignTeamMember = async (req, res, next) => {
       });
     }
 
-    // Check finalization lock
+    // Check finalization lock - only locked after roster finalization has executed (teamsFormed)
+    // or when the hackathon has advanced past team_finalization into active hacking/evaluation
     if (
       hackathon.teamsFormed ||
-      hackathon.lifecycleStage === "team_finalization" ||
-      hackathon.lifecycleStage === "hackathon_active" ||
-      hackathon.lifecycleStage === "evaluation" ||
-      hackathon.lifecycleStage === "results" ||
-      hackathon.lifecycleStage === "completed"
+      ["problem_allocation", "hackathon_active", "evaluation", "results", "completed"].includes(hackathon.lifecycleStage)
     ) {
       return res.status(400).json({
         success: false,
@@ -1724,6 +2083,8 @@ module.exports = {
   removeTeamMember,
   replaceTeamMember,
   validateMemberAccount,
+  inviteTeammateByEmail,
+  updateTeamName,
   joinTeamByCode,
   regenerateInviteCode,
   revokeInviteCode,

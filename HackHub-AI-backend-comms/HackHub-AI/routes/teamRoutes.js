@@ -31,6 +31,8 @@ const {
   removeTeamMember,
   replaceTeamMember,
   validateMemberAccount,
+  inviteTeammateByEmail,
+  updateTeamName,
   joinTeamByCode,
   regenerateInviteCode,
   revokeInviteCode,
@@ -130,6 +132,39 @@ router.post(
   protect,
   authorize("student", "organizer", "admin"),
   validateMemberAccount
+);
+
+// =============================================
+// POST /api/teams/:hackathonId/invite
+// =============================================
+// Student Team Leader invites teammate via email (Dual Invitation System)
+router.post(
+  "/:hackathonId/invite",
+  protect,
+  authorize("student", "organizer", "admin"),
+  inviteTeammateByEmail
+);
+
+// =============================================
+// POST /api/teams/:hackathonId/:teamId/invite
+// =============================================
+// Student Team Leader invites teammate to explicit teamId via email
+router.post(
+  "/:hackathonId/:teamId/invite",
+  protect,
+  authorize("student", "organizer", "admin"),
+  inviteTeammateByEmail
+);
+
+// =============================================
+// PATCH /api/teams/:hackathonId/:teamId/name
+// =============================================
+// Update team name before finalization
+router.patch(
+  "/:hackathonId/:teamId/name",
+  protect,
+  authorize("student", "organizer", "admin"),
+  updateTeamName
 );
 
 // =============================================

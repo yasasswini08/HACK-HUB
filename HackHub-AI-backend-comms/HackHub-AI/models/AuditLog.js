@@ -59,6 +59,8 @@ const auditLogSchema = new mongoose.Schema(
         "TEAM_CREATED",
         "TEAM_JOINED",
         "TEAM_DELETED",
+        "TEAM_INVITATION_SENT",
+        "TEAM_NAME_UPDATED",
       ],
     },
     details: {

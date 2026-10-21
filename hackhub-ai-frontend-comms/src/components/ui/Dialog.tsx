@@ -11,6 +11,7 @@ export function Dialog({
   description,
   children,
   className,
+  zIndex = 90,
 }: {
   open: boolean;
   onClose: () => void;
@@ -18,6 +19,7 @@ export function Dialog({
   description?: string;
   children: ReactNode;
   className?: string;
+  zIndex?: number;
 }) {
   useEffect(() => {
     if (!open) return;
@@ -26,14 +28,21 @@ export function Dialog({
     document.body.style.overflow = "hidden";
     return () => {
       document.removeEventListener("keydown", onKey);
-      document.body.style.overflow = "";
+      const otherOpenDialogs = document.querySelectorAll("[data-hackhub-dialog='true']");
+      if (otherOpenDialogs.length <= 1) {
+        document.body.style.overflow = "";
+      }
     };
   }, [open, onClose]);
 
   return createPortal(
     <AnimatePresence>
       {open && (
-        <div className="fixed inset-0 z-[90] flex items-center justify-center p-4">
+        <div
+          className="fixed inset-0 flex items-center justify-center p-4"
+          style={{ zIndex }}
+          data-hackhub-dialog="true"
+        >
           <motion.div
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}

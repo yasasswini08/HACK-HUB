@@ -186,8 +186,8 @@ export function WorkspaceSidebar({
           <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
             TEAM INFORMATION
           </p>
-          <div className="flex items-center gap-2">
-            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-orange-100 text-[#FF6534]">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-orange-100 text-[#FF6534] border border-orange-200">
               <Users className="h-4 w-4" />
             </div>
             <div className="min-w-0">
@@ -195,17 +195,18 @@ export function WorkspaceSidebar({
                 {workspaceData.team.teamName}
               </p>
               <p className="text-[11px] text-slate-500">
-                {(workspaceData.team.members?.length || 0) + (workspaceData.team.leader ? 1 : 0)} members
+                {workspaceData.team.members?.length || 0} members
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={() => handleSelect("team")}
-            className="w-full rounded-full border-2 border-[var(--hackhub-ink)] bg-white py-1.5 text-xs font-bold text-[var(--hackhub-ink)] shadow-[1px_1px_0_var(--hackhub-ink)] hover:bg-slate-50 transition-colors text-center mt-1"
-          >
-            View Team
-          </button>
+          <div className="flex flex-wrap items-center gap-1.5 pt-1">
+            <span className="inline-flex items-center gap-1 rounded-full border border-emerald-300 bg-emerald-50 px-2.5 py-0.5 text-[10px] font-bold text-emerald-700">
+              ➜ Active
+            </span>
+            <span className="inline-flex items-center gap-1 rounded-full border border-amber-300 bg-amber-50 px-2.5 py-0.5 text-[10px] font-bold text-amber-800">
+              👑 Team Leader
+            </span>
+          </div>
         </div>
       )}
     </div>

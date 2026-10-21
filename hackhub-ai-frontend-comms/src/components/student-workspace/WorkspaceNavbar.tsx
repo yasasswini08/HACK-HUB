@@ -133,7 +133,7 @@ export function WorkspaceNavbar({
         <Link
           to="/student/my-hackathons"
           title="Return to My Hackathons"
-          className="hidden sm:flex items-center gap-1.5 rounded-xl border-2 border-transparent px-2.5 py-1 text-xs font-semibold text-[--color-muted] hover:border-[var(--hackhub-ink)] hover:bg-[var(--hackhub-cream)] hover:text-[var(--hackhub-ink)] transition-all"
+          className="hidden sm:flex items-center gap-1.5 rounded-full border-2 border-[var(--hackhub-ink)] bg-white px-3.5 py-1.5 text-xs font-bold text-[var(--hackhub-ink)] shadow-[2px_2px_0_var(--hackhub-ink)] hover:bg-[var(--hackhub-cream)] transition-all"
         >
           <ArrowLeft className="h-3.5 w-3.5" />
           <span>My Hackathons</span>

@@ -63,3 +63,41 @@ export function normalizeEmail(email: string): string {
   if (!email || typeof email !== "string") return "";
   return email.trim().toLowerCase();
 }
+
+/**
+ * Converts an ISO timestamp / Date value into local `YYYY-MM-DDTHH:mm` format for datetime-local inputs.
+ * Uses local getters (getFullYear, getMonth, getDate, getHours, getMinutes) so NO UTC shifting occurs.
+ */
+export function toLocalDateTimeInput(dateVal?: string | Date | null): string {
+  if (!dateVal) return "";
+  try {
+    const d = typeof dateVal === "string" ? new Date(dateVal) : dateVal;
+    if (isNaN(d.getTime())) return "";
+
+    const pad = (n: number) => String(n).padStart(2, "0");
+    const year = d.getFullYear();
+    const month = pad(d.getMonth() + 1);
+    const day = pad(d.getDate());
+    const hours = pad(d.getHours());
+    const minutes = pad(d.getMinutes());
+
+    return `${year}-${month}-${day}T${hours}:${minutes}`;
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * Converts a `YYYY-MM-DDTHH:mm` string from datetime-local input to a full ISO string (UTC).
+ * Uses local Date constructor so the exact local time selected by the organizer is preserved in UTC.
+ */
+export function fromLocalDateTimeInput(localInput?: string | null): string | null {
+  if (!localInput || !localInput.trim()) return null;
+  try {
+    const d = new Date(localInput.trim());
+    if (isNaN(d.getTime())) return null;
+    return d.toISOString();
+  } catch {
+    return null;
+  }
+}

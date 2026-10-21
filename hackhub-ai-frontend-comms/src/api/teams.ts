@@ -78,6 +78,22 @@ export const teamsApi = {
       )
       .then((r) => r.data),
 
+  inviteByEmail: (hackathonId: string, teamId: string, email: string) =>
+    apiClient
+      .post<{ success: boolean; message: string; inviteCode: string; invitation: any; team: Team }>(
+        `/teams/${hackathonId}/${teamId}/invite`,
+        { email }
+      )
+      .then((r) => r.data),
+
+  updateTeamName: (hackathonId: string, teamId: string, teamName: string) =>
+    apiClient
+      .patch<{ success: boolean; message: string; team: Team }>(
+        `/teams/${hackathonId}/${teamId}/name`,
+        { teamName }
+      )
+      .then((r) => r.data),
+
   joinByCode: (hackathonId: string, inviteCode: string) =>
     apiClient
       .post<{ success: boolean; message: string; team: Team; registration: any }>(

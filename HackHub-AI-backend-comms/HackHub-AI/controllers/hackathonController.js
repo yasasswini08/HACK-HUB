@@ -304,11 +304,7 @@ const updateHackathon = async (req, res, next) => {
     // ------------------------------------------
     // Ownership check
     // ------------------------------------------
-    // hackathon.organizer → ObjectId stored in MongoDB
-    // req.user._id        → ObjectId of logged-in user
-    // Both must be converted to strings for comparison.
-    // Direct ObjectId === ObjectId is always false in JS.
-    if (hackathon.organizer.toString() !== req.user._id.toString()) {
+    if (hackathon.organizer.toString() !== req.user._id.toString() && req.user.role !== "admin") {
       return res.status(403).json({
         success: false,
         message:
@@ -319,6 +315,20 @@ const updateHackathon = async (req, res, next) => {
     // ------------------------------------------
     // Validate deadline logic if updated (Requirement 3)
     // ------------------------------------------
+    const deadlineFields = ["registrationStartAt", "registrationDeadline", "hackathonStart", "hackathonEnd"];
+
+    for (const field of deadlineFields) {
+      if (req.body[field] !== undefined && req.body[field] !== null && req.body[field] !== "") {
+        const parsed = new Date(req.body[field]);
+        if (isNaN(parsed.getTime())) {
+          return res.status(400).json({
+            success: false,
+            message: `Invalid date format for ${field}.`,
+          });
+        }
+      }
+    }
+
     const nextRegStart = req.body.registrationStartAt !== undefined
       ? (req.body.registrationStartAt ? new Date(req.body.registrationStartAt) : null)
       : hackathon.registrationStartAt;
@@ -332,8 +342,15 @@ const updateHackathon = async (req, res, next) => {
       ? (req.body.hackathonEnd ? new Date(req.body.hackathonEnd) : null)
       : hackathon.hackathonEnd;
 
-    // Reject locked stages modifying registration window
-    if (["evaluation", "results", "completed"].includes(hackathon.lifecycleStage) && (req.body.registrationStartAt || req.body.registrationDeadline)) {
+    // Reject locked stages modifying dates
+    if (hackathon.lifecycleStage === "completed") {
+      return res.status(400).json({
+        success: false,
+        message: "Cannot edit dates: hackathon is already completed.",
+      });
+    }
+
+    if (["evaluation", "results"].includes(hackathon.lifecycleStage) && (req.body.registrationStartAt || req.body.registrationDeadline)) {
       return res.status(400).json({
         success: false,
         message: `Cannot edit registration dates: hackathon is already in "${hackathon.lifecycleStage.replace(/_/g, " ")}" stage.`,
@@ -347,13 +364,6 @@ const updateHackathon = async (req, res, next) => {
       });
     }
 
-    if (nextHackathonStart && nextHackathonEnd && nextHackathonStart >= nextHackathonEnd) {
-      return res.status(400).json({
-        success: false,
-        message: "Hackathon start must be before hackathon end",
-      });
-    }
-
     if (nextRegDeadline && nextHackathonStart && nextRegDeadline > nextHackathonStart) {
       return res.status(400).json({
         success: false,
@@ -361,17 +371,16 @@ const updateHackathon = async (req, res, next) => {
       });
     }
 
+    if (nextHackathonStart && nextHackathonEnd && nextHackathonStart >= nextHackathonEnd) {
+      return res.status(400).json({
+        success: false,
+        message: "Hackathon start must be before hackathon end",
+      });
+    }
+
     // ------------------------------------------
     // Prevent overwriting fields managed elsewhere
     // ------------------------------------------
-    // organizer/assignedJudges/registrationCount already
-    // had dedicated endpoints. registrationStatus,
-    // registrationOverride, lifecycleStage, and
-    // problemAllocationStatus are now all DERIVED/service-
-    // managed state (spec Part D/F) — allowing a raw PUT
-    // to set them directly would let an organizer (or a
-    // buggy client) desync the cached status from the
-    // actual schedule/lifecycle rules.
     delete req.body.organizer;
     delete req.body.assignedJudges;
     delete req.body.registrationCount;
@@ -384,16 +393,12 @@ const updateHackathon = async (req, res, next) => {
     // ------------------------------------------
     // Audit trail for deadline/schedule changes
     // ------------------------------------------
-    // Any change to the registration window or hackathon
-    // window is logged as a LifecycleEvent (spec Part F:
-    // "Every lifecycle change should record: Actor, Role,
-    // Previous/New deadline, Reason, Timestamp"). A reason
-    // is required for these specific fields so the audit
-    // trail is actually meaningful to read later.
-    const deadlineFields = ["registrationStartAt", "registrationDeadline", "hackathonStart", "hackathonEnd"];
-    const changedDeadlineFields = deadlineFields.filter(
-      (f) => req.body[f] !== undefined && String(req.body[f]) !== String(hackathon[f] || "")
-    );
+    const changedDeadlineFields = deadlineFields.filter((f) => {
+      if (req.body[f] === undefined) return false;
+      const oldTime = hackathon[f] ? new Date(hackathon[f]).getTime() : null;
+      const newTime = req.body[f] ? new Date(req.body[f]).getTime() : null;
+      return oldTime !== newTime;
+    });
 
     const reason = req.body.reason || "Schedule updated by organizer";
     delete req.body.reason; // not a schema field — don't pass it to findByIdAndUpdate
@@ -424,6 +429,8 @@ const updateHackathon = async (req, res, next) => {
     }
 
     await syncRegistrationStatus(updatedHackathon);
+    const { autoSyncLifecycleStage } = require("../services/lifecycleService");
+    await autoSyncLifecycleStage(updatedHackathon);
 
     res.status(200).json({
       success: true,

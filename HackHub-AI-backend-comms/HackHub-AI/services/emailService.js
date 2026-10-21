@@ -412,6 +412,130 @@ const sendMemberRemovedEmail = async ({ toEmail, participantName, teamName, hack
 };
 
 // ---------------------------------------------
+// generateTeamInvitationEmail — builds subject, text, and html for team invitation
+// ---------------------------------------------
+const generateTeamInvitationEmail = ({
+  participantName,
+  teamLeaderName,
+  teamName,
+  hackathonName,
+  teamInviteCode,
+  joinUrl,
+}) => {
+  const recipientName = participantName || "Innovator";
+  const leaderName = teamLeaderName || "Your team leader";
+  const team = teamName || "your team";
+  const hackathon = hackathonName || "the hackathon";
+  const code = String(teamInviteCode || "").padStart(6, "0");
+  const joinLink = joinUrl || `${process.env.FRONTEND_URL || "https://hack-hub-gules.vercel.app"}/student/hackathons`;
+
+  const subject = `You're Invited to Join ${team} on HackHub`;
+
+  const text = [
+    `Hi ${recipientName},`,
+    ``,
+    `${leaderName} has invited you to join the team "${team}" for the hackathon "${hackathon}" on HackHub.`,
+    ``,
+    `Your Team Invite Code: ${code}`,
+    ``,
+    `How to join:`,
+    `1. Log in to your existing HackHub account.`,
+    `2. Open the relevant hackathon.`,
+    `3. Navigate to the Join Team option.`,
+    `4. Enter the six-digit invite code shown above: ${code}`,
+    `5. Follow the instructions to complete joining or submit a join request.`,
+    ``,
+    joinLink ? `Join Team Link: ${joinLink}` : ``,
+    ``,
+    `Please note that joining is subject to hackathon eligibility, team capacity, and the organizer's team-finalization status.`,
+    ``,
+    `We look forward to seeing you collaborate!`,
+    ``,
+    `Best regards,`,
+    `HackHub Team`,
+  ]
+    .filter(Boolean)
+    .join("\n");
+
+  const html = `
+    <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; max-width: 600px; margin: 0 auto; color: #1F2937; padding: 24px; border: 1px solid #E5E7EB; border-radius: 12px; background: #FFFFFF; line-height: 1.6;">
+      <div style="border-bottom: 2px solid #FF4D26; padding-bottom: 16px; margin-bottom: 20px;">
+        <h2 style="color: #FF4D26; margin: 0; font-size: 20px; font-weight: 700;">HackHub — Team Invitation</h2>
+        <p style="color: #6B7280; font-size: 14px; margin: 4px 0 0 0;">${hackathon}</p>
+      </div>
+
+      <p style="font-size: 15px; margin: 0 0 16px 0;">Hi <strong>${recipientName}</strong>,</p>
+
+      <p style="font-size: 15px; margin: 0 0 16px 0;">
+        <strong>${leaderName}</strong> has invited you to join the team "<strong>${team}</strong>" for the hackathon "<strong>${hackathon}</strong>" on HackHub.
+      </p>
+
+      <!-- Prominent 6-digit code display card -->
+      <div style="background: #EEF4FF; border: 2px dashed #3B82F6; border-radius: 12px; padding: 20px; text-align: center; margin: 24px 0;">
+        <span style="display: block; font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 1px; color: #1E40AF; margin-bottom: 8px;">
+          Your Team Invite Code
+        </span>
+        <span style="display: inline-block; font-size: 36px; font-weight: 800; letter-spacing: 6px; color: #1E3A8A; font-family: monospace; background: #FFFFFF; padding: 8px 24px; border-radius: 8px; border: 1px solid #BFDBFE;">
+          ${code}
+        </span>
+        <p style="font-size: 12px; color: #3B82F6; margin: 10px 0 0 0; font-weight: 500;">
+          Share or enter this exact 6-digit code to join
+        </p>
+      </div>
+
+      <div style="background: #F9FAFB; border: 1px solid #E5E7EB; border-radius: 8px; padding: 16px; margin: 20px 0;">
+        <h4 style="margin: 0 0 10px 0; font-size: 14px; text-transform: uppercase; color: #374151; font-weight: 700;">How to join:</h4>
+        <ol style="margin: 0; padding-left: 20px; line-height: 1.8; font-size: 14px; color: #4B5563;">
+          <li>Log in to your existing HackHub account.</li>
+          <li>Open the relevant hackathon: <strong>${hackathon}</strong>.</li>
+          <li>Navigate to the <strong>Join Team</strong> option.</li>
+          <li>Enter the six-digit invite code shown above: <strong style="font-family: monospace; color: #1E3A8A;">${code}</strong>.</li>
+          <li>Follow the instructions to complete joining or submit a join request.</li>
+        </ol>
+      </div>
+
+      ${
+        joinLink
+          ? `<div style="text-align: center; margin: 24px 0;">
+              <a href="${joinLink}" style="display: inline-block; padding: 12px 28px; background: #FF4D26; color: #FFFFFF; text-decoration: none; border-radius: 8px; font-weight: bold; font-size: 15px; box-shadow: 0 2px 4px rgba(0,0,0,0.1);">
+                Open HackHub & Join Team
+              </a>
+            </div>`
+          : ""
+      }
+
+      <div style="background: #FEF3C7; border-left: 4px solid #F59E0B; padding: 10px 14px; border-radius: 4px; margin: 20px 0;">
+        <p style="margin: 0; font-size: 12px; color: #92400E; line-height: 1.5;">
+          <strong>Notice:</strong> Joining is subject to hackathon eligibility, team capacity, and the organizer's team-finalization status.
+        </p>
+      </div>
+
+      <p style="font-size: 14px; color: #4B5563; margin-top: 20px;">
+        We look forward to seeing you collaborate!
+      </p>
+
+      <hr style="border: none; border-top: 1px solid #E5E7EB; margin: 24px 0;" />
+
+      <p style="font-size: 13px; color: #6B7280; margin: 0;">
+        Best regards,<br />
+        <strong>HackHub Team</strong>
+      </p>
+    </div>
+  `;
+
+  return { subject, text, html };
+};
+
+// ---------------------------------------------
+// sendTeamInvitationEmail — triggered when a team leader invites a teammate via email (Dual Invitation System)
+// ---------------------------------------------
+const sendTeamInvitationEmail = async (params) => {
+  const { toEmail } = params;
+  const { subject, text, html } = generateTeamInvitationEmail(params);
+  return await sendEmail({ to: toEmail, subject, html, text });
+};
+
+// ---------------------------------------------
 // testEmailDelivery — diagnostic tool for testing HTTPS provider connection
 // ---------------------------------------------
 const testEmailDelivery = async ({ toEmail } = {}) => {
@@ -450,6 +574,8 @@ module.exports = {
   sendWelcomeEmail,
   sendRoundStartEmail,
   sendMemberRemovedEmail,
+  sendTeamInvitationEmail,
+  generateTeamInvitationEmail,
   testEmailDelivery,
   getEmailProviderStatus,
   isSmtpConfigured,

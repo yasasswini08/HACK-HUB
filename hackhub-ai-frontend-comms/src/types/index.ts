@@ -399,6 +399,16 @@ export interface Team {
     previousMember?: any;
     timestamp: string;
   }>;
+  invitations?: Array<{
+    _id?: string;
+    recipientEmail: string;
+    recipient?: any;
+    recipientName?: string;
+    status: "pending" | "accepted" | "rejected" | "cancelled" | "expired";
+    inviteCode?: string;
+    sentAt: string;
+    emailStatus?: string;
+  }>;
   createdAt: string;
   updatedAt: string;
 }

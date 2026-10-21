@@ -11,7 +11,7 @@ import { Dialog } from "@/components/ui/Dialog";
 import { Input } from "@/components/ui/Input";
 import { Label } from "@/components/ui/Label";
 import type { Hackathon, LifecycleStage, ReviewRound, Team, Registration, Submission, LifecycleEvent } from "@/types";
-import { formatDate, cn } from "@/lib/utils";
+import { formatDate, cn, toLocalDateTimeInput, fromLocalDateTimeInput } from "@/lib/utils";
 
 export interface LifecycleCommandCenterProps {
   hackathon: Hackathon;
@@ -24,6 +24,7 @@ export interface LifecycleCommandCenterProps {
   onTransition?: (targetStage: LifecycleStage, reason?: string) => Promise<void>;
   onNavigateSection?: (section: any) => void;
   onUpdateDates?: (dates: { start?: string; deadline?: string }) => Promise<void>;
+  onOpenEditDates?: () => void;
   toast: (msg: string, tone?: "success" | "error" | "info") => void;
 }
 
@@ -56,6 +57,7 @@ export function LifecycleCommandCenter({
   onTransition,
   onNavigateSection,
   onUpdateDates,
+  onOpenEditDates,
   toast,
 }: LifecycleCommandCenterProps) {
   // Modal states
@@ -67,10 +69,10 @@ export function LifecycleCommandCenter({
 
   // Edit dates state
   const [editStartDate, setEditStartDate] = useState(
-    h.registrationStartAt ? new Date(h.registrationStartAt).toISOString().slice(0, 16) : ""
+    toLocalDateTimeInput(h.registrationStartAt)
   );
   const [editEndDate, setEditEndDate] = useState(
-    h.registrationDeadline ? new Date(h.registrationDeadline).toISOString().slice(0, 16) : ""
+    toLocalDateTimeInput(h.registrationDeadline)
   );
 
   // ─────────────────────────────────────────────
@@ -465,14 +467,20 @@ export function LifecycleCommandCenter({
       toast("Please provide both start and end dates", "error");
       return;
     }
-    if (new Date(editStartDate) >= new Date(editEndDate)) {
-      toast("Start date must be before end date", "error");
+    const isoStart = fromLocalDateTimeInput(editStartDate);
+    const isoDeadline = fromLocalDateTimeInput(editEndDate);
+    if (!isoStart || !isoDeadline) {
+      toast("Please enter valid dates and times", "error");
+      return;
+    }
+    if (new Date(isoStart) >= new Date(isoDeadline)) {
+      toast("Start date must be before deadline", "error");
       return;
     }
     if (onUpdateDates) {
       await onUpdateDates({
-        start: new Date(editStartDate).toISOString(),
-        deadline: new Date(editEndDate).toISOString(),
+        start: isoStart,
+        deadline: isoDeadline,
       });
       setShowEditStage(false);
     } else {
@@ -506,15 +514,28 @@ export function LifecycleCommandCenter({
             </div>
           </div>
 
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => setShowAuditTrail(true)}
-            className="rounded-full border-2 border-[var(--hackhub-ink)] text-xs font-bold text-[#1F2937] hover:bg-[#F0F9FF] shadow-[2px_2px_0_var(--hackhub-ink)] self-start sm:self-auto flex items-center gap-1.5"
-          >
-            <Clock className="h-3.5 w-3.5" /> View audit trail
-          </Button>
+          <div className="flex items-center gap-2 self-start sm:self-auto">
+            {onOpenEditDates && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={onOpenEditDates}
+                className="rounded-full border-2 border-[var(--hackhub-ink)] text-xs font-bold text-[#1F2937] hover:bg-[#F0F9FF] shadow-[2px_2px_0_var(--hackhub-ink)] flex items-center gap-1.5"
+              >
+                <Calendar className="h-3.5 w-3.5 text-[#0284C7]" /> Edit dates
+              </Button>
+            )}
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setShowAuditTrail(true)}
+              className="rounded-full border-2 border-[var(--hackhub-ink)] text-xs font-bold text-[#1F2937] hover:bg-[#F0F9FF] shadow-[2px_2px_0_var(--hackhub-ink)] flex items-center gap-1.5"
+            >
+              <Clock className="h-3.5 w-3.5" /> View audit trail
+            </Button>
+          </div>
         </div>
 
         {/* Horizontal Cards Scrollable Grid */}
@@ -883,14 +904,14 @@ export function LifecycleCommandCenter({
           </div>
 
           {/* Action button */}
-          <div className="mt-6 pt-4 border-t border-gray-100">
+          <div className="mt-6 pt-4 border-t border-gray-100 space-y-2">
             {nextStage ? (
               <Button
                 type="button"
                 onClick={() => setConfirmAdvanceStage(nextStage)}
                 className="w-full bg-[#18181B] hover:bg-black text-white py-2.5 rounded-xl font-bold text-xs flex items-center justify-center gap-2 transition-colors shadow-[2px_2px_0_var(--hackhub-ink)]"
               >
-                Edit Stage <ArrowRight className="h-3.5 w-3.5" />
+                Advance Stage <ArrowRight className="h-3.5 w-3.5" />
               </Button>
             ) : (
               <Button
@@ -900,6 +921,18 @@ export function LifecycleCommandCenter({
                 className="w-full text-xs font-bold"
               >
                 Finished
+              </Button>
+            )}
+
+            {onOpenEditDates && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={onOpenEditDates}
+                className="w-full text-xs font-bold border-gray-300 hover:bg-gray-50 flex items-center justify-center gap-1.5"
+              >
+                <Calendar className="h-3.5 w-3.5 text-[#0284C7]" /> Edit Schedule & Dates
               </Button>
             )}
           </div>

@@ -91,6 +91,7 @@ export interface StudentWorkspaceData {
     bannerUrl?: string;
     status: string;
     lifecycleStage: string;
+    teamsFormed?: boolean;
     evaluationCriteria?: Array<{ name: string; weight: number; description?: string }>;
     resources?: HackathonResource[];
     minTeamSize?: number;
@@ -252,6 +253,7 @@ export interface StudentWorkspaceData {
   activityStream: WorkspaceActivityItem[];
   lifecycleStages: WorkspaceLifecycleStage[];
   isLeader?: boolean;
+  resolvedLeaderUser?: any;
 }
 
 export interface AssistantResponse {

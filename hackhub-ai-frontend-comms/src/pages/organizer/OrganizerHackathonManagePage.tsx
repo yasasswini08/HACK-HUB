@@ -63,7 +63,7 @@ import { teamsApi } from "@/api/teams";
 import { usePublishResults, useLatestResults } from "@/hooks/useResults";
 import { useLeaderboard } from "@/hooks/useAIReports";
 import { useHackathonSubmissions } from "@/hooks/useSubmissions";
-import { formatDate, cn, isValidEmail, normalizeEmail, extractId } from "@/lib/utils";
+import { formatDate, cn, isValidEmail, normalizeEmail, extractId, toLocalDateTimeInput, fromLocalDateTimeInput } from "@/lib/utils";
 import { useToast } from "@/hooks/useToast";
 import {
   useJudgeAccounts as useJudgeAccountsHook,
@@ -80,6 +80,7 @@ import { OrganizerEvaluationConfigSection } from "@/components/organizer-workspa
 import { OrganizerAIReportsSection } from "@/components/organizer-workspace/OrganizerAIReportsSection";
 import { OrganizerSubmissionsSection } from "@/components/organizer-workspace/OrganizerSubmissionsSection";
 import { OrganizerGithubRequestsSection } from "@/components/organizer-workspace/OrganizerGithubRequestsSection";
+import { HackathonScheduleCard } from "@/components/organizer-workspace/HackathonScheduleCard";
 
 
 // Mirrors backend/HackHub-AI/services/lifecycleService.js
@@ -440,28 +441,11 @@ function OverviewTab({
     }
   };
 
-  const toLocalInputValue = (dateStr?: string | null) => {
-    if (!dateStr) return "";
-    try {
-      const d = new Date(dateStr);
-      if (isNaN(d.getTime())) return "";
-      const pad = (n: number) => String(n).padStart(2, "0");
-      const year = d.getFullYear();
-      const month = pad(d.getMonth() + 1);
-      const day = pad(d.getDate());
-      const hours = pad(d.getHours());
-      const minutes = pad(d.getMinutes());
-      return `${year}-${month}-${day}T${hours}:${minutes}`;
-    } catch {
-      return "";
-    }
-  };
-
   const openEditDates = () => {
-    setRegStartInput(toLocalInputValue(h.registrationStartAt));
-    setRegEndInput(toLocalInputValue(h.registrationDeadline));
-    setHackStartInput(toLocalInputValue(h.hackathonStart));
-    setHackEndInput(toLocalInputValue(h.hackathonEnd));
+    setRegStartInput(toLocalDateTimeInput(h.registrationStartAt));
+    setRegEndInput(toLocalDateTimeInput(h.registrationDeadline));
+    setHackStartInput(toLocalDateTimeInput(h.hackathonStart));
+    setHackEndInput(toLocalDateTimeInput(h.hackathonEnd));
     setEditDatesOpen(true);
   };
 
@@ -470,14 +454,19 @@ function OverviewTab({
       return toast("All 4 dates are required (Registration Start, Deadline, Hackathon Start, End)", "error");
     }
 
-    const regStart = new Date(regStartInput);
-    const regEnd = new Date(regEndInput);
-    const hackStart = new Date(hackStartInput);
-    const hackEnd = new Date(hackEndInput);
+    const regStartIso = fromLocalDateTimeInput(regStartInput);
+    const regEndIso = fromLocalDateTimeInput(regEndInput);
+    const hackStartIso = fromLocalDateTimeInput(hackStartInput);
+    const hackEndIso = fromLocalDateTimeInput(hackEndInput);
 
-    if (isNaN(regStart.getTime()) || isNaN(regEnd.getTime()) || isNaN(hackStart.getTime()) || isNaN(hackEnd.getTime())) {
+    if (!regStartIso || !regEndIso || !hackStartIso || !hackEndIso) {
       return toast("Please enter valid dates and times", "error");
     }
+
+    const regStart = new Date(regStartIso);
+    const regEnd = new Date(regEndIso);
+    const hackStart = new Date(hackStartIso);
+    const hackEnd = new Date(hackEndIso);
 
     if (regStart >= regEnd) {
       return toast("Registration start must precede registration deadline", "error");
@@ -491,10 +480,10 @@ function OverviewTab({
 
     try {
       await updateHackathonMut.mutateAsync({
-        registrationStartAt: regStart.toISOString(),
-        registrationDeadline: regEnd.toISOString(),
-        hackathonStart: hackStart.toISOString(),
-        hackathonEnd: hackEnd.toISOString(),
+        registrationStartAt: regStartIso,
+        registrationDeadline: regEndIso,
+        hackathonStart: hackStartIso,
+        hackathonEnd: hackEndIso,
         reason: "Registration and hackathon dates updated by organizer",
       });
       toast("Registration and hackathon dates updated successfully", "success");
@@ -517,6 +506,7 @@ function OverviewTab({
         isTransitioning={transitionMut.isPending}
         onTransition={handleTransition}
         onNavigateSection={onNavigateSection}
+        onOpenEditDates={openEditDates}
         onUpdateDates={async ({ start, deadline }) => {
           try {
             await updateHackathonMut.mutateAsync({
@@ -531,6 +521,9 @@ function OverviewTab({
         }}
         toast={toast}
       />
+
+      {/* 2. Hackathon Schedule & Deadlines (Editable Settings Card) */}
+      <HackathonScheduleCard hackathon={h} toast={toast} />
 
       {/* Quick Action Jump Cards */}
       {onNavigateSection && (
@@ -1111,11 +1104,12 @@ function TeamsTab({
   const registrations = registrationsData?.registrations ?? [];
   const soloRegistrations = registrations.filter((r) => !r.team);
   const inTeamRegistrations = registrations.filter((r) => !!r.team);
-  const finalizedTeams = teams.filter((t) => t.isFinalized || t.status === "active");
-  const formingTeams = teams.filter((t) => !t.isFinalized && t.status !== "active");
+  const finalizedTeams = teams.filter((t) => t.isFinalized === true);
+  const formingTeams = teams.filter((t) => !t.isFinalized);
 
   const isRosterFinalized = Boolean(
-    finalizationData?.finalizationState === "finalized" ||
+    (teams.length > 0 && finalizedTeams.length === teams.length && (h.teamsFormed || finalizationData?.finalizationState === "finalized")) ||
+      h.lifecycleStage === "problem_allocation" ||
       h.lifecycleStage === "hackathon_active" ||
       h.lifecycleStage === "evaluation" ||
       h.lifecycleStage === "results" ||
@@ -1124,8 +1118,8 @@ function TeamsTab({
 
   // Filtered teams for diagnostic view
   const filteredTeams = teams.filter((t) => {
-    if (filterMode === "finalized" && !t.isFinalized && t.status !== "active") return false;
-    if (filterMode === "pending" && (t.isFinalized || t.status === "active")) return false;
+    if (filterMode === "finalized" && !t.isFinalized) return false;
+    if (filterMode === "pending" && t.isFinalized) return false;
     if (filterMode === "solo") return false;
 
     if (!searchQuery.trim()) return true;
@@ -1282,15 +1276,14 @@ function TeamsTab({
     });
   };
 
-  const handleOpenFinalizeModal = () => {
+  const handleOpenFinalizeModal = async () => {
     setFinalizeError(null);
-    const invalidIds = teams
-      .filter((t) => {
-        const count = (t.members || []).length;
-        return count < minTeamSize || count > maxTeamSize;
-      })
-      .map((t) => t._id);
-    setExpandedPreviewTeamIds(new Set(invalidIds.length > 0 ? invalidIds : teams.map((t) => t._id)));
+    try {
+      await Promise.all([refetchTeams(), refetchFinalization()]);
+    } catch {
+      // safe fallback
+    }
+    setExpandedPreviewTeamIds(new Set(teams.map((t) => t._id)));
     setFinalizeModalOpen(true);
   };
 
@@ -1365,32 +1358,51 @@ function TeamsTab({
           </p>
         </div>
 
-        <div className="flex items-center gap-1.5 rounded-xl border-2 border-[var(--hackhub-ink)] bg-white p-1 shadow-[2px_2px_0_var(--hackhub-ink)]">
-          <button
-            type="button"
-            onClick={() => setActiveTab("roster")}
-            className={cn(
-              "rounded-lg px-3 py-1.5 text-xs font-bold transition-all",
-              activeTab === "roster"
-                ? "bg-[var(--hackhub-orange)] text-white shadow-sm"
-                : "text-gray-600 hover:text-gray-900"
-            )}
-          >
-            Teams & Members
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab("lifecycle")}
-            className={cn(
-              "rounded-lg px-3 py-1.5 text-xs font-bold transition-all flex items-center gap-1.5",
-              activeTab === "lifecycle"
-                ? "bg-[var(--hackhub-ink)] text-white shadow-sm"
-                : "text-gray-600 hover:text-gray-900"
-            )}
-          >
-            <Sparkles className="h-3.5 w-3.5 text-amber-400" />
-            Team Finalization & AI
-          </button>
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex items-center gap-1.5 rounded-xl border-2 border-[var(--hackhub-ink)] bg-white p-1 shadow-[2px_2px_0_var(--hackhub-ink)]">
+            <button
+              type="button"
+              onClick={() => setActiveTab("roster")}
+              className={cn(
+                "rounded-lg px-3 py-1.5 text-xs font-bold transition-all",
+                activeTab === "roster"
+                  ? "bg-[var(--hackhub-orange)] text-white shadow-sm"
+                  : "text-gray-600 hover:text-gray-900"
+              )}
+            >
+              Teams & Members
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab("lifecycle")}
+              className={cn(
+                "rounded-lg px-3 py-1.5 text-xs font-bold transition-all flex items-center gap-1.5",
+                activeTab === "lifecycle"
+                  ? "bg-[var(--hackhub-ink)] text-white shadow-sm"
+                  : "text-gray-600 hover:text-gray-900"
+              )}
+            >
+              <Sparkles className="h-3.5 w-3.5 text-amber-400" />
+              Team Finalization & AI
+            </button>
+          </div>
+
+          {isRosterFinalized ? (
+            <div className="flex items-center gap-2 rounded-xl bg-emerald-50 border-2 border-emerald-300 px-3.5 py-1.5 text-xs text-emerald-800 font-bold shadow-sm">
+              <Lock className="h-4 w-4 text-emerald-600" />
+              <span>All Teams Finalized</span>
+              <span className="text-[10px] font-mono bg-emerald-200/80 text-emerald-800 px-1.5 py-0.5 rounded font-bold">LOCKED</span>
+            </div>
+          ) : (
+            <Button
+              type="button"
+              onClick={handleOpenFinalizeModal}
+              disabled={finalizeRosterMut.isPending || teams.length === 0}
+              className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs gap-1.5 shadow-[2px_2px_0_var(--hackhub-ink)] border-2 border-[var(--hackhub-ink)] px-4 py-2 transition-all hover:-translate-y-0.5 active:translate-y-0"
+            >
+              <Lock className="h-4 w-4" /> Finalize All Teams
+            </Button>
+          )}
         </div>
       </div>
 
@@ -1416,13 +1428,27 @@ function TeamsTab({
                 Review all registered participants, formed teams, and solo unassigned students. Looking to run AI matching or finalize rosters?
               </p>
             </div>
-            <Button
-              size="sm"
-              onClick={() => setActiveTab("lifecycle")}
-              className="bg-[#0284C7] hover:bg-[#0369A1] text-white font-bold text-xs shrink-0 gap-1.5"
-            >
-              <Sparkles className="h-3.5 w-3.5" /> Open Team Finalization & AI
-            </Button>
+            <div className="flex items-center gap-2 shrink-0">
+              <Button
+                size="sm"
+                onClick={() => setActiveTab("lifecycle")}
+                variant="outline"
+                className="font-bold text-xs gap-1.5 border-gray-300 hover:bg-white"
+              >
+                <Sparkles className="h-3.5 w-3.5 text-indigo-600" /> Open AI Matching
+              </Button>
+              {!isRosterFinalized && (
+                <Button
+                  size="sm"
+                  type="button"
+                  onClick={handleOpenFinalizeModal}
+                  disabled={finalizeRosterMut.isPending || teams.length === 0}
+                  className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs gap-1.5 shadow-[2px_2px_0_var(--hackhub-ink)] border-2 border-[var(--hackhub-ink)]"
+                >
+                  <Lock className="h-3.5 w-3.5" /> Finalize All Teams
+                </Button>
+              )}
+            </div>
           </div>
 
           {/* Diagnostic Metrics Cards */}
@@ -2356,6 +2382,7 @@ function TeamsTab({
         onClose={() => setReassignStep(null)}
         title="Assign Participant to Team"
         description="Select an eligible destination team for this participant."
+        zIndex={100}
       >
         <div className="space-y-4 p-1 text-xs">
           {/* Selected Participant & Source Team Card */}
@@ -2445,6 +2472,7 @@ function TeamsTab({
         onClose={() => !reassignMemberMut.isPending && setReassignStep(null)}
         title="Confirm Participant Reassignment"
         description="Review and confirm the member reassignment."
+        zIndex={100}
       >
         <div className="space-y-4 p-1 text-xs">
           {/* Visual Move Banner */}
@@ -2543,6 +2571,7 @@ function TeamsTab({
         onClose={() => !finalizeRosterMut.isPending && setFinalizeConfirmOpen(false)}
         title="Confirm Finalization"
         description="Lock team membership across the entire hackathon"
+        zIndex={100}
       >
         <div className="space-y-4 p-1 text-xs">
           <div className="rounded-xl border-2 border-amber-300 bg-amber-50 p-3.5 text-amber-950 space-y-1.5">
