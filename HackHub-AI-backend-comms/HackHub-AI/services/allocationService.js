@@ -26,10 +26,48 @@ const ProblemStatement = require("../models/ProblemStatement");
 const ProblemAllocation = require("../models/ProblemAllocation");
 const { notifyMany } = require("./notificationService");
 
-const fail = (message, statusCode = 400) => {
+const fail = (message, statusCode = 400, code = null) => {
   const err = new Error(message);
   err.statusCode = statusCode;
+  if (code) err.code = code;
   return err;
+};
+
+// Stages where team finalization should be treated as complete
+const FINALIZED_LIFECYCLE_STAGES = [
+  "team_finalization",
+  "hackathon_active",
+  "problem_allocation",
+  "evaluation",
+  "results",
+  "completed",
+];
+
+// Helper to reconcile team finalization and hackathon.teamsFormed
+const reconcileTeamFinalization = async (hackathon) => {
+  if (FINALIZED_LIFECYCLE_STAGES.includes(hackathon.lifecycleStage) || hackathon.teamsFormed) {
+    const unreconciledFilter = {
+      hackathon: hackathon._id,
+      status: { $nin: ["eliminated", "disqualified"] },
+      $or: [{ status: { $ne: "active" } }, { isFinalized: { $ne: true } }],
+    };
+
+    const unreconciledCount = await Team.countDocuments(unreconciledFilter);
+    if (unreconciledCount > 0) {
+      await Team.updateMany(unreconciledFilter, {
+        $set: {
+          status: "active",
+          isFinalized: true,
+          finalizedAt: new Date(),
+        },
+      });
+    }
+
+    if (!hackathon.teamsFormed) {
+      hackathon.teamsFormed = true;
+      await Hackathon.findByIdAndUpdate(hackathon._id, { teamsFormed: true });
+    }
+  }
 };
 
 // ---------------------------------------------
@@ -104,28 +142,115 @@ const generatePreview = async (hackathonId, organizerId, strategyOverride) => {
     throw fail("Invalid allocation strategy", 400);
   }
 
-  // Only teams that are finalized and don't already have
-  // a problem assigned are eligible. Teams with status
-  // "forming" haven't been through the organizer's team
-  // finalization step yet and are deliberately excluded —
-  // allocating a problem to an incomplete team would be
-  // premature.
-  const teams = await Team.find({ hackathon: hackathonId, status: "active", assignedProblem: null }).populate(
-    "members",
-    "name email skills interests preferredDomain"
-  );
+  // 1. Auto-reconcile team finalization state if lifecycle stage indicates
+  // team finalization has occurred or is in progress
+  await reconcileTeamFinalization(hackathon);
 
-  if (teams.length === 0) {
-    throw fail("No finalized teams without a problem assignment were found. Form/finalize teams first.", 400);
+  // 2. Fetch all participating teams (excluding eliminated/disqualified)
+  const participatingTeams = await Team.find({
+    hackathon: hackathonId,
+    status: { $nin: ["eliminated", "disqualified"] },
+  }).populate("members", "name email skills interests preferredDomain");
+
+  // If no participating teams exist, determine specific blocker
+  if (participatingTeams.length === 0) {
+    const totalTeams = await Team.countDocuments({ hackathon: hackathonId });
+    if (totalTeams === 0) {
+      throw fail(
+        "No teams have been formed for this hackathon yet. Teams must be formed and finalized before allocating problem statements.",
+        400,
+        "NO_TEAMS_FOUND"
+      );
+    }
+    const allTeams = await Team.find({ hackathon: hackathonId }, "teamName status isFinalized");
+    const statuses = allTeams.map((t) => `${t.teamName || "Team"}: status="${t.status}"`).join(", ");
+    throw fail(
+      `No active eligible teams found for allocation. Current team statuses: ${statuses}. Form or activate teams first.`,
+      400,
+      "NO_ELIGIBLE_TEAMS"
+    );
   }
 
+  // 3. Check for active problem statements in Problem Statement Bank
   const problems = await ProblemStatement.find({ hackathons: hackathonId, status: "active" });
   if (problems.length === 0) {
-    throw fail("No active problems are associated with this hackathon. Add problems to the bank first.", 400);
+    throw fail(
+      "No active problem statements are associated with this hackathon. Please activate or add problem statements in the Problem Statement Bank before generating an allocation.",
+      400,
+      "NO_ACTIVE_PROBLEMS"
+    );
   }
 
-  // Track remaining capacity per problem (null = unlimited).
-  const remainingCapacity = new Map(problems.map((p) => [p._id.toString(), p.capacity]));
+  // 4. Partition teams into alreadyAssigned and unassigned
+  const alreadyAssigned = participatingTeams.filter((t) => t.assignedProblem != null);
+  const unassignedTeams = participatingTeams.filter((t) => !t.assignedProblem);
+
+  // 5. If ALL eligible teams already have problem statements assigned
+  if (unassignedTeams.length === 0) {
+    let existingAlloc = await ProblemAllocation.findOne({
+      hackathon: hackathonId,
+      status: { $in: ["confirmed", "preview"] },
+    })
+      .sort({ updatedAt: -1 })
+      .populate("entries.team", "teamName teamNumber members")
+      .populate("entries.problem", "title code domain difficulty");
+
+    if (!existingAlloc) {
+      // Synthesize a confirmed allocation document so it is persisted
+      const entries = alreadyAssigned.map((team) => ({
+        team: team._id,
+        problem: team.assignedProblem,
+        matchReasons: ["Existing problem assignment"],
+        conflict: false,
+        conflictReason: "",
+      }));
+
+      existingAlloc = await ProblemAllocation.create({
+        hackathon: hackathonId,
+        strategy,
+        entries,
+        status: "confirmed",
+        generatedBy: organizerId,
+        confirmedBy: organizerId,
+        confirmedAt: new Date(),
+      });
+
+      existingAlloc = await ProblemAllocation.findById(existingAlloc._id)
+        .populate("entries.team", "teamName teamNumber members")
+        .populate("entries.problem", "title code domain difficulty");
+    }
+
+    if (hackathon.problemAllocationStatus !== "confirmed") {
+      hackathon.problemAllocationStatus = "confirmed";
+      await Hackathon.findByIdAndUpdate(hackathonId, { problemAllocationStatus: "confirmed" });
+    }
+
+    return {
+      allocation: existingAlloc,
+      unassignedCount: 0,
+      allAssigned: true,
+      message: "All eligible teams already have problem statements assigned. No additional assignments are needed.",
+    };
+  }
+
+  // 6. Calculate remaining capacity per problem taking into account alreadyAssigned teams
+  const assignedCounts = new Map();
+  for (const t of alreadyAssigned) {
+    const pId = t.assignedProblem.toString();
+    assignedCounts.set(pId, (assignedCounts.get(pId) || 0) + 1);
+  }
+
+  const remainingCapacity = new Map(
+    problems.map((p) => {
+      const pId = p._id.toString();
+      if (p.capacity === null || p.capacity === undefined) {
+        return [pId, null];
+      }
+      const used = assignedCounts.get(pId) || 0;
+      return [pId, Math.max(0, p.capacity - used)];
+    })
+  );
+
   const useCapacity = (problemId) => {
     const remaining = remainingCapacity.get(problemId);
     if (remaining === null || remaining === undefined) return true; // unlimited
@@ -133,6 +258,7 @@ const generatePreview = async (hackathonId, organizerId, strategyOverride) => {
     remainingCapacity.set(problemId, remaining - 1);
     return true;
   };
+
   const hasCapacity = (problemId) => {
     const remaining = remainingCapacity.get(problemId);
     return remaining === null || remaining === undefined || remaining > 0;
@@ -140,11 +266,22 @@ const generatePreview = async (hackathonId, organizerId, strategyOverride) => {
 
   const entries = [];
 
+  // Preserve existing assignments in preview entries so the complete allocation roster is visible
+  for (const t of alreadyAssigned) {
+    entries.push({
+      team: t._id,
+      problem: t.assignedProblem,
+      matchReasons: ["Existing assigned problem (preserved)"],
+      conflict: false,
+      conflictReason: "",
+    });
+  }
+
+  // 7. Match unassigned teams
   if (strategy === "random") {
     const shuffledProblems = shuffle(problems);
     let pIdx = 0;
-    for (const team of shuffle(teams)) {
-      // Find the next problem (cycling) that still has capacity.
+    for (const team of shuffle(unassignedTeams)) {
       let attempts = 0;
       while (
         attempts < shuffledProblems.length &&
@@ -166,13 +303,16 @@ const generatePreview = async (hackathonId, organizerId, strategyOverride) => {
       const problem = shuffledProblems[pIdx % shuffledProblems.length];
       pIdx++;
       useCapacity(problem._id.toString());
-      entries.push({ team: team._id, problem: problem._id, matchReasons: ["Randomly assigned"], conflict: false });
+      entries.push({
+        team: team._id,
+        problem: problem._id,
+        matchReasons: ["Randomly assigned"],
+        conflict: false,
+        conflictReason: "",
+      });
     }
   } else {
-    // skill_based / preference_based / ai_powered all use
-    // the same greedy best-match algorithm, differing only
-    // in how scoreMatch() weighs skills vs domain.
-    for (const team of teams) {
+    for (const team of unassignedTeams) {
       const profile = buildTeamProfile(team);
       const ranked = problems
         .filter((p) => hasCapacity(p._id.toString()))
@@ -206,13 +346,8 @@ const generatePreview = async (hackathonId, organizerId, strategyOverride) => {
     }
   }
 
-  // Entries with problem: null (ran out of capacity
-  // entirely) are dropped from the persisted allocation —
-  // they're surfaced to the organizer via the conflict
-  // count in the response instead, since a null problem
-  // ref isn't valid against the schema.
   const validEntries = entries.filter((e) => e.problem !== null);
-  const unassignedCount = entries.length - validEntries.length;
+  const unassignedCount = entries.filter((e) => e.problem === null).length;
 
   const allocation = await ProblemAllocation.create({
     hackathon: hackathonId,
@@ -229,7 +364,7 @@ const generatePreview = async (hackathonId, organizerId, strategyOverride) => {
     .populate("entries.team", "teamName teamNumber members")
     .populate("entries.problem", "title code domain difficulty");
 
-  return { allocation: populated, unassignedCount };
+  return { allocation: populated, unassignedCount, allAssigned: false };
 };
 
 // ---------------------------------------------
@@ -263,10 +398,17 @@ const confirmAllocation = async (hackathonId, organizerId, allocationId) => {
   await allocation.save();
 
   for (const entry of allocation.entries) {
-    await Team.findByIdAndUpdate(entry.team, { assignedProblem: entry.problem });
+    if (entry.problem) {
+      await Team.findByIdAndUpdate(entry.team, {
+        assignedProblem: entry.problem,
+        isFinalized: true,
+        status: "active",
+      });
+    }
   }
 
   hackathon.problemAllocationStatus = "confirmed";
+  hackathon.teamsFormed = true;
   await hackathon.save();
 
   // Notify every member of every allocated team.
@@ -299,14 +441,46 @@ const confirmAllocation = async (hackathonId, organizerId, allocationId) => {
 // ---------------------------------------------
 const getActiveAllocation = async (hackathonId) => {
   const confirmed = await ProblemAllocation.findOne({ hackathon: hackathonId, status: "confirmed" })
+    .sort({ updatedAt: -1 })
     .populate("entries.team", "teamName teamNumber")
     .populate("entries.problem", "title code domain difficulty");
   if (confirmed) return confirmed;
 
-  return ProblemAllocation.findOne({ hackathon: hackathonId, status: "preview" })
+  const preview = await ProblemAllocation.findOne({ hackathon: hackathonId, status: "preview" })
     .sort({ createdAt: -1 })
     .populate("entries.team", "teamName teamNumber")
     .populate("entries.problem", "title code domain difficulty");
+  if (preview) return preview;
+
+  // Synthesize allocation if teams already have assignedProblem
+  const assignedTeams = await Team.find({
+    hackathon: hackathonId,
+    assignedProblem: { $ne: null },
+    status: { $nin: ["eliminated", "disqualified"] },
+  })
+    .populate("assignedProblem", "title code domain difficulty")
+    .populate("members", "name email");
+
+  if (assignedTeams.length > 0) {
+    return {
+      _id: "active-assigned",
+      hackathon: hackathonId,
+      status: "confirmed",
+      strategy: "assigned",
+      entries: assignedTeams.map((t) => ({
+        _id: t._id,
+        team: { _id: t._id, teamName: t.teamName, teamNumber: t.teamNumber },
+        problem: t.assignedProblem,
+        matchReasons: ["Assigned problem statement"],
+        conflict: false,
+        conflictReason: "",
+      })),
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    };
+  }
+
+  return null;
 };
 
 module.exports = { generatePreview, confirmAllocation, getActiveAllocation };

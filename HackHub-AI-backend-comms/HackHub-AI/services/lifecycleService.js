@@ -253,6 +253,26 @@ const transitionLifecycle = async (hackathonId, organizerId, targetStage, reason
       hackathon.registrationOverride = "closed_early";
       await hackathon.save();
     }
+    if (["hackathon_active", "problem_allocation"].includes(resolvedTarget)) {
+      if (!hackathon.teamsFormed) {
+        hackathon.teamsFormed = true;
+        await Hackathon.findByIdAndUpdate(hackathon._id, { teamsFormed: true });
+      }
+      await Team.updateMany(
+        {
+          hackathon: hackathon._id,
+          status: { $nin: ["eliminated", "disqualified"] },
+          $or: [{ status: { $ne: "active" } }, { isFinalized: { $ne: true } }],
+        },
+        {
+          $set: {
+            status: "active",
+            isFinalized: true,
+            finalizedAt: new Date(),
+          },
+        }
+      );
+    }
     return {
       hackathon,
       currentStage: resolvedTarget,
@@ -336,6 +356,25 @@ const transitionLifecycle = async (hackathonId, organizerId, targetStage, reason
   // If entering hackathon_active, stamp actualStartedAt
   if (resolvedTarget === "hackathon_active" && !hackathon.actualStartedAt) {
     hackathon.actualStartedAt = new Date();
+  }
+
+  // Reconcile teams and teamsFormed when entering hackathon_active or problem_allocation
+  if (["hackathon_active", "problem_allocation"].includes(resolvedTarget)) {
+    await Team.updateMany(
+      {
+        hackathon: hackathon._id,
+        status: { $nin: ["eliminated", "disqualified"] },
+        $or: [{ status: { $ne: "active" } }, { isFinalized: { $ne: true } }],
+      },
+      {
+        $set: {
+          status: "active",
+          isFinalized: true,
+          finalizedAt: new Date(),
+        },
+      }
+    );
+    hackathon.teamsFormed = true;
   }
 
   await hackathon.save();

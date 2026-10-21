@@ -12,12 +12,12 @@ const allocationService = require("../services/allocationService");
 // @access Private — Organizer only
 const preview = async (req, res, next) => {
   try {
-    const { allocation, unassignedCount } = await allocationService.generatePreview(
+    const { allocation, unassignedCount, allAssigned, message } = await allocationService.generatePreview(
       req.params.hackathonId,
       req.user._id,
       req.body.strategy
     );
-    res.status(201).json({ success: true, allocation, unassignedCount });
+    res.status(200).json({ success: true, allocation, unassignedCount, allAssigned, message });
   } catch (error) {
     next(error);
   }

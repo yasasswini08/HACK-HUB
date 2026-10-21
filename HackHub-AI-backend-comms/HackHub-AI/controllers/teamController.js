@@ -1625,6 +1625,26 @@ const getFinalizationStatus = async (req, res, next) => {
       team: null,
     }).populate("student", "name email skills technologyPreferences domainInterests preferredDomain experienceLevel");
 
+    if (["hackathon_active", "problem_allocation", "evaluation", "results", "completed"].includes(hackathon.lifecycleStage) || hackathon.teamsFormed) {
+      const hasUnreconciled = teams.some((t) => !t.isFinalized || t.status === "forming");
+      if (hasUnreconciled) {
+        await Team.updateMany(
+          { hackathon: hackathonId, status: { $nin: ["eliminated", "disqualified"] } },
+          { $set: { isFinalized: true, status: "active", finalizedAt: new Date() } }
+        );
+        if (!hackathon.teamsFormed) {
+          hackathon.teamsFormed = true;
+          await Hackathon.findByIdAndUpdate(hackathonId, { teamsFormed: true });
+        }
+        teams.forEach((t) => {
+          if (t.status !== "eliminated" && t.status !== "disqualified") {
+            t.isFinalized = true;
+            t.status = "active";
+          }
+        });
+      }
+    }
+
     const totalTeams = teams.length;
     const finalizedCount = teams.filter((t) => t.isFinalized === true).length;
     const formingCount = teams.filter((t) => !t.isFinalized).length;

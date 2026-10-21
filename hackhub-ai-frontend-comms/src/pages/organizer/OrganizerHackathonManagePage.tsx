@@ -2643,6 +2643,7 @@ function ProblemsTab({
   const { data: allocationData, isLoading: allocLoading } = useActiveAllocation(hackathonId);
   const previewMut = useGenerateAllocationPreview(hackathonId);
   const confirmMut = useConfirmAllocation(hackathonId);
+  const { data: teamsData, refetch: refetchTeams } = useHackathonTeams(hackathonId);
 
   const [showForm, setShowForm] = useState(false);
   const [showLibraryModal, setShowLibraryModal] = useState(false);
@@ -2652,6 +2653,11 @@ function ProblemsTab({
 
   const problems = problemsData?.problems ?? [];
   const allocation = allocationData?.allocation ?? null;
+  const teams = teamsData?.teams ?? [];
+  const participatingTeams = teams.filter((t) => t.status !== "eliminated" && (t.status as string) !== "disqualified");
+  const assignedTeamsCount = participatingTeams.filter((t) => !!t.assignedProblem).length;
+  const unassignedTeamsCount = participatingTeams.length - assignedTeamsCount;
+  const activeProblems = problems.filter((p) => p.status === "active");
 
   const handleCreate = async () => {
     if (!form.title.trim() || !form.description.trim()) return toast("Title and description are required", "error");
@@ -2683,11 +2689,14 @@ function ProblemsTab({
   const handlePreview = async () => {
     try {
       const result = await previewMut.mutateAsync(strategy);
-      if (result.unassignedCount > 0) {
+      if ((result as any).allAssigned) {
+        toast((result as any).message || "All eligible teams already have problem statements assigned.", "success");
+      } else if (result.unassignedCount > 0) {
         toast(`${result.unassignedCount} team(s) could not be matched — all problems are at capacity.`, "info");
       } else {
         toast("Allocation preview generated. Review it below before confirming.", "success");
       }
+      refetchTeams();
     } catch (err) {
       toast(err instanceof Error ? err.message : "Failed to generate allocation preview", "error");
     }
@@ -2697,6 +2706,7 @@ function ProblemsTab({
     if (!allocation) return;
     try {
       await confirmMut.mutateAsync(allocation._id);
+      await refetchTeams();
       toast("Allocation confirmed. Teams have been notified.", "success");
     } catch (err) {
       toast(err instanceof Error ? err.message : "Failed to confirm allocation", "error");
@@ -2820,10 +2830,36 @@ function ProblemsTab({
 
       <Card>
         <CardHeader>
-          <CardTitle className="flex items-center gap-2"><Wand2 className="h-4 w-4" /> Problem allocation</CardTitle>
-          <CardDescription>Match finalized teams to problems. Nothing is applied until you confirm.</CardDescription>
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <CardTitle className="flex items-center gap-2"><Wand2 className="h-4 w-4" /> Problem allocation</CardTitle>
+              <CardDescription>Match finalized teams to problems. Nothing is applied until you confirm.</CardDescription>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <span className="rounded-lg bg-gray-100 border border-gray-200 px-2.5 py-1 font-medium text-gray-700">
+                Teams: <strong className="text-gray-900">{participatingTeams.length}</strong> ({assignedTeamsCount} assigned, {unassignedTeamsCount} unassigned)
+              </span>
+              <span className="rounded-lg bg-gray-100 border border-gray-200 px-2.5 py-1 font-medium text-gray-700">
+                Active Problems: <strong className="text-gray-900">{activeProblems.length}</strong>
+              </span>
+            </div>
+          </div>
         </CardHeader>
         <CardContent className="space-y-4">
+          {participatingTeams.length > 0 && unassignedTeamsCount === 0 && (
+            <div className="flex items-center gap-2.5 rounded-xl bg-emerald-50 border border-emerald-200 p-3.5 text-xs sm:text-sm text-emerald-800">
+              <Check className="h-4 w-4 text-emerald-600 shrink-0" />
+              <span>All {participatingTeams.length} participating team(s) have problem statements assigned. No additional allocations needed.</span>
+            </div>
+          )}
+
+          {activeProblems.length === 0 && (
+            <div className="flex items-center gap-2.5 rounded-xl bg-amber-50 border border-amber-200 p-3.5 text-xs sm:text-sm text-amber-800">
+              <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0" />
+              <span>No active problem statements in the bank. Please activate or add problem statements above before allocating.</span>
+            </div>
+          )}
+
           <div className="flex flex-wrap items-end gap-3">
             <div className="w-56">
               <Label>Strategy</Label>
