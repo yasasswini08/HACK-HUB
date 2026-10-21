@@ -209,7 +209,13 @@ const validateMember = async (req, res, next) => {
 // @access Private — Student only
 const validateCode = async (req, res, next) => {
   try {
-    const result = await wizard.validateInviteCode(req.params.hackathonId, req.user._id, req.body.inviteCode);
+    const { inviteCode, targetEmail, recipientEmail } = req.body;
+    const result = await wizard.validateInviteCode(
+      req.params.hackathonId,
+      req.user._id,
+      inviteCode,
+      targetEmail || recipientEmail
+    );
     res.status(200).json({ success: true, ...result });
   } catch (error) {
     next(error);
@@ -221,7 +227,13 @@ const validateCode = async (req, res, next) => {
 // @access Private — Student only
 const joinByCode = async (req, res, next) => {
   try {
-    const result = await wizard.joinByInviteCode(req.params.hackathonId, req.user._id, req.body.inviteCode);
+    const { inviteCode, targetEmail, recipientEmail } = req.body;
+    const result = await wizard.joinByInviteCode(
+      req.params.hackathonId,
+      req.user._id,
+      inviteCode,
+      targetEmail || recipientEmail
+    );
     res.status(200).json({ success: true, message: `Successfully joined "${result.team.teamName}"!`, ...result });
   } catch (error) {
     next(error);

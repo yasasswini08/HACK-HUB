@@ -1273,7 +1273,7 @@ const inviteTeammateByEmail = async (req, res, next) => {
     }
 
     // Send the invitation email using existing email service
-    const joinUrl = `${getFrontendUrl()}/student/hackathons/${hackathonId}/register`;
+    const joinUrl = `${getFrontendUrl()}/student/hackathons/${hackathonId}`;
 
     const emailResult = await sendTeamInvitationEmail({
       toEmail: candidate.email,
@@ -1324,7 +1324,7 @@ const inviteTeammateByEmail = async (req, res, next) => {
         type: "team_invitation",
         title: `Team Invitation: ${team.teamName}`,
         body: `${req.user.name} has invited you to join "${team.teamName}" for ${hackathon.title}. Your 6-digit invite code is: ${team.inviteCode}`,
-        actionUrl: `/student/hackathons/${hackathonId}/register`,
+        actionUrl: `/student/hackathons/${hackathonId}`,
       });
     } catch (_) {}
 
@@ -1487,8 +1487,13 @@ const validateMemberAccount = async (req, res, next) => {
 const validateCode = async (req, res, next) => {
   try {
     const { hackathonId } = req.params;
-    const { inviteCode } = req.body;
-    const result = await validateInviteCode(hackathonId, req.user._id, inviteCode);
+    const { inviteCode, targetEmail, recipientEmail } = req.body;
+    const result = await validateInviteCode(
+      hackathonId,
+      req.user._id,
+      inviteCode,
+      targetEmail || recipientEmail
+    );
     res.status(200).json({ success: true, ...result });
   } catch (error) {
     next(error);
@@ -1503,8 +1508,13 @@ const validateCode = async (req, res, next) => {
 const joinTeamByCode = async (req, res, next) => {
   try {
     const { hackathonId } = req.params;
-    const { inviteCode } = req.body;
-    const result = await joinByInviteCode(hackathonId, req.user._id, inviteCode);
+    const { inviteCode, targetEmail, recipientEmail } = req.body;
+    const result = await joinByInviteCode(
+      hackathonId,
+      req.user._id,
+      inviteCode,
+      targetEmail || recipientEmail
+    );
     res.status(200).json({
       success: true,
       message: `Successfully joined team "${result.team.teamName}"!`,

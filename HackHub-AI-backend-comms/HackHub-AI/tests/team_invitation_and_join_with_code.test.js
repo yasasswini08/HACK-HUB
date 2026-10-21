@@ -268,6 +268,31 @@ async function runTestSuite() {
     );
 
     // -------------------------------------------------------------
+    // TEST 2B: Wizard Step 3 setMembers Does NOT Add Members or Create Registration
+    // -------------------------------------------------------------
+    console.log("\n[TEST 2B] Wizard Step 3 setMembers Invitation Invariants");
+    await wizardService.setMembers(hackathon._id, leader._id, [teammate3.email]);
+    const teamAfterSetMembers = await Team.findById(createdTeam._id);
+    testAssert(
+      !teamAfterSetMembers.members.some((m) => m.toString() === teammate3._id.toString()),
+      "setMembers does NOT add teammate3 to team.members"
+    );
+    testAssert(
+      (teamAfterSetMembers.invitations || []).some(
+        (inv) => inv.recipient.toString() === teammate3._id.toString() && inv.status === "pending"
+      ),
+      "setMembers creates a pending invitation in team.invitations for teammate3"
+    );
+    const teammate3RegBeforeJoin = await Registration.findOne({
+      student: teammate3._id,
+      hackathon: hackathon._id,
+    });
+    testAssert(
+      teammate3RegBeforeJoin === null,
+      "setMembers does NOT create or mark any Registration record for teammate3"
+    );
+
+    // -------------------------------------------------------------
     // TEST 3: Validate Code (Lookup & Preview in Step 1)
     // -------------------------------------------------------------
     console.log("\n[TEST 3] Step 1 Code Lookup & Validation Endpoint");

@@ -290,29 +290,47 @@ export function RegistrationWizardPage() {
       if (team?.teamName) setTeamName(team.teamName);
       if (team?.description) setTeamDescription(team.description);
 
-      // Pre-populate verified teammates from existing team roster
-      if (team?.members && Array.isArray(team.members) && team.members.length > 0) {
+      // Pre-populate verified teammates from existing team roster and pending invitations
+      if (team) {
         const leaderId =
           typeof team.leader === "object" && team.leader && "_id" in team.leader
             ? team.leader._id
             : typeof team.leader === "string"
             ? team.leader
             : null;
-        const existingMembers = team.members
-          .filter((m: any) => {
-            const mId = m?._id || m;
-            return leaderId ? mId.toString() !== leaderId.toString() : true;
-          })
-          .map((m: any) => ({
-            email: m?.email || "",
-            name: m?.name || m?.email || "Teammate",
-            id: m?._id || m,
-          }))
-          .filter((m) => Boolean(m.email));
+        const existingMembers = Array.isArray(team.members)
+          ? team.members
+              .filter((m: any) => {
+                const mId = m?._id || m;
+                return leaderId ? mId.toString() !== leaderId.toString() : true;
+              })
+              .map((m: any) => ({
+                email: m?.email || "",
+                name: m?.name || m?.email || "Teammate",
+                id: m?._id || m,
+              }))
+              .filter((m) => Boolean(m.email))
+          : [];
 
-        if (existingMembers.length > 0) {
-          setVerifiedTeammates(existingMembers);
-          setMemberEmails(existingMembers.map((m) => m.email));
+        const pendingInvites = ((team as any)?.invitations || [])
+          .filter((inv: any) => inv.status === "pending")
+          .map((inv: any) => ({
+            email: inv.recipientEmail || "",
+            name: inv.recipientName || inv.recipientEmail || "Teammate",
+            id: inv.recipient?._id || inv.recipient,
+          }))
+          .filter((inv: any) => Boolean(inv.email));
+
+        const combinedTeammates = [...existingMembers];
+        for (const pi of pendingInvites) {
+          if (!combinedTeammates.some((m) => m.email.toLowerCase() === pi.email.toLowerCase())) {
+            combinedTeammates.push(pi);
+          }
+        }
+
+        if (combinedTeammates.length > 0) {
+          setVerifiedTeammates(combinedTeammates);
+          setMemberEmails(combinedTeammates.map((m) => m.email));
         }
       }
 

@@ -26,11 +26,12 @@ const Team = require("../models/Team");
 const User = require("../models/User");
 const Payment = require("../models/Payment");
 const AuditLog = require("../models/AuditLog");
-const { sendRegistrationConfirmation } = require("./emailService");
+const { sendRegistrationConfirmation, sendTeamInvitationEmail } = require("./emailService");
 const { notify, notifyMany } = require("./notificationService");
 const { assertRegistrationOpen, syncRegistrationStatus } = require("../utils/registrationTiming");
 const { autoSyncLifecycleStage } = require("./lifecycleService");
 const { generateUniqueInviteCode } = require("../utils/inviteCodeGenerator");
+const { getFrontendUrl } = require("../utils/frontendUrl");
 
 // ---------------------------------------------
 // Small helper — throw an Error with an HTTP status
@@ -267,11 +268,17 @@ const setMembers = async (hackathonId, studentId, memberEmails = []) => {
     );
   }
 
+  // Ensure team has a valid active 6-digit invite code
+  if (!team.inviteCode || team.inviteCodeStatus !== "active") {
+    team.inviteCode = await generateUniqueInviteCode(hackathonId);
+    team.inviteCodeStatus = "active";
+    team.inviteCodeCreatedAt = new Date();
+  }
+
   // Get current creator user to ensure leader doesn't add themselves as teammate
   const leaderUser = await User.findById(studentId);
   const leaderEmail = leaderUser?.email?.toLowerCase();
 
-  const resolvedMemberIds = [studentId.toString()];
   const resolvedUsers = [];
 
   for (const email of normalizedEmails) {
@@ -302,52 +309,92 @@ const setMembers = async (hackathonId, studentId, memberEmails = []) => {
       throw fail(`${user.name} (${email}) is already on another team ("${conflict.teamName}") for this hackathon`, 400);
     }
 
-    resolvedMemberIds.push(user._id.toString());
     resolvedUsers.push(user);
   }
 
-  // Record audit history for any newly added members
-  const existingMemberSet = new Set((team.members || []).map((m) => m.toString()));
-  for (const newMemberId of resolvedMemberIds) {
-    if (!existingMemberSet.has(newMemberId) && newMemberId !== studentId.toString()) {
-      team.membershipHistory.push({
-        action: "add",
-        actor: studentId,
-        affectedMember: newMemberId,
-        timestamp: new Date(),
-        reason: "Added during registration wizard",
-      });
-    }
+  // Preserve existing confirmed team members (creator + whoever already explicitly joined)
+  const confirmedMemberSet = new Set((team.members || []).map((m) => m.toString()));
+  confirmedMemberSet.add(studentId.toString());
+  team.members = Array.from(confirmedMemberSet);
+
+  if (!team.invitations) {
+    team.invitations = [];
   }
 
-  team.members = resolvedMemberIds;
-  await team.save();
-
-  // Link/update each teammate's Registration record safely
+  // For each requested teammate not already in team.members, record invitation and send invite
+  const joinUrl = `${getFrontendUrl()}/student/hackathons/${hackathonId}`;
   for (const teammate of resolvedUsers) {
-    let teammateReg = await Registration.findOne({ student: teammate._id, hackathon: hackathonId });
-    if (teammateReg) {
-      teammateReg.team = team._id;
-      teammateReg.teamFormationMode = "existing_team";
-      if (team.isPaid && team.payment) {
-        teammateReg.payment = team.payment;
+    const isAlreadyMember = confirmedMemberSet.has(teammate._id.toString());
+    if (isAlreadyMember) {
+      continue;
+    }
+
+    let existingInvite = team.invitations.find(
+      (inv) =>
+        inv.status === "pending" &&
+        (inv.recipientEmail === teammate.email.toLowerCase() ||
+          (inv.recipient && inv.recipient.toString() === teammate._id.toString()))
+    );
+
+    if (!existingInvite) {
+      const invitationDoc = {
+        recipientEmail: teammate.email.toLowerCase(),
+        recipient: teammate._id,
+        recipientName: teammate.name,
+        status: "pending",
+        inviteCode: team.inviteCode,
+        invitedBy: studentId,
+        sentAt: new Date(),
+      };
+      team.invitations.push(invitationDoc);
+
+      // Send the invitation email
+      try {
+        await sendTeamInvitationEmail({
+          toEmail: teammate.email,
+          participantName: teammate.name,
+          teamLeaderName: leaderUser?.name || "Team Leader",
+          teamName: team.teamName,
+          hackathonName: hackathon.title,
+          teamInviteCode: team.inviteCode,
+          joinUrl,
+        });
+      } catch (err) {
+        console.warn("Team invite email dispatch error:", err.message);
       }
-      if (teammateReg.status !== "registered" && teammateReg.currentStep === "team_choice") {
-        teammateReg.currentStep = "skills";
-      }
-      await teammateReg.save();
-    } else {
-      await Registration.create({
-        student: teammate._id,
-        hackathon: hackathonId,
-        status: "draft",
-        team: team._id,
-        teamFormationMode: "existing_team",
-        currentStep: "skills",
-        payment: team.isPaid && team.payment ? team.payment : null,
-      });
+
+      // Send in-app notification
+      try {
+        await notify({
+          recipient: teammate._id,
+          hackathon: hackathonId,
+          type: "team_invitation",
+          title: `Team Invitation: ${team.teamName}`,
+          body: `${leaderUser?.name || "Team Leader"} has invited you to join "${team.teamName}" for ${hackathon.title}. Your 6-digit invite code is: ${team.inviteCode}`,
+          actionUrl: `/student/hackathons/${hackathonId}`,
+        });
+      } catch (_) {}
+
+      // Record in AuditLog
+      try {
+        await AuditLog.create({
+          hackathon: hackathonId,
+          actor: studentId,
+          action: "TEAM_INVITATION_SENT",
+          details: {
+            teamId: team._id,
+            teamName: team.teamName,
+            recipientId: teammate._id,
+            recipientEmail: teammate.email,
+            inviteCode: team.inviteCode,
+          },
+          timestamp: new Date(),
+        });
+      } catch (_) {}
     }
   }
+
+  await team.save();
 
   // If team is already paid, or hackathon is free, move to confirmation, else payment
   if (team.isPaid || hackathon.registrationFee <= 0) {
@@ -424,7 +471,7 @@ const validateTeammate = async (hackathonId, studentId, email) => {
 // =============================================
 // VALIDATE 6-DIGIT INVITE CODE (Lookup & Preview)
 // =============================================
-const validateInviteCode = async (hackathonId, studentId, inviteCode) => {
+const validateInviteCode = async (hackathonId, studentId, inviteCode, targetEmail) => {
   const code = typeof inviteCode === "number"
     ? String(inviteCode).padStart(6, "0")
     : String(inviteCode || "").trim();
@@ -435,6 +482,14 @@ const validateInviteCode = async (hackathonId, studentId, inviteCode) => {
   const hackathon = await loadHackathonForWizard(hackathonId);
   const student = await User.findById(studentId);
   if (!student) throw fail("Student account not found", 404);
+
+  // Target recipient email matching, if applicable
+  if (targetEmail && String(targetEmail).trim()) {
+    const normTarget = String(targetEmail).trim().toLowerCase();
+    if (student.email?.toLowerCase() !== normTarget) {
+      throw fail("This invitation is targeted to a different email address.", 400);
+    }
+  }
 
   // Look up team by code and hackathon
   const team = await Team.findOne({
@@ -454,6 +509,14 @@ const validateInviteCode = async (hackathonId, studentId, inviteCode) => {
 
   if (team.inviteCodeStatus === "expired") {
     throw fail("This invite code has expired.", 400);
+  }
+
+  // Check registration status of hackathon
+  if (
+    hackathon.registrationStatus === "closed" ||
+    (hackathon.registrationDeadline && new Date() > new Date(hackathon.registrationDeadline))
+  ) {
+    throw fail("Registration for this hackathon is closed.", 400);
   }
 
   // Check finalization lock
@@ -512,7 +575,7 @@ const validateInviteCode = async (hackathonId, studentId, inviteCode) => {
 // =============================================
 // JOIN TEAM BY 6-DIGIT INVITE CODE (Requirement 6)
 // =============================================
-const joinByInviteCode = async (hackathonId, studentId, inviteCode) => {
+const joinByInviteCode = async (hackathonId, studentId, inviteCode, targetEmail) => {
   const code = typeof inviteCode === "number"
     ? String(inviteCode).padStart(6, "0")
     : String(inviteCode || "").trim();
@@ -523,6 +586,14 @@ const joinByInviteCode = async (hackathonId, studentId, inviteCode) => {
   const hackathon = await loadHackathonForWizard(hackathonId);
   const student = await User.findById(studentId);
   if (!student) throw fail("Student account not found", 404);
+
+  // Target recipient email matching, if applicable
+  if (targetEmail && String(targetEmail).trim()) {
+    const normTarget = String(targetEmail).trim().toLowerCase();
+    if (student.email?.toLowerCase() !== normTarget) {
+      throw fail("This invitation is targeted to a different email address.", 400);
+    }
+  }
 
   // Look up team by code and hackathon
   const team = await Team.findOne({
@@ -540,6 +611,14 @@ const joinByInviteCode = async (hackathonId, studentId, inviteCode) => {
 
   if (team.inviteCodeStatus === "expired") {
     throw fail("This invite code has expired.", 400);
+  }
+
+  // Check registration status of hackathon
+  if (
+    hackathon.registrationStatus === "closed" ||
+    (hackathon.registrationDeadline && new Date() > new Date(hackathon.registrationDeadline))
+  ) {
+    throw fail("Registration for this hackathon is closed.", 400);
   }
 
   // Check finalization lock
