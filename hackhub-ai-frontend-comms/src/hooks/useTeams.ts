@@ -163,5 +163,35 @@ export function useFinalizeRoster(hackathonId: string) {
   });
 }
 
+export function useReassignMember(hackathonId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (data: {
+      sourceTeamId: string;
+      destinationTeamId: string;
+      participantId: string;
+      reason?: string;
+    }) => teamsApi.reassignMember(hackathonId, data),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["teams", "hackathon", hackathonId] });
+      qc.invalidateQueries({ queryKey: ["teams", "finalization-status", hackathonId] });
+      qc.invalidateQueries({ queryKey: ["registrations", "hackathon", hackathonId] });
+      qc.invalidateQueries({ queryKey: hackathonKeys.detail(hackathonId) });
+    },
+  });
+}
+
+export function useDeleteEmptyTeam(hackathonId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (teamId: string) => teamsApi.deleteEmptyTeam(hackathonId, teamId),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["teams", "hackathon", hackathonId] });
+      qc.invalidateQueries({ queryKey: ["teams", "finalization-status", hackathonId] });
+      qc.invalidateQueries({ queryKey: hackathonKeys.detail(hackathonId) });
+    },
+  });
+}
+
 
 

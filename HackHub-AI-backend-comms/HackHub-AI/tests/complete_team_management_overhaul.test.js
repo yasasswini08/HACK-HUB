@@ -32,6 +32,8 @@ const {
   joinTeamByCode,
   regenerateInviteCode,
   revokeInviteCode,
+  reassignTeamMember,
+  deleteEmptyTeam,
 } = require("../controllers/teamController");
 
 // Helper: Mock Express req, res, next
@@ -873,6 +875,258 @@ async function runTestSuite() {
       action: "ORGANIZER_OVERRIDE",
     });
     assert(overrideAudit !== null, "AuditLog recorded ORGANIZER_OVERRIDE for post-finalization change");
+
+    // -----------------------------------------------------------------
+    // SUITE 8: Participant Reassignment, Empty Team Management & Preview Finalization
+    // -----------------------------------------------------------------
+    console.log("\n--- SUITE 8: Participant Reassignment, Empty Team Management & Preview Finalization ---");
+
+    const reassignTs = Date.now();
+    const reassignOrg = await User.create({
+      name: `Reassign Organizer ${reassignTs}`,
+      email: `reassign_org_${reassignTs}@test.com`,
+      role: "organizer",
+    });
+
+    const reassignHackathon = await Hackathon.create({
+      title: `Reassignment Test Hackathon ${reassignTs}`,
+      description: "Reassignment and empty team test hackathon",
+      organizer: reassignOrg._id,
+      minTeamSize: 2,
+      maxTeamSize: 4,
+      maxRegistrations: 50,
+      lifecycleStage: "registration_open",
+      teamsFormed: false,
+      registrationStartAt: new Date(Date.now() - 3600000),
+      registrationDeadline: new Date(Date.now() + 86400000),
+      hackathonStart: new Date(Date.now() + 172800000),
+      hackathonEnd: new Date(Date.now() + 259200000),
+    });
+
+    const studentM1 = await User.create({ name: "Alice", email: `alice_${reassignTs}@test.com`, role: "student" });
+    const studentM2 = await User.create({ name: "Bob", email: `bob_${reassignTs}@test.com`, role: "student" });
+    const studentM3 = await User.create({ name: "Charlie", email: `charlie_${reassignTs}@test.com`, role: "student" });
+    const studentKarthik = await User.create({ name: "Karthik", email: `karthik_${reassignTs}@test.com`, role: "student" });
+
+    // Team A ("Byte Builders") starts with 3 members
+    const teamA = await Team.create({
+      hackathon: reassignHackathon._id,
+      teamNumber: 1,
+      teamName: "Byte Builders",
+      formationMode: "manual",
+      isFinalized: false,
+      status: "forming",
+      inviteCode: "111111",
+      leader: studentM1._id,
+      members: [studentM1._id, studentM2._id, studentM3._id],
+    });
+
+    // Team B ("codo") starts with 1 member (Karthik) -> undersized
+    const teamB = await Team.create({
+      hackathon: reassignHackathon._id,
+      teamNumber: 2,
+      teamName: "codo",
+      formationMode: "manual",
+      isFinalized: false,
+      status: "forming",
+      inviteCode: "222222",
+      leader: studentKarthik._id,
+      members: [studentKarthik._id],
+    });
+
+    // Create registration documents
+    await Registration.create({
+      hackathon: reassignHackathon._id,
+      student: studentM1._id,
+      team: teamA._id,
+      status: "registered",
+    });
+    await Registration.create({
+      hackathon: reassignHackathon._id,
+      student: studentM2._id,
+      team: teamA._id,
+      status: "registered",
+    });
+    await Registration.create({
+      hackathon: reassignHackathon._id,
+      student: studentM3._id,
+      team: teamA._id,
+      status: "registered",
+    });
+    const karthikReg = await Registration.create({
+      hackathon: reassignHackathon._id,
+      student: studentKarthik._id,
+      team: teamB._id,
+      status: "registered",
+    });
+
+    // 1. Initial finalization rejection because codo has 1 member (< minTeamSize 2)
+    const initialFinalizeCtx = mockReqRes({
+      user: reassignOrg,
+      params: { hackathonId: reassignHackathon._id.toString() },
+    });
+    await finalizeRoster(initialFinalizeCtx.req, initialFinalizeCtx.res, initialFinalizeCtx.next);
+    assert(initialFinalizeCtx.getStatus() === 400, "Initial finalizeRoster rejected with 400 due to undersized codo team");
+    const initialInv = initialFinalizeCtx.getData()?.invalidTeams || [];
+    assert(initialInv.some((t) => t.teamName === "codo"), "invalidTeams list explicitly identifies undersized codo team");
+
+    // 2. Student cannot reassign members (403 Forbidden)
+    const studentReassignCtx = mockReqRes({
+      user: studentKarthik,
+      params: { hackathonId: reassignHackathon._id.toString() },
+      body: {
+        sourceTeamId: teamB._id.toString(),
+        destinationTeamId: teamA._id.toString(),
+        participantId: studentKarthik._id.toString(),
+      },
+    });
+    await reassignTeamMember(studentReassignCtx.req, studentReassignCtx.res, studentReassignCtx.next);
+    assert(studentReassignCtx.getStatus() === 403, "Non-organizer student attempting reassignment rejected with 403 Forbidden");
+
+    // 3. Reassignment with participant not in source team rejected (400)
+    const invalidParticipantCtx = mockReqRes({
+      user: reassignOrg,
+      params: { hackathonId: reassignHackathon._id.toString() },
+      body: {
+        sourceTeamId: teamB._id.toString(),
+        destinationTeamId: teamA._id.toString(),
+        participantId: studentM1._id.toString(), // Alice is in team A, not team B
+      },
+    });
+    await reassignTeamMember(invalidParticipantCtx.req, invalidParticipantCtx.res, invalidParticipantCtx.next);
+    assert(invalidParticipantCtx.getStatus() === 400, "Reassignment rejected with 400 when participant is not in source team");
+
+    // 4. Organizer reassigns Karthik from codo (Team B) to Byte Builders (Team A)
+    const successfulReassignCtx = mockReqRes({
+      user: reassignOrg,
+      params: { hackathonId: reassignHackathon._id.toString() },
+      body: {
+        sourceTeamId: teamB._id.toString(),
+        destinationTeamId: teamA._id.toString(),
+        participantId: studentKarthik._id.toString(),
+        reason: "Organizer moving participant from undersized team to Byte Builders",
+      },
+    });
+    await reassignTeamMember(successfulReassignCtx.req, successfulReassignCtx.res, successfulReassignCtx.next);
+    assert(successfulReassignCtx.getStatus() === 200, "Organizer reassigning participant succeeds with 200");
+
+    // Verify database state after reassignment
+    const updatedTeamA = await Team.findById(teamA._id);
+    const updatedTeamB = await Team.findById(teamB._id);
+    const updatedKarthikReg = await Registration.findById(karthikReg._id);
+
+    assert(updatedTeamA.members.length === 4, "Byte Builders now has 4 members after reassignment");
+    assert(
+      updatedTeamA.members.some((m) => m.toString() === studentKarthik._id.toString()),
+      "Karthik is now present in Byte Builders members array"
+    );
+    assert(updatedTeamB.members.length === 0, "codo now has 0 members after Karthik moved");
+    assert(updatedTeamB !== null, "codo team document was NOT silently deleted; remains in database with 0 members");
+    assert(updatedTeamB.leader === null, "codo leader set to null when 0 members remain");
+    assert(
+      updatedKarthikReg.team.toString() === teamA._id.toString(),
+      "Karthik's Registration record updated with Byte Builders team ID"
+    );
+
+    // Verify AuditLog recorded
+    const reassignAudit = await AuditLog.findOne({
+      hackathon: reassignHackathon._id,
+      action: "TEAM_MEMBER_REASSIGNED",
+    });
+    assert(reassignAudit !== null, "AuditLog recorded TEAM_MEMBER_REASSIGNED event");
+    assert(
+      reassignAudit.details?.sourceTeamName === "codo" &&
+        reassignAudit.details?.destinationTeamName === "Byte Builders",
+      "AuditLog captures source and destination team names accurately"
+    );
+
+    // 5. Attempting to reassign another member to Byte Builders when it is now at capacity (4/4) rejected (400)
+    const extraStudent = await User.create({ name: "David", email: `david_${reassignTs}@test.com`, role: "student" });
+    const teamC = await Team.create({
+      hackathon: reassignHackathon._id,
+      teamNumber: 3,
+      teamName: "Third Team",
+      formationMode: "manual",
+      isFinalized: false,
+      status: "forming",
+      inviteCode: "333333",
+      leader: extraStudent._id,
+      members: [extraStudent._id],
+    });
+
+    const fullDestCtx = mockReqRes({
+      user: reassignOrg,
+      params: { hackathonId: reassignHackathon._id.toString() },
+      body: {
+        sourceTeamId: teamC._id.toString(),
+        destinationTeamId: teamA._id.toString(),
+        participantId: extraStudent._id.toString(),
+      },
+    });
+    await reassignTeamMember(fullDestCtx.req, fullDestCtx.res, fullDestCtx.next);
+    assert(fullDestCtx.getStatus() === 400, "Reassignment rejected with 400 when destination team is already full (4/4)");
+    assert(fullDestCtx.getData()?.message?.includes("maximum allowed size"), "Error message explains destination team reached max size");
+
+    // 6. Delete empty team validation
+    // Attempting to delete Team A (has 4 members) rejected with 400
+    const deleteNonEmptyCtx = mockReqRes({
+      user: reassignOrg,
+      params: { hackathonId: reassignHackathon._id.toString(), teamId: teamA._id.toString() },
+    });
+    await deleteEmptyTeam(deleteNonEmptyCtx.req, deleteNonEmptyCtx.res, deleteNonEmptyCtx.next);
+    assert(deleteNonEmptyCtx.getStatus() === 400, "Attempting to delete non-empty team rejected with 400");
+
+    // Student attempting to delete empty team rejected with 403
+    const studentDeleteCtx = mockReqRes({
+      user: studentKarthik,
+      params: { hackathonId: reassignHackathon._id.toString(), teamId: teamB._id.toString() },
+    });
+    await deleteEmptyTeam(studentDeleteCtx.req, studentDeleteCtx.res, studentDeleteCtx.next);
+    assert(studentDeleteCtx.getStatus() === 403, "Non-organizer student attempting to delete empty team rejected with 403 Forbidden");
+
+    // Organizer deleting empty team codo succeeds (200)
+    const deleteEmptyCtx = mockReqRes({
+      user: reassignOrg,
+      params: { hackathonId: reassignHackathon._id.toString(), teamId: teamB._id.toString() },
+    });
+    await deleteEmptyTeam(deleteEmptyCtx.req, deleteEmptyCtx.res, deleteEmptyCtx.next);
+    assert(deleteEmptyCtx.getStatus() === 200, "Organizer deleting empty team succeeds with 200");
+
+    const deletedTeamCheck = await Team.findById(teamB._id);
+    assert(deletedTeamCheck === null, "codo team document successfully removed from database");
+
+    const deleteAudit = await AuditLog.findOne({
+      hackathon: reassignHackathon._id,
+      action: "TEAM_DELETED",
+    });
+    assert(deleteAudit !== null, "AuditLog recorded TEAM_DELETED event");
+
+    // Clean up teamC for finalization test
+    await Team.deleteOne({ _id: teamC._id });
+
+    // 7. Now finalize the roster (Byte Builders is valid with 4 members)
+    const validFinalizeCtx = mockReqRes({
+      user: reassignOrg,
+      params: { hackathonId: reassignHackathon._id.toString() },
+    });
+    await finalizeRoster(validFinalizeCtx.req, validFinalizeCtx.res, validFinalizeCtx.next);
+    assert(validFinalizeCtx.getStatus() === 200, "Roster finalization succeeds with 200 when all remaining teams are valid");
+
+    const finalizedTeamA = await Team.findById(teamA._id);
+    assert(finalizedTeamA.isFinalized === true, "Byte Builders is now finalized and locked");
+
+    // 8. Reassignment after finalization lock rejected (400)
+    const postFinalReassignCtx = mockReqRes({
+      user: reassignOrg,
+      params: { hackathonId: reassignHackathon._id.toString() },
+      body: {
+        sourceTeamId: teamA._id.toString(),
+        destinationTeamId: teamA._id.toString(),
+        participantId: studentKarthik._id.toString(),
+      },
+    });
+    await reassignTeamMember(postFinalReassignCtx.req, postFinalReassignCtx.res, postFinalReassignCtx.next);
+    assert(postFinalReassignCtx.getStatus() === 400, "Reassignment after finalization strictly rejected with 400");
 
   } catch (error) {
     console.error("Test Suite Error:", error);

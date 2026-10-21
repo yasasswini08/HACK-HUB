@@ -161,5 +161,34 @@ export const teamsApi = {
         }>;
       }>(`/teams/${hackathonId}/finalize-roster`)
       .then((r) => r.data),
+
+  reassignMember: (
+    hackathonId: string,
+    data: {
+      sourceTeamId: string;
+      destinationTeamId: string;
+      participantId: string;
+      reason?: string;
+    }
+  ) =>
+    apiClient
+      .post<{
+        success: boolean;
+        message: string;
+        sourceTeam: Team;
+        destinationTeam: Team;
+        teams: Team[];
+      }>(`/teams/${hackathonId}/reassign-member`, data)
+      .then((r) => r.data),
+
+  deleteEmptyTeam: (hackathonId: string, teamId: string) =>
+    apiClient
+      .delete<{
+        success: boolean;
+        message: string;
+        teamId: string;
+        teams: Team[];
+      }>(`/teams/${hackathonId}/${teamId}/empty`)
+      .then((r) => r.data),
 };
 

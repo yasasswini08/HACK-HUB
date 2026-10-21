@@ -38,6 +38,8 @@ const {
   generateAiProposals,
   applyAiProposals,
   finalizeRoster,
+  reassignTeamMember,
+  deleteEmptyTeam,
 } = require("../controllers/teamController");
 
 // Import middleware
@@ -172,6 +174,28 @@ router.post(
   protect,
   authorize("organizer", "admin"),
   finalizeRoster
+);
+
+// =============================================
+// POST /api/teams/:hackathonId/reassign-member
+// =============================================
+// Organizer reassigns participant from one team to another prior to finalization
+router.post(
+  "/:hackathonId/reassign-member",
+  protect,
+  authorize("organizer", "admin"),
+  reassignTeamMember
+);
+
+// =============================================
+// DELETE /api/teams/:hackathonId/:teamId/empty
+// =============================================
+// Organizer deletes an empty team (0 members) prior to finalization
+router.delete(
+  "/:hackathonId/:teamId/empty",
+  protect,
+  authorize("organizer", "admin"),
+  deleteEmptyTeam
 );
 
 // =============================================

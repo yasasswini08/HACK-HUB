@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, Fragment } from "react";
 import { useParams, Link, useNavigate, useLocation } from "react-router-dom";
 import {
   ArrowLeft, Calendar, Users, Layers, Sparkles, Gavel, Trophy,
@@ -56,6 +56,8 @@ import {
   useApplyAiProposals,
   useFinalizeRoster,
   useReplaceTeamMember,
+  useReassignMember,
+  useDeleteEmptyTeam,
 } from "@/hooks/useTeams";
 import { teamsApi } from "@/api/teams";
 import { usePublishResults, useLatestResults } from "@/hooks/useResults";
@@ -1073,11 +1075,21 @@ function TeamsTab({
 
   // Finalize All Teams Dialog & Process State
   const [finalizeModalOpen, setFinalizeModalOpen] = useState(false);
+  const [finalizeConfirmOpen, setFinalizeConfirmOpen] = useState(false);
   const [finalizeError, setFinalizeError] = useState<{
     message: string;
     invalidTeams?: Array<{ _id: string; teamName: string; teamNumber?: number; memberCount: number; reason: string }>;
     isNetworkError?: boolean;
   } | null>(null);
+
+  // Participant reassignment state
+  const [reassignSourceTeam, setReassignSourceTeam] = useState<any | null>(null);
+  const [reassignParticipant, setReassignParticipant] = useState<any | null>(null);
+  const [reassignDestTeamId, setReassignDestTeamId] = useState<string>("");
+  const [reassignStep, setReassignStep] = useState<"select_destination" | "confirm_move" | null>(null);
+
+  // Expanded teams in preview table
+  const [expandedPreviewTeamIds, setExpandedPreviewTeamIds] = useState<Set<string>>(new Set());
 
   // Data queries
   const { data: teamsData, isLoading: teamsLoading, refetch: refetchTeams } = useHackathonTeams(hackathonId);
@@ -1091,6 +1103,8 @@ function TeamsTab({
   const applyProposalsMut = useApplyAiProposals(hackathonId);
   const finalizeRosterMut = useFinalizeRoster(hackathonId);
   const replaceMemberMut = useReplaceTeamMember(hackathonId);
+  const reassignMemberMut = useReassignMember(hackathonId);
+  const deleteEmptyTeamMut = useDeleteEmptyTeam(hackathonId);
   const { organizerTeam: messageTeamMut } = useOpenThread();
 
   const teams = teamsData?.teams ?? [];
@@ -1244,9 +1258,73 @@ function TeamsTab({
     }
   };
 
+  const minTeamSize = h.minTeamSize || 2;
+  const maxTeamSize = h.maxTeamSize || 4;
+
+  const validTeams = teams.filter((t) => {
+    const count = (t.members || []).length;
+    return count >= minTeamSize && count <= maxTeamSize;
+  });
+
+  const invalidTeams = teams.filter((t) => {
+    const count = (t.members || []).length;
+    return count < minTeamSize || count > maxTeamSize;
+  });
+
+  const totalAssignedParticipants = teams.reduce((acc, t) => acc + (t.members || []).length, 0);
+
+  const toggleExpandPreviewTeam = (teamId: string) => {
+    setExpandedPreviewTeamIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(teamId)) next.delete(teamId);
+      else next.add(teamId);
+      return next;
+    });
+  };
+
   const handleOpenFinalizeModal = () => {
     setFinalizeError(null);
+    const invalidIds = teams
+      .filter((t) => {
+        const count = (t.members || []).length;
+        return count < minTeamSize || count > maxTeamSize;
+      })
+      .map((t) => t._id);
+    setExpandedPreviewTeamIds(new Set(invalidIds.length > 0 ? invalidIds : teams.map((t) => t._id)));
     setFinalizeModalOpen(true);
+  };
+
+  const handleStartReassign = (team: any, participant: any) => {
+    setReassignSourceTeam(team);
+    setReassignParticipant(participant);
+    const firstEligible = teams.find(
+      (t) => t._id !== team._id && (t.members || []).length < maxTeamSize
+    );
+    setReassignDestTeamId(firstEligible ? firstEligible._id : "");
+    setReassignStep("select_destination");
+  };
+
+  const handleConfirmMoveParticipant = async () => {
+    if (!reassignSourceTeam || !reassignParticipant || !reassignDestTeamId) return;
+    try {
+      const destTeam = teams.find((t) => t._id === reassignDestTeamId);
+      const res = await reassignMemberMut.mutateAsync({
+        sourceTeamId: reassignSourceTeam._id,
+        destinationTeamId: reassignDestTeamId,
+        participantId: reassignParticipant._id,
+        reason: "Organizer reassignment during pre-finalization review",
+      });
+      toast(res.message || `Participant moved to ${destTeam?.teamName || "destination team"} successfully!`, "success");
+      setReassignStep(null);
+      setReassignParticipant(null);
+      setReassignSourceTeam(null);
+      setReassignDestTeamId("");
+      refetchTeams();
+      refetchFinalization();
+    } catch (e: any) {
+      const msg = e?.response?.data?.message || e?.message || "Failed to reassign participant";
+      toast(msg, "error");
+    }
   };
 
   const handleConfirmFinalizeAll = async () => {
@@ -1254,6 +1332,7 @@ function TeamsTab({
     try {
       const res = await finalizeRosterMut.mutateAsync();
       toast(res.message || "All teams finalized and membership locked!", "success");
+      setFinalizeConfirmOpen(false);
       setFinalizeModalOpen(false);
       refetchTeams();
       refetchFinalization();
@@ -1268,6 +1347,7 @@ function TeamsTab({
         isNetworkError: isNet,
       });
       toast(msg, "error");
+      setFinalizeConfirmOpen(false);
     }
   };
 
@@ -1956,189 +2036,557 @@ function TeamsTab({
       </Dialog>
 
       {/* ========================================================= */}
-      {/* FINALIZE ALL TEAMS CONFIRMATION & VALIDATION DIALOG       */}
+      {/* PRE-FINALIZATION PREVIEW MODAL (Requirement: Roster Review) */}
       {/* ========================================================= */}
       <Dialog
         open={finalizeModalOpen}
         onClose={() => !finalizeRosterMut.isPending && setFinalizeModalOpen(false)}
         title="Finalize All Teams"
+        description="Review your hackathon roster before locking teams. Ensure all teams meet minimum size requirements."
+        className="max-w-4xl"
       >
-        <div className="space-y-4 p-1 text-xs">
-          {/* STATE 5: VALIDATION FAILURE WITH AFFECTED TEAMS */}
-          {finalizeError && finalizeError.invalidTeams && finalizeError.invalidTeams.length > 0 ? (
-            <div className="space-y-3">
-              <div className="rounded-xl border-2 border-red-300 bg-red-50 p-3.5 text-red-950 space-y-1">
-                <p className="font-bold text-sm flex items-center gap-1.5 text-red-900">
-                  <AlertTriangle className="h-4 w-4 text-red-600 shrink-0" /> Finalization Rejected: Team Size Violations Detected
-                </p>
-                <p className="text-red-800 leading-relaxed text-xs">
-                  The roster was not modified. <strong>{finalizeError.invalidTeams.length} team(s)</strong> do not meet the configured hackathon team size constraints ({h.minTeamSize || 2} – {h.maxTeamSize || 4} members).
-                </p>
-              </div>
-
-              <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
-                {finalizeError.invalidTeams.map((invTeam) => (
-                  <div key={invTeam._id} className="rounded-lg border border-red-200 bg-white p-2.5 shadow-sm space-y-1">
-                    <div className="flex items-center justify-between">
-                      <span className="font-bold text-gray-900">{invTeam.teamName || `Team #${invTeam.teamNumber}`}</span>
-                      <Badge tone="danger" className="text-[10px]">
-                        {invTeam.memberCount} member{invTeam.memberCount === 1 ? "" : "s"}
-                      </Badge>
-                    </div>
-                    <p className="text-red-700 text-[11px]">{invTeam.reason}</p>
-                  </div>
-                ))}
-              </div>
-
-              <div className="rounded-lg bg-gray-50 border border-gray-200 p-2.5 text-[11px] text-gray-600">
-                <p className="font-semibold text-gray-800">How to fix:</p>
-                <p>Add teammates manually in the <strong>Teams & Members</strong> tab or use <strong>AI-Assisted Team Formation</strong> above to group solo participants into compliant teams.</p>
-              </div>
-
-              <div className="flex justify-end pt-2">
-                <Button
-                  size="sm"
-                  onClick={() => setFinalizeModalOpen(false)}
-                  className="bg-gray-800 hover:bg-gray-900 text-white font-bold"
-                >
-                  Close & Adjust Teams
-                </Button>
-              </div>
+        <div className="space-y-5 p-1 text-xs">
+          {/* 4 Summary Metric Cards */}
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <div className="rounded-xl border border-gray-200 bg-white p-3.5 shadow-xs">
+              <p className="text-[10px] font-bold uppercase tracking-wider text-gray-400 font-mono">
+                Total Teams
+              </p>
+              <p className="text-2xl font-bold text-gray-900 mt-1">{teams.length}</p>
             </div>
-          ) : finalizeError ? (
-            /* STATE 6: SERVER OR NETWORK FAILURE WITH RETRY OPTION */
-            <div className="space-y-3">
-              <div className="rounded-xl border-2 border-red-300 bg-red-50 p-3.5 text-red-950 space-y-1.5">
-                <p className="font-bold text-sm flex items-center gap-1.5 text-red-900">
-                  <AlertTriangle className="h-4 w-4 text-red-600 shrink-0" />
-                  {finalizeError.isNetworkError ? "Network Connection Error" : "Finalization Error"}
-                </p>
-                <p className="text-red-800 leading-relaxed text-xs">
-                  {finalizeError.message || "An unexpected error occurred while finalizing teams."}
-                </p>
-              </div>
 
-              <div className="flex justify-end gap-2 pt-2">
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={finalizeRosterMut.isPending}
-                  onClick={() => setFinalizeModalOpen(false)}
-                >
-                  Cancel
-                </Button>
-                <Button
-                  size="sm"
-                  loading={finalizeRosterMut.isPending}
-                  onClick={handleConfirmFinalizeAll}
-                  className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold"
-                >
-                  Retry Finalization
-                </Button>
-              </div>
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50/40 p-3.5 shadow-xs">
+              <p className="text-[10px] font-bold uppercase tracking-wider text-emerald-700 font-mono">
+                Valid Teams
+              </p>
+              <p className="text-2xl font-bold text-emerald-700 mt-1">{validTeams.length}</p>
             </div>
-          ) : (
-            /* STATE 2: CONFIRMATION DIALOG OPEN (NORMAL STATE) */
-            <div className="space-y-3.5">
-              <div className="rounded-xl border-2 border-amber-300 bg-amber-50 p-3.5 text-amber-950 space-y-1.5">
-                <p className="font-bold text-sm flex items-center gap-1.5 text-amber-900">
-                  <Lock className="h-4 w-4 text-amber-700 shrink-0" /> Permanent Membership Lock
-                </p>
-                <p className="text-amber-800 leading-relaxed text-xs">
-                  Finalizing will lock all team memberships across the entire hackathon. Once finalized:
-                </p>
-                <ul className="list-disc list-inside text-amber-800 space-y-0.5 text-[11px] pl-1">
-                  <li>Student workspaces will switch to read-only mode immediately.</li>
-                  <li>Adding, removing, or replacing teammates will be blocked server-side.</li>
-                  <li>6-digit team invite codes will no longer accept new joins.</li>
-                  <li>Any further changes will require authorized organizer emergency override with audit trail.</li>
+
+            <div className={cn(
+              "rounded-xl border p-3.5 shadow-xs",
+              invalidTeams.length > 0
+                ? "border-amber-300 bg-amber-50/60"
+                : "border-gray-200 bg-white"
+            )}>
+              <p className={cn(
+                "text-[10px] font-bold uppercase tracking-wider font-mono",
+                invalidTeams.length > 0 ? "text-amber-800" : "text-gray-400"
+              )}>
+                Invalid Teams
+              </p>
+              <p className={cn(
+                "text-2xl font-bold mt-1",
+                invalidTeams.length > 0 ? "text-amber-700" : "text-gray-900"
+              )}>
+                {invalidTeams.length}
+              </p>
+            </div>
+
+            <div className="rounded-xl border border-blue-200 bg-blue-50/40 p-3.5 shadow-xs">
+              <p className="text-[10px] font-bold uppercase tracking-wider text-blue-700 font-mono">
+                Total Participants
+              </p>
+              <p className="text-2xl font-bold text-blue-800 mt-1">{totalAssignedParticipants}</p>
+            </div>
+          </div>
+
+          {/* Backend Error Banner if Finalization Failed */}
+          {finalizeError && (
+            <div className="rounded-xl border-2 border-red-300 bg-red-50 p-3.5 text-red-950 space-y-1">
+              <p className="font-bold text-sm flex items-center gap-1.5 text-red-900">
+                <AlertTriangle className="h-4 w-4 text-red-600 shrink-0" /> {finalizeError.message}
+              </p>
+              {finalizeError.invalidTeams && finalizeError.invalidTeams.length > 0 && (
+                <ul className="list-disc list-inside text-red-800 space-y-0.5 text-[11px] pl-1">
+                  {finalizeError.invalidTeams.map((it) => (
+                    <li key={it._id}>
+                      <strong>{it.teamName || `Team #${it.teamNumber}`}</strong>: {it.reason}
+                    </li>
+                  ))}
                 </ul>
-              </div>
+              )}
+            </div>
+          )}
 
-              {/* Summary Stats in Dialog */}
-              <div className="grid grid-cols-3 gap-2 py-1">
-                <div className="rounded-lg border border-gray-200 bg-gray-50/70 p-2.5 text-center">
-                  <p className="text-[10px] uppercase font-bold text-gray-500 font-mono">Teams</p>
-                  <p className="text-base font-bold text-gray-900 mt-0.5">{teams.length}</p>
-                </div>
-                <div className="rounded-lg border border-gray-200 bg-gray-50/70 p-2.5 text-center">
-                  <p className="text-[10px] uppercase font-bold text-gray-500 font-mono">Min Size</p>
-                  <p className="text-base font-bold text-emerald-700 mt-0.5">{h.minTeamSize || 2}</p>
-                </div>
-                <div className="rounded-lg border border-gray-200 bg-gray-50/70 p-2.5 text-center">
-                  <p className="text-[10px] uppercase font-bold text-gray-500 font-mono">Max Size</p>
-                  <p className="text-base font-bold text-blue-700 mt-0.5">{h.maxTeamSize || 4}</p>
-                </div>
-              </div>
+          {/* Team Preview Table */}
+          <div className="border border-gray-200 rounded-2xl overflow-hidden bg-white shadow-xs">
+            <div className="overflow-x-auto max-h-[360px]">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-50 text-[11px] uppercase tracking-wider text-slate-500 font-mono border-b border-gray-200 sticky top-0 z-10">
+                  <tr>
+                    <th className="py-2.5 px-3">Team</th>
+                    <th className="py-2.5 px-3">Leader</th>
+                    <th className="py-2.5 px-3">Members</th>
+                    <th className="py-2.5 px-3">Validation Status</th>
+                    <th className="py-2.5 px-3 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-gray-100">
+                  {teams.length === 0 ? (
+                    <tr>
+                      <td colSpan={5} className="py-6 text-center text-gray-500">
+                        No teams formed yet for this hackathon.
+                      </td>
+                    </tr>
+                  ) : (
+                    teams.map((t, idx) => {
+                      const count = (t.members || []).length;
+                      const isUnder = count < minTeamSize;
+                      const isOver = count > maxTeamSize;
+                      const isValid = !isUnder && !isOver;
+                      const isExpanded = expandedPreviewTeamIds.has(t._id);
 
-              {/* Pre-validation warnings / checks */}
-              {(() => {
-                const minSize = h.minTeamSize || 2;
-                const maxSize = h.maxTeamSize || 4;
-                const undersized = teams.filter((t) => (t.members || []).length < minSize);
-                const oversized = teams.filter((t) => (t.members || []).length > maxSize);
-                const hasViolations = undersized.length > 0 || oversized.length > 0;
+                      const leaderDoc = typeof t.leader === "object" && t.leader ? t.leader : null;
+                      const leaderName =
+                        leaderDoc?.name ||
+                        (t.members?.[0]?.name ? `${t.members[0].name}` : "—");
 
-                if (hasViolations) {
-                  return (
-                    <div className="rounded-xl border border-red-300 bg-red-50/70 p-3 text-red-900 space-y-1 text-xs">
-                      <p className="font-bold flex items-center gap-1.5 text-red-800">
-                        <AlertTriangle className="h-3.5 w-3.5 text-red-600" />
-                        Warning: {undersized.length + oversized.length} team(s) currently violate size constraints:
-                      </p>
-                      <div className="space-y-1 pl-2 text-[11px]">
-                        {undersized.map((t) => (
-                          <p key={t._id}>• <strong>{t.teamName}</strong>: {t.members?.length || 0} member(s) (needs at least {minSize})</p>
-                        ))}
-                        {oversized.map((t) => (
-                          <p key={t._id}>• <strong>{t.teamName}</strong>: {t.members?.length || 0} member(s) (exceeds max {maxSize})</p>
-                        ))}
-                      </div>
-                      <p className="text-[10px] text-red-700 pt-1">
-                        Backend validation will reject finalization if these are not resolved.
-                      </p>
-                    </div>
-                  );
-                }
+                      return (
+                        <Fragment key={t._id}>
+                          <tr
+                            className={cn(
+                              "hover:bg-slate-50/80 transition-colors",
+                              !isValid && "bg-amber-50/30"
+                            )}
+                          >
+                            <td className="py-2.5 px-3">
+                              <div className="font-bold text-gray-900">{t.teamName}</div>
+                              <div className="text-[10px] text-gray-400 font-mono">
+                                Team #{t.teamNumber || idx + 1}
+                              </div>
+                            </td>
+                            <td className="py-2.5 px-3 text-gray-700">
+                              <div className="flex items-center gap-1">
+                                <Crown className="h-3 w-3 text-amber-500 shrink-0" />
+                                <span>{leaderName}</span>
+                              </div>
+                            </td>
+                            <td className="py-2.5 px-3 font-mono font-medium text-gray-700">
+                              {count} / {maxTeamSize} members
+                            </td>
+                            <td className="py-2.5 px-3">
+                              {isValid ? (
+                                <Badge tone="success" className="text-[10px] gap-1">
+                                  <Check className="h-3 w-3" /> Valid
+                                </Badge>
+                              ) : isUnder ? (
+                                <div className="space-y-0.5">
+                                  <Badge tone="warning" className="text-[10px] font-bold">
+                                    Under Minimum ({count}/{minTeamSize})
+                                  </Badge>
+                                  <p className="text-[10px] text-amber-800">
+                                    Minimum size: {minTeamSize} members. Current size: {count}.
+                                  </p>
+                                </div>
+                              ) : (
+                                <div className="space-y-0.5">
+                                  <Badge tone="danger" className="text-[10px] font-bold">
+                                    Exceeds Maximum ({count}/{maxTeamSize})
+                                  </Badge>
+                                  <p className="text-[10px] text-red-700">
+                                    Maximum size: {maxTeamSize} members. Current size: {count}.
+                                  </p>
+                                </div>
+                              )}
+                            </td>
+                            <td className="py-2.5 px-3 text-right">
+                              <div className="flex items-center justify-end gap-1.5">
+                                {count === 0 ? (
+                                  <Button
+                                    size="sm"
+                                    variant="danger"
+                                    className="text-[10px] h-7 px-2 font-bold gap-1"
+                                    loading={deleteEmptyTeamMut.isPending}
+                                    onClick={async () => {
+                                      try {
+                                        await deleteEmptyTeamMut.mutateAsync(t._id);
+                                        toast(`Empty team "${t.teamName}" removed.`, "success");
+                                        refetchTeams();
+                                        refetchFinalization();
+                                      } catch (err: any) {
+                                        toast(
+                                          err?.response?.data?.message ||
+                                            err.message ||
+                                            "Failed to remove empty team",
+                                          "error"
+                                        );
+                                      }
+                                    }}
+                                  >
+                                    <Trash2 className="h-3 w-3" /> Remove Empty
+                                  </Button>
+                                ) : (
+                                  <Button
+                                    size="sm"
+                                    variant="outline"
+                                    className="text-[10px] h-7 px-2 font-medium"
+                                    onClick={() => toggleExpandPreviewTeam(t._id)}
+                                  >
+                                    {isExpanded ? (
+                                      <>
+                                        <ChevronUp className="h-3 w-3 mr-1" /> Hide Members ({count})
+                                      </>
+                                    ) : (
+                                      <>
+                                        <ChevronDown className="h-3 w-3 mr-1" /> View Members ({count})
+                                      </>
+                                    )}
+                                  </Button>
+                                )}
+                              </div>
+                            </td>
+                          </tr>
 
-                if (soloRegistrations.length > 0) {
-                  return (
-                    <div className="rounded-xl border border-amber-200 bg-amber-50/60 p-2.5 text-amber-900 text-xs flex items-center gap-2">
-                      <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0" />
-                      <span><strong>{soloRegistrations.length} solo participant(s)</strong> remain unassigned and will not be in any team after finalization.</span>
-                    </div>
-                  );
-                }
+                          {/* Expanded participants row */}
+                          {isExpanded && count > 0 && (
+                            <tr className="bg-slate-50/70 border-y border-slate-200">
+                              <td colSpan={5} className="p-3">
+                                <div className="space-y-2">
+                                  <p className="text-[10px] font-bold uppercase tracking-wider text-gray-500 font-mono">
+                                    Participants in {t.teamName}:
+                                  </p>
+                                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                    {(t.members || []).map((m: any) => {
+                                      const isLeader =
+                                        leaderDoc?._id === m._id || t.leader === m._id;
+                                      return (
+                                        <div
+                                          key={m._id}
+                                          className="flex items-center justify-between p-2 rounded-lg bg-white border border-gray-200 shadow-xs"
+                                        >
+                                          <div className="min-w-0 pr-2">
+                                            <div className="flex items-center gap-1.5">
+                                              {isLeader && (
+                                                <Crown className="h-3 w-3 text-amber-500 shrink-0" />
+                                              )}
+                                              <span className="font-bold text-gray-900 truncate">
+                                                {m.name || "Member"}
+                                              </span>
+                                            </div>
+                                            <span className="text-[10px] text-gray-400 block truncate">
+                                              {m.email}
+                                            </span>
+                                          </div>
+                                          <Button
+                                            size="sm"
+                                            variant="outline"
+                                            className="text-[10px] h-6 px-2 text-indigo-700 border-indigo-200 hover:bg-indigo-50 font-bold shrink-0"
+                                            onClick={() => handleStartReassign(t, m)}
+                                          >
+                                            <UserPlus2 className="h-3 w-3 mr-1" /> Assign to Team
+                                          </Button>
+                                        </div>
+                                      );
+                                    })}
+                                  </div>
+                                </div>
+                              </td>
+                            </tr>
+                          )}
+                        </Fragment>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
 
-                return (
-                  <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-2.5 text-emerald-900 text-xs flex items-center gap-2">
-                    <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
-                    <span>All <strong>{teams.length} team(s)</strong> satisfy size requirements ({minSize} – {maxSize} members) and are eligible to be locked.</span>
-                  </div>
-                );
-              })()}
-
-              <div className="flex justify-end gap-2 pt-2">
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={finalizeRosterMut.isPending}
-                  onClick={() => setFinalizeModalOpen(false)}
-                >
-                  Cancel
-                </Button>
-                <Button
-                  size="sm"
-                  loading={finalizeRosterMut.isPending}
-                  disabled={finalizeRosterMut.isPending || teams.length === 0}
-                  onClick={handleConfirmFinalizeAll}
-                  className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold gap-1.5 shadow-[2px_2px_0_var(--hackhub-ink)] border-2 border-[var(--hackhub-ink)]"
-                >
-                  <Lock className="h-3.5 w-3.5" /> Confirm & Finalize All Teams
-                </Button>
+          {/* Dynamic Invalid-Team Warning Banner below table */}
+          {invalidTeams.length > 0 && (
+            <div className="rounded-xl border-2 border-amber-300 bg-amber-50 p-3.5 text-xs text-amber-950 flex items-start gap-2.5">
+              <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0 mt-0.5" />
+              <div>
+                <p className="font-bold">
+                  {invalidTeams.length} {invalidTeams.length === 1 ? "team currently does" : "teams currently do"} not meet the minimum size requirement of {minTeamSize} members.
+                </p>
+                <p className="text-amber-800 mt-0.5">
+                  Reassign participants or adjust team members before finalization.
+                </p>
               </div>
             </div>
           )}
+
+          {/* Footer Controls */}
+          <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-3 border-t border-gray-100">
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={finalizeRosterMut.isPending}
+              onClick={() => setFinalizeModalOpen(false)}
+            >
+              Cancel
+            </Button>
+
+            <div className="flex items-center gap-2">
+              {invalidTeams.length > 0 ? (
+                <div className="flex items-center gap-2">
+                  <span className="text-[11px] text-amber-700 font-medium">
+                    Resolve invalid teams to finalize
+                  </span>
+                  <Button
+                    disabled
+                    size="sm"
+                    className="bg-gray-200 text-gray-400 cursor-not-allowed font-bold text-xs gap-1.5"
+                    title="All teams must meet the minimum size requirement before finalization"
+                  >
+                    <Lock className="h-3.5 w-3.5" /> Finalize All Teams
+                  </Button>
+                </div>
+              ) : (
+                <Button
+                  size="sm"
+                  onClick={() => setFinalizeConfirmOpen(true)}
+                  disabled={teams.length === 0}
+                  className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs gap-1.5 shadow-[2px_2px_0_var(--hackhub-ink)] border-2 border-[var(--hackhub-ink)]"
+                >
+                  <Lock className="h-3.5 w-3.5" /> Finalize All Teams
+                </Button>
+              )}
+            </div>
+          </div>
+        </div>
+      </Dialog>
+
+      {/* ========================================================= */}
+      {/* REASSIGNMENT STEP 1: DESTINATION SELECTION DIALOG         */}
+      {/* ========================================================= */}
+      <Dialog
+        open={reassignStep === "select_destination"}
+        onClose={() => setReassignStep(null)}
+        title="Assign Participant to Team"
+        description="Select an eligible destination team for this participant."
+      >
+        <div className="space-y-4 p-1 text-xs">
+          {/* Selected Participant & Source Team Card */}
+          <div className="rounded-xl border border-gray-200 bg-gray-50/80 p-3 space-y-1">
+            <span className="text-[10px] font-bold uppercase font-mono text-gray-400">
+              Selected Participant
+            </span>
+            <p className="text-sm font-bold text-gray-900">{reassignParticipant?.name}</p>
+            <p className="text-[11px] text-gray-500">{reassignParticipant?.email}</p>
+            <div className="pt-1.5 text-[11px] text-gray-600">
+              Current Team: <strong className="text-gray-900">{reassignSourceTeam?.teamName}</strong>
+            </div>
+          </div>
+
+          {/* Destination Dropdown */}
+          <div>
+            <Label className="text-[11px] font-bold uppercase text-gray-700">
+              Select Destination Team <span className="text-red-500">*</span>
+            </Label>
+            <select
+              value={reassignDestTeamId}
+              onChange={(e) => setReassignDestTeamId(e.target.value)}
+              className="mt-1 w-full rounded-xl border border-gray-300 p-2.5 text-xs bg-white font-medium"
+            >
+              <option value="" disabled>-- Select destination team --</option>
+              {teams
+                .filter((t) => t._id !== reassignSourceTeam?._id)
+                .map((dest) => {
+                  const mCount = (dest.members || []).length;
+                  const isFull = mCount >= maxTeamSize;
+                  return (
+                    <option key={dest._id} value={dest._id} disabled={isFull}>
+                      {dest.teamName} — {mCount} / {maxTeamSize} members{isFull ? " (Full)" : ""}
+                    </option>
+                  );
+                })}
+            </select>
+          </div>
+
+          {/* Destination Preview */}
+          {(() => {
+            const dest = teams.find((t) => t._id === reassignDestTeamId);
+            if (!dest) return null;
+            const newCount = (dest.members || []).length + 1;
+            return (
+              <div className="rounded-xl border border-blue-200 bg-blue-50/70 p-3 text-xs text-blue-900 space-y-1">
+                <p className="font-semibold">
+                  <strong>{dest.teamName}</strong> will have{" "}
+                  <span className="font-bold underline text-blue-800">{newCount}</span>{" "}
+                  members after this move.
+                </p>
+                {newCount >= minTeamSize && (
+                  <p className="text-[11px] text-emerald-700 flex items-center gap-1 font-medium">
+                    <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
+                    Meets minimum team size requirement ({minTeamSize} members).
+                  </p>
+                )}
+              </div>
+            );
+          })()}
+
+          <div className="flex justify-end gap-2 pt-2 border-t border-gray-100">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setReassignStep(null)}
+            >
+              Cancel
+            </Button>
+            <Button
+              size="sm"
+              disabled={!reassignDestTeamId}
+              onClick={() => setReassignStep("confirm_move")}
+              className="bg-indigo-600 hover:bg-indigo-700 text-white font-bold"
+            >
+              Next: Review Move
+            </Button>
+          </div>
+        </div>
+      </Dialog>
+
+      {/* ========================================================= */}
+      {/* REASSIGNMENT STEP 2: CONFIRMATION DIALOG                 */}
+      {/* ========================================================= */}
+      <Dialog
+        open={reassignStep === "confirm_move"}
+        onClose={() => !reassignMemberMut.isPending && setReassignStep(null)}
+        title="Confirm Participant Reassignment"
+        description="Review and confirm the member reassignment."
+      >
+        <div className="space-y-4 p-1 text-xs">
+          {/* Visual Move Banner */}
+          {(() => {
+            const dest = teams.find((t) => t._id === reassignDestTeamId);
+            const sourceCount = (reassignSourceTeam?.members || []).length;
+            const destCount = (dest?.members || []).length;
+
+            return (
+              <div className="flex items-center justify-between p-4 rounded-2xl bg-gradient-to-r from-blue-50 via-indigo-50 to-purple-50 border-2 border-indigo-200">
+                <div className="text-center flex-1 min-w-0">
+                  <span className="text-[10px] font-bold uppercase font-mono text-gray-400">
+                    Source Team
+                  </span>
+                  <p className="text-sm font-bold text-gray-900 truncate">{reassignSourceTeam?.teamName}</p>
+                  <span className="text-[11px] text-gray-500 font-mono">
+                    {sourceCount} → {Math.max(0, sourceCount - 1)} members
+                  </span>
+                </div>
+
+                <div className="px-3 shrink-0">
+                  <ArrowRight className="h-5 w-5 text-indigo-600" />
+                </div>
+
+                <div className="text-center flex-1 min-w-0">
+                  <span className="text-[10px] font-bold uppercase font-mono text-indigo-600">
+                    Destination
+                  </span>
+                  <p className="text-sm font-bold text-indigo-900 truncate">{dest?.teamName}</p>
+                  <span className="text-[11px] text-indigo-700 font-mono font-semibold">
+                    {destCount} → {destCount + 1} members
+                  </span>
+                </div>
+              </div>
+            );
+          })()}
+
+          {/* Participant Details */}
+          <div className="rounded-xl border border-gray-200 bg-gray-50/80 p-3 space-y-1">
+            <span className="text-[10px] font-bold uppercase font-mono text-gray-400">
+              Participant Moving
+            </span>
+            <p className="text-sm font-bold text-gray-900">{reassignParticipant?.name}</p>
+            <p className="text-xs text-gray-500">{reassignParticipant?.email}</p>
+          </div>
+
+          {/* Action Impact Breakdown */}
+          <div className="rounded-xl border border-gray-200 bg-white p-3 space-y-2">
+            <p className="font-bold text-gray-800 text-xs">This action will:</p>
+            <ul className="space-y-1.5 text-[11px] text-gray-600">
+              <li className="flex items-start gap-1.5">
+                <Check className="h-3.5 w-3.5 text-emerald-600 shrink-0 mt-0.5" />
+                <span>
+                  Move <strong>{reassignParticipant?.name}</strong> from{" "}
+                  <strong>{reassignSourceTeam?.teamName}</strong> to{" "}
+                  <strong>{teams.find((t) => t._id === reassignDestTeamId)?.teamName}</strong>
+                </span>
+              </li>
+              <li className="flex items-start gap-1.5">
+                <Check className="h-3.5 w-3.5 text-emerald-600 shrink-0 mt-0.5" />
+                <span>Update hackathon registration records immediately</span>
+              </li>
+              <li className="flex items-start gap-1.5">
+                <Check className="h-3.5 w-3.5 text-emerald-600 shrink-0 mt-0.5" />
+                <span>Recalculate roster eligibility live in this preview</span>
+              </li>
+            </ul>
+          </div>
+
+          <div className="flex justify-end gap-2 pt-2 border-t border-gray-100">
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={reassignMemberMut.isPending}
+              onClick={() => setReassignStep("select_destination")}
+            >
+              Back
+            </Button>
+            <Button
+              size="sm"
+              loading={reassignMemberMut.isPending}
+              onClick={handleConfirmMoveParticipant}
+              className="bg-indigo-600 hover:bg-indigo-700 text-white font-bold"
+            >
+              Move Participant
+            </Button>
+          </div>
+        </div>
+      </Dialog>
+
+      {/* ========================================================= */}
+      {/* FINALIZE ALL TEAMS CONFIRMATION DIALOG                     */}
+      {/* ========================================================= */}
+      <Dialog
+        open={finalizeConfirmOpen}
+        onClose={() => !finalizeRosterMut.isPending && setFinalizeConfirmOpen(false)}
+        title="Confirm Finalization"
+        description="Lock team membership across the entire hackathon"
+      >
+        <div className="space-y-4 p-1 text-xs">
+          <div className="rounded-xl border-2 border-amber-300 bg-amber-50 p-3.5 text-amber-950 space-y-1.5">
+            <p className="font-bold text-sm flex items-center gap-1.5 text-amber-900">
+              <Lock className="h-4 w-4 text-amber-700 shrink-0" /> Permanent Membership Lock
+            </p>
+            <p className="text-amber-800 leading-relaxed text-xs">
+              You are about to finalize all <strong>{teams.length} teams</strong> with{" "}
+              <strong>{totalAssignedParticipants} participants</strong>. Once finalized:
+            </p>
+            <ul className="list-disc list-inside text-amber-800 space-y-1 text-[11px] pl-1">
+              <li>Student workspaces will switch to read-only mode immediately.</li>
+              <li>Adding, removing, or replacing teammates will be blocked server-side.</li>
+              <li>6-digit team invite codes will no longer accept new joins.</li>
+              <li>Any further changes will require authorized organizer emergency override with permanent audit logging.</li>
+            </ul>
+          </div>
+
+          <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-3 text-emerald-900 text-xs flex items-center gap-2">
+            <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
+            <span>
+              All <strong>{teams.length} team(s)</strong> satisfy size requirements ({minTeamSize} – {maxTeamSize} members) and are eligible to be locked.
+            </span>
+          </div>
+
+          <div className="flex justify-end gap-2 pt-2 border-t border-gray-100">
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={finalizeRosterMut.isPending}
+              onClick={() => setFinalizeConfirmOpen(false)}
+            >
+              Cancel
+            </Button>
+            <Button
+              size="sm"
+              loading={finalizeRosterMut.isPending}
+              disabled={finalizeRosterMut.isPending || teams.length === 0}
+              onClick={handleConfirmFinalizeAll}
+              className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold gap-1.5 shadow-[2px_2px_0_var(--hackhub-ink)] border-2 border-[var(--hackhub-ink)]"
+            >
+              <Lock className="h-3.5 w-3.5" /> Confirm & Finalize All Teams
+            </Button>
+          </div>
         </div>
       </Dialog>
     </div>

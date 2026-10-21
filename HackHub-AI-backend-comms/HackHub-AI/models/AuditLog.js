@@ -52,10 +52,13 @@ const auditLogSchema = new mongoose.Schema(
         "TEAM_MEMBER_REMOVED",
         "TEAM_MEMBER_ADDED",
         "TEAM_MEMBER_REPLACED",
+        "TEAM_MEMBER_REASSIGNED",
+        "PARTICIPANT_REASSIGNED",
         "TEAM_FINALIZED",
         "AI_TEAM_FORMED",
         "TEAM_CREATED",
         "TEAM_JOINED",
+        "TEAM_DELETED",
       ],
     },
     details: {
