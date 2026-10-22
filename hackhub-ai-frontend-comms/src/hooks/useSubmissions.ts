@@ -13,7 +13,11 @@ export function useSaveDraft(hackathonId: string) {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (data: SubmissionDraftPayload) => submissionsApi.saveDraft(hackathonId, data),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["submissions", "my", hackathonId] }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["submissions", "my", hackathonId] });
+      qc.invalidateQueries({ queryKey: ["student-workspace", hackathonId] });
+      qc.invalidateQueries({ queryKey: ["reviewRounds", hackathonId] });
+    },
   });
 }
 
@@ -22,7 +26,11 @@ export function useSubmitProject(hackathonId: string) {
   return useMutation({
     mutationFn: (data?: { roundNumber?: number; roundId?: string } | void) =>
       submissionsApi.submit(hackathonId, data || undefined),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["submissions", "my", hackathonId] }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["submissions", "my", hackathonId] });
+      qc.invalidateQueries({ queryKey: ["student-workspace", hackathonId] });
+      qc.invalidateQueries({ queryKey: ["reviewRounds", hackathonId] });
+    },
   });
 }
 

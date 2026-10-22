@@ -22,6 +22,7 @@ interface StageScheduleEditorModalProps {
   onClose: () => void;
   stage: UnifiedStage | null;
   hackathon: Hackathon;
+  rounds?: ReviewRound[];
   onSaveRoundSchedule?: (roundId: string, data: any) => Promise<void>;
   onSaveHackathonSchedule?: (dates: {
     start?: string;
@@ -38,6 +39,7 @@ export function StageScheduleEditorModal({
   onClose,
   stage,
   hackathon: h,
+  rounds,
   onSaveRoundSchedule,
   onSaveHackathonSchedule,
   toast,
@@ -287,7 +289,11 @@ export function StageScheduleEditorModal({
           payload.hackathonEnd = isoEnd;
         } else if (stage.id === "problem_allocation") {
           payload.hackathonStart = isoStart;
-          // Note: Problem allocation end is when review rounds start; do not overwrite hackathonEnd
+          if (isoEnd && rounds?.[0]?._id && onSaveRoundSchedule) {
+            try {
+              await onSaveRoundSchedule(rounds[0]._id, { startAt: isoEnd });
+            } catch (_) {}
+          }
         } else if (stage.id === "results" || stage.id === "completed") {
           payload.hackathonEnd = isoStart || isoEnd;
         } else {

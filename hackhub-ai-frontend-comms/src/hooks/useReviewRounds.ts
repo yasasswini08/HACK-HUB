@@ -34,7 +34,7 @@ export function useActivateReviewRound(hackathonId: string) {
       qc.invalidateQueries({ queryKey: ["reviewRounds", hackathonId] });
       qc.invalidateQueries({ queryKey: ["reviewRounds", "current", hackathonId] });
       qc.invalidateQueries({ queryKey: hackathonKeys.detail(hackathonId) });
-      qc.invalidateQueries({ queryKey: ["studentWorkspace", hackathonId] });
+      qc.invalidateQueries({ queryKey: ["student-workspace", hackathonId] });
       qc.invalidateQueries({ queryKey: ["hackathons", hackathonId, "lifecycle-history"] });
     },
   });
@@ -49,7 +49,7 @@ export function useResetReviewRound(hackathonId: string) {
       qc.invalidateQueries({ queryKey: ["reviewRounds", hackathonId] });
       qc.invalidateQueries({ queryKey: ["reviewRounds", "current", hackathonId] });
       qc.invalidateQueries({ queryKey: hackathonKeys.detail(hackathonId) });
-      qc.invalidateQueries({ queryKey: ["studentWorkspace", hackathonId] });
+      qc.invalidateQueries({ queryKey: ["student-workspace", hackathonId] });
     },
   });
 }
@@ -62,7 +62,7 @@ export function useCompleteReviewRound(hackathonId: string) {
       qc.invalidateQueries({ queryKey: ["reviewRounds", hackathonId] });
       qc.invalidateQueries({ queryKey: ["reviewRounds", "current", hackathonId] });
       qc.invalidateQueries({ queryKey: hackathonKeys.detail(hackathonId) });
-      qc.invalidateQueries({ queryKey: ["studentWorkspace", hackathonId] });
+      qc.invalidateQueries({ queryKey: ["student-workspace", hackathonId] });
       qc.invalidateQueries({ queryKey: ["hackathons", hackathonId, "lifecycle-history"] });
     },
   });
@@ -75,6 +75,10 @@ export function useUpdateRoundSubmissionStatus(hackathonId: string) {
       reviewRoundsApi.updateRoundSubmissionStatus(hackathonId, roundId, status),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["reviewRounds", hackathonId] });
+      qc.invalidateQueries({ queryKey: ["reviewRounds", "current", hackathonId] });
+      qc.invalidateQueries({ queryKey: hackathonKeys.detail(hackathonId) });
+      qc.invalidateQueries({ queryKey: ["student-workspace", hackathonId] });
+      qc.invalidateQueries({ queryKey: ["submissions", "my", hackathonId] });
       qc.invalidateQueries({ queryKey: ["hackathons"] });
     },
   });
@@ -124,7 +128,7 @@ export function usePublishRoundResults(hackathonId: string) {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["reviewRounds", hackathonId] });
       qc.invalidateQueries({ queryKey: hackathonKeys.detail(hackathonId) });
-      qc.invalidateQueries({ queryKey: ["studentWorkspace", hackathonId] });
+      qc.invalidateQueries({ queryKey: ["student-workspace", hackathonId] });
     },
   });
 }
@@ -150,7 +154,7 @@ export function useQualifyRound(hackathonId: string) {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["reviewRounds", hackathonId] });
       qc.invalidateQueries({ queryKey: hackathonKeys.detail(hackathonId) });
-      qc.invalidateQueries({ queryKey: ["studentWorkspace", hackathonId] });
+      qc.invalidateQueries({ queryKey: ["student-workspace", hackathonId] });
       qc.invalidateQueries({ queryKey: ["teams", hackathonId] });
     },
   });
@@ -190,7 +194,7 @@ export function useUpdateRoundSchedule(hackathonId: string) {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["reviewRounds", hackathonId] });
       qc.invalidateQueries({ queryKey: hackathonKeys.detail(hackathonId) });
-      qc.invalidateQueries({ queryKey: ["studentWorkspace", hackathonId] });
+      qc.invalidateQueries({ queryKey: ["student-workspace", hackathonId] });
       qc.invalidateQueries({ queryKey: ["hackathons", hackathonId, "lifecycle-history"] });
       qc.invalidateQueries({ queryKey: ["lifecycleStages", hackathonId] });
     },
@@ -210,7 +214,7 @@ export function useUpdateRoundDeliveryMode(hackathonId: string) {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["reviewRounds", hackathonId] });
       qc.invalidateQueries({ queryKey: hackathonKeys.detail(hackathonId) });
-      qc.invalidateQueries({ queryKey: ["studentWorkspace", hackathonId] });
+      qc.invalidateQueries({ queryKey: ["student-workspace", hackathonId] });
     },
   });
 }

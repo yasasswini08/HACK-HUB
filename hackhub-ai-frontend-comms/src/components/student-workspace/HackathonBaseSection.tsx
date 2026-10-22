@@ -192,14 +192,18 @@ export function HackathonBaseSection({ data }: HackathonBaseSectionProps) {
   } = useReviewRounds(hackathonId);
 
   const reviewRounds: ReviewRound[] = useMemo(() => {
+    let rounds: any[] = [];
+    if (fetchedRoundsData) {
+      if (Array.isArray(fetchedRoundsData)) rounds = fetchedRoundsData;
+      else if (Array.isArray((fetchedRoundsData as any).reviewRounds)) rounds = (fetchedRoundsData as any).reviewRounds;
+      else if (Array.isArray((fetchedRoundsData as any).rounds)) rounds = (fetchedRoundsData as any).rounds;
+      else if (Array.isArray((fetchedRoundsData as any).data)) rounds = (fetchedRoundsData as any).data;
+    }
+    if (rounds.length > 0) {
+      return rounds;
+    }
     if (data?.reviewRounds && data.reviewRounds.length > 0) {
       return data.reviewRounds as any[];
-    }
-    if (fetchedRoundsData) {
-      if (Array.isArray(fetchedRoundsData)) return fetchedRoundsData;
-      if (Array.isArray((fetchedRoundsData as any).reviewRounds)) return (fetchedRoundsData as any).reviewRounds;
-      if (Array.isArray((fetchedRoundsData as any).rounds)) return (fetchedRoundsData as any).rounds;
-      if (Array.isArray((fetchedRoundsData as any).data)) return (fetchedRoundsData as any).data;
     }
     return [];
   }, [data?.reviewRounds, fetchedRoundsData]);
@@ -259,7 +263,11 @@ export function HackathonBaseSection({ data }: HackathonBaseSectionProps) {
   }
 
   const isLocked = roundInfo.isLocked || !isSelectedRoundSubmissionsOpen;
-  const effectiveLockReason = roundInfo.lockReason || windowLockReason;
+  const effectiveLockReason = isSelectedRoundSubmissionsOpen
+    ? ""
+    : roundInfo.isLocked
+    ? roundInfo.lockReason
+    : windowLockReason || roundInfo.lockReason;
 
   // Authoritative Team Leader identification
   const { user } = useAuth();
@@ -664,7 +672,11 @@ export function HackathonBaseSection({ data }: HackathonBaseSectionProps) {
                 ? `Round ${selectedRoundNumber} Submissions Not Open Yet`
                 : isWindowExpired
                 ? `Round ${selectedRoundNumber} Submissions Closed`
-                : `Round ${selectedRoundNumber} is Currently Locked`}
+                : !isSelectedRoundActive
+                ? `Round ${selectedRoundNumber} Upcoming`
+                : roundInfo.isLocked
+                ? `Round ${selectedRoundNumber} is Currently Locked`
+                : `Round ${selectedRoundNumber} Submissions Closed`}
             </p>
             <p className="mt-0.5 text-amber-800">{effectiveLockReason}</p>
           </div>

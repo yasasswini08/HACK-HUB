@@ -1491,6 +1491,7 @@ export function LifecycleCommandCenter({
         onClose={() => setEditingStage(null)}
         stage={editingStage}
         hackathon={h}
+        rounds={rounds}
         onSaveRoundSchedule={async (roundId, data) => {
           await updateRoundScheduleMut.mutateAsync({ roundId, data });
         }}

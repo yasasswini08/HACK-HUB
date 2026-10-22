@@ -391,6 +391,25 @@ const transitionLifecycle = async (hackathonId, organizerId, targetStage, reason
     hackathon.teamsFormed = true;
   }
 
+  // When entering evaluation phase, ensure review rounds exist and activate Round 1 if no round is active
+  if (["evaluation", "round_1"].includes(resolvedTarget)) {
+    const { ensureHackathonRounds } = require("./reviewRoundService");
+    const rounds = await ensureHackathonRounds(hackathon._id, organizerId);
+    let activeRound = rounds.find((r) => r.status === "active");
+    if (!activeRound) {
+      const firstRound = rounds.find((r) => r.roundNumber === 1) || rounds[0];
+      if (firstRound) {
+        firstRound.status = "active";
+        firstRound.activatedAt = firstRound.activatedAt || new Date();
+        await firstRound.save();
+        activeRound = firstRound;
+      }
+    }
+    if (activeRound) {
+      hackathon.currentReviewRound = activeRound._id;
+    }
+  }
+
   await hackathon.save();
 
   const transitionReason = isEarlyStart

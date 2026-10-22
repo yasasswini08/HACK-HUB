@@ -285,12 +285,23 @@ const updateRoundSubmissionStatus = async (req, res) => {
       });
     }
 
-    // When opening, the round must be active
+    // When opening, if the round is not yet active, activate it unless another round is actively running
     if (status === "open" && round.status !== "active") {
-      return res.status(400).json({
-        success: false,
-        message: `Cannot open submissions for a round with status "${round.status}". Activate the round first.`,
-      });
+      if (hackathon.currentReviewRound && hackathon.currentReviewRound.toString() !== round._id.toString()) {
+        const otherActive = await ReviewRound.findOne({
+          _id: hackathon.currentReviewRound,
+          hackathon: hackathonId,
+          status: "active",
+        });
+        if (otherActive && otherActive._id.toString() !== round._id.toString()) {
+          return res.status(400).json({
+            success: false,
+            message: `Cannot open submissions for Round ${round.roundNumber}: Round ${otherActive.roundNumber} ("${otherActive.title}") is currently active. Please complete it first.`,
+          });
+        }
+      }
+      round.status = "active";
+      round.activatedAt = round.activatedAt || new Date();
     }
 
     const now = new Date();

@@ -371,22 +371,25 @@ const updateHackathon = async (req, res, next) => {
       });
     }
 
-    // Registration deadline must be on or before hackathon start ONLY IF:
-    // 1) The organizer is explicitly updating the registration deadline, OR
-    // 2) Registration has NOT closed yet (still draft or open).
-    // If registration has already closed and the organizer is editing hackathonStart for upcoming stages,
-    // the stale pre-closure registration deadline must not block setting the hackathon start.
+    // Registration deadline must be on or before hackathon start.
+    // If the organizer is updating upcoming stage scheduling (hackathonStart) without explicitly
+    // changing registration deadline, or if registration is already closed, harmonize the persisted
+    // registration deadline so it does not block the new start time.
     if (nextRegDeadline && nextHackathonStart) {
-      if (isExplicitlyUpdatingRegDeadline || !isRegAlreadyClosed) {
-        if (nextRegDeadline > nextHackathonStart) {
+      if (nextRegDeadline > nextHackathonStart) {
+        if (!isExplicitlyUpdatingRegDeadline || isRegAlreadyClosed) {
+          req.body.registrationDeadline = nextHackathonStart;
+          nextRegDeadline = nextHackathonStart;
+          if (nextRegStart && nextRegStart > nextRegDeadline) {
+            req.body.registrationStartAt = nextRegDeadline;
+            nextRegStart = nextRegDeadline;
+          }
+        } else {
           return res.status(400).json({
             success: false,
             message: "Registration deadline must be on or before the hackathon start date and time",
           });
         }
-      } else if (isRegAlreadyClosed && hackathon.registrationDeadline && hackathon.registrationDeadline > nextHackathonStart) {
-        // Registration is already closed. Harmonize persisted registrationDeadline so it does not linger after hackathonStart.
-        req.body.registrationDeadline = nextHackathonStart;
       }
     }
 

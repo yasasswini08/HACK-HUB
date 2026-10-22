@@ -1245,15 +1245,11 @@ const updateRoundSchedule = async (roundId, hackathonId, organizerId, scheduleDa
     round.description = description;
   }
 
-  // If round was previously in an unactivated pseudo-active state (status="active" but activatedAt is missing),
-  // heal it to "upcoming" when schedule is saved so the organizer gets the expected "Start Round" button.
-  // Genuinely activated rounds (where activatedAt is set) are preserved intact.
+  // Ensure activatedAt is set if round is active
   if (round.status === "active" && !round.activatedAt) {
-    round.status = "upcoming";
-    round.submissionStatus = "closed";
-    if (hackathon.currentReviewRound && hackathon.currentReviewRound.toString() === round._id.toString()) {
-      hackathon.currentReviewRound = null;
-      hackathon.submissionStatus = "closed";
+    round.activatedAt = new Date();
+    if (!hackathon.currentReviewRound) {
+      hackathon.currentReviewRound = round._id;
       await hackathon.save();
     }
   }

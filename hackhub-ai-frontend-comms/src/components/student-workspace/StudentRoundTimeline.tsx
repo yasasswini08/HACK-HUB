@@ -62,7 +62,10 @@ export function getRoundStatusInfoHelper(
     }
   } else if (round.status === "upcoming") {
     isLocked = false;
-    lockReason = "Qualified! Waiting for Organizer to activate this round.";
+    lockReason =
+      roundNum === 1
+        ? "Round 1 is upcoming. Waiting for organizer to activate this round."
+        : "Waiting for organizer to activate this round.";
   }
 
   return {
