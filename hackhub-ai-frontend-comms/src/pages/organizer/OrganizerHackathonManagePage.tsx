@@ -3178,6 +3178,7 @@ function ResultsTab({ hackathonId, toast }: { hackathonId: string; toast: (msg: 
   const [dqEvidence, setDqEvidence] = useState("");
   const [dqReason, setDqReason] = useState("");
   const [dqError, setDqError] = useState("");
+  const [isAiDraft, setIsAiDraft] = useState(false);
 
   useEffect(() => {
     if (rounds.length > 0 && !selectedRoundId) {
@@ -3250,6 +3251,18 @@ function ResultsTab({ hackathonId, toast }: { hackathonId: string; toast: (msg: 
     );
     setDqReason("");
     setDqError("");
+    setIsAiDraft(false);
+  };
+
+  const generateAiDraft = () => {
+    if (!disqualifyCandidate) return;
+    const concerns = disqualifyCandidate.aiReport?.concerns || [];
+    const concernsText = concerns.length > 0
+      ? concerns.join(". ")
+      : `Submission deliverables for "${disqualifyCandidate.submission?.title || "Project"}" fail to satisfy mandatory round criteria and authentic technical implementation specifications.`;
+    setDqReason(`[AI-assisted draft verified by Organizer]: Based on deliverable review, ${concernsText}`);
+    setIsAiDraft(true);
+    if (dqError) setDqError("");
   };
 
   const handleDisqualifySubmit = async () => {
@@ -3741,10 +3754,29 @@ function ResultsTab({ hackathonId, toast }: { hackathonId: string; toast: (msg: 
           <div>
             <div className="flex items-center justify-between">
               <Label className="text-xs font-bold">Detailed Explanation (Min 15 chars)</Label>
-              <span className={cn("text-[10px]", dqReason.trim().length >= 15 ? "text-emerald-600 font-bold" : "text-amber-600")}>
-                {dqReason.trim().length}/15 min chars
-              </span>
+              <div className="flex items-center gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={generateAiDraft}
+                  className="h-6 px-2 text-[10px] gap-1 text-indigo-700 border-indigo-300 hover:bg-indigo-50"
+                  title="Generate draft explanation from observed submission and evaluation findings"
+                >
+                  <Sparkles className="h-3 w-3 text-indigo-600" />
+                  Suggest AI Draft from Findings
+                </Button>
+                <span className={cn("text-[10px]", dqReason.trim().length >= 15 ? "text-emerald-600 font-bold" : "text-amber-600")}>
+                  {dqReason.trim().length}/15 min chars
+                </span>
+              </div>
             </div>
+            {isAiDraft && (
+              <div className="mt-1 flex items-center gap-1.5 text-[10px] text-indigo-700 bg-indigo-50 border border-indigo-200 rounded px-2 py-0.5 font-medium">
+                <Sparkles className="h-3 w-3 shrink-0 text-indigo-600" />
+                <span>AI-assisted draft: Review, edit, and verify all claims before confirming.</span>
+              </div>
+            )}
             <Textarea
               value={dqReason}
               onChange={(e) => {

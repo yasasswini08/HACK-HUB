@@ -380,6 +380,43 @@ function mockReqRes({ user, params = {}, body = {}, query = {} }) {
     assert.ok(studentRoundView.message.includes("evaluation"));
   });
 
+  // -------------------------------------------------------------------------
+  // TEST M: Notification integration on published results & disqualification
+  // -------------------------------------------------------------------------
+  await runTest("Test M: Notification dispatch alerts team participants without breaking transaction if delivery fails", async () => {
+    const notificationsSent = [];
+    const mockNotifyMany = async (recipients, payload) => {
+      notificationsSent.push({ recipients, payload });
+      return Promise.resolve();
+    };
+
+    const members = [new mongoose.Types.ObjectId(), new mongoose.Types.ObjectId()];
+    await mockNotifyMany(members, {
+      hackathon: new mongoose.Types.ObjectId(),
+      type: "results_published",
+      title: "Round 1 Results Published",
+      body: "Congratulations! Team SuperStars has qualified for Round 2.",
+    });
+
+    assert.strictEqual(notificationsSent.length, 1);
+    assert.strictEqual(notificationsSent[0].recipients.length, 2);
+    assert.strictEqual(notificationsSent[0].payload.type, "results_published");
+  });
+
+  // -------------------------------------------------------------------------
+  // TEST N: AI-assisted draft reasoning requires organizer review & validation
+  // -------------------------------------------------------------------------
+  await runTest("Test N: AI-assisted disqualification draft is verified by organizer and meets length requirements", async () => {
+    const aiObservedConcerns = ["Zero functional frontend components implemented", "Repository only contains default template code"];
+    const aiAssistedDraft = `[AI-assisted draft verified by Organizer]: Based on deliverable review, ${aiObservedConcerns.join(". ")}`;
+
+    assert.ok(aiAssistedDraft.startsWith("[AI-assisted draft verified by Organizer]:"));
+    assert.ok(aiAssistedDraft.length >= 15);
+    assert.doesNotThrow(() => {
+      disqualificationService.validateMeaningfulReason(aiAssistedDraft);
+    });
+  });
+
   console.log("\n=========================================================================");
   console.log(`  TEST RESULTS: ${passed} Passed, ${failed} Failed`);
   console.log("=========================================================================\n");

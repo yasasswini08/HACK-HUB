@@ -1185,6 +1185,28 @@ const setTeamRoundDecision = async (
       },
     });
 
+    // Notify team members of confirmed disqualification
+    try {
+      const { notifyMany } = require("./notificationService");
+      const teamWithMembers = await Team.findById(teamId).select("members teamName");
+      if (teamWithMembers && Array.isArray(teamWithMembers.members) && teamWithMembers.members.length > 0) {
+        const recipientUserIds = teamWithMembers.members
+          .map((m) => (m.user ? m.user.toString() : m.toString()))
+          .filter(Boolean);
+        if (recipientUserIds.length > 0) {
+          await notifyMany(recipientUserIds, {
+            hackathon: hackathonId,
+            type: "team_disqualified",
+            title: `Disqualification Notice — Round ${roundNum}`,
+            body: `Team ${teamWithMembers.teamName || "Your team"} has been disqualified for Round ${roundNum}: ${reason}`,
+            actionUrl: `/student/hackathon/${hackathonId}/results`,
+          });
+        }
+      }
+    } catch (notifErr) {
+      console.warn(`[resultsService] Disqualification notification non-fatal failure: ${notifErr.message}`);
+    }
+
     return {
       success: true,
       message: `Team ${team.teamName || team.teamNumber} disqualified with recorded explanation.`,
@@ -1355,6 +1377,38 @@ const publishRoundResults = async (hackathonId, roundId, organizerId) => {
       disqualified: statistics.disqualified,
     },
   });
+
+  // Dispatch notifications to affected team members
+  try {
+    const { notifyMany } = require("./notificationService");
+    for (const entry of leaderboard) {
+      const teamDoc = await Team.findById(entry.team).select("members teamName");
+      if (teamDoc && Array.isArray(teamDoc.members) && teamDoc.members.length > 0) {
+        const recipientUserIds = teamDoc.members
+          .map((m) => (m.user ? m.user.toString() : m.toString()))
+          .filter(Boolean);
+
+        if (recipientUserIds.length > 0) {
+          const statusMessage =
+            entry.decision === "advance"
+              ? `Congratulations! Team ${teamDoc.teamName || "Your team"} has qualified for Round ${nextRoundNumber}.`
+              : entry.decision === "disqualify"
+              ? `Notice: Team ${teamDoc.teamName || "Your team"} was disqualified in Round ${reviewRound.roundNumber}. Check your results for details.`
+              : `Round ${reviewRound.roundNumber} results have been published for Team ${teamDoc.teamName || "Your team"}.`;
+
+          await notifyMany(recipientUserIds, {
+            hackathon: hackathonId,
+            type: "results_published",
+            title: `Round ${reviewRound.roundNumber} Results Published`,
+            body: statusMessage,
+            actionUrl: `/student/hackathon/${hackathonId}/results`,
+          });
+        }
+      }
+    }
+  } catch (notifErr) {
+    console.warn(`[resultsService] Notification dispatch non-fatal failure: ${notifErr.message}`);
+  }
 
   return await RoundResult.findById(newResult._id)
     .populate("reviewRound", "title roundNumber")
