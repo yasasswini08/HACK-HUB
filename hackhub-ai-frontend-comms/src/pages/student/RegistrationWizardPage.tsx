@@ -40,6 +40,7 @@ import { Label } from "@/components/ui/Label";
 import { Spinner } from "@/components/ui/Spinner";
 import { ErrorState } from "@/components/ui/ErrorState";
 import { Dialog } from "@/components/ui/Dialog";
+import { cn } from "@/lib/utils";
 import { useHackathon } from "@/hooks/useHackathons";
 import { useAuth } from "@/hooks/useAuth";
 import { useCreatePaymentOrder, useVerifyOnlinePayment } from "@/hooks/usePayments";
@@ -236,11 +237,12 @@ export function RegistrationWizardPage() {
   const [joinCodeError, setJoinCodeError] = useState<string | null>(null);
   const validateCodeMut = useValidateCode(hackathonId);
 
-  // Step 3 Verified Teammates State
+  // Step 3 Teammates State (Distinguishes Joined & Verified Members from Pending Invitations)
   interface VerifiedTeammate {
     email: string;
     name: string;
     id?: string;
+    status: "verified" | "pending";
   }
   const [verifiedTeammates, setVerifiedTeammates] = useState<VerifiedTeammate[]>([]);
   const [newTeammateEmail, setNewTeammateEmail] = useState("");
@@ -290,7 +292,7 @@ export function RegistrationWizardPage() {
       if (team?.teamName) setTeamName(team.teamName);
       if (team?.description) setTeamDescription(team.description);
 
-      // Pre-populate verified teammates from existing team roster and pending invitations
+      // Pre-populate teammates from existing team roster (verified members) and pending invitations
       if (team) {
         const leaderId =
           typeof team.leader === "object" && team.leader && "_id" in team.leader
@@ -298,7 +300,7 @@ export function RegistrationWizardPage() {
             : typeof team.leader === "string"
             ? team.leader
             : null;
-        const existingMembers = Array.isArray(team.members)
+        const existingMembers: VerifiedTeammate[] = Array.isArray(team.members)
           ? team.members
               .filter((m: any) => {
                 const mId = m?._id || m;
@@ -308,16 +310,18 @@ export function RegistrationWizardPage() {
                 email: m?.email || "",
                 name: m?.name || m?.email || "Teammate",
                 id: m?._id || m,
+                status: "verified" as const,
               }))
               .filter((m) => Boolean(m.email))
           : [];
 
-        const pendingInvites = ((team as any)?.invitations || [])
+        const pendingInvites: VerifiedTeammate[] = ((team as any)?.invitations || [])
           .filter((inv: any) => inv.status === "pending")
           .map((inv: any) => ({
             email: inv.recipientEmail || "",
             name: inv.recipientName || inv.recipientEmail || "Teammate",
             id: inv.recipient?._id || inv.recipient,
+            status: "pending" as const,
           }))
           .filter((inv: any) => Boolean(inv.email));
 
@@ -552,6 +556,7 @@ export function RegistrationWizardPage() {
         email: verifiedUser.email,
         name: verifiedUser.name || verifiedUser.email,
         id: verifiedUser._id || verifiedUser.id,
+        status: "pending",
       };
 
       const updated = [...verifiedTeammates, newEntry];
@@ -559,7 +564,7 @@ export function RegistrationWizardPage() {
       setMemberEmails(updated.map((t) => t.email));
       setNewTeammateEmail("");
       setTeammateValidationError(null);
-      toast(`Verified and added ${verifiedUser.name}!`, "success");
+      toast(`Added ${verifiedUser.name} to invitation list!`, "success");
     } catch (err: any) {
       const msg = err?.response?.data?.message || err?.message || "Verification failed";
       setTeammateValidationError(
@@ -706,10 +711,10 @@ export function RegistrationWizardPage() {
   const handleFinalize = async () => {
     try {
       await finalizeMut.mutateAsync();
-      toast("Registration completed! Welcome aboard.", "success");
-      navigate(`/student/hackathons/${hackathonId}`, { replace: true });
-    } catch (err) {
-      toast(err instanceof Error ? err.message : "Failed to finalize registration", "error");
+      toast("Registration completed! Welcome to your Hackathon Workspace.", "success");
+      navigate(`/student/hackathons/${hackathonId}/workspace`, { replace: true });
+    } catch (err: any) {
+      toast(err?.response?.data?.message || err?.message || "Failed to finalize registration", "error");
     }
   };
 
@@ -1113,54 +1118,78 @@ export function RegistrationWizardPage() {
                   </div>
                 )}
 
-                {/* Verified Teammates List */}
-                <div className="pt-2 space-y-2">
-                  <p className="text-xs font-bold uppercase tracking-wider text-[var(--hackhub-ink)]">
-                    Confirmed Teammates ({verifiedTeammates.length})
-                  </p>
+                {/* Teammates List */}
+                <div className="pt-2 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <p className="text-xs font-bold uppercase tracking-wider text-[var(--hackhub-ink)]">
+                      Team Roster ({verifiedTeammates.length} Teammate{verifiedTeammates.length !== 1 ? "s" : ""})
+                    </p>
+                    <span className="text-[11px] text-[--color-muted]">
+                      {verifiedTeammates.filter((t) => t.status === "verified").length} Verified · {verifiedTeammates.filter((t) => t.status === "pending").length} Pending
+                    </span>
+                  </div>
                   {verifiedTeammates.length === 0 ? (
                     <div className="rounded-xl border border-dashed border-slate-200 p-4 text-center text-xs text-[--color-muted]">
                       No teammates added yet. Add teammates above or share your 6-digit invite code.
                     </div>
                   ) : (
                     <div className="space-y-2">
-                      {verifiedTeammates.map((mate) => (
-                        <div
-                          key={mate.email}
-                          className="flex items-center justify-between rounded-xl border border-emerald-200 bg-emerald-50/50 p-2.5 text-xs"
-                        >
-                          <div className="flex items-center gap-2.5 min-w-0">
-                            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-100 text-emerald-800 font-bold shrink-0">
-                              {mate.name.slice(0, 2).toUpperCase()}
-                            </div>
-                            <div className="min-w-0">
-                              <div className="flex items-center gap-1.5">
-                                <span className="font-bold text-slate-800 truncate">{mate.name}</span>
-                                {user?.email && mate.email.toLowerCase() === user.email.toLowerCase() ? (
-                                  <Badge tone="primary" className="text-[10px] py-0 px-1.5">
-                                    You
-                                  </Badge>
-                                ) : (
-                                  <Badge tone="success" className="text-[10px] py-0 px-1.5">
-                                    <Check className="h-2.5 w-2.5 mr-0.5 inline" /> Verified
-                                  </Badge>
+                      {verifiedTeammates.map((mate) => {
+                        const isVerified = mate.status === "verified";
+                        return (
+                          <div
+                            key={mate.email}
+                            className={cn(
+                              "flex items-center justify-between rounded-xl p-2.5 text-xs border transition-colors",
+                              isVerified
+                                ? "border-emerald-200 bg-emerald-50/50"
+                                : "border-amber-200 bg-amber-50/40"
+                            )}
+                          >
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <div
+                                className={cn(
+                                  "flex h-8 w-8 items-center justify-center rounded-lg font-bold shrink-0 text-xs",
+                                  isVerified
+                                    ? "bg-emerald-100 text-emerald-800"
+                                    : "bg-amber-100 text-amber-800"
                                 )}
+                              >
+                                {mate.name.slice(0, 2).toUpperCase()}
                               </div>
-                              <span className="text-[11px] text-slate-500 truncate block">{mate.email}</span>
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-1.5">
+                                  <span className="font-bold text-slate-800 truncate">{mate.name}</span>
+                                  {user?.email && mate.email.toLowerCase() === user.email.toLowerCase() ? (
+                                    <Badge tone="primary" className="text-[10px] py-0 px-1.5">
+                                      You
+                                    </Badge>
+                                  ) : isVerified ? (
+                                    <Badge tone="success" className="text-[10px] py-0 px-1.5">
+                                      <Check className="h-2.5 w-2.5 mr-0.5 inline" /> Verified
+                                    </Badge>
+                                  ) : (
+                                    <Badge tone="warning" className="text-[10px] py-0 px-1.5">
+                                      <Clock className="h-2.5 w-2.5 mr-0.5 inline" /> Pending Invitation
+                                    </Badge>
+                                  )}
+                                </div>
+                                <span className="text-[11px] text-slate-500 truncate block">{mate.email}</span>
+                              </div>
                             </div>
+                            {isLeader && (
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveTeammate(mate.email)}
+                                className="text-slate-400 hover:text-red-600 p-1 rounded-lg hover:bg-red-50 transition-colors"
+                                title="Remove teammate"
+                              >
+                                <X className="h-4 w-4" />
+                              </button>
+                            )}
                           </div>
-                          {isLeader && (
-                            <button
-                              type="button"
-                              onClick={() => handleRemoveTeammate(mate.email)}
-                              className="text-slate-400 hover:text-red-600 p-1 rounded-lg hover:bg-red-50 transition-colors"
-                              title="Remove teammate"
-                            >
-                              <X className="h-4 w-4" />
-                            </button>
-                          )}
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   )}
                 </div>
@@ -1431,7 +1460,7 @@ export function RegistrationWizardPage() {
         )}
 
         {/* If already finalized / done: celebration view */}
-        {registration?.status === "registered" && (
+        {(step === "done" || (registration?.status === "registered" && step !== "confirmation")) && (
           <div className="flex flex-col items-center gap-4 py-6 text-center">
             <PartyPopper className="h-12 w-12 text-[var(--hackhub-orange)] animate-bounce" />
             <CardTitle className="text-2xl font-bold">Step 5 — Registration Confirmed!</CardTitle>
@@ -1440,7 +1469,7 @@ export function RegistrationWizardPage() {
             </CardDescription>
             <div className="pt-2">
               <Button
-                onClick={() => navigate(`/student/hackathons/${hackathonId}`, { replace: true })}
+                onClick={() => navigate(`/student/hackathons/${hackathonId}/workspace`, { replace: true })}
                 size="lg"
                 className="font-bold"
               >

@@ -119,6 +119,9 @@ export function useFinalizeRegistration(hackathonId: string) {
       qc.invalidateQueries({ queryKey: wizardKey(hackathonId) });
       qc.invalidateQueries({ queryKey: ["registrations", "my"] });
       qc.invalidateQueries({ queryKey: hackathonKeys.detail(hackathonId) });
+      qc.invalidateQueries({ queryKey: ["student-workspace", hackathonId] });
+      qc.invalidateQueries({ queryKey: ["student-workspace"] });
+      qc.invalidateQueries({ queryKey: ["my-registrations"] });
     },
   });
 }

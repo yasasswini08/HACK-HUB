@@ -686,17 +686,20 @@ const joinByInviteCode = async (hackathonId, studentId, inviteCode, targetEmail)
   // Update invitation status if a pending invitation exists for this student
   try {
     let invUpdated = false;
-    (updatedTeam.invitations || []).forEach((inv) => {
-      if (
-        inv.status === "pending" &&
-        (inv.recipient?.toString() === studentId.toString() ||
-          inv.recipientEmail === student.email?.toLowerCase())
-      ) {
-        inv.status = "accepted";
-        invUpdated = true;
+    if (Array.isArray(updatedTeam.invitations)) {
+      for (const inv of updatedTeam.invitations) {
+        if (
+          inv.status === "pending" &&
+          ((inv.recipient && inv.recipient.toString() === studentId.toString()) ||
+            (inv.recipientEmail && inv.recipientEmail.toLowerCase() === student.email?.toLowerCase()))
+        ) {
+          inv.status = "accepted";
+          invUpdated = true;
+        }
       }
-    });
+    }
     if (invUpdated) {
+      updatedTeam.markModified("invitations");
       await updatedTeam.save();
     }
   } catch (_) {}
@@ -967,16 +970,26 @@ const finalizeRegistration = async (hackathonId, studentId) => {
   const hackathon = await loadHackathonForWizard(hackathonId);
   const registration = await Registration.findOne({ student: studentId, hackathon: hackathonId });
 
-  if (!registration || registration.status === "registered") {
-    throw fail("No pending registration to finalize", 400);
+  if (!registration) {
+    throw fail("No registration found for this hackathon. Please start registration first.", 404);
   }
-  if (!registration.teamFormationMode) {
-    throw fail("Choose a team formation mode before finalizing registration", 400);
-  }
-  if (registration.teamFormationMode === "existing_team" && !registration.team) {
-    throw fail("Add your team details before finalizing registration", 400);
+  if (registration.status === "withdrawn") {
+    throw fail("This registration has been withdrawn.", 400);
   }
 
+  const wasRegistered = registration.status === "registered";
+
+  // Validate team mode before finalizing if not already registered
+  if (!wasRegistered) {
+    if (!registration.teamFormationMode) {
+      throw fail("Choose a team formation mode before finalizing registration", 400);
+    }
+    if (registration.teamFormationMode === "existing_team" && !registration.team) {
+      throw fail("Add your team details before finalizing registration", 400);
+    }
+  }
+
+  // Authoritative payment check for paid hackathons
   if (hackathon.registrationFee > 0) {
     const team = registration.team ? await Team.findById(registration.team) : null;
     const isTeamPaid = Boolean(team && team.isPaid);
@@ -995,19 +1008,14 @@ const finalizeRegistration = async (hackathonId, studentId) => {
   registration.currentStep = "done";
   await registration.save();
 
-  // Atomic increment, matching the existing one-step
-  // registration endpoint's approach to avoid lost
-  // updates under concurrent registrations.
-  await Hackathon.findByIdAndUpdate(hackathonId, { $inc: { registrationCount: 1 } });
+  // Atomic increment, ONLY if not already registered (prevents double-counting)
+  if (!wasRegistered) {
+    await Hackathon.findByIdAndUpdate(hackathonId, { $inc: { registrationCount: 1 } });
+  }
 
   // ------------------------------------------
   // Auto-team creation for individual hackathons
   // ------------------------------------------
-  // When minTeamSize === 1 && maxTeamSize === 1, this
-  // is an individual hackathon — no team formation
-  // step is needed. Create a one-member team
-  // automatically so the student can submit without
-  // waiting for "Form teams with AI".
   if (
     hackathon.minTeamSize === 1 &&
     hackathon.maxTeamSize === 1 &&
@@ -1019,11 +1027,12 @@ const finalizeRegistration = async (hackathonId, studentId) => {
     const autoTeam = await Team.create({
       hackathon: hackathonId,
       teamNumber: teamCount + 1,
-      teamName: `${student.name} (Individual)`,
+      teamName: `${student?.name || "Participant"} (Individual)`,
       members: [studentId],
       formationMode: "manual",
       formedByAI: false,
       createdBy: studentId,
+      leader: studentId,
       status: "active",
       inviteCode: autoInviteCode,
       inviteCodeStatus: "active",
@@ -1033,47 +1042,58 @@ const finalizeRegistration = async (hackathonId, studentId) => {
     await registration.save();
   }
 
-  if (registration.team && hackathon.minTeamSize === 1 && hackathon.maxTeamSize === 1) {
+  if (registration.team) {
     await Team.findByIdAndUpdate(registration.team, { status: "active" });
   }
 
-  // Confirmation email (spec section 10) — failure here
-  // must never undo the registration above.
+  // Confirmation email (spec section 10) — failure here must never undo registration
   const team = registration.team ? await Team.findById(registration.team) : null;
   const student = await User.findById(studentId);
-  const emailResult = await sendRegistrationConfirmation({
-    toEmail: student.email,
-    hackathon,
-    registration,
-    teamName: team?.teamName,
-  });
-  registration.confirmationEmail = {
-    status: emailResult.status,
-    sentAt: emailResult.status === "sent" ? new Date() : null,
-    lastError: emailResult.error || "",
-    messageId: emailResult.messageId || "",
-    provider: emailResult.provider || "",
-    retryCount: 0,
-  };
-  await registration.save();
+  if (!registration.confirmationEmail || registration.confirmationEmail.status !== "sent") {
+    try {
+      const emailResult = await sendRegistrationConfirmation({
+        toEmail: student.email,
+        hackathon,
+        registration,
+        teamName: team?.teamName,
+      });
+      registration.confirmationEmail = {
+        status: emailResult.status,
+        sentAt: emailResult.status === "sent" ? new Date() : null,
+        lastError: emailResult.error || "",
+        messageId: emailResult.messageId || "",
+        provider: emailResult.provider || "",
+        retryCount: 0,
+      };
+      await registration.save();
+    } catch (_) {}
+  }
 
-  await notify({
-    recipient: studentId,
-    hackathon: hackathonId,
-    type: "registration_confirmation",
-    title: "Registration confirmed",
-    body: `You're registered for ${hackathon.title}.`,
-  });
+  try {
+    await notify({
+      recipient: studentId,
+      hackathon: hackathonId,
+      type: "registration_confirmation",
+      title: "Registration confirmed",
+      body: `You're registered for ${hackathon.title}.`,
+      actionUrl: `/student/hackathons/${hackathonId}/workspace`,
+    });
+  } catch (_) {}
 
   // Notify teammates too, if this was a manually-formed team.
-  if (team && team.members.length > 1) {
-    const others = team.members.filter((m) => m.toString() !== studentId.toString());
-    await notifyMany(others, {
-      hackathon: hackathonId,
-      type: "team_invitation",
-      title: "You were added to a team",
-      body: `${student.name} registered your team "${team.teamName}" for ${hackathon.title}.`,
-    });
+  if (team && team.members && team.members.length > 1) {
+    try {
+      const others = team.members.filter((m) => (m._id ? m._id.toString() : m.toString()) !== studentId.toString());
+      if (others.length > 0) {
+        await notifyMany(others, {
+          hackathon: hackathonId,
+          type: "team_invitation",
+          title: "Team Registration Confirmed",
+          body: `${student?.name || "Team Leader"} completed registration for team "${team.teamName}" in ${hackathon.title}.`,
+          actionUrl: `/student/hackathons/${hackathonId}/workspace`,
+        });
+      }
+    } catch (_) {}
   }
 
   return registration;

@@ -687,9 +687,13 @@ export function TeamSection({ data, onNavigateSection }: TeamSectionProps) {
                         <span className="font-extrabold text-base text-[var(--hackhub-ink)] truncate">
                           {member.name}
                         </span>
-                        {member.isLeader && (
+                        {member.isLeader ? (
                           <span className="rounded-full bg-amber-100 border border-amber-300 text-amber-900 px-2.5 py-0.5 text-[11px] font-extrabold flex items-center gap-1 shadow-xs">
                             <Crown className="h-3 w-3 text-amber-600" /> Team Leader
+                          </span>
+                        ) : (
+                          <span className="rounded-full bg-emerald-100 border border-emerald-300 text-emerald-900 px-2.5 py-0.5 text-[11px] font-extrabold flex items-center gap-1 shadow-xs">
+                            <Check className="h-3 w-3 text-emerald-600" /> Verified
                           </span>
                         )}
                       </div>
@@ -765,6 +769,57 @@ export function TeamSection({ data, onNavigateSection }: TeamSectionProps) {
               );
             })}
           </div>
+
+          {/* Pending Teammate Invitations (Invitations awaiting teammate to enter code or join) */}
+          {((team as any)?.invitations || []).filter((inv: any) => inv.status === "pending").length > 0 && (
+            <div className="rounded-2xl border-2 border-amber-200 bg-amber-50/50 p-5 space-y-3">
+              <div className="flex items-center justify-between">
+                <h4 className="font-bold text-sm text-amber-900 flex items-center gap-2">
+                  <Clock className="h-4 w-4 text-amber-600" />
+                  Pending Teammate Invitations ({((team as any)?.invitations || []).filter((inv: any) => inv.status === "pending").length})
+                </h4>
+                <span className="text-[11px] text-amber-700 font-medium">Awaiting teammate to join via 6-digit code or link</span>
+              </div>
+              <div className="divide-y divide-amber-200/60 rounded-xl border border-amber-200 bg-white overflow-hidden shadow-xs">
+                {((team as any)?.invitations || [])
+                  .filter((inv: any) => inv.status === "pending")
+                  .map((inv: any, idx: number) => {
+                    const displayName =
+                      inv.recipientName ||
+                      (typeof inv.recipient === "object" && inv.recipient?.name) ||
+                      inv.recipientEmail;
+                    const displayEmail =
+                      inv.recipientEmail ||
+                      (typeof inv.recipient === "object" && inv.recipient?.email) ||
+                      "";
+                    return (
+                      <div key={idx} className="p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+                        <div className="flex items-center gap-2.5">
+                          <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-amber-100 text-amber-800 font-bold text-xs shrink-0">
+                            {(displayName || "T").slice(0, 2).toUpperCase()}
+                          </div>
+                          <div>
+                            <div className="flex items-center gap-2">
+                              <span className="font-bold text-slate-800">{displayName}</span>
+                              <span className="rounded-full bg-amber-100 border border-amber-300 text-amber-900 px-2 py-0.5 text-[10px] font-bold flex items-center gap-1">
+                                <Clock className="h-2.5 w-2.5 text-amber-600" /> Pending
+                              </span>
+                            </div>
+                            <span className="text-[11px] text-slate-500">{displayEmail}</span>
+                          </div>
+                        </div>
+                        <p className="text-[11px] text-slate-400">
+                          {inv.sentAt ? `Invited on ${new Date(inv.sentAt).toLocaleDateString()}` : "Pending teammate join"}
+                        </p>
+                      </div>
+                    );
+                  })}
+              </div>
+              <p className="text-[11px] text-amber-800 leading-relaxed">
+                Invited teammates will automatically appear above as <strong>Verified</strong> once they enter the 6-digit invite code or join the team.
+              </p>
+            </div>
+          )}
 
           {/* ─────────────────────────────────────────────────────────────
               DUAL INVITATION PANEL — TWO SIDE-BY-SIDE CARDS

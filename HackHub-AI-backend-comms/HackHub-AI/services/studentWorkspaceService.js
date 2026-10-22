@@ -180,6 +180,7 @@ const getWorkspaceData = async (hackathonId, studentId) => {
       .populate("members", "name email skills interests preferredDomain experienceLevel college bio")
       .populate("assignedProblem")
       .populate("leader", "name email skills college bio")
+      .populate("invitations.recipient", "name email")
       .lean(),
 
     ReviewRound.find({ hackathon: hackathonId })
