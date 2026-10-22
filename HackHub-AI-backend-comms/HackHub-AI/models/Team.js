@@ -210,7 +210,7 @@ const teamSchema = new mongoose.Schema(
     // ------------------------------------------
     status: {
       type: String,
-      enum: ["forming", "active", "eliminated", "winner"],
+      enum: ["forming", "active", "eliminated", "winner", "disqualified"],
       default: "forming",
     },
 
@@ -234,7 +234,7 @@ const teamSchema = new mongoose.Schema(
         roundNumber: { type: Number, required: true },
         status: {
           type: String,
-          enum: ["pending", "qualified", "not_qualified"],
+          enum: ["pending", "qualified", "not_qualified", "disqualified"],
           default: "pending",
         },
         score: { type: Number, default: 0 },

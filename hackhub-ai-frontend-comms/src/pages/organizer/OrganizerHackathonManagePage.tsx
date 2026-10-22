@@ -6,6 +6,7 @@ import {
   Plus, Target, Wand2, MessageSquare, ChevronDown, ChevronUp, AlertTriangle,
   Send, Trash2, Clock, ArrowRight, ShieldAlert, Sliders, FileCode, BookOpen,
   Search, Filter, ShieldCheck, RefreshCw, Key, Crown, Pencil,
+  Eye, FileText, AlertOctagon, Info, ExternalLink, ThumbsUp, ThumbsDown,
 } from "lucide-react";
 import { ProblemLibraryBrowser } from "@/components/problems/ProblemLibraryBrowser";
 import { CreateCustomProblemModal } from "@/components/problems/CreateCustomProblemModal";
@@ -62,7 +63,14 @@ import {
   useDeleteEmptyTeam,
 } from "@/hooks/useTeams";
 import { teamsApi } from "@/api/teams";
-import { usePublishResults, useLatestResults } from "@/hooks/useResults";
+import {
+  usePublishResults,
+  useLatestResults,
+  useRoundResultsOverview,
+  useSetTeamDecision,
+  usePublishRoundResults,
+} from "@/hooks/useResults";
+import type { RoundCandidate } from "@/types";
 import { useLeaderboard } from "@/hooks/useAIReports";
 import { useHackathonSubmissions } from "@/hooks/useSubmissions";
 import { formatDate, cn, isValidEmail, normalizeEmail, extractId, toLocalDateTimeInput, fromLocalDateTimeInput } from "@/lib/utils";
@@ -3151,88 +3159,825 @@ function ProblemsTab({
 }
 
 // =============================================
-// RESULTS TAB — enhanced publish confirmation
+// RESULTS TAB — Comprehensive Round Progression & Qualification Workspace
 // =============================================
 function ResultsTab({ hackathonId, toast }: { hackathonId: string; toast: (msg: string, tone?: "success" | "error" | "info") => void }) {
-  const { data, isLoading, refetch } = useLatestResults(hackathonId);
-  const publishMut = usePublishResults(hackathonId);
+  const { data: roundsData, isLoading: roundsLoading } = useReviewRounds(hackathonId);
+  const rounds = roundsData?.reviewRounds || [];
+
+  const [selectedRoundId, setSelectedRoundId] = useState<string>("");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [filterDecision, setFilterDecision] = useState<string>("all");
+  const [inspectCandidate, setInspectCandidate] = useState<RoundCandidate | null>(null);
+  const [disqualifyCandidate, setDisqualifyCandidate] = useState<RoundCandidate | null>(null);
   const [confirmPublishOpen, setConfirmPublishOpen] = useState(false);
 
-  const handlePublish = async () => {
+  // Disqualification form state
+  const [dqCategory, setDqCategory] = useState("rubric_failure");
+  const [dqRule, setDqRule] = useState("");
+  const [dqEvidence, setDqEvidence] = useState("");
+  const [dqReason, setDqReason] = useState("");
+  const [dqError, setDqError] = useState("");
+
+  useEffect(() => {
+    if (rounds.length > 0 && !selectedRoundId) {
+      const active = rounds.find((r: any) => r.status === "active") || rounds[0];
+      setSelectedRoundId(active._id);
+    }
+  }, [rounds, selectedRoundId]);
+
+  const { data: overviewData, isLoading: overviewLoading, refetch } = useRoundResultsOverview(
+    hackathonId,
+    selectedRoundId || undefined
+  );
+
+  const setDecisionMut = useSetTeamDecision(hackathonId, selectedRoundId);
+  const publishRoundMut = usePublishRoundResults(hackathonId, selectedRoundId);
+
+  const selectedRound = rounds.find((r: any) => r._id === selectedRoundId);
+  const candidates = overviewData?.candidates || [];
+  const statistics = overviewData?.statistics;
+  const isPublished = overviewData?.isPublished || false;
+
+  const filteredCandidates = candidates.filter((c) => {
+    const matchesSearch =
+      c.teamName.toLowerCase().includes(searchQuery.toLowerCase()) ||
+      String(c.teamNumber).includes(searchQuery) ||
+      (c.submission?.title && c.submission.title.toLowerCase().includes(searchQuery.toLowerCase()));
+
+    if (!matchesSearch) return false;
+    if (filterDecision === "all") return true;
+    if (filterDecision === "pending") return c.organizerDecision === "pending" || c.organizerDecision === "hold";
+    return c.organizerDecision === filterDecision;
+  });
+
+  const handleQuickDecision = async (
+    candidate: RoundCandidate,
+    decision: "advance" | "eliminate" | "hold"
+  ) => {
     try {
-      await publishMut.mutateAsync();
-      toast("Results published!", "success");
+      await setDecisionMut.mutateAsync({
+        teamId: candidate.teamId,
+        decision,
+        reason:
+          decision === "advance"
+            ? "Approved for advancement by organizer"
+            : decision === "eliminate"
+            ? "Not qualified based on round evaluation"
+            : "Under organizer review",
+      });
+      toast(
+        `Team ${candidate.teamName} marked as ${decision === "advance" ? "Qualified" : decision === "eliminate" ? "Eliminated" : "Pending"}.`,
+        "success"
+      );
       refetch();
-      setConfirmPublishOpen(false);
+      if (inspectCandidate?.teamId === candidate.teamId) {
+        setInspectCandidate((prev) => (prev ? { ...prev, organizerDecision: decision } : null));
+      }
     } catch (e) {
-      toast(e instanceof Error ? e.message : "Failed to publish — ensure all judgments are finalized", "error");
+      toast(e instanceof Error ? e.message : "Failed to record decision", "error");
     }
   };
 
-  if (isLoading) return <Spinner label="Loading results..." />;
+  const openDisqualifyModal = (candidate: RoundCandidate) => {
+    setDisqualifyCandidate(candidate);
+    setDqCategory("rubric_failure");
+    setDqRule("Rule 3.2: Deliverable Authenticity & Problem Alignment");
+    setDqEvidence(
+      candidate.submission?.title
+        ? `Submission "${candidate.submission.title}" evaluated during Round ${selectedRound?.roundNumber || 1}.`
+        : "Evaluation findings during round review."
+    );
+    setDqReason("");
+    setDqError("");
+  };
 
-  const nextVersion = (data?.result?.version ?? 0) + 1;
+  const handleDisqualifySubmit = async () => {
+    if (!disqualifyCandidate) return;
+    const trimmed = dqReason.trim();
+    if (trimmed.length < 15) {
+      setDqError("Explanation must be at least 15 characters describing the specific violation and evidence.");
+      return;
+    }
+    const banned = ["bad submission", "low score", "failed", "ai rejected", "not good", "disqualified"];
+    if (banned.some((b) => trimmed.toLowerCase() === b)) {
+      setDqError("Please provide a specific, evidence-based reason rather than a generic placeholder.");
+      return;
+    }
+
+    try {
+      await setDecisionMut.mutateAsync({
+        teamId: disqualifyCandidate.teamId,
+        decision: "disqualify",
+        reason: trimmed,
+        disqualificationDetails: {
+          category: dqCategory,
+          violatedRule: dqRule,
+          evidence: dqEvidence,
+        },
+      });
+      toast(`Team ${disqualifyCandidate.teamName} has been disqualified with recorded explanation.`, "success");
+      setDisqualifyCandidate(null);
+      refetch();
+    } catch (e) {
+      setDqError(e instanceof Error ? e.message : "Failed to disqualify team");
+    }
+  };
+
+  const handlePublishRound = async () => {
+    try {
+      await publishRoundMut.mutateAsync();
+      toast(`Results published for Round ${selectedRound?.roundNumber || ""}! Qualified teams have advanced.`, "success");
+      setConfirmPublishOpen(false);
+      refetch();
+    } catch (e) {
+      toast(e instanceof Error ? e.message : "Failed to publish round results", "error");
+    }
+  };
+
+  if (roundsLoading) return <Spinner label="Loading review rounds..." />;
+
+  if (rounds.length === 0) {
+    return (
+      <EmptyState
+        icon={<Layers className="h-6 w-6" />}
+        title="No Review Rounds Configured"
+        description="Configure evaluation rounds for this hackathon before managing results."
+      />
+    );
+  }
+
+  const nextVersion = (overviewData?.publishedVersion ?? 0) + 1;
 
   return (
-    <div className="space-y-4">
-      <Card className="flex flex-wrap items-center justify-between gap-3 p-5">
-        <div>
-          <p className="text-sm font-semibold text-[--color-text] flex items-center gap-2"><Trophy className="h-4 w-4" /> Publish results</p>
-          <p className="mt-1 text-xs text-[--color-muted]">Requires every team's judgment for the active round to be finalized.</p>
-        </div>
-        <Button loading={publishMut.isPending} onClick={() => setConfirmPublishOpen(true)}>Publish results</Button>
-      </Card>
+    <div className="space-y-6">
+      {/* 1. Round Navigation Selector */}
+      <div className="flex flex-wrap items-center gap-2 border-b-2 border-[var(--hackhub-ink)] pb-3">
+        {rounds.map((round: any) => {
+          const isSelected = round._id === selectedRoundId;
+          return (
+            <button
+              key={round._id}
+              onClick={() => setSelectedRoundId(round._id)}
+              className={cn(
+                "flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-bold transition-all border-2",
+                isSelected
+                  ? "border-[var(--hackhub-ink)] bg-[var(--hackhub-ink)] text-white shadow-[2px_2px_0_var(--hackhub-ink)]"
+                  : "border-slate-300 bg-white text-[var(--hackhub-ink)] hover:border-[var(--hackhub-ink)] hover:bg-slate-50"
+              )}
+            >
+              <span>Round {round.roundNumber}: {round.title}</span>
+              {round.isPublished && (
+                <span className="rounded-full bg-emerald-500/20 px-2 py-0.5 text-[10px] text-emerald-300">
+                  Published
+                </span>
+              )}
+              {round.status === "active" && !round.isPublished && (
+                <span className="rounded-full bg-amber-500/20 px-2 py-0.5 text-[10px] text-amber-300">
+                  Active
+                </span>
+              )}
+            </button>
+          );
+        })}
+      </div>
 
+      {overviewLoading ? (
+        <Spinner label="Loading round overview and candidates..." />
+      ) : (
+        <>
+          {/* 2. Round Status Banner & Publish Header */}
+          <div className="rounded-2xl border-3 border-[var(--hackhub-ink)] bg-white p-5 shadow-[4px_4px_0_var(--hackhub-ink)]">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="space-y-1">
+                <div className="flex items-center gap-2">
+                  <h3 className="text-xl font-bold font-[var(--font-display)] text-[var(--hackhub-ink)]">
+                    Round {selectedRound?.roundNumber}: {selectedRound?.title}
+                  </h3>
+                  {isPublished ? (
+                    <Badge tone="success">✓ Official Results Published (v{overviewData?.publishedVersion || 1})</Badge>
+                  ) : (
+                    <Badge tone="warning">Deliberation & Review Phase</Badge>
+                  )}
+                </div>
+                <p className="text-xs text-[--color-muted] max-w-2xl">
+                  {isPublished
+                    ? `Results published on ${overviewData?.publishedAt ? formatDate(overviewData.publishedAt) : "recently"}. Participants can view their official qualification standing.`
+                    : "The organizer alone decides who advances or is disqualified. Neither AI nor individual judge submissions advance teams automatically."}
+                </p>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <Button
+                  loading={publishRoundMut.isPending}
+                  onClick={() => setConfirmPublishOpen(true)}
+                  className="gap-2 shadow-[2px_2px_0_var(--hackhub-ink)]"
+                >
+                  <Trophy className="h-4 w-4" />
+                  {isPublished ? `Republish Round ${selectedRound?.roundNumber}` : `Publish Round ${selectedRound?.roundNumber} Results`}
+                </Button>
+              </div>
+            </div>
+
+            {/* Live Progress Metrics */}
+            {statistics && (
+              <div className="mt-5 grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-3 pt-4 border-t border-slate-200">
+                <div className="rounded-xl border border-slate-200 bg-slate-50 p-2.5 text-center">
+                  <span className="text-[10px] font-bold uppercase text-[--color-muted]">Candidates</span>
+                  <p className="text-xl font-bold font-mono text-[var(--hackhub-ink)] mt-0.5">{statistics.totalTeams}</p>
+                </div>
+                <div className="rounded-xl border border-slate-200 bg-slate-50 p-2.5 text-center">
+                  <span className="text-[10px] font-bold uppercase text-[--color-muted]">Submitted</span>
+                  <p className="text-xl font-bold font-mono text-[var(--hackhub-ink)] mt-0.5">{statistics.submissionsReceived}</p>
+                </div>
+                <div className="rounded-xl border border-slate-200 bg-slate-50 p-2.5 text-center">
+                  <span className="text-[10px] font-bold uppercase text-emerald-700">Judges Done</span>
+                  <p className="text-xl font-bold font-mono text-emerald-700 mt-0.5">{statistics.completedJudgeEvaluations}</p>
+                </div>
+                <div className="rounded-xl border border-slate-200 bg-slate-50 p-2.5 text-center">
+                  <span className="text-[10px] font-bold uppercase text-amber-700">Judges Pending</span>
+                  <p className="text-xl font-bold font-mono text-amber-700 mt-0.5">{statistics.pendingJudgeEvaluations}</p>
+                </div>
+                <div className="rounded-xl border border-slate-200 bg-slate-50 p-2.5 text-center">
+                  <span className="text-[10px] font-bold uppercase text-indigo-700">AI Reports</span>
+                  <p className="text-xl font-bold font-mono text-indigo-700 mt-0.5">{statistics.completedAiEvaluations}</p>
+                </div>
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-2.5 text-center">
+                  <span className="text-[10px] font-bold uppercase text-emerald-800">Qualified</span>
+                  <p className="text-xl font-bold font-mono text-emerald-800 mt-0.5">{statistics.qualifiedCount}</p>
+                </div>
+                <div className="rounded-xl border border-rose-200 bg-rose-50 p-2.5 text-center">
+                  <span className="text-[10px] font-bold uppercase text-rose-800">Eliminated</span>
+                  <p className="text-xl font-bold font-mono text-rose-800 mt-0.5">{statistics.eliminatedCount}</p>
+                </div>
+                <div className="rounded-xl border border-red-300 bg-red-100 p-2.5 text-center">
+                  <span className="text-[10px] font-bold uppercase text-red-900">Disqualified</span>
+                  <p className="text-xl font-bold font-mono text-red-900 mt-0.5">{statistics.disqualifiedCount}</p>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* 3. Filter & Search Toolbar */}
+          <div className="flex flex-col sm:flex-row items-center justify-between gap-3">
+            <div className="relative w-full sm:w-72">
+              <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-[--color-muted]" />
+              <Input
+                placeholder="Search team or submission..."
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                className="pl-9 text-xs"
+              />
+            </div>
+
+            <div className="flex items-center gap-2 w-full sm:w-auto">
+              <span className="text-xs font-bold text-[--color-muted] shrink-0">Filter:</span>
+              <Select
+                value={filterDecision}
+                onChange={(e) => setFilterDecision(e.target.value)}
+                className="text-xs"
+              >
+                <option value="all">All Decisions ({candidates.length})</option>
+                <option value="advance">Qualified ({candidates.filter((c) => c.organizerDecision === "advance").length})</option>
+                <option value="eliminate">Eliminated ({candidates.filter((c) => c.organizerDecision === "eliminate").length})</option>
+                <option value="disqualify">Disqualified ({candidates.filter((c) => c.organizerDecision === "disqualify").length})</option>
+                <option value="pending">Pending Review ({candidates.filter((c) => c.organizerDecision === "pending" || c.organizerDecision === "hold").length})</option>
+              </Select>
+            </div>
+          </div>
+
+          {/* 4. Candidates Table */}
+          <Card className="overflow-hidden border-2 border-[var(--hackhub-ink)] rounded-2xl shadow-[3px_3px_0_var(--hackhub-ink)]">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-100 border-b-2 border-[var(--hackhub-ink)] text-[var(--hackhub-ink)] font-bold">
+                  <tr>
+                    <th className="p-3 w-14 text-center">Rank</th>
+                    <th className="p-3">Team & Deliverable</th>
+                    <th className="p-3 text-center">Judge Score</th>
+                    <th className="p-3 text-center">AI Advisory</th>
+                    <th className="p-3 text-center">Final Score</th>
+                    <th className="p-3 text-center">Organizer Decision</th>
+                    <th className="p-3 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200 bg-white">
+                  {filteredCandidates.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className="py-8 text-center text-[--color-muted]">
+                        No candidates match the current filter.
+                      </td>
+                    </tr>
+                  ) : (
+                    filteredCandidates.map((c) => {
+                      const isQual = c.organizerDecision === "advance";
+                      const isElim = c.organizerDecision === "eliminate";
+                      const isDisq = c.organizerDecision === "disqualify";
+
+                      return (
+                        <tr
+                          key={c.teamId}
+                          className={cn(
+                            "hover:bg-slate-50 transition-colors",
+                            isDisq && "bg-rose-50/40"
+                          )}
+                        >
+                          {/* Rank */}
+                          <td className="p-3 text-center font-bold">
+                            {isDisq ? (
+                              <span className="inline-block rounded-md bg-red-100 px-1.5 py-0.5 text-[10px] font-bold text-red-700">
+                                DQ
+                              </span>
+                            ) : c.effectiveDisplayRank === "Pending Review" ? (
+                              <span className="text-slate-400">—</span>
+                            ) : (
+                              <span className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-slate-100 text-xs font-bold text-[var(--hackhub-ink)] border border-slate-300">
+                                {c.effectiveDisplayRank || "—"}
+                              </span>
+                            )}
+                          </td>
+
+                          {/* Team & Submission */}
+                          <td className="p-3">
+                            <div className="font-bold text-sm text-[var(--hackhub-ink)]">
+                              {c.teamName}
+                              <span className="ml-1.5 text-xs font-normal text-[--color-muted]">
+                                #{c.teamNumber}
+                              </span>
+                            </div>
+                            <div className="mt-0.5 flex items-center gap-2 text-xs text-[--color-muted]">
+                              {c.submission?.title ? (
+                                <span className="font-medium text-slate-700 truncate max-w-xs">
+                                  {c.submission.title}
+                                </span>
+                              ) : (
+                                <span className="italic text-amber-600">No submission recorded</span>
+                              )}
+                              {c.submission?.githubLink && (
+                                <span className="rounded bg-slate-100 px-1 py-0.2 text-[10px] text-slate-600">
+                                  GitHub
+                                </span>
+                              )}
+                              {c.submission?.demoLink && (
+                                <span className="rounded bg-slate-100 px-1 py-0.2 text-[10px] text-slate-600">
+                                  Demo
+                                </span>
+                              )}
+                            </div>
+                          </td>
+
+                          {/* Human Judge Score */}
+                          <td className="p-3 text-center">
+                            {c.judgeScore !== null ? (
+                              <div>
+                                <span className="font-bold font-mono text-sm text-[var(--hackhub-ink)]">
+                                  {c.judgeScore}
+                                </span>
+                                <span className="text-[10px] text-[--color-muted]">/100</span>
+                                <div className="text-[10px] text-slate-500">
+                                  {c.judgeEvaluations.length > 0 ? `${c.judgeEvaluations.length} judge(s)` : "Single judge"}
+                                </div>
+                              </div>
+                            ) : (
+                              <span className="text-xs text-amber-600 italic">Pending judge</span>
+                            )}
+                          </td>
+
+                          {/* AI Advisory Score & Recommendation */}
+                          <td className="p-3 text-center">
+                            {c.aiScore !== null ? (
+                              <div>
+                                <div className="font-bold font-mono text-xs text-slate-700">
+                                  {c.aiScore}/100
+                                </div>
+                                <span
+                                  className={cn(
+                                    "mt-0.5 inline-block rounded px-1.5 py-0.5 text-[9px] font-bold uppercase",
+                                    c.aiReport?.recommendation === "ADVANCE"
+                                      ? "bg-emerald-100 text-emerald-800"
+                                      : c.aiReport?.recommendation === "ELIMINATE"
+                                      ? "bg-rose-100 text-rose-800"
+                                      : "bg-amber-100 text-amber-800"
+                                  )}
+                                >
+                                  AI: {c.aiReport?.recommendation || "HOLD"}
+                                </span>
+                              </div>
+                            ) : (
+                              <span className="text-xs text-slate-400">—</span>
+                            )}
+                          </td>
+
+                          {/* Final Score */}
+                          <td className="p-3 text-center">
+                            <span className="font-black font-mono text-base text-[var(--hackhub-ink)]">
+                              {c.finalScore}
+                            </span>
+                            <span className="text-[10px] text-[--color-muted]">/100</span>
+                          </td>
+
+                          {/* Organizer Decision Status */}
+                          <td className="p-3 text-center">
+                            {isQual && <Badge tone="success">✓ Qualified</Badge>}
+                            {isElim && <Badge tone="danger">✗ Eliminated</Badge>}
+                            {isDisq && (
+                              <Badge tone="danger" className="gap-1 bg-red-600 text-white">
+                                <ShieldAlert className="h-3 w-3" /> Disqualified
+                              </Badge>
+                            )}
+                            {!isQual && !isElim && !isDisq && (
+                              <Badge tone="warning">⏳ Pending Decision</Badge>
+                            )}
+                          </td>
+
+                          {/* Actions */}
+                          <td className="p-3 text-right">
+                            <div className="flex items-center justify-end gap-1.5">
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                onClick={() => setInspectCandidate(c)}
+                                className="h-7 px-2 text-xs"
+                                title="Inspect candidate evaluation & deliverables"
+                              >
+                                <Eye className="h-3.5 w-3.5" />
+                              </Button>
+
+                              <Button
+                                size="sm"
+                                variant={isQual ? "primary" : "outline"}
+                                onClick={() => handleQuickDecision(c, "advance")}
+                                className={cn(
+                                  "h-7 px-2 text-xs",
+                                  isQual && "bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-600"
+                                )}
+                                title="Approve team for next round"
+                              >
+                                <Check className="h-3.5 w-3.5" />
+                              </Button>
+
+                              <Button
+                                size="sm"
+                                variant={isElim ? "primary" : "outline"}
+                                onClick={() => handleQuickDecision(c, "eliminate")}
+                                className={cn(
+                                  "h-7 px-2 text-xs",
+                                  isElim && "bg-rose-600 hover:bg-rose-700 text-white border-rose-600"
+                                )}
+                                title="Mark team as eliminated"
+                              >
+                                <X className="h-3.5 w-3.5" />
+                              </Button>
+
+                              <Button
+                                size="sm"
+                                variant={isDisq ? "primary" : "outline"}
+                                onClick={() => openDisqualifyModal(c)}
+                                className={cn(
+                                  "h-7 px-2 text-xs text-red-700 hover:bg-red-50",
+                                  isDisq && "bg-red-700 text-white hover:bg-red-800"
+                                )}
+                                title="Disqualify team with mandatory evidence explanation"
+                              >
+                                <ShieldAlert className="h-3.5 w-3.5" />
+                              </Button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </Card>
+        </>
+      )}
+
+      {/* 5. Publish Results Confirmation Dialog */}
       <Dialog
         open={confirmPublishOpen}
         onClose={() => setConfirmPublishOpen(false)}
-        title="Publish results?"
+        title={`Publish Round ${selectedRound?.roundNumber || ""} Results?`}
         description={
-          data?.result
-            ? `This creates version ${nextVersion} of the leaderboard and archives version ${data.result.version}. Once published, these results will become visible to all participants.`
-            : "This publishes the first version of the leaderboard. Once published, participants will immediately see their rank and decision."
+          overviewData?.isPublished
+            ? `This creates version ${nextVersion} of Round ${selectedRound?.roundNumber} results and archives version ${overviewData.publishedVersion}. Participants will see the updated standing.`
+            : `Publishing Round ${selectedRound?.roundNumber} results will officially make outcomes visible to participants. All ${statistics?.qualifiedCount || 0} qualified teams will be promoted to Round ${(selectedRound?.roundNumber || 1) + 1}.`
         }
       >
-        <div className="flex justify-end gap-2">
-          <Button variant="outline" onClick={() => setConfirmPublishOpen(false)}>Cancel</Button>
-          <Button loading={publishMut.isPending} onClick={handlePublish}>Yes, publish</Button>
+        <div className="space-y-4 pt-2">
+          <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs space-y-1">
+            <p className="font-bold text-[var(--hackhub-ink)]">Summary of Decisions:</p>
+            <p className="text-emerald-700 font-semibold">• {statistics?.qualifiedCount || 0} team(s) will advance to Round {(selectedRound?.roundNumber || 1) + 1}</p>
+            <p className="text-rose-700 font-semibold">• {statistics?.eliminatedCount || 0} team(s) marked as eliminated</p>
+            <p className="text-red-700 font-semibold">• {statistics?.disqualifiedCount || 0} team(s) confirmed disqualified with recorded reasoning</p>
+            {(statistics?.pendingDecisions || 0) > 0 && (
+              <p className="text-amber-700 font-bold">• ⚠️ {statistics?.pendingDecisions} team(s) still have pending organizer decisions (will be published as Pending Review)</p>
+            )}
+          </div>
+
+          <div className="flex justify-end gap-2">
+            <Button variant="outline" onClick={() => setConfirmPublishOpen(false)}>
+              Cancel
+            </Button>
+            <Button loading={publishRoundMut.isPending} onClick={handlePublishRound}>
+              Confirm & Publish
+            </Button>
+          </div>
         </div>
       </Dialog>
 
-      {!data?.result && <EmptyState icon={<Trophy className="h-5 w-5" />} title="No results published yet" />}
-
-      {data?.result && (
-        <Card>
-          <CardHeader>
-            <div className="flex items-center justify-between">
-              <CardTitle className="text-sm">Leaderboard — version {data.result.version}</CardTitle>
-              <Badge tone="success">✓ Published — participants can view</Badge>
+      {/* 6. Disqualification Modal (Strict Rule 3 Compliance) */}
+      <Dialog
+        open={!!disqualifyCandidate}
+        onClose={() => setDisqualifyCandidate(null)}
+        title={`Disqualify Team: ${disqualifyCandidate?.teamName || ""}`}
+        description="Every disqualification requires a verified rule reference, evidence description, and detailed rationale. This will be preserved in the official audit log and visible to the affected team."
+      >
+        <div className="space-y-4 pt-2">
+          {dqError && (
+            <div className="rounded-xl border border-red-200 bg-red-50 p-3 text-xs font-semibold text-red-700 flex items-center gap-2">
+              <AlertTriangle className="h-4 w-4 shrink-0" />
+              <span>{dqError}</span>
             </div>
-            <CardDescription>
-              {data.result.statistics.totalTeams} teams · {data.result.statistics.advanced} advanced · {data.result.statistics.eliminated} eliminated · avg score {data.result.statistics.avgScore}
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="divide-y divide-[--color-border] p-0">
-            {data.result.leaderboard.map((entry) => {
-              const team = typeof entry.team === "string" ? null : entry.team;
-              return (
-                <div key={entry._id} className="flex items-center justify-between p-4">
-                  <div className="flex items-center gap-3">
-                    <span className="flex h-7 w-7 items-center justify-center rounded-full bg-slate-100 text-xs font-bold text-[--color-text]">
-                      {entry.displayRank === "Pending Review" ? "—" : entry.displayRank}
-                    </span>
-                    <p className="text-sm font-medium text-[--color-text]">{team?.teamName ?? "Team"}</p>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <span className="text-xs text-[--color-muted]">Score {entry.totalScore}</span>
-                    <StatusBadge status={entry.decision} />
+          )}
+
+          <div>
+            <Label className="text-xs font-bold">Disqualification Category</Label>
+            <Select
+              value={dqCategory}
+              onChange={(e) => setDqCategory(e.target.value)}
+              className="mt-1 text-xs"
+            >
+              <option value="rubric_failure">Rubric & Deliverable Failure</option>
+              <option value="plagiarism">Plagiarism & Authenticity Violation</option>
+              <option value="rule_violation">Hackathon Rule & Policy Violation</option>
+              <option value="eligibility">Eligibility & Code of Conduct</option>
+              <option value="unauthorized_ai">Unauthorized Pre-built AI Solution</option>
+              <option value="other">Other Validated Reason</option>
+            </Select>
+          </div>
+
+          <div>
+            <Label className="text-xs font-bold">Violated Rule / Rubric Reference</Label>
+            <Input
+              value={dqRule}
+              onChange={(e) => setDqRule(e.target.value)}
+              placeholder="e.g. Rule 3.2: Deliverable Authenticity & Specification"
+              className="mt-1 text-xs"
+            />
+          </div>
+
+          <div>
+            <Label className="text-xs font-bold">Supporting Evidence Description</Label>
+            <Input
+              value={dqEvidence}
+              onChange={(e) => setDqEvidence(e.target.value)}
+              placeholder="e.g. Deliverable contained placeholder text with zero architectural substance"
+              className="mt-1 text-xs"
+            />
+          </div>
+
+          <div>
+            <div className="flex items-center justify-between">
+              <Label className="text-xs font-bold">Detailed Explanation (Min 15 chars)</Label>
+              <span className={cn("text-[10px]", dqReason.trim().length >= 15 ? "text-emerald-600 font-bold" : "text-amber-600")}>
+                {dqReason.trim().length}/15 min chars
+              </span>
+            </div>
+            <Textarea
+              value={dqReason}
+              onChange={(e) => {
+                setDqReason(e.target.value);
+                if (dqError) setDqError("");
+              }}
+              rows={3}
+              placeholder="Provide an explicit, factual reason for the disqualification. Generic phrases such as 'bad submission' or 'ai rejected' will be rejected."
+              className="mt-1 text-xs"
+            />
+          </div>
+
+          <div className="rounded-xl bg-amber-50 border border-amber-200 p-2.5 text-[11px] text-amber-800 flex items-start gap-2">
+            <Info className="h-4 w-4 shrink-0 text-amber-600 mt-0.5" />
+            <span>
+              <strong>Rule 2 & 3 Compliance:</strong> AI findings are advisory only. Only authorized organizers can confirm disqualifications based on verifiable evidence.
+            </span>
+          </div>
+
+          <div className="flex justify-end gap-2 pt-2">
+            <Button variant="outline" onClick={() => setDisqualifyCandidate(null)}>
+              Cancel
+            </Button>
+            <Button
+              loading={setDecisionMut.isPending}
+              onClick={handleDisqualifySubmit}
+              className="bg-red-700 hover:bg-red-800 text-white"
+            >
+              Confirm Disqualification
+            </Button>
+          </div>
+        </div>
+      </Dialog>
+
+      {/* 7. Candidate Inspection Modal */}
+      <Dialog
+        open={!!inspectCandidate}
+        onClose={() => setInspectCandidate(null)}
+        title={`Evaluation Review: ${inspectCandidate?.teamName || ""}`}
+        description={`Round ${selectedRound?.roundNumber || 1} • Final Score: ${inspectCandidate?.finalScore || 0}/100`}
+      >
+        {inspectCandidate && (
+          <div className="space-y-4 pt-1 max-h-[75vh] overflow-y-auto pr-1">
+            {/* Decision Status Bar */}
+            <div className="flex items-center justify-between p-3 rounded-xl border border-slate-200 bg-slate-50">
+              <span className="text-xs font-bold text-[--color-muted]">Current Status:</span>
+              <div className="flex items-center gap-1.5">
+                <Button
+                  size="sm"
+                  variant={inspectCandidate.organizerDecision === "advance" ? "primary" : "outline"}
+                  onClick={() => handleQuickDecision(inspectCandidate, "advance")}
+                  className="h-7 text-xs"
+                >
+                  Qualify
+                </Button>
+                <Button
+                  size="sm"
+                  variant={inspectCandidate.organizerDecision === "eliminate" ? "primary" : "outline"}
+                  onClick={() => handleQuickDecision(inspectCandidate, "eliminate")}
+                  className="h-7 text-xs"
+                >
+                  Eliminate
+                </Button>
+                <Button
+                  size="sm"
+                  variant={inspectCandidate.organizerDecision === "disqualify" ? "primary" : "outline"}
+                  onClick={() => {
+                    const c = inspectCandidate;
+                    setInspectCandidate(null);
+                    openDisqualifyModal(c);
+                  }}
+                  className="h-7 text-xs text-red-700"
+                >
+                  Disqualify
+                </Button>
+              </div>
+            </div>
+
+            {/* Submission Deliverables */}
+            <div className="rounded-xl border border-slate-200 p-3 space-y-2">
+              <h4 className="text-xs font-bold uppercase tracking-wider text-[var(--hackhub-ink)]">
+                Project Deliverable
+              </h4>
+              {inspectCandidate.submission ? (
+                <div className="text-xs space-y-1.5">
+                  <p className="font-bold text-slate-800">{inspectCandidate.submission.title}</p>
+                  {inspectCandidate.submission.description && (
+                    <p className="text-slate-600 text-[11px]">{inspectCandidate.submission.description}</p>
+                  )}
+                  <div className="flex flex-wrap gap-2 pt-1">
+                    {inspectCandidate.submission.githubLink && (
+                      <a
+                        href={inspectCandidate.submission.githubLink}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 rounded bg-slate-100 px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-200"
+                      >
+                        <ExternalLink className="h-3 w-3" /> GitHub
+                      </a>
+                    )}
+                    {inspectCandidate.submission.demoLink && (
+                      <a
+                        href={inspectCandidate.submission.demoLink}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 rounded bg-slate-100 px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-200"
+                      >
+                        <ExternalLink className="h-3 w-3" /> Live Demo
+                      </a>
+                    )}
+                    {inspectCandidate.submission.presentationLink && (
+                      <a
+                        href={inspectCandidate.submission.presentationLink}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 rounded bg-slate-100 px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-200"
+                      >
+                        <ExternalLink className="h-3 w-3" /> Slides / Deck
+                      </a>
+                    )}
                   </div>
                 </div>
-              );
-            })}
-          </CardContent>
-        </Card>
-      )}
+              ) : (
+                <p className="text-xs text-[--color-muted] italic">No submission deliverables recorded for this round.</p>
+              )}
+            </div>
+
+            {/* Human Judge Breakdown */}
+            <div className="rounded-xl border border-slate-200 p-3 space-y-2">
+              <div className="flex items-center justify-between">
+                <h4 className="text-xs font-bold uppercase tracking-wider text-[var(--hackhub-ink)]">
+                  Human Judge Evaluations
+                </h4>
+                <span className="text-xs font-mono font-bold text-slate-700">
+                  Avg: {inspectCandidate.judgeScore !== null ? `${inspectCandidate.judgeScore}/100` : "None"}
+                </span>
+              </div>
+              {inspectCandidate.judgeEvaluations.length > 0 ? (
+                <div className="space-y-2">
+                  {inspectCandidate.judgeEvaluations.map((je, idx) => (
+                    <div key={idx} className="rounded-lg bg-slate-50 p-2.5 text-xs border border-slate-200">
+                      <div className="flex items-center justify-between font-semibold">
+                        <span>{je.judgeName}</span>
+                        <span className="font-mono text-emerald-700">{je.totalScore}/100</span>
+                      </div>
+                      {je.remarks && <p className="mt-1 text-[11px] text-slate-600 italic">"{je.remarks}"</p>}
+                    </div>
+                  ))}
+                </div>
+              ) : inspectCandidate.judgment ? (
+                <div className="rounded-lg bg-slate-50 p-2.5 text-xs border border-slate-200">
+                  <div className="flex items-center justify-between font-semibold">
+                    <span>{inspectCandidate.judgment.judgeName}</span>
+                    <span className="font-mono text-emerald-700">{inspectCandidate.judgment.totalScore}/100</span>
+                  </div>
+                  {inspectCandidate.judgment.notes && (
+                    <p className="mt-1 text-[11px] text-slate-600 italic">"{inspectCandidate.judgment.notes}"</p>
+                  )}
+                </div>
+              ) : (
+                <p className="text-xs text-[--color-muted] italic">No human judge evaluations recorded yet.</p>
+              )}
+            </div>
+
+            {/* AI Advisory Analysis */}
+            <div className="rounded-xl border border-slate-200 p-3 space-y-2">
+              <div className="flex items-center justify-between">
+                <h4 className="text-xs font-bold uppercase tracking-wider text-[var(--hackhub-ink)]">
+                  AI Advisory Findings
+                </h4>
+                {inspectCandidate.aiReport && (
+                  <Badge tone={inspectCandidate.aiReport.recommendation === "ADVANCE" ? "success" : "warning"}>
+                    {inspectCandidate.aiReport.recommendation} ({Math.round((inspectCandidate.aiReport.confidence || 0.85) * 100)}% conf)
+                  </Badge>
+                )}
+              </div>
+              {inspectCandidate.aiReport ? (
+                <div className="text-xs space-y-2">
+                  <p className="font-mono font-bold text-slate-700">AI Score: {inspectCandidate.aiReport.totalScore}/100</p>
+                  {inspectCandidate.aiReport.strengths && inspectCandidate.aiReport.strengths.length > 0 && (
+                    <div>
+                      <span className="text-[10px] font-bold uppercase text-emerald-700">Observed Strengths:</span>
+                      <ul className="list-disc list-inside text-[11px] text-slate-600">
+                        {inspectCandidate.aiReport.strengths.map((s, i) => <li key={i}>{s}</li>)}
+                      </ul>
+                    </div>
+                  )}
+                  {inspectCandidate.aiReport.concerns && inspectCandidate.aiReport.concerns.length > 0 && (
+                    <div>
+                      <span className="text-[10px] font-bold uppercase text-rose-700">Concerns / Deficits:</span>
+                      <ul className="list-disc list-inside text-[11px] text-slate-600">
+                        {inspectCandidate.aiReport.concerns.map((c, i) => <li key={i}>{c}</li>)}
+                      </ul>
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <p className="text-xs text-[--color-muted] italic">No AI report generated for this candidate.</p>
+              )}
+            </div>
+
+            {/* Disqualification Record */}
+            {inspectCandidate.disqualification && (
+              <div className="rounded-xl border-2 border-red-300 bg-red-50 p-3 text-xs space-y-1.5">
+                <div className="flex items-center gap-1.5 font-bold text-red-900">
+                  <ShieldAlert className="h-4 w-4 text-red-700" />
+                  <span>Official Disqualification Record</span>
+                </div>
+                <p className="text-[11px] text-red-800">
+                  <strong>Rule:</strong> {inspectCandidate.disqualification.violatedRule}
+                </p>
+                <p className="text-[11px] text-red-800">
+                  <strong>Reason:</strong> {inspectCandidate.disqualification.explanation}
+                </p>
+                {inspectCandidate.disqualification.evidence && (
+                  <p className="text-[11px] text-red-800">
+                    <strong>Evidence:</strong> {inspectCandidate.disqualification.evidence}
+                  </p>
+                )}
+                <p className="text-[10px] text-red-600 pt-1">
+                  Decided by {inspectCandidate.disqualification.decidedBy} on {formatDate(inspectCandidate.disqualification.decidedAt)}
+                </p>
+              </div>
+            )}
+
+            <div className="flex justify-end pt-2">
+              <Button variant="outline" onClick={() => setInspectCandidate(null)}>
+                Close
+              </Button>
+            </div>
+          </div>
+        )}
+      </Dialog>
     </div>
   );
 }

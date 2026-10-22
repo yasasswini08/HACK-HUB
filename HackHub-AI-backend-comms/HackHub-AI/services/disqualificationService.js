@@ -13,10 +13,42 @@ const Disqualification = require("../models/Disqualification");
 const Team = require("../models/Team");
 const Hackathon = require("../models/Hackathon");
 
+const Submission = require("../models/Submission");
+const ReviewRound = require("../models/ReviewRound");
+
 const fail = (message, statusCode = 400) => {
   const err = new Error(message);
   err.statusCode = statusCode;
   return err;
+};
+
+const validateMeaningfulReason = (reason) => {
+  if (!reason || typeof reason !== "string") {
+    throw fail("Disqualification requires an explicit, meaningful explanation.", 400);
+  }
+  const trimmed = reason.trim();
+  const lower = trimmed.toLowerCase();
+  const bannedVague = [
+    "bad submission",
+    "ai rejected",
+    "low score",
+    "not good",
+    "disqualified",
+    "rejected",
+    "cheat",
+    "plagiarism",
+    "bad",
+    "poor",
+    "unfit",
+    "failed",
+  ];
+  if (trimmed.length < 15 || bannedVague.includes(lower)) {
+    throw fail(
+      "Disqualification requires a meaningful explanation (minimum 15 characters) specifying the actual rule violation and evidence. Vague reasons like 'low score' or 'bad submission' are prohibited.",
+      400
+    );
+  }
+  return trimmed;
 };
 
 // ---------------------------------------------
@@ -66,7 +98,7 @@ const flagSuspicion = async ({
 };
 
 // ---------------------------------------------
-// confirmDisqualification — human organizer/judge confirms
+// confirmDisqualification — organizer confirms disqualification
 // ---------------------------------------------
 const confirmDisqualification = async (user, disqualificationId, reasonNotes = "") => {
   const disq = await Disqualification.findById(disqualificationId);
@@ -76,29 +108,159 @@ const confirmDisqualification = async (user, disqualificationId, reasonNotes = "
   if (!hackathon) throw fail("Hackathon not found", 404);
 
   const isOwner = user.role === "organizer" && hackathon.organizer.toString() === user._id.toString();
-  const isAssignedJudge =
-    user.role === "judge" && hackathon.assignedJudges.some((j) => j.toString() === user._id.toString());
-
-  if (!isOwner && !isAssignedJudge) {
-    throw fail("Not authorized to confirm disqualification for this hackathon", 403);
+  if (!isOwner && user.role !== "admin") {
+    throw fail("Not authorized. Only the authorized hackathon organizer can finalize disqualifications.", 403);
   }
+
+  // Validate explanation if supplied, or ensure existing reason was meaningful
+  const finalNotes = reasonNotes ? validateMeaningfulReason(reasonNotes) : disq.exactReason;
 
   disq.status = "confirmed";
   disq.decidedBy = user._id;
-  disq.decidedByRole = user.role;
+  disq.decidedByRole = "organizer";
   disq.decisionTimestamp = new Date();
   disq.auditHistory.push({
     action: "confirmed_disqualification",
     performedBy: user._id,
-    performedByRole: user.role,
+    performedByRole: "organizer",
     timestamp: new Date(),
-    notes: reasonNotes || "Official disqualification confirmed by reviewer",
+    notes: finalNotes || "Official disqualification confirmed by organizer",
   });
 
   await disq.save();
 
-  // Update team status to 'disqualified' — preserves team record and submissions
-  await Team.findByIdAndUpdate(disq.team, { status: "disqualified" });
+  // Update team status and round status
+  const team = await Team.findById(disq.team);
+  if (team) {
+    team.status = "disqualified";
+    if (disq.reviewRound) {
+      const round = await ReviewRound.findById(disq.reviewRound);
+      const roundNum = round ? round.roundNumber : 1;
+      const existingIdx = (team.roundStatus || []).findIndex((r) => r.roundNumber === roundNum);
+      const statusObj = {
+        roundNumber: roundNum,
+        status: "disqualified",
+        decisionReason: finalNotes,
+        qualifiedAt: null,
+      };
+      if (existingIdx >= 0) {
+        team.roundStatus[existingIdx] = Object.assign(team.roundStatus[existingIdx], statusObj);
+      } else {
+        team.roundStatus.push(statusObj);
+      }
+    }
+    await team.save();
+  }
+
+  await Submission.findOneAndUpdate(
+    { hackathon: disq.hackathon, team: disq.team },
+    {
+      $set: {
+        status: "disqualified",
+        organizerDecision: "disqualify",
+        eliminationReason: finalNotes,
+      },
+    }
+  );
+
+  return disq;
+};
+
+// ---------------------------------------------
+// createOrganizerDisqualification — organizer directly disqualifies
+// ---------------------------------------------
+const createOrganizerDisqualification = async ({
+  hackathonId,
+  roundId = null,
+  organizerUser,
+  teamId,
+  ruleId = "RULE_INTEGRITY_01",
+  ruleDescription = "Eligibility or code integrity violation",
+  exactReason,
+  evidence = [],
+  notes = "",
+}) => {
+  const hackathon = await Hackathon.findById(hackathonId);
+  if (!hackathon) throw fail("Hackathon not found", 404);
+
+  const isOwner = organizerUser.role === "organizer" && hackathon.organizer.toString() === organizerUser._id.toString();
+  if (!isOwner && organizerUser.role !== "admin") {
+    throw fail("Not authorized. Only the authorized hackathon organizer can finalize disqualifications.", 403);
+  }
+
+  const validReason = validateMeaningfulReason(exactReason);
+
+  const team = await Team.findById(teamId);
+  if (!team) throw fail("Team not found", 404);
+
+  const formattedEvidence = (Array.isArray(evidence) ? evidence : [evidence]).filter(Boolean).map((ev) => {
+    if (typeof ev === "string") {
+      return { evidenceType: "other", description: ev, detectedAt: new Date() };
+    }
+    return {
+      evidenceType: ev.evidenceType || "other",
+      description: ev.description || JSON.stringify(ev),
+      sourceUrl: ev.sourceUrl || "",
+      metrics: ev.metrics || {},
+      detectedAt: ev.detectedAt || new Date(),
+    };
+  });
+
+  const disq = await Disqualification.create({
+    team: teamId,
+    teamName: team.teamName,
+    hackathon: hackathonId,
+    reviewRound: roundId,
+    status: "confirmed",
+    ruleId: ruleId || "RULE_INTEGRITY_01",
+    ruleDescription: ruleDescription || "Eligibility or code integrity violation",
+    exactReason: validReason,
+    evidence: formattedEvidence,
+    decidedBy: organizerUser._id,
+    decidedByRole: "organizer",
+    decisionTimestamp: new Date(),
+    auditHistory: [
+      {
+        action: "confirmed_disqualification",
+        performedBy: organizerUser._id,
+        performedByRole: "organizer",
+        timestamp: new Date(),
+        notes: notes || `Direct organizer disqualification: ${validReason}`,
+      },
+    ],
+  });
+
+  // Update team status and roundStatus
+  team.status = "disqualified";
+  if (roundId) {
+    const round = await ReviewRound.findById(roundId);
+    const roundNum = round ? round.roundNumber : 1;
+    const existingIdx = (team.roundStatus || []).findIndex((r) => r.roundNumber === roundNum);
+    const statusObj = {
+      roundNumber: roundNum,
+      status: "disqualified",
+      decisionReason: validReason,
+      qualifiedAt: null,
+    };
+    if (existingIdx >= 0) {
+      team.roundStatus[existingIdx] = Object.assign(team.roundStatus[existingIdx], statusObj);
+    } else {
+      team.roundStatus.push(statusObj);
+    }
+  }
+  await team.save();
+
+  // Update submission
+  await Submission.findOneAndUpdate(
+    { hackathon: hackathonId, team: teamId },
+    {
+      $set: {
+        status: "disqualified",
+        organizerDecision: "disqualify",
+        eliminationReason: validReason,
+      },
+    }
+  );
 
   return disq;
 };
@@ -114,10 +276,7 @@ const overrideDisqualification = async (user, disqualificationId, explanation = 
   if (!hackathon) throw fail("Hackathon not found", 404);
 
   const isOwner = user.role === "organizer" && hackathon.organizer.toString() === user._id.toString();
-  const isAssignedJudge =
-    user.role === "judge" && hackathon.assignedJudges.some((j) => j.toString() === user._id.toString());
-
-  if (!isOwner && !isAssignedJudge) {
+  if (!isOwner && user.role !== "admin") {
     throw fail("Not authorized to override disqualification", 403);
   }
 
@@ -125,9 +284,9 @@ const overrideDisqualification = async (user, disqualificationId, explanation = 
   disq.auditHistory.push({
     action: "overridden",
     performedBy: user._id,
-    performedByRole: user.role,
+    performedByRole: "organizer",
     timestamp: new Date(),
-    notes: explanation || "Suspicion reviewed and dismissed by human evaluator",
+    notes: explanation || "Suspicion reviewed and dismissed by organizer",
   });
 
   await disq.save();
@@ -249,6 +408,8 @@ const listForHackathon = async (hackathonId) => {
 module.exports = {
   flagSuspicion,
   confirmDisqualification,
+  createOrganizerDisqualification,
+  validateMeaningfulReason,
   overrideDisqualification,
   submitAppeal,
   resolveAppeal,

@@ -85,6 +85,14 @@ export function JudgeResultsSection({
         </div>
       </div>
 
+      {/* Advisory & Authority Banner */}
+      <div className="flex items-center gap-3 p-3.5 bg-slate-50 border-2 border-[var(--hackhub-ink)] rounded-xl shadow-[2px_2px_0_var(--hackhub-ink)] text-xs text-slate-700">
+        <Shield className="h-5 w-5 text-indigo-600 shrink-0" />
+        <span>
+          <strong>Judge Evaluation & Qualification Authority:</strong> Human judge evaluations provide authoritative scores and feedback for this round. Final team qualification, advancement, and disqualification decisions are confirmed and published exclusively by the hackathon organizer.
+        </span>
+      </div>
+
       {/* Metric Cards */}
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <Card className="p-4 border-2 border-[var(--hackhub-ink)] bg-white rounded-2xl shadow-[2px_2px_0_var(--hackhub-ink)]">

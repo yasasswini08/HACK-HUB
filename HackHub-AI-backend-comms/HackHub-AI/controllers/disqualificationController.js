@@ -19,9 +19,24 @@ const flag = async (req, res, next) => {
   }
 };
 
+// @desc Direct organizer disqualification
+// @route POST /api/disqualifications/organizer-disqualify
+// @access Private — Organizer only
+const organizerDisqualify = async (req, res, next) => {
+  try {
+    const record = await disqualificationService.createOrganizerDisqualification({
+      ...req.body,
+      organizerUser: req.user,
+    });
+    res.status(201).json({ success: true, message: "Team successfully disqualified with verified audit reason.", record });
+  } catch (error) {
+    next(error);
+  }
+};
+
 // @desc Confirm disqualification
 // @route POST /api/disqualifications/:id/confirm
-// @access Private — Organizer / Judge
+// @access Private — Organizer only
 const confirm = async (req, res, next) => {
   try {
     const record = await disqualificationService.confirmDisqualification(
@@ -112,6 +127,7 @@ const listForHackathon = async (req, res, next) => {
 module.exports = {
   flag,
   confirm,
+  organizerDisqualify,
   override,
   appeal,
   resolveAppeal,

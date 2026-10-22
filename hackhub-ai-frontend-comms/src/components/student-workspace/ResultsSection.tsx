@@ -1,3 +1,4 @@
+import { useState } from "react";
 import {
   Trophy,
   Award,
@@ -9,10 +10,19 @@ import {
   Star,
   CheckCircle2,
   Sparkles,
+  ShieldAlert,
+  Bot,
+  Gavel,
+  FileText,
+  X,
+  Layers,
 } from "lucide-react";
 import { Card } from "@/components/ui/Card";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
+import { Spinner } from "@/components/ui/Spinner";
+import { cn, formatDate } from "@/lib/utils";
+import { useStudentRoundResults } from "@/hooks/useResults";
 import type { StudentWorkspaceData } from "@/api/studentWorkspace";
 
 interface ResultsSectionProps {
@@ -21,25 +31,39 @@ interface ResultsSectionProps {
 
 export function ResultsSection({ data }: ResultsSectionProps) {
   const { results, hackathon, team } = data;
+  const { data: studentRoundsData, isLoading: roundsLoading } = useStudentRoundResults(hackathon._id);
 
-  if (!results || !results.published) {
+  const rounds = studentRoundsData?.rounds || [];
+  const [selectedRoundIndex, setSelectedRoundIndex] = useState<number>(0);
+
+  const activeRound = rounds[selectedRoundIndex] || rounds[0];
+
+  const hasAnyPublishedRound = rounds.some((r) => r.isPublished);
+  const isOverallPublished = results && results.published;
+
+  if (roundsLoading) {
+    return <Spinner label="Loading round results and standing..." />;
+  }
+
+  // If no round results published yet and no overall results
+  if (!hasAnyPublishedRound && !isOverallPublished) {
     return (
       <div className="rounded-2xl border-3 border-[var(--hackhub-ink)] bg-white p-12 text-center shadow-[4px_4px_0_var(--hackhub-ink)] max-w-2xl mx-auto space-y-4 my-8">
         <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-2xl border-2 border-[var(--hackhub-ink)] bg-amber-50 text-amber-600 shadow-[2px_2px_0_var(--hackhub-ink)]">
           <Clock className="h-8 w-8" />
         </div>
         <h3 className="text-2xl font-bold text-[var(--hackhub-ink)] font-[var(--font-display)]">
-          Results have not been published yet
+          Evaluation & Deliberation In Progress
         </h3>
         <p className="text-sm text-[--color-muted] max-w-md mx-auto">
-          Judging and evaluation rounds are still in progress for {hackathon.title}. Once results are finalized and published by the organizers, your team's rank, score, feedback, and certificates will appear here.
+          Judging and evaluation rounds are actively underway for {hackathon.title}. Once results are finalized and published by the organizers, your team's round qualification, judge scores, AI findings, and certificates will appear here.
         </p>
       </div>
     );
   }
 
-  const isWinner = results.winner === team?.teamName || results.rank === 1;
-  const isRunnerUp = results.runnerUp === team?.teamName || results.rank === 2;
+  const isWinner = results?.winner === team?.teamName || results?.rank === 1;
+  const isRunnerUp = results?.runnerUp === team?.teamName || results?.rank === 2;
 
   return (
     <div className="space-y-6">
@@ -53,22 +77,23 @@ export function ResultsSection({ data }: ResultsSectionProps) {
               {isRunnerUp && <Badge tone="primary">🥈 Runner Up</Badge>}
             </div>
             <h2 className="text-2xl sm:text-3xl font-bold text-[var(--hackhub-ink)] font-[var(--font-display)] mt-2">
-              Hackathon Results & Standing
+              Hackathon Results & Round Progression
             </h2>
             <p className="text-xs sm:text-sm text-[--color-muted]">
-              Final outcomes and verified achievements for {hackathon.title}.
+              Verified round qualification outcomes, human judge feedback, and advisory evaluations for {hackathon.title}.
             </p>
           </div>
 
-          {results.rank && (
+          {activeRound?.isPublished && activeRound.rank && (
             <div className="flex items-center gap-3 rounded-2xl border-2 border-[var(--hackhub-ink)] bg-white px-5 py-3 shadow-[3px_3px_0_var(--hackhub-ink)]">
               <Medal className="h-8 w-8 text-[var(--hackhub-orange)]" />
               <div>
                 <span className="text-[10px] font-bold uppercase tracking-wider text-[--color-muted]">
-                  Team Standing
+                  Round {activeRound.roundNumber} Standing
                 </span>
                 <p className="text-2xl font-bold text-[var(--hackhub-ink)] leading-none">
-                  Rank #{results.rank}
+                  Rank #{activeRound.rank}
+                  <span className="text-xs font-normal text-[--color-muted] ml-1">of {activeRound.totalTeams}</span>
                 </p>
               </div>
             </div>
@@ -76,59 +101,228 @@ export function ResultsSection({ data }: ResultsSectionProps) {
         </div>
       </div>
 
-      {/* 2. Score & Feedback Grid */}
-      <div className="grid gap-6 md:grid-cols-2">
-        {/* Score Breakdown */}
-        <Card className="p-6">
-          <div className="flex items-center justify-between mb-4">
-            <h3 className="text-base font-bold text-[var(--hackhub-ink)] font-[var(--font-display)]">
-              Final Evaluation Score
-            </h3>
-            <Trophy className="h-5 w-5 text-amber-500" />
-          </div>
+      {/* 2. Round Tabs (Multi-Round Support) */}
+      {rounds.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2 border-b-2 border-[var(--hackhub-ink)] pb-3">
+          {rounds.map((round, idx) => {
+            const isSelected = idx === selectedRoundIndex;
+            return (
+              <button
+                key={round.roundId}
+                onClick={() => setSelectedRoundIndex(idx)}
+                className={cn(
+                  "flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-bold transition-all border-2",
+                  isSelected
+                    ? "border-[var(--hackhub-ink)] bg-[var(--hackhub-ink)] text-white shadow-[2px_2px_0_var(--hackhub-ink)]"
+                    : "border-slate-300 bg-white text-[var(--hackhub-ink)] hover:border-[var(--hackhub-ink)] hover:bg-slate-50"
+                )}
+              >
+                <span>Round {round.roundNumber}: {round.title}</span>
+                {round.isPublished ? (
+                  round.decision === "disqualify" ? (
+                    <span className="rounded-full bg-red-500/20 px-2 py-0.5 text-[10px] text-red-300">
+                      Disqualified
+                    </span>
+                  ) : round.decision === "advance" ? (
+                    <span className="rounded-full bg-emerald-500/20 px-2 py-0.5 text-[10px] text-emerald-300">
+                      Qualified
+                    </span>
+                  ) : (
+                    <span className="rounded-full bg-slate-500/20 px-2 py-0.5 text-[10px] text-slate-300">
+                      Completed
+                    </span>
+                  )
+                ) : (
+                  <span className="rounded-full bg-amber-500/20 px-2 py-0.5 text-[10px] text-amber-300">
+                    In Review
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      )}
 
-          <div className="rounded-2xl border border-slate-200 bg-slate-50 p-6 text-center">
-            <span className="text-xs font-bold uppercase tracking-wider text-[--color-muted]">
-              Total Normalized Score
-            </span>
-            <div className="text-5xl font-black text-[var(--hackhub-ink)] font-[var(--font-display)] mt-1">
-              {results.finalScore != null ? `${results.finalScore}` : "N/A"}
-              <span className="text-lg font-bold text-[--color-muted] font-sans">/100</span>
-            </div>
-          </div>
-        </Card>
-
-        {/* Permitted Judge Feedback */}
-        <Card className="p-6">
-          <div className="flex items-center justify-between mb-4">
-            <h3 className="text-base font-bold text-[var(--hackhub-ink)] font-[var(--font-display)]">
-              Judge Remarks & Feedback
-            </h3>
-            <Star className="h-5 w-5 text-[var(--hackhub-orange)]" />
-          </div>
-
-          {results.feedback && results.feedback.length > 0 ? (
-            <div className="space-y-3">
-              {results.feedback.map((fb, i) => (
-                <div
-                  key={i}
-                  className="rounded-xl border border-slate-200 bg-white p-3.5 text-xs text-slate-700 italic shadow-sm"
-                >
-                  "{fb}"
+      {/* 3. Selected Round Details */}
+      {activeRound && (
+        <div className="space-y-6">
+          {/* Standing / Disqualification Alert Card */}
+          {activeRound.isPublished ? (
+            activeRound.decision === "disqualify" || activeRound.disqualification ? (
+              <div className="rounded-2xl border-3 border-red-600 bg-red-50 p-6 shadow-[4px_4px_0_var(--hackhub-ink)] space-y-3">
+                <div className="flex items-center gap-3">
+                  <div className="rounded-xl bg-red-600 text-white p-2">
+                    <ShieldAlert className="h-6 w-6" />
+                  </div>
+                  <div>
+                    <h3 className="text-xl font-bold text-red-950 font-[var(--font-display)]">
+                      Disqualified by Organizer — Round {activeRound.roundNumber}
+                    </h3>
+                    <p className="text-xs text-red-800">
+                      An authorized organizer has recorded a formal disqualification decision for your team.
+                    </p>
+                  </div>
                 </div>
-              ))}
-            </div>
+
+                <div className="rounded-xl border border-red-200 bg-white p-4 space-y-2 text-xs">
+                  <div>
+                    <span className="font-bold text-red-950 uppercase text-[10px] tracking-wider">
+                      Violated Requirement / Rubric Rule:
+                    </span>
+                    <p className="font-semibold text-slate-800 mt-0.5">
+                      {activeRound.disqualification?.violatedRule || "General Competition Rules"}
+                    </p>
+                  </div>
+                  <div>
+                    <span className="font-bold text-red-950 uppercase text-[10px] tracking-wider">
+                      Official Organizer Explanation:
+                    </span>
+                    <p className="text-slate-700 mt-0.5">
+                      {activeRound.disqualification?.explanation || activeRound.organizerReason || "Disqualified based on deliverable evaluation."}
+                    </p>
+                  </div>
+                  {activeRound.disqualification?.evidence && (
+                    <div>
+                      <span className="font-bold text-red-950 uppercase text-[10px] tracking-wider">
+                        Supporting Evidence:
+                      </span>
+                      <p className="text-slate-600 text-[11px] mt-0.5">
+                        {activeRound.disqualification.evidence}
+                      </p>
+                    </div>
+                  )}
+                  {activeRound.disqualification?.decidedAt && (
+                    <p className="text-[10px] text-slate-400 pt-1">
+                      Recorded on {formatDate(activeRound.disqualification.decidedAt)}
+                    </p>
+                  )}
+                </div>
+              </div>
+            ) : activeRound.decision === "advance" ? (
+              <div className="rounded-2xl border-3 border-emerald-600 bg-emerald-50 p-5 shadow-[4px_4px_0_var(--hackhub-ink)] flex items-center justify-between gap-4">
+                <div className="flex items-center gap-3">
+                  <div className="rounded-xl bg-emerald-600 text-white p-2">
+                    <CheckCircle2 className="h-6 w-6" />
+                  </div>
+                  <div>
+                    <h3 className="text-lg font-bold text-emerald-950 font-[var(--font-display)]">
+                      Qualified for Round {activeRound.roundNumber + 1}! 🎉
+                    </h3>
+                    <p className="text-xs text-emerald-800">
+                      Congratulations! The organizer has approved your submission to advance to the next round.
+                    </p>
+                  </div>
+                </div>
+                <Badge tone="success" className="shrink-0 text-xs px-3 py-1">
+                  Advancing
+                </Badge>
+              </div>
+            ) : (
+              <div className="rounded-2xl border-3 border-slate-300 bg-slate-50 p-5 shadow-[4px_4px_0_var(--hackhub-ink)] flex items-center justify-between gap-4">
+                <div className="flex items-center gap-3">
+                  <div className="rounded-xl bg-slate-400 text-white p-2">
+                    <X className="h-6 w-6" />
+                  </div>
+                  <div>
+                    <h3 className="text-lg font-bold text-slate-800 font-[var(--font-display)]">
+                      Not Advanced in Round {activeRound.roundNumber}
+                    </h3>
+                    <p className="text-xs text-slate-600">
+                      {activeRound.organizerReason || "Your team has concluded its run for this hackathon. Thank you for your participation!"}
+                    </p>
+                  </div>
+                </div>
+                <Badge tone="default" className="shrink-0 text-xs px-3 py-1">
+                  Not Advanced
+                </Badge>
+              </div>
+            )
           ) : (
-            <div className="py-8 text-center text-xs text-[--color-muted]">
-              No individual commentary was published for this submission.
+            <div className="rounded-2xl border-3 border-[var(--hackhub-ink)] bg-amber-50 p-5 shadow-[4px_4px_0_var(--hackhub-ink)] flex items-center gap-3">
+              <Clock className="h-6 w-6 text-amber-600 shrink-0" />
+              <div>
+                <h3 className="text-base font-bold text-[var(--hackhub-ink)] font-[var(--font-display)]">
+                  Round {activeRound.roundNumber} Evaluation in Progress
+                </h3>
+                <p className="text-xs text-[--color-muted]">
+                  {activeRound.message || "Your submission is undergoing evaluation. Official qualification results will be announced once published by the organizer."}
+                </p>
+              </div>
             </div>
           )}
-        </Card>
-      </div>
 
-      {/* 3. Official Certificates */}
-      {results.certificates && results.certificates.length > 0 && (
-        <Card className="p-6">
+          {/* Scores & Feedback Grid */}
+          {activeRound.isPublished && (
+            <div className="grid gap-6 md:grid-cols-3">
+              {/* Official Final Score */}
+              <Card className="p-5 border-2 border-[var(--hackhub-ink)] shadow-[3px_3px_0_var(--hackhub-ink)]">
+                <div className="flex items-center justify-between mb-3">
+                  <h4 className="text-xs font-bold uppercase text-[--color-muted]">Official Final Score</h4>
+                  <Trophy className="h-4 w-4 text-amber-500" />
+                </div>
+                <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-center">
+                  <div className="text-4xl font-black text-[var(--hackhub-ink)] font-[var(--font-display)]">
+                    {activeRound.finalScore != null ? activeRound.finalScore : "—"}
+                    <span className="text-sm font-bold text-[--color-muted] font-sans">/100</span>
+                  </div>
+                  <p className="text-[11px] text-[--color-muted] mt-1">
+                    {activeRound.rank ? `Rank #${activeRound.rank} of ${activeRound.totalTeams} teams` : "Unranked"}
+                  </p>
+                </div>
+              </Card>
+
+              {/* Human Judge Score */}
+              <Card className="p-5 border-2 border-[var(--hackhub-ink)] shadow-[3px_3px_0_var(--hackhub-ink)]">
+                <div className="flex items-center justify-between mb-3">
+                  <h4 className="text-xs font-bold uppercase text-emerald-700">Human Judge Score</h4>
+                  <Gavel className="h-4 w-4 text-emerald-600" />
+                </div>
+                <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-center">
+                  <div className="text-4xl font-black text-emerald-700 font-[var(--font-display)]">
+                    {activeRound.judgeScore != null ? activeRound.judgeScore : "—"}
+                    <span className="text-sm font-bold text-[--color-muted] font-sans">/100</span>
+                  </div>
+                  <p className="text-[11px] text-[--color-muted] mt-1">Authoritative Judge Evaluation</p>
+                </div>
+              </Card>
+
+              {/* Advisory AI Score */}
+              <Card className="p-5 border-2 border-[var(--hackhub-ink)] shadow-[3px_3px_0_var(--hackhub-ink)]">
+                <div className="flex items-center justify-between mb-3">
+                  <h4 className="text-xs font-bold uppercase text-indigo-700">AI Advisory Score</h4>
+                  <Bot className="h-4 w-4 text-indigo-600" />
+                </div>
+                <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-center">
+                  <div className="text-4xl font-black text-indigo-700 font-[var(--font-display)]">
+                    {activeRound.aiScore != null ? activeRound.aiScore : "—"}
+                    <span className="text-sm font-bold text-[--color-muted] font-sans">/100</span>
+                  </div>
+                  <p className="text-[11px] text-[--color-muted] mt-1">Advisory Rubric Screening</p>
+                </div>
+              </Card>
+            </div>
+          )}
+
+          {/* Feedback Section */}
+          {activeRound.isPublished && (activeRound.feedback || activeRound.organizerReason) && (
+            <Card className="p-5 border-2 border-[var(--hackhub-ink)] shadow-[3px_3px_0_var(--hackhub-ink)]">
+              <div className="flex items-center gap-2 mb-3">
+                <Star className="h-4 w-4 text-[var(--hackhub-orange)]" />
+                <h4 className="text-sm font-bold text-[var(--hackhub-ink)] font-[var(--font-display)]">
+                  Evaluation Commentary & Feedback
+                </h4>
+              </div>
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-xs text-slate-700 italic">
+                "{activeRound.feedback || activeRound.organizerReason}"
+              </div>
+            </Card>
+          )}
+        </div>
+      )}
+
+      {/* 4. Official Certificates (Overall Hackathon) */}
+      {results?.certificates && results.certificates.length > 0 && (
+        <Card className="p-6 border-2 border-[var(--hackhub-ink)] shadow-[3px_3px_0_var(--hackhub-ink)]">
           <div className="flex items-center justify-between mb-4">
             <div>
               <h3 className="text-base font-bold text-[var(--hackhub-ink)] font-[var(--font-display)]">
@@ -142,7 +336,7 @@ export function ResultsSection({ data }: ResultsSectionProps) {
           </div>
 
           <div className="grid gap-4 sm:grid-cols-2">
-            {results.certificates.map((cert, i) => (
+            {results.certificates.map((cert: any, i: number) => (
               <div
                 key={i}
                 className="flex items-center justify-between rounded-xl border-2 border-[var(--hackhub-ink)] bg-[var(--hackhub-cream)] p-4 shadow-[2px_2px_0_var(--hackhub-ink)]"

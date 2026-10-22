@@ -142,44 +142,55 @@ const leaderboardEntrySchema = new mongoose.Schema(
 
     // ------------------------------------------
     // judgment: The finalized judge decision.
-    // Required — results can only be published after
-    // all judgments are finalized.
+    // Optional if a team was directly disqualified or evaluated via AI/hybrid
     // ------------------------------------------
     judgment: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "Judgment",
-      required: true,
+      default: null,
     },
 
     // ------------------------------------------
-    // totalScore: The team's AI evaluation score.
-    // Copied from AIReport.totalScore at publication
-    // time so the leaderboard is self-contained —
-    // even if the AIReport is later regenerated,
-    // this snapshot preserves the score that was
-    // used for ranking in this version.
-    //
-    // 0 if no AI report exists for this team.
+    // totalScore: The team's final/published evaluation score.
     // ------------------------------------------
     totalScore: {
       type: Number,
       default: 0,
     },
 
+    judgeScore: {
+      type: Number,
+      default: 0,
+    },
+
+    aiScore: {
+      type: Number,
+      default: 0,
+    },
+
     // ------------------------------------------
-    // decision: The judge's final decision for this team.
-    // Copied from Judgment.decision at publication time.
-    //
-    // Values: "advance" | "hold" | "eliminate"
-    //
-    // Stored directly so the leaderboard entry is
-    // self-contained for reads (no join required for
-    // the most important field).
+    // decision: The finalized decision for this team in this round.
+    // Values: "advance" | "hold" | "eliminate" | "disqualify" | "not_advanced"
     // ------------------------------------------
     decision: {
       type: String,
-      enum: ["advance", "hold", "eliminate"],
+      enum: ["advance", "hold", "eliminate", "disqualify", "not_advanced"],
       required: true,
+    },
+
+    disqualificationReason: {
+      type: String,
+      default: "",
+    },
+
+    disqualificationRule: {
+      type: String,
+      default: "",
+    },
+
+    organizerReason: {
+      type: String,
+      default: "",
     },
 
     // ------------------------------------------
@@ -224,9 +235,10 @@ const statisticsSchema = new mongoose.Schema(
     totalTeams: { type: Number, default: 0 },
 
     // Breakdown by decision
-    advanced:   { type: Number, default: 0 },
-    onHold:     { type: Number, default: 0 },
-    eliminated: { type: Number, default: 0 },
+    advanced:     { type: Number, default: 0 },
+    onHold:       { type: Number, default: 0 },
+    eliminated:   { type: Number, default: 0 },
+    disqualified: { type: Number, default: 0 },
 
     // How many judge decisions differed from AI recommendation
     aiOverrideCount: { type: Number, default: 0 },

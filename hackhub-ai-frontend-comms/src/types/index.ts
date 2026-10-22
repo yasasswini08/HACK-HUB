@@ -356,12 +356,12 @@ export interface Payment {
   updatedAt: string;
 }
 
-export type TeamStatus = "forming" | "active" | "eliminated" | "winner";
+export type TeamStatus = "forming" | "active" | "eliminated" | "winner" | "disqualified";
 export type TeamFormationModeBackend = "manual" | "ai";
 
 export interface TeamRoundStatus {
   roundNumber: number;
-  status: "pending" | "qualified" | "not_qualified";
+  status: "pending" | "qualified" | "not_qualified" | "disqualified";
   score?: number;
   feedback?: string;
   decisionReason?: string;
@@ -954,7 +954,7 @@ export interface WhyNotFinalistExplanation {
   conflictsCount: number;
 }
 
-export type JudgmentDecision = "advance" | "hold" | "eliminate";
+export type JudgmentDecision = "advance" | "hold" | "eliminate" | "disqualify" | "not_advanced";
 export type JudgmentConfidence = "high" | "medium" | "low";
 export type JudgmentStatus = "draft" | "finalized";
 
@@ -988,9 +988,14 @@ export interface LeaderboardEntry {
   team: string | Pick<Team, "_id" | "teamName" | "teamNumber">;
   submission: string | null;
   aiReport: string | null;
-  judgment: string;
+  judgment: string | null;
   totalScore: number;
+  judgeScore?: number;
+  aiScore?: number;
   decision: JudgmentDecision;
+  disqualificationReason?: string;
+  disqualificationRule?: string;
+  organizerReason?: string;
   overridden: boolean;
   notes: string;
 }
@@ -1000,11 +1005,166 @@ export interface ResultStatistics {
   advanced: number;
   onHold: number;
   eliminated: number;
+  disqualified?: number;
   aiOverrideCount: number;
   avgScore: number;
   highestScore: number;
   lowestScore: number;
   advanceRate: number;
+}
+
+export interface RoundCandidate {
+  teamId: string;
+  teamName: string;
+  teamNumber: number;
+  members?: Array<{ user: string; role: string; name?: string; email?: string }>;
+  teamStatus: string;
+  currentQualifiedRound: number;
+  hasSubmitted: boolean;
+  submission: {
+    id?: string;
+    title?: string;
+    description?: string;
+    githubLink?: string;
+    demoLink?: string;
+    presentationLink?: string;
+    submittedAt?: string;
+    status?: string;
+  } | null;
+  judgeEvaluations: Array<{
+    id: string;
+    judgeId: string;
+    judgeName: string;
+    totalScore: number;
+    criterionScores?: Array<{ criterionId: string; score: number; comment?: string }>;
+    remarks?: string;
+    status: string;
+    submittedAt?: string;
+  }>;
+  judgment: {
+    id: string;
+    judgeName: string;
+    totalScore: number;
+    decision: string;
+    decisionConfidence?: string;
+    notes?: string;
+    overridden?: boolean;
+    status: string;
+    finalizedAt?: string;
+  } | null;
+  judgeScore: number | null;
+  aiReport: {
+    id: string;
+    totalScore: number;
+    recommendation: string;
+    confidence: number;
+    criterionScores?: any[];
+    originalityRisk?: string;
+    strengths?: string[];
+    concerns?: string[];
+    status?: string;
+  } | null;
+  aiScore: number | null;
+  finalScore: number;
+  calculatedRank?: number | null;
+  effectiveRank?: number | null;
+  effectiveDisplayRank?: string;
+  organizerDecision: "advance" | "eliminate" | "disqualify" | "hold" | "pending";
+  decisionReason?: string;
+  isDisqualified: boolean;
+  disqualification: {
+    id?: string;
+    category: string;
+    violatedRule: string;
+    explanation: string;
+    evidence: string;
+    decidedBy: string;
+    decidedAt: string;
+  } | null;
+  publishedRank: number | null;
+  publishedDisplayRank: string | null;
+}
+
+export interface RoundOverviewData {
+  round: {
+    _id: string;
+    roundNumber: number;
+    title: string;
+    description?: string;
+    status: string;
+    submissionStatus?: string;
+    isPublished: boolean;
+    evaluatorType: string;
+    humanWeightPercent: number;
+    aiWeightPercent: number;
+    completedAt?: string;
+  };
+  statistics: {
+    totalTeams: number;
+    submissionsReceived: number;
+    pendingJudgeEvaluations: number;
+    completedJudgeEvaluations: number;
+    completedAiEvaluations: number;
+    pendingDecisions: number;
+    qualifiedCount: number;
+    eliminatedCount: number;
+    disqualifiedCount: number;
+    avgFinalScore: number;
+    avgJudgeScore: number;
+    avgAiScore: number;
+    highestScore: number;
+    lowestScore: number;
+  };
+  candidates: RoundCandidate[];
+  isPublished: boolean;
+  publishedAt: string | null;
+  publishedVersion: number | null;
+  latestResult: RoundResult | null;
+}
+
+export interface StudentRoundResultItem {
+  roundId: string;
+  roundNumber: number;
+  title: string;
+  description?: string;
+  isPublished: boolean;
+  publishedAt: string | null;
+  decision: string;
+  displayStatus: string;
+  rank: number | null;
+  displayRank: string;
+  totalTeams: number;
+  finalScore: number | null;
+  judgeScore: number | null;
+  aiScore: number | null;
+  feedback?: string;
+  organizerReason?: string;
+  hasSubmitted: boolean;
+  message?: string;
+  disqualification?: {
+    category: string;
+    violatedRule: string;
+    explanation: string;
+    evidence: string;
+    decidedAt: string;
+  } | null;
+}
+
+export interface StudentRoundResultsData {
+  hackathon: {
+    id: string;
+    title: string;
+    status: string;
+  };
+  team: {
+    id: string;
+    teamName: string;
+    teamNumber: number;
+    status: string;
+    currentQualifiedRound: number;
+  } | null;
+  hasTeam?: boolean;
+  rounds: StudentRoundResultItem[];
 }
 
 export type ResultDocStatus = "draft" | "published" | "archived";

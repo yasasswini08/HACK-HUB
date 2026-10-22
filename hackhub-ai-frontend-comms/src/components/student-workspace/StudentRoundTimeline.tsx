@@ -31,7 +31,8 @@ export function getRoundStatusInfoHelper(
   submission: Submission | null
 ): RoundStatusInfo {
   const currentQualifiedRound = team?.currentQualifiedRound || 1;
-  const isTeamEliminated = team?.status === "eliminated";
+  const isTeamDisqualified = team?.status === "disqualified";
+  const isTeamEliminated = team?.status === "eliminated" || isTeamDisqualified;
   const roundNum = round.roundNumber;
   const isQualified = currentQualifiedRound >= roundNum && !isTeamEliminated;
 
@@ -46,7 +47,10 @@ export function getRoundStatusInfoHelper(
   let isLocked = false;
   let lockReason = "";
 
-  if (isTeamEliminated) {
+  if (isTeamDisqualified) {
+    isLocked = true;
+    lockReason = currentStanding?.decisionReason || "Team has been disqualified by the organizer.";
+  } else if (isTeamEliminated) {
     isLocked = true;
     lockReason = "Team has been eliminated from the hackathon.";
   } else if (roundNum > currentQualifiedRound) {

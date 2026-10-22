@@ -85,10 +85,12 @@ const publishResults = async (req, res, next) => {
 const getLatestResults = async (req, res, next) => {
   try {
     const { hackathonId } = req.params;
+    const roundId = req.query.roundId || null;
 
     const result = await resultsService.getLatestResults(
       hackathonId,
-      req.user._id
+      req.user._id,
+      roundId
     );
 
     if (!result) {
@@ -246,11 +248,106 @@ const getMyResult = async (req, res, next) => {
 };
 
 
-// Export all five controller functions
+// =============================================
+// @desc    Retrieve full results overview for a round
+// @route   GET /api/results/:hackathonId/round/:roundId
+// @access  Private — Organizer + Judge
+// =============================================
+const getRoundOverview = async (req, res, next) => {
+  try {
+    const { hackathonId, roundId } = req.params;
+    const data = await resultsService.getRoundResultsOverview(
+      hackathonId,
+      roundId,
+      req.user._id
+    );
+    res.status(200).json({
+      success: true,
+      ...data,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+
+// =============================================
+// @desc    Set organizer qualification or disqualification decision
+// @route   POST /api/results/:hackathonId/round/:roundId/decision
+// @access  Private — Organizer only
+// =============================================
+const setTeamDecision = async (req, res, next) => {
+  try {
+    const { hackathonId, roundId } = req.params;
+    const { teamId, decision, reason, disqualificationDetails } = req.body;
+    const result = await resultsService.setTeamRoundDecision(
+      hackathonId,
+      roundId,
+      req.user,
+      { teamId, decision, reason, disqualificationDetails }
+    );
+    res.status(200).json(result);
+  } catch (error) {
+    next(error);
+  }
+};
+
+
+// =============================================
+// @desc    Publish results for a specific round
+// @route   POST /api/results/:hackathonId/round/:roundId/publish
+// @access  Private — Organizer only
+// =============================================
+const publishRoundResults = async (req, res, next) => {
+  try {
+    const { hackathonId, roundId } = req.params;
+    const result = await resultsService.publishRoundResults(
+      hackathonId,
+      roundId,
+      req.user._id
+    );
+    res.status(201).json({
+      success: true,
+      message: `Results published successfully for Round ${result.reviewRound?.roundNumber || ""} (version ${result.version}).`,
+      result,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+
+// =============================================
+// @desc    Retrieve student round-by-round results history
+// @route   GET /api/results/my/:hackathonId/rounds
+// @access  Private — Student only
+// =============================================
+const getStudentRoundResults = async (req, res, next) => {
+  try {
+    const { hackathonId } = req.params;
+    const data = await resultsService.getStudentRoundResults(
+      hackathonId,
+      req.user._id
+    );
+    res.status(200).json({
+      success: true,
+      ...data,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+
+// Export all controller functions
 module.exports = {
   publishResults,
   getLatestResults,
   getResultHistory,
   getTeamResult,
   getMyResult,
+  getRoundOverview,
+  setTeamDecision,
+  publishRoundResults,
+  getStudentRoundResults,
 };

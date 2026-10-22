@@ -32,6 +32,10 @@ const {
   getResultHistory,
   getTeamResult,
   getMyResult,
+  getRoundOverview,
+  setTeamDecision,
+  publishRoundResults,
+  getStudentRoundResults,
 } = require("../controllers/resultsController");
 
 // Import middleware
@@ -80,6 +84,30 @@ const { authorize } = require("../middleware/roleMiddleware");
 
 
 // =============================================
+// GET /api/results/my/:hackathonId/rounds
+// =============================================
+// Student round-by-round results history.
+router.get(
+  "/my/:hackathonId/rounds",
+  protect,
+  authorize("student"),
+  getStudentRoundResults
+);
+
+
+// =============================================
+// GET /api/results/:hackathonId/student-results
+// =============================================
+// Accessible to student (or organizer/judge viewing student status).
+router.get(
+  "/:hackathonId/student-results",
+  protect,
+  authorize("student", "organizer", "judge"),
+  getStudentRoundResults
+);
+
+
+// =============================================
 // GET /api/results/my/:hackathonId
 // =============================================
 // Student-only endpoint. Returns the authenticated
@@ -106,6 +134,43 @@ router.get(
   protect,
   authorize("student"),
   getMyResult
+);
+
+
+// =============================================
+// GET /api/results/:hackathonId/round/:roundId
+// =============================================
+// Comprehensive overview of candidates, scores,
+// evaluations, and results for a specific round.
+router.get(
+  "/:hackathonId/round/:roundId",
+  protect,
+  authorize("organizer", "judge"),
+  getRoundOverview
+);
+
+
+// =============================================
+// POST /api/results/:hackathonId/round/:roundId/decision
+// =============================================
+// Organizer sets explicit advance, eliminate, disqualify, or hold decision.
+router.post(
+  "/:hackathonId/round/:roundId/decision",
+  protect,
+  authorize("organizer"),
+  setTeamDecision
+);
+
+
+// =============================================
+// POST /api/results/:hackathonId/round/:roundId/publish
+// =============================================
+// Organizer publishes results for a specific round.
+router.post(
+  "/:hackathonId/round/:roundId/publish",
+  protect,
+  authorize("organizer"),
+  publishRoundResults
 );
 
 
