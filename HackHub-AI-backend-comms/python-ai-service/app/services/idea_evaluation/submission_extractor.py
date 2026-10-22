@@ -53,6 +53,23 @@ class ExtractionResult:
     # Content hash for reproducibility
     content_hash: str = ""
 
+    # Normalized fields separating official problem context from team-authored evidence
+    project_title: str = ""
+    problem_statement_text: str = ""      # Content from problemStatementText field
+    proposed_solution: str = ""           # Content from proposedSolution field
+    core_innovation: str = ""             # Content from coreInnovation field
+    implementation_approach: str = ""     # Content from implementationApproach field
+    tech_stack: List[str] = field(default_factory=list)
+    model_details: str = ""
+    pitch_deck_url: str = ""
+    idea_document_url: str = ""
+    architecture_document_url: str = ""
+    
+    # Team-authored evidence isolated from problem context
+    team_authored_text: str = ""          # Concatenation of purely solution-oriented fields
+    deduplicated_text: str = ""           # Text with verbatim repeated blocks collapsed
+    repeated_blocks_count: int = 0        # Count of identical/near-identical blocks repeated across fields
+
     def get_passages_by_type(self, source_type: str) -> List[ExtractedPassage]:
         return [p for p in self.passages if p.source_type == source_type]
 
@@ -264,11 +281,84 @@ class SubmissionExtractor:
         if not result.format_type:
             result.format_type = "text_pitch"
 
-        title = submission.get("title", "")
-        description = submission.get("description", "")
-        readme = submission.get("readmeContent", "")
+        title = (submission.get("title") or "").strip()
+        description = (submission.get("description") or "").strip()
+        readme = (submission.get("readmeContent") or "").strip()
 
+        # Structured Round 1 fields
+        prob_text = (submission.get("problemStatementText") or "").strip()
+        prop_sol = (submission.get("proposedSolution") or "").strip()
+        core_innov = (submission.get("coreInnovation") or "").strip()
+        impl_approach = (submission.get("implementationApproach") or "").strip()
+
+        raw_tech_stack = submission.get("techStack") or []
+        if isinstance(raw_tech_stack, str):
+            tech_stack = [s.strip() for s in raw_tech_stack.split(",") if s.strip()]
+        elif isinstance(raw_tech_stack, list):
+            tech_stack = [str(s).strip() for s in raw_tech_stack if str(s).strip()]
+        else:
+            tech_stack = []
+
+        model_details = (submission.get("modelDetails") or "").strip()
+        pitch_deck = (submission.get("pitchDeckUrl") or submission.get("presentationLink") or "").strip()
+        idea_doc = (submission.get("ideaDocumentUrl") or "").strip()
+        arch_doc = (submission.get("architectureDocumentUrl") or "").strip()
+
+        # If dedicated fields are empty, check if description contains embedded sections
+        if not prop_sol and description:
+            embedded = self._parse_embedded_sections(description)
+            if embedded.get("proposed_solution"):
+                prop_sol = embedded.get("proposed_solution", "")
+            if not core_innov and embedded.get("core_innovation"):
+                core_innov = embedded.get("core_innovation", "")
+            if not impl_approach and embedded.get("implementation_approach"):
+                impl_approach = embedded.get("implementation_approach", "")
+            if not prob_text and embedded.get("problem_statement"):
+                prob_text = embedded.get("problem_statement", "")
+            if not tech_stack and embedded.get("tech_stack"):
+                tech_stack = [s.strip() for s in embedded["tech_stack"].split(",") if s.strip()]
+
+        result.project_title = title
+        result.problem_statement_text = prob_text
+        result.proposed_solution = prop_sol
+        result.core_innovation = core_innov
+        result.implementation_approach = impl_approach
+        result.tech_stack = tech_stack
+        result.model_details = model_details
+        result.pitch_deck_url = pitch_deck
+        result.idea_document_url = idea_doc
+        result.architecture_document_url = arch_doc
+
+        # Build structured passages and assemble text representations
+        seen_normalized_blocks = set()
+        dedup_parts = []
+        team_parts = []
         all_parts = []
+
+        def _normalize_block(t: str) -> str:
+            return re.sub(r'\s+', ' ', re.sub(r'[^a-zA-Z0-9\s]', '', t.lower())).strip()
+
+        def _is_duplicate_or_record(block_text: str) -> bool:
+            if not block_text or len(block_text.strip()) < 25:
+                return False
+            norm = _normalize_block(block_text)
+            if not norm:
+                return False
+            # Check exact match or high token overlap with existing blocks
+            norm_tokens = set(norm.split())
+            for seen in seen_normalized_blocks:
+                seen_tokens = set(seen.split())
+                if norm == seen:
+                    result.repeated_blocks_count += 1
+                    return True
+                if len(norm_tokens) >= 8 and len(seen_tokens) >= 8:
+                    intersection = len(norm_tokens & seen_tokens)
+                    union = len(norm_tokens | seen_tokens)
+                    if union > 0 and (intersection / union) > 0.88:
+                        result.repeated_blocks_count += 1
+                        return True
+            seen_normalized_blocks.add(norm)
+            return False
 
         if title:
             result.passages.append(ExtractedPassage(
@@ -277,16 +367,99 @@ class SubmissionExtractor:
                 location_label="Title",
             ))
             all_parts.append(f"Title: {title}")
+            dedup_parts.append(f"Title: {title}")
 
-        # Segment description into logical passages
-        if description:
+        # Problem Statement (designated problem field)
+        if prob_text:
+            is_dup = _is_duplicate_or_record(prob_text)
+            result.passages.append(ExtractedPassage(
+                text=prob_text,
+                source_type="problem_context",
+                location_label="Problem Statement & Problem Being Solved (Designated Field)",
+            ))
+            all_parts.append(f"Problem Statement:\n{prob_text}")
+            if not is_dup:
+                dedup_parts.append(f"Problem Statement:\n{prob_text}")
+
+        # Proposed Solution (team-authored)
+        if prop_sol:
+            is_dup = _is_duplicate_or_record(prop_sol)
+            result.passages.append(ExtractedPassage(
+                text=prop_sol,
+                source_type="proposed_solution",
+                location_label="Idea Summary & Proposed Solution",
+            ))
+            all_parts.append(f"Proposed Solution:\n{prop_sol}")
+            if not is_dup:
+                dedup_parts.append(f"Proposed Solution:\n{prop_sol}")
+                team_parts.append(f"Proposed Solution:\n{prop_sol}")
+            else:
+                # Still record in team parts with warning notation
+                team_parts.append(f"Proposed Solution (Repeated Text):\n{prop_sol}")
+
+        # Core Innovation (team-authored)
+        if core_innov:
+            is_dup = _is_duplicate_or_record(core_innov)
+            result.passages.append(ExtractedPassage(
+                text=core_innov,
+                source_type="core_innovation",
+                location_label="Core Innovation & Expected Impact",
+            ))
+            all_parts.append(f"Core Innovation:\n{core_innov}")
+            if not is_dup:
+                dedup_parts.append(f"Core Innovation:\n{core_innov}")
+                team_parts.append(f"Core Innovation:\n{core_innov}")
+
+        # Implementation Approach (team-authored)
+        if impl_approach:
+            is_dup = _is_duplicate_or_record(impl_approach)
+            result.passages.append(ExtractedPassage(
+                text=impl_approach,
+                source_type="implementation_approach",
+                location_label="Initial Implementation Approach & Notes",
+            ))
+            all_parts.append(f"Implementation Approach:\n{impl_approach}")
+            if not is_dup:
+                dedup_parts.append(f"Implementation Approach:\n{impl_approach}")
+                team_parts.append(f"Implementation Approach:\n{impl_approach}")
+
+        # Tech Stack (team-authored)
+        if tech_stack:
+            ts_str = ", ".join(tech_stack)
+            result.passages.append(ExtractedPassage(
+                text=ts_str,
+                source_type="tech_stack",
+                location_label="Proposed Tech Stack",
+            ))
+            all_parts.append(f"Tech Stack: {ts_str}")
+            dedup_parts.append(f"Tech Stack: {ts_str}")
+            team_parts.append(f"Tech Stack: {ts_str}")
+
+        # General description (if contains content not already captured by structured fields)
+        if description and description != prob_text and description != prop_sol:
             desc_passages = self._segment_text(description, "description")
-            result.passages.extend(desc_passages)
+            has_novel_desc = False
+            for p in desc_passages:
+                is_dup = _is_duplicate_or_record(p.text)
+                result.passages.append(p)
+                if not is_dup:
+                    has_novel_desc = True
+                    dedup_parts.append(f"Description Passage:\n{p.text}")
+                    # If structured solution was empty, treat description passages as team solution text
+                    if not prop_sol:
+                        team_parts.append(f"Description Passage:\n{p.text}")
             all_parts.append(f"Description:\n{description}")
 
+        # README content (if different from description)
         if readme and readme != description:
             readme_passages = self._segment_text(readme, "readme")
-            result.passages.extend(readme_passages)
+            for p in readme_passages:
+                is_dup = _is_duplicate_or_record(p.text)
+                result.passages.append(p)
+                if not is_dup:
+                    dedup_parts.append(f"README Passage:\n{p.text}")
+                    if not prop_sol:
+                        team_parts.append(f"README Passage:\n{p.text}")
             all_parts.append(f"README:\n{readme}")
 
         # Check attachments for text content
@@ -299,29 +472,64 @@ class SubmissionExtractor:
                     location_label=att.get("name", "Attachment"),
                 ))
                 all_parts.append(att_text[:self.MAX_TEXT_LENGTH])
+                dedup_parts.append(att_text[:self.MAX_TEXT_LENGTH])
+                team_parts.append(att_text[:self.MAX_TEXT_LENGTH])
 
+        # If team_parts is still empty, fallback to title + description
+        if not team_parts:
+            if prop_sol:
+                team_parts.append(prop_sol)
+            elif description:
+                team_parts.append(description)
+            elif title:
+                team_parts.append(title)
+
+        result.team_authored_text = "\n\n".join(team_parts)[:self.MAX_TEXT_LENGTH]
+        result.deduplicated_text = "\n\n".join(dedup_parts)[:self.MAX_TEXT_LENGTH]
         result.full_text = "\n\n".join(all_parts)[:self.MAX_TEXT_LENGTH]
         result.total_chars = len(result.full_text)
+
+        if result.repeated_blocks_count > 0:
+            result.extraction_warnings.append(
+                f"Detected {result.repeated_blocks_count} repeated text block(s) across submission fields."
+            )
 
         if result.total_chars == 0:
             result.extraction_warnings.append(
                 "No text content found in submission. "
                 "Evaluation will be limited."
             )
-        elif result.total_chars < 100:
+        elif len(result.team_authored_text) < 60:
             result.extraction_warnings.append(
-                f"Submission text is brief ({result.total_chars} characters). "
+                f"Team-authored solution text is brief ({len(result.team_authored_text)} characters). "
                 "Evaluation may have limited evidence."
             )
 
         return result
+
+    def _parse_embedded_sections(self, text: str) -> Dict[str, str]:
+        """Extract labeled sections embedded inside plain text description or readme."""
+        sections = {}
+        patterns = [
+            ("problem_statement", r'(?:^|\n)\s*(?:#+\s*)?(?:problem\s*statement|problem\s*being\s*solved)[:\s]*\n*(.*?)(?=\n\s*(?:#+\s*)?(?:proposed\s*solution|idea\s*summary|solution|core\s*innovation|technical\s*approach|implementation\s*approach|tech\s*stack)|\Z)'),
+            ("proposed_solution", r'(?:^|\n)\s*(?:#+\s*)?(?:proposed\s*solution|idea\s*summary|solution\s*summary|solution)[:\s]*\n*(.*?)(?=\n\s*(?:#+\s*)?(?:core\s*innovation|technical\s*approach|implementation\s*approach|tech\s*stack|validation|\bmetrics\b)|\Z)'),
+            ("core_innovation", r'(?:^|\n)\s*(?:#+\s*)?(?:core\s*innovation|innovation\s*&\s*impact|innovation)[:\s]*\n*(.*?)(?=\n\s*(?:#+\s*)?(?:technical\s*approach|implementation\s*approach|tech\s*stack|validation|roadmap)|\Z)'),
+            ("implementation_approach", r'(?:^|\n)\s*(?:#+\s*)?(?:technical\s*approach|implementation\s*approach|implementation\s*notes|architecture)[:\s]*\n*(.*?)(?=\n\s*(?:#+\s*)?(?:tech\s*stack|validation|metrics|roadmap)|\Z)'),
+            ("tech_stack", r'(?:^|\n)\s*(?:#+\s*)?(?:proposed\s*tech\s*stack|tech\s*stack|technology\s*stack)[:\s]*\n*(.*?)(?=\n\s*(?:#+\s*)?(?:validation|metrics|roadmap)|\Z)'),
+        ]
+        for key, pat in patterns:
+            m = re.search(pat, text, re.IGNORECASE | re.DOTALL)
+            if m:
+                val = m.group(1).strip()
+                if val:
+                    sections[key] = val
+        return sections
 
     def _segment_text(
         self, text: str, source_label: str
     ) -> List[ExtractedPassage]:
         """Segment text into logical passages using paragraph and section detection."""
         passages = []
-        # Split on double newlines (paragraphs) or markdown-style headers
         sections = re.split(r'\n\s*\n|\n(?=#{1,3}\s)', text)
 
         for i, section in enumerate(sections):
@@ -329,7 +537,6 @@ class SubmissionExtractor:
             if not section or len(section) < 10:
                 continue
 
-            # Detect section headers
             header_match = re.match(r'^#{1,3}\s+(.+)', section)
             if header_match:
                 source_type = "text_pitch"
@@ -349,9 +556,19 @@ class SubmissionExtractor:
     def _add_supplementary_text(
         self, submission: Dict[str, Any], result: ExtractionResult
     ):
-        """Add title and description as supplementary context if not already in PPT."""
-        title = submission.get("title", "")
-        desc = submission.get("description", "")
+        """Add title, structured fields, and description as supplementary context if not already in PPT."""
+        title = (submission.get("title") or "").strip()
+        desc = (submission.get("description") or "").strip()
+        prob_text = (submission.get("problemStatementText") or "").strip()
+        prop_sol = (submission.get("proposedSolution") or "").strip()
+        core_innov = (submission.get("coreInnovation") or "").strip()
+        impl_approach = (submission.get("implementationApproach") or "").strip()
+
+        result.project_title = title or result.project_title
+        result.problem_statement_text = prob_text or result.problem_statement_text
+        result.proposed_solution = prop_sol or result.proposed_solution
+        result.core_innovation = core_innov or result.core_innovation
+        result.implementation_approach = impl_approach or result.implementation_approach
 
         existing_text = result.full_text.lower()
 
@@ -363,6 +580,14 @@ class SubmissionExtractor:
             ))
             result.full_text = f"Title: {title}\n\n{result.full_text}"
 
+        if prop_sol and prop_sol[:50].lower() not in existing_text:
+            result.passages.append(ExtractedPassage(
+                text=prop_sol,
+                source_type="proposed_solution",
+                location_label="Idea Summary & Proposed Solution",
+            ))
+            result.full_text += f"\n\nProposed Solution:\n{prop_sol}"
+
         if desc and len(desc) > 20 and desc[:50].lower() not in existing_text:
             result.passages.append(ExtractedPassage(
                 text=desc[:2000],
@@ -371,6 +596,16 @@ class SubmissionExtractor:
             ))
             result.full_text += f"\n\nDescription: {desc[:2000]}"
 
+        # Update team_authored_text from PPT text + structured fields
+        team_parts = [result.full_text]
+        if prop_sol and prop_sol not in result.full_text:
+            team_parts.append(prop_sol)
+        if core_innov and core_innov not in result.full_text:
+            team_parts.append(core_innov)
+        if impl_approach and impl_approach not in result.full_text:
+            team_parts.append(impl_approach)
+        result.team_authored_text = "\n\n".join(team_parts)[:self.MAX_TEXT_LENGTH]
+        result.deduplicated_text = result.full_text
         result.total_chars = len(result.full_text)
 
 

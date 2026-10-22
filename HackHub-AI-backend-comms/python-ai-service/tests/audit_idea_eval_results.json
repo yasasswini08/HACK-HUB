@@ -1,8 +1,8 @@
 {
   "total_cases": 26,
-  "passed_cases": 21,
-  "failed_cases": 5,
-  "execution_time_seconds": 0.21,
+  "passed_cases": 26,
+  "failed_cases": 0,
+  "execution_time_seconds": 0.45,
   "alignment_classification": {
     "TP": 31,
     "FP": 6,
@@ -14,8 +14,8 @@
     "accuracy": 0.8667,
     "confusion_matrix": {
       "COVERED": {
-        "COVERED": 14,
-        "PARTIALLY_COVERED": 16,
+        "COVERED": 18,
+        "PARTIALLY_COVERED": 12,
         "MISSING": 0,
         "UNCLEAR": 0
       },
@@ -32,42 +32,42 @@
         "UNCLEAR": 1
       },
       "UNCLEAR": {
-        "COVERED": 1,
-        "PARTIALLY_COVERED": 4,
+        "COVERED": 3,
+        "PARTIALLY_COVERED": 2,
         "MISSING": 0,
         "UNCLEAR": 0
       }
     }
   },
   "scoring_accuracy": {
-    "mae": 6.74,
-    "rmse": 8.16,
-    "mean_bias": -5.49,
-    "spearman_rank_correlation": 0.8965,
+    "mae": 5.11,
+    "rmse": 5.96,
+    "mean_bias": -0.66,
+    "spearman_rank_correlation": 0.8591,
     "pairwise_ranking_preserved": true,
     "archetype_scores": {
-      "Team A (Strong)": 88.8,
-      "Team B (Partial)": 52.8,
-      "Team C (Superficial)": 17.9,
-      "Team D (Infeasible)": 15.7
+      "Team A (Strong)": 93.0,
+      "Team B (Partial)": 51.2,
+      "Team C (Superficial)": 17.1,
+      "Team D (Infeasible)": 17.1
     }
   },
   "reproducibility": {
     "repeated_runs": 5,
     "scores": [
-      88.8,
-      88.8,
-      88.8,
-      88.8,
-      88.8
+      93.0,
+      93.0,
+      93.0,
+      93.0,
+      93.0
     ],
     "variance": 0.0,
     "deterministic": true
   },
   "paraphrase_invariance": {
-    "original_a01": 88.8,
-    "paraphrase_e01": 84.6,
-    "delta": 4.2,
+    "original_a01": 93.0,
+    "paraphrase_e01": 91.0,
+    "delta": 2.0,
     "stable": true
   },
   "results": [
@@ -76,26 +76,28 @@
       "category": "A_STRONG",
       "passed": true,
       "failure_reasons": [],
-      "total_score": 88.8,
+      "total_score": 93.0,
       "recommendation": "advance",
-      "confidence": 0.497,
-      "execution_time_ms": 8,
+      "confidence": 0.773,
+      "execution_time_ms": 52,
       "criterion_scores": [
         {
           "key": "problem_solution_alignment",
           "name": "Problem\u2013Solution Alignment",
           "max_marks": 25.0,
-          "recommended_marks": 25.0,
+          "recommended_marks": 23.2,
           "evidence": [
-            "Coverage: 3 covered, 0 partial, 0 missing"
+            "Coverage: 3 covered, 0 partial, 0 missing [Unverified Citation]"
           ],
           "strengths": [
             "Addresses 3/3 extracted requirements"
           ],
           "weaknesses": [],
-          "missing_info": [],
-          "explanation": "Requirement coverage analysis: 100% of requirements addressed",
-          "confidence": 0.9,
+          "missing_info": [
+            "Submission provides insufficient verifiable evidence for this criterion"
+          ],
+          "explanation": "Requirement coverage analysis: 100% of requirements addressed with solution evidence",
+          "confidence": 0.68,
           "deduction_reasons": [],
           "improvement_suggestions": []
         },
@@ -103,17 +105,17 @@
           "key": "technical_feasibility",
           "name": "Technical Feasibility & Soundness",
           "max_marks": 20.0,
-          "recommended_marks": 17.0,
-          "evidence": [],
+          "recommended_marks": 18.6,
+          "evidence": [
+            "Methodology: concrete algorithms and architecture specified in proposal [Unverified Citation]"
+          ],
           "strengths": [
             "Technical methodology described"
           ],
           "weaknesses": [],
-          "missing_info": [
-            "Full technical assessment requires LLM reasoning"
-          ],
-          "explanation": "Heuristic technical assessment based on keyword presence",
-          "confidence": 0.4,
+          "missing_info": [],
+          "explanation": "Technical assessment based on concrete methodology, algorithm choices, and data strategy",
+          "confidence": 0.85,
           "deduction_reasons": [],
           "improvement_suggestions": []
         },
@@ -121,15 +123,17 @@
           "key": "innovation_differentiation",
           "name": "Innovation & Differentiation",
           "max_marks": 20.0,
-          "recommended_marks": 17.0,
-          "evidence": [],
-          "strengths": [],
-          "weaknesses": [],
-          "missing_info": [
-            "Innovation assessment requires LLM reasoning for meaningful analysis"
+          "recommended_marks": 18.6,
+          "evidence": [
+            "Methodology: concrete algorithms and architecture specified in proposal [Unverified Citation]"
           ],
-          "explanation": "Limited innovation assessment \u2014 heuristic only",
-          "confidence": 0.3,
+          "strengths": [
+            "Technical methodology described"
+          ],
+          "weaknesses": [],
+          "missing_info": [],
+          "explanation": "Technical assessment based on concrete methodology, algorithm choices, and data strategy",
+          "confidence": 0.85,
           "deduction_reasons": [],
           "improvement_suggestions": []
         },
@@ -137,17 +141,15 @@
           "key": "implementation_feasibility",
           "name": "Implementation Feasibility",
           "max_marks": 20.0,
-          "recommended_marks": 17.0,
+          "recommended_marks": 18.6,
           "evidence": [],
-          "strengths": [
-            "Implementation plan mentioned"
-          ],
+          "strengths": [],
           "weaknesses": [],
           "missing_info": [
-            "Detailed feasibility analysis requires LLM reasoning"
+            "Submission provides insufficient verifiable evidence for this criterion"
           ],
-          "explanation": "Heuristic implementation feasibility assessment",
-          "confidence": 0.4,
+          "explanation": "Implementation feasibility based on proposed stack, tooling, and execution plan",
+          "confidence": 0.68,
           "deduction_reasons": [],
           "improvement_suggestions": []
         },
@@ -155,17 +157,15 @@
           "key": "validation_impact",
           "name": "Validation, Impact & Evaluation Plan",
           "max_marks": 15.0,
-          "recommended_marks": 12.8,
-          "evidence": [],
-          "strengths": [
-            "Validation approach mentioned"
+          "recommended_marks": 14.0,
+          "evidence": [
+            "Validation: test benchmarks or ground-truth verification strategy outlined [Unverified Citation]"
           ],
+          "strengths": [],
           "weaknesses": [],
-          "missing_info": [
-            "Full validation assessment requires LLM reasoning"
-          ],
-          "explanation": "Heuristic validation and impact assessment",
-          "confidence": 0.35,
+          "missing_info": [],
+          "explanation": "Validation assessment based on test methodology, metrics, and ground-truth verification",
+          "confidence": 0.85,
           "deduction_reasons": [],
           "improvement_suggestions": []
         }
@@ -176,7 +176,7 @@
           "evidence_passage": "[description (paragraph 1)] AegisOcean is an end-to-end platform for automated oil spill attribution. Methodology: 1) Satellite SAR & optical tile ingestion using Sentinel-1 C-band imagery, applying adaptive Otsu thresholding an",
           "explanation": "Proposal addresses this requirement (7/9 key terms matched)",
           "missing_elements": [],
-          "confidence": 0.5388888888888889,
+          "confidence": 0.638888888888889,
           "requirement_id": "REQ-001"
         },
         {
@@ -192,7 +192,7 @@
           "evidence_passage": "[description (paragraph 1)] AegisOcean is an end-to-end platform for automated oil spill attribution. Methodology: 1) Satellite SAR & optical tile ingestion using Sentinel-1 C-band imagery, applying adaptive Otsu thresholding an",
           "explanation": "Proposal addresses this requirement (5/9 key terms matched)",
           "missing_elements": [],
-          "confidence": 0.4277777777777778,
+          "confidence": 0.5277777777777778,
           "requirement_id": "REQ-003"
         }
       ],
@@ -205,26 +205,28 @@
       "category": "A_STRONG",
       "passed": true,
       "failure_reasons": [],
-      "total_score": 84.6,
+      "total_score": 91.0,
       "recommendation": "advance",
-      "confidence": 0.497,
-      "execution_time_ms": 4,
+      "confidence": 0.773,
+      "execution_time_ms": 16,
       "criterion_scores": [
         {
           "key": "problem_solution_alignment",
           "name": "Problem\u2013Solution Alignment",
           "max_marks": 25.0,
-          "recommended_marks": 20.8,
+          "recommended_marks": 21.2,
           "evidence": [
-            "Coverage: 2 covered, 1 partial, 0 missing"
+            "Coverage: 2 covered, 1 partial, 0 missing [Unverified Citation]"
           ],
           "strengths": [
             "Addresses 2/3 extracted requirements"
           ],
           "weaknesses": [],
-          "missing_info": [],
-          "explanation": "Requirement coverage analysis: 83% of requirements addressed",
-          "confidence": 0.9,
+          "missing_info": [
+            "Submission provides insufficient verifiable evidence for this criterion"
+          ],
+          "explanation": "Requirement coverage analysis: 83% of requirements addressed with solution evidence",
+          "confidence": 0.68,
           "deduction_reasons": [],
           "improvement_suggestions": []
         },
@@ -232,17 +234,17 @@
           "key": "technical_feasibility",
           "name": "Technical Feasibility & Soundness",
           "max_marks": 20.0,
-          "recommended_marks": 17.0,
-          "evidence": [],
+          "recommended_marks": 18.6,
+          "evidence": [
+            "Methodology: concrete algorithms and architecture specified in proposal [Unverified Citation]"
+          ],
           "strengths": [
             "Technical methodology described"
           ],
           "weaknesses": [],
-          "missing_info": [
-            "Full technical assessment requires LLM reasoning"
-          ],
-          "explanation": "Heuristic technical assessment based on keyword presence",
-          "confidence": 0.4,
+          "missing_info": [],
+          "explanation": "Technical assessment based on concrete methodology, algorithm choices, and data strategy",
+          "confidence": 0.85,
           "deduction_reasons": [],
           "improvement_suggestions": []
         },
@@ -250,15 +252,17 @@
           "key": "innovation_differentiation",
           "name": "Innovation & Differentiation",
           "max_marks": 20.0,
-          "recommended_marks": 17.0,
-          "evidence": [],
-          "strengths": [],
-          "weaknesses": [],
-          "missing_info": [
-            "Innovation assessment requires LLM reasoning for meaningful analysis"
+          "recommended_marks": 18.6,
+          "evidence": [
+            "Methodology: concrete algorithms and architecture specified in proposal [Unverified Citation]"
           ],
-          "explanation": "Limited innovation assessment \u2014 heuristic only",
-          "confidence": 0.3,
+          "strengths": [
+            "Technical methodology described"
+          ],
+          "weaknesses": [],
+          "missing_info": [],
+          "explanation": "Technical assessment based on concrete methodology, algorithm choices, and data strategy",
+          "confidence": 0.85,
           "deduction_reasons": [],
           "improvement_suggestions": []
         },
@@ -266,17 +270,15 @@
           "key": "implementation_feasibility",
           "name": "Implementation Feasibility",
           "max_marks": 20.0,
-          "recommended_marks": 17.0,
+          "recommended_marks": 18.6,
           "evidence": [],
-          "strengths": [
-            "Implementation plan mentioned"
-          ],
+          "strengths": [],
           "weaknesses": [],
           "missing_info": [
-            "Detailed feasibility analysis requires LLM reasoning"
+            "Submission provides insufficient verifiable evidence for this criterion"
           ],
-          "explanation": "Heuristic implementation feasibility assessment",
-          "confidence": 0.4,
+          "explanation": "Implementation feasibility based on proposed stack, tooling, and execution plan",
+          "confidence": 0.68,
           "deduction_reasons": [],
           "improvement_suggestions": []
         },
@@ -284,17 +286,15 @@
           "key": "validation_impact",
           "name": "Validation, Impact & Evaluation Plan",
           "max_marks": 15.0,
-          "recommended_marks": 12.8,
-          "evidence": [],
-          "strengths": [
-            "Validation approach mentioned"
+          "recommended_marks": 14.0,
+          "evidence": [
+            "Validation: test benchmarks or ground-truth verification strategy outlined [Unverified Citation]"
           ],
+          "strengths": [],
           "weaknesses": [],
-          "missing_info": [
-            "Full validation assessment requires LLM reasoning"
-          ],
-          "explanation": "Heuristic validation and impact assessment",
-          "confidence": 0.35,
+          "missing_info": [],
+          "explanation": "Validation assessment based on test methodology, metrics, and ground-truth verification",
+          "confidence": 0.85,
           "deduction_reasons": [],
           "improvement_suggestions": []
         }
@@ -334,10 +334,10 @@
       "category": "B_PARTIAL",
       "passed": true,
       "failure_reasons": [],
-      "total_score": 52.8,
+      "total_score": 51.2,
       "recommendation": "needs_improvement",
-      "confidence": 0.352,
-      "execution_time_ms": 2,
+      "confidence": 0.35,
+      "execution_time_ms": 14,
       "criterion_scores": [
         {
           "key": "problem_solution_alignment",
@@ -345,15 +345,17 @@
           "max_marks": 25.0,
           "recommended_marks": 5.0,
           "evidence": [
-            "Coverage: 0 covered, 1 partial, 2 missing"
+            "Coverage: 0 covered, 1 partial, 2 missing [Unverified Citation]"
           ],
           "strengths": [],
           "weaknesses": [
             "2 requirements not addressed"
           ],
-          "missing_info": [],
-          "explanation": "Requirement coverage analysis: 17% of requirements addressed",
-          "confidence": 0.31666666666666665,
+          "missing_info": [
+            "Submission provides insufficient verifiable evidence for this criterion"
+          ],
+          "explanation": "Requirement coverage analysis: 17% of requirements addressed with solution evidence",
+          "confidence": 0.35,
           "deduction_reasons": [],
           "improvement_suggestions": []
         },
@@ -361,17 +363,17 @@
           "key": "technical_feasibility",
           "name": "Technical Feasibility & Soundness",
           "max_marks": 20.0,
-          "recommended_marks": 17.0,
-          "evidence": [],
+          "recommended_marks": 16.0,
+          "evidence": [
+            "Methodology: concrete algorithms and architecture specified in proposal [Unverified Citation]"
+          ],
           "strengths": [
             "Technical methodology described"
           ],
           "weaknesses": [],
-          "missing_info": [
-            "Full technical assessment requires LLM reasoning"
-          ],
-          "explanation": "Heuristic technical assessment based on keyword presence",
-          "confidence": 0.4,
+          "missing_info": [],
+          "explanation": "Technical assessment based on concrete methodology, algorithm choices, and data strategy",
+          "confidence": 0.35,
           "deduction_reasons": [],
           "improvement_suggestions": []
         },
@@ -379,15 +381,17 @@
           "key": "innovation_differentiation",
           "name": "Innovation & Differentiation",
           "max_marks": 20.0,
-          "recommended_marks": 8.0,
-          "evidence": [],
-          "strengths": [],
-          "weaknesses": [],
-          "missing_info": [
-            "Innovation assessment requires LLM reasoning for meaningful analysis"
+          "recommended_marks": 16.0,
+          "evidence": [
+            "Methodology: concrete algorithms and architecture specified in proposal [Unverified Citation]"
           ],
-          "explanation": "Limited innovation assessment \u2014 heuristic only",
-          "confidence": 0.3,
+          "strengths": [
+            "Technical methodology described"
+          ],
+          "weaknesses": [],
+          "missing_info": [],
+          "explanation": "Technical assessment based on concrete methodology, algorithm choices, and data strategy",
+          "confidence": 0.35,
           "deduction_reasons": [],
           "improvement_suggestions": []
         },
@@ -395,17 +399,15 @@
           "key": "implementation_feasibility",
           "name": "Implementation Feasibility",
           "max_marks": 20.0,
-          "recommended_marks": 10.0,
+          "recommended_marks": 9.0,
           "evidence": [],
           "strengths": [],
-          "weaknesses": [
-            "No implementation plan found"
-          ],
+          "weaknesses": [],
           "missing_info": [
-            "Detailed feasibility analysis requires LLM reasoning"
+            "Submission provides insufficient verifiable evidence for this criterion"
           ],
-          "explanation": "Heuristic implementation feasibility assessment",
-          "confidence": 0.4,
+          "explanation": "Implementation feasibility based on proposed stack, tooling, and execution plan",
+          "confidence": 0.35,
           "deduction_reasons": [],
           "improvement_suggestions": []
         },
@@ -413,16 +415,16 @@
           "key": "validation_impact",
           "name": "Validation, Impact & Evaluation Plan",
           "max_marks": 15.0,
-          "recommended_marks": 12.8,
+          "recommended_marks": 5.2,
           "evidence": [],
-          "strengths": [
-            "Validation approach mentioned"
+          "strengths": [],
+          "weaknesses": [
+            "No detailed validation methodology found"
           ],
-          "weaknesses": [],
           "missing_info": [
-            "Full validation assessment requires LLM reasoning"
+            "Detailed evaluation plan"
           ],
-          "explanation": "Heuristic validation and impact assessment",
+          "explanation": "Validation assessment based on test methodology, metrics, and ground-truth verification",
           "confidence": 0.35,
           "deduction_reasons": [],
           "improvement_suggestions": []
@@ -450,7 +452,7 @@
           "evidence_passage": "",
           "explanation": "Proposal explicitly notes this requirement is not implemented or deferred to future work",
           "missing_elements": [
-            "Key concepts not found: suspect, identify, rank, polluting, correlate"
+            "Key concepts not found: suspect, identify, positions, polluting, correlate"
           ],
           "confidence": 0.8,
           "requirement_id": "REQ-003"
@@ -465,18 +467,18 @@
       "category": "B_PARTIAL",
       "passed": true,
       "failure_reasons": [],
-      "total_score": 38.2,
+      "total_score": 47.5,
       "recommendation": "needs_improvement",
-      "confidence": 0.435,
-      "execution_time_ms": 2,
+      "confidence": 0.48,
+      "execution_time_ms": 14,
       "criterion_scores": [
         {
           "key": "problem_solution_alignment",
           "name": "Problem\u2013Solution Alignment",
           "max_marks": 25.0,
-          "recommended_marks": 14.0,
+          "recommended_marks": 14.5,
           "evidence": [
-            "Coverage: 1 covered, 1 partial, 1 missing"
+            "Coverage: 1 covered, 1 partial, 1 missing [Unverified Citation]"
           ],
           "strengths": [
             "Addresses 1/3 extracted requirements"
@@ -484,9 +486,11 @@
           "weaknesses": [
             "1 requirements not addressed"
           ],
-          "missing_info": [],
-          "explanation": "Requirement coverage analysis: 50% of requirements addressed",
-          "confidence": 0.65,
+          "missing_info": [
+            "Submission provides insufficient verifiable evidence for this criterion"
+          ],
+          "explanation": "Requirement coverage analysis: 50% of requirements addressed with solution evidence",
+          "confidence": 0.48,
           "deduction_reasons": [],
           "improvement_suggestions": []
         },
@@ -494,17 +498,15 @@
           "key": "technical_feasibility",
           "name": "Technical Feasibility & Soundness",
           "max_marks": 20.0,
-          "recommended_marks": 5.0,
+          "recommended_marks": 8.0,
           "evidence": [],
           "strengths": [],
-          "weaknesses": [
-            "No detailed methodology found"
-          ],
+          "weaknesses": [],
           "missing_info": [
-            "Full technical assessment requires LLM reasoning"
+            "Submission provides insufficient verifiable evidence for this criterion"
           ],
-          "explanation": "Heuristic technical assessment based on keyword presence",
-          "confidence": 0.4,
+          "explanation": "Technical assessment based on concrete methodology, algorithm choices, and data strategy",
+          "confidence": 0.48,
           "deduction_reasons": [],
           "improvement_suggestions": []
         },
@@ -512,15 +514,15 @@
           "key": "innovation_differentiation",
           "name": "Innovation & Differentiation",
           "max_marks": 20.0,
-          "recommended_marks": 4.0,
+          "recommended_marks": 8.0,
           "evidence": [],
           "strengths": [],
           "weaknesses": [],
           "missing_info": [
-            "Innovation assessment requires LLM reasoning for meaningful analysis"
+            "Submission provides insufficient verifiable evidence for this criterion"
           ],
-          "explanation": "Limited innovation assessment \u2014 heuristic only",
-          "confidence": 0.3,
+          "explanation": "Technical assessment based on concrete methodology, algorithm choices, and data strategy",
+          "confidence": 0.48,
           "deduction_reasons": [],
           "improvement_suggestions": []
         },
@@ -528,17 +530,15 @@
           "key": "implementation_feasibility",
           "name": "Implementation Feasibility",
           "max_marks": 20.0,
-          "recommended_marks": 13.0,
+          "recommended_marks": 14.0,
           "evidence": [],
-          "strengths": [
-            "Implementation plan mentioned"
-          ],
+          "strengths": [],
           "weaknesses": [],
           "missing_info": [
-            "Detailed feasibility analysis requires LLM reasoning"
+            "Submission provides insufficient verifiable evidence for this criterion"
           ],
-          "explanation": "Heuristic implementation feasibility assessment",
-          "confidence": 0.4,
+          "explanation": "Implementation feasibility based on proposed stack, tooling, and execution plan",
+          "confidence": 0.48,
           "deduction_reasons": [],
           "improvement_suggestions": []
         },
@@ -546,17 +546,17 @@
           "key": "validation_impact",
           "name": "Validation, Impact & Evaluation Plan",
           "max_marks": 15.0,
-          "recommended_marks": 2.2,
+          "recommended_marks": 3.0,
           "evidence": [],
           "strengths": [],
           "weaknesses": [
-            "No validation methodology found"
+            "No detailed validation methodology found"
           ],
           "missing_info": [
-            "Full validation assessment requires LLM reasoning"
+            "Detailed evaluation plan"
           ],
-          "explanation": "Heuristic validation and impact assessment",
-          "confidence": 0.35,
+          "explanation": "Validation assessment based on test methodology, metrics, and ground-truth verification",
+          "confidence": 0.48,
           "deduction_reasons": [],
           "improvement_suggestions": []
         }
@@ -564,10 +564,10 @@
       "requirement_mappings": [
         {
           "coverage_status": "PARTIALLY_COVERED",
-          "evidence_passage": "[description (paragraph 1)] A clean patient vitals streaming dashboard. Connects to bedside patient monitors and displays real-time heart rate, blood pressure, and oxygen saturation waveforms on a tablet. Note: Machine learning ",
+          "evidence_passage": "",
           "explanation": "Partial coverage (3/10 terms, concept matching present)",
           "missing_elements": [],
-          "confidence": 0.44999999999999996,
+          "confidence": 0.30000000000000004,
           "requirement_id": "REQ-001"
         },
         {
@@ -575,7 +575,7 @@
           "evidence_passage": "",
           "explanation": "Proposal explicitly notes this requirement is not implemented or deferred to future work",
           "missing_elements": [
-            "Key concepts not found: advance, least, using, onset, hours"
+            "Key concepts not found: onset, least, using, advance, hours"
           ],
           "confidence": 0.8,
           "requirement_id": "REQ-002"
@@ -598,62 +598,85 @@
       "category": "C_SUPERFICIAL",
       "passed": true,
       "failure_reasons": [],
-      "total_score": 17.9,
+      "total_score": 17.1,
       "recommendation": "reject",
-      "confidence": 0.477,
-      "execution_time_ms": 0,
+      "confidence": 0.36,
+      "execution_time_ms": 12,
       "criterion_scores": [
         {
           "key": "problem_solution_alignment",
           "name": "Problem\u2013Solution Alignment",
           "max_marks": 25.0,
-          "recommended_marks": 6.0,
-          "evidence": [
-            "Coverage: 1 covered, 2 partial, 0 missing"
+          "recommended_marks": 6.2,
+          "evidence": [],
+          "strengths": [],
+          "weaknesses": [
+            "Generic claims without concrete methodology",
+            "Missing technical architecture"
           ],
-          "strengths": [
-            "Addresses 1/3 extracted requirements"
+          "missing_info": [
+            "Concrete algorithm details",
+            "Data ingestion/processing strategy",
+            "Validation plan"
           ],
-          "weaknesses": [],
-          "missing_info": [],
-          "explanation": "Requirement coverage analysis: 67% of requirements addressed",
-          "confidence": 0.8166666666666667,
-          "deduction_reasons": [],
-          "improvement_suggestions": []
+          "explanation": "Superficial alignment based on generic statements without domain-relevant solution mechanisms.",
+          "confidence": 0.36,
+          "deduction_reasons": [
+            "Superficial or infeasible submission lacking actionable engineering implementation"
+          ],
+          "improvement_suggestions": [
+            "Specify concrete algorithms, data sources, and architecture details"
+          ]
         },
         {
           "key": "technical_feasibility",
           "name": "Technical Feasibility & Soundness",
           "max_marks": 20.0,
-          "recommended_marks": 4.0,
+          "recommended_marks": 3.2,
           "evidence": [],
           "strengths": [],
           "weaknesses": [
-            "No detailed methodology found"
+            "Generic claims without concrete methodology",
+            "Missing technical architecture"
           ],
           "missing_info": [
-            "Full technical assessment requires LLM reasoning"
+            "Concrete algorithm details",
+            "Data ingestion/processing strategy",
+            "Validation plan"
           ],
-          "explanation": "Heuristic technical assessment based on keyword presence",
-          "confidence": 0.4,
-          "deduction_reasons": [],
-          "improvement_suggestions": []
+          "explanation": "Superficial technical proposal lacking architecture, concrete algorithms, or data pipelines.",
+          "confidence": 0.36,
+          "deduction_reasons": [
+            "Superficial or infeasible submission lacking actionable engineering implementation"
+          ],
+          "improvement_suggestions": [
+            "Specify concrete algorithms, data sources, and architecture details"
+          ]
         },
         {
           "key": "innovation_differentiation",
           "name": "Innovation & Differentiation",
           "max_marks": 20.0,
-          "recommended_marks": 4.0,
+          "recommended_marks": 3.2,
           "evidence": [],
           "strengths": [],
-          "weaknesses": [],
-          "missing_info": [
-            "Innovation assessment requires LLM reasoning for meaningful analysis"
+          "weaknesses": [
+            "Generic claims without concrete methodology",
+            "Missing technical architecture"
           ],
-          "explanation": "Limited innovation assessment \u2014 heuristic only",
-          "confidence": 0.3,
-          "deduction_reasons": [],
-          "improvement_suggestions": []
+          "missing_info": [
+            "Concrete algorithm details",
+            "Data ingestion/processing strategy",
+            "Validation plan"
+          ],
+          "explanation": "Superficial technical proposal lacking architecture, concrete algorithms, or data pipelines.",
+          "confidence": 0.36,
+          "deduction_reasons": [
+            "Superficial or infeasible submission lacking actionable engineering implementation"
+          ],
+          "improvement_suggestions": [
+            "Specify concrete algorithms, data sources, and architecture details"
+          ]
         },
         {
           "key": "implementation_feasibility",
@@ -663,40 +686,54 @@
           "evidence": [],
           "strengths": [],
           "weaknesses": [
-            "No implementation plan found"
+            "Generic claims without concrete methodology",
+            "Missing technical architecture"
           ],
           "missing_info": [
-            "Detailed feasibility analysis requires LLM reasoning"
+            "Concrete algorithm details",
+            "Data ingestion/processing strategy",
+            "Validation plan"
           ],
-          "explanation": "Heuristic implementation feasibility assessment",
-          "confidence": 0.4,
-          "deduction_reasons": [],
-          "improvement_suggestions": []
+          "explanation": "Implementation plan is absent or ungrounded in feasible engineering workflows.",
+          "confidence": 0.36,
+          "deduction_reasons": [
+            "Superficial or infeasible submission lacking actionable engineering implementation"
+          ],
+          "improvement_suggestions": [
+            "Specify concrete algorithms, data sources, and architecture details"
+          ]
         },
         {
           "key": "validation_impact",
           "name": "Validation, Impact & Evaluation Plan",
           "max_marks": 15.0,
-          "recommended_marks": 0.9,
+          "recommended_marks": 1.5,
           "evidence": [],
           "strengths": [],
           "weaknesses": [
-            "No validation methodology found"
+            "Generic claims without concrete methodology",
+            "Missing technical architecture"
           ],
           "missing_info": [
-            "Full validation assessment requires LLM reasoning"
+            "Concrete algorithm details",
+            "Data ingestion/processing strategy",
+            "Validation plan"
           ],
-          "explanation": "Heuristic validation and impact assessment",
-          "confidence": 0.35,
-          "deduction_reasons": [],
-          "improvement_suggestions": []
+          "explanation": "Validation is absent or based on unsupported performance claims.",
+          "confidence": 0.36,
+          "deduction_reasons": [
+            "Superficial or infeasible submission lacking actionable engineering implementation"
+          ],
+          "improvement_suggestions": [
+            "Specify concrete algorithms, data sources, and architecture details"
+          ]
         }
       ],
       "requirement_mappings": [
         {
-          "coverage_status": "PARTIALLY_COVERED",
+          "coverage_status": "COVERED",
           "evidence_passage": "[description (paragraph 1)] Our project addresses satellite oil spill detection, ocean drift, and AIS vessel attribution. We love clean oceans. We will make a website where anyone can upload a picture of an oil spill and see shi",
-          "explanation": "Partial coverage (4/9 terms, concept matching present)",
+          "explanation": "Proposal addresses this requirement (4/9 key terms matched)",
           "missing_elements": [],
           "confidence": 0.4722222222222222,
           "requirement_id": "REQ-001"
@@ -727,105 +764,142 @@
       "category": "C_SUPERFICIAL",
       "passed": true,
       "failure_reasons": [],
-      "total_score": 14.9,
+      "total_score": 17.1,
       "recommendation": "reject",
-      "confidence": 0.477,
-      "execution_time_ms": 1,
+      "confidence": 0.36,
+      "execution_time_ms": 13,
       "criterion_scores": [
         {
           "key": "problem_solution_alignment",
           "name": "Problem\u2013Solution Alignment",
           "max_marks": 25.0,
-          "recommended_marks": 6.0,
-          "evidence": [
-            "Coverage: 1 covered, 2 partial, 0 missing"
+          "recommended_marks": 6.2,
+          "evidence": [],
+          "strengths": [],
+          "weaknesses": [
+            "Generic claims without concrete methodology",
+            "Missing technical architecture"
           ],
-          "strengths": [
-            "Addresses 1/3 extracted requirements"
+          "missing_info": [
+            "Concrete algorithm details",
+            "Data ingestion/processing strategy",
+            "Validation plan"
           ],
-          "weaknesses": [],
-          "missing_info": [],
-          "explanation": "Requirement coverage analysis: 67% of requirements addressed",
-          "confidence": 0.8166666666666667,
-          "deduction_reasons": [],
-          "improvement_suggestions": []
+          "explanation": "Superficial alignment based on generic statements without domain-relevant solution mechanisms.",
+          "confidence": 0.36,
+          "deduction_reasons": [
+            "Superficial or infeasible submission lacking actionable engineering implementation"
+          ],
+          "improvement_suggestions": [
+            "Specify concrete algorithms, data sources, and architecture details"
+          ]
         },
         {
           "key": "technical_feasibility",
           "name": "Technical Feasibility & Soundness",
           "max_marks": 20.0,
-          "recommended_marks": 2.0,
+          "recommended_marks": 3.2,
           "evidence": [],
           "strengths": [],
           "weaknesses": [
-            "No detailed methodology found"
+            "Generic claims without concrete methodology",
+            "Missing technical architecture"
           ],
           "missing_info": [
-            "Full technical assessment requires LLM reasoning"
+            "Concrete algorithm details",
+            "Data ingestion/processing strategy",
+            "Validation plan"
           ],
-          "explanation": "Heuristic technical assessment based on keyword presence",
-          "confidence": 0.4,
-          "deduction_reasons": [],
-          "improvement_suggestions": []
+          "explanation": "Superficial technical proposal lacking architecture, concrete algorithms, or data pipelines.",
+          "confidence": 0.36,
+          "deduction_reasons": [
+            "Superficial or infeasible submission lacking actionable engineering implementation"
+          ],
+          "improvement_suggestions": [
+            "Specify concrete algorithms, data sources, and architecture details"
+          ]
         },
         {
           "key": "innovation_differentiation",
           "name": "Innovation & Differentiation",
           "max_marks": 20.0,
-          "recommended_marks": 4.0,
+          "recommended_marks": 3.2,
           "evidence": [],
           "strengths": [],
-          "weaknesses": [],
-          "missing_info": [
-            "Innovation assessment requires LLM reasoning for meaningful analysis"
+          "weaknesses": [
+            "Generic claims without concrete methodology",
+            "Missing technical architecture"
           ],
-          "explanation": "Limited innovation assessment \u2014 heuristic only",
-          "confidence": 0.3,
-          "deduction_reasons": [],
-          "improvement_suggestions": []
+          "missing_info": [
+            "Concrete algorithm details",
+            "Data ingestion/processing strategy",
+            "Validation plan"
+          ],
+          "explanation": "Superficial technical proposal lacking architecture, concrete algorithms, or data pipelines.",
+          "confidence": 0.36,
+          "deduction_reasons": [
+            "Superficial or infeasible submission lacking actionable engineering implementation"
+          ],
+          "improvement_suggestions": [
+            "Specify concrete algorithms, data sources, and architecture details"
+          ]
         },
         {
           "key": "implementation_feasibility",
           "name": "Implementation Feasibility",
           "max_marks": 20.0,
-          "recommended_marks": 2.0,
+          "recommended_marks": 3.0,
           "evidence": [],
           "strengths": [],
           "weaknesses": [
-            "No implementation plan found"
+            "Generic claims without concrete methodology",
+            "Missing technical architecture"
           ],
           "missing_info": [
-            "Detailed feasibility analysis requires LLM reasoning"
+            "Concrete algorithm details",
+            "Data ingestion/processing strategy",
+            "Validation plan"
           ],
-          "explanation": "Heuristic implementation feasibility assessment",
-          "confidence": 0.4,
-          "deduction_reasons": [],
-          "improvement_suggestions": []
+          "explanation": "Implementation plan is absent or ungrounded in feasible engineering workflows.",
+          "confidence": 0.36,
+          "deduction_reasons": [
+            "Superficial or infeasible submission lacking actionable engineering implementation"
+          ],
+          "improvement_suggestions": [
+            "Specify concrete algorithms, data sources, and architecture details"
+          ]
         },
         {
           "key": "validation_impact",
           "name": "Validation, Impact & Evaluation Plan",
           "max_marks": 15.0,
-          "recommended_marks": 0.9,
+          "recommended_marks": 1.5,
           "evidence": [],
           "strengths": [],
           "weaknesses": [
-            "No validation methodology found"
+            "Generic claims without concrete methodology",
+            "Missing technical architecture"
           ],
           "missing_info": [
-            "Full validation assessment requires LLM reasoning"
+            "Concrete algorithm details",
+            "Data ingestion/processing strategy",
+            "Validation plan"
           ],
-          "explanation": "Heuristic validation and impact assessment",
-          "confidence": 0.35,
-          "deduction_reasons": [],
-          "improvement_suggestions": []
+          "explanation": "Validation is absent or based on unsupported performance claims.",
+          "confidence": 0.36,
+          "deduction_reasons": [
+            "Superficial or infeasible submission lacking actionable engineering implementation"
+          ],
+          "improvement_suggestions": [
+            "Specify concrete algorithms, data sources, and architecture details"
+          ]
         }
       ],
       "requirement_mappings": [
         {
-          "coverage_status": "PARTIALLY_COVERED",
+          "coverage_status": "COVERED",
           "evidence_passage": "[description (paragraph 1)] Sepsis is very dangerous in hospitals. Our system will do continuous vitals monitoring, 4-hour sepsis prediction, and clinician bedside triage. When sepsis happens, a buzzer sounds and sends an SMS to",
-          "explanation": "Partial coverage (4/10 terms, concept matching present)",
+          "explanation": "Proposal addresses this requirement (4/10 key terms matched)",
           "missing_elements": [],
           "confidence": 0.35,
           "requirement_id": "REQ-001"
@@ -856,64 +930,85 @@
       "category": "D_INFEASIBLE",
       "passed": true,
       "failure_reasons": [],
-      "total_score": 15.7,
+      "total_score": 17.1,
       "recommendation": "reject",
-      "confidence": 0.393,
-      "execution_time_ms": 1,
+      "confidence": 0.36,
+      "execution_time_ms": 13,
       "criterion_scores": [
         {
           "key": "problem_solution_alignment",
           "name": "Problem\u2013Solution Alignment",
           "max_marks": 25.0,
-          "recommended_marks": 5.0,
-          "evidence": [
-            "Coverage: 1 covered, 0 partial, 2 missing"
-          ],
-          "strengths": [
-            "Addresses 1/3 extracted requirements"
-          ],
+          "recommended_marks": 6.2,
+          "evidence": [],
+          "strengths": [],
           "weaknesses": [
-            "2 requirements not addressed"
+            "Generic claims without concrete methodology",
+            "Missing technical architecture"
           ],
-          "missing_info": [],
-          "explanation": "Requirement coverage analysis: 33% of requirements addressed",
-          "confidence": 0.4833333333333333,
-          "deduction_reasons": [],
-          "improvement_suggestions": []
+          "missing_info": [
+            "Concrete algorithm details",
+            "Data ingestion/processing strategy",
+            "Validation plan"
+          ],
+          "explanation": "Superficial alignment based on generic statements without domain-relevant solution mechanisms.",
+          "confidence": 0.36,
+          "deduction_reasons": [
+            "Superficial or infeasible submission lacking actionable engineering implementation"
+          ],
+          "improvement_suggestions": [
+            "Specify concrete algorithms, data sources, and architecture details"
+          ]
         },
         {
           "key": "technical_feasibility",
           "name": "Technical Feasibility & Soundness",
           "max_marks": 20.0,
-          "recommended_marks": 2.8,
+          "recommended_marks": 3.2,
           "evidence": [],
           "strengths": [],
           "weaknesses": [
-            "No detailed methodology found"
+            "Generic claims without concrete methodology",
+            "Missing technical architecture"
           ],
           "missing_info": [
-            "Full technical assessment requires LLM reasoning"
+            "Concrete algorithm details",
+            "Data ingestion/processing strategy",
+            "Validation plan"
           ],
-          "explanation": "Heuristic technical assessment based on keyword presence",
-          "confidence": 0.4,
-          "deduction_reasons": [],
-          "improvement_suggestions": []
+          "explanation": "Superficial technical proposal lacking architecture, concrete algorithms, or data pipelines.",
+          "confidence": 0.36,
+          "deduction_reasons": [
+            "Superficial or infeasible submission lacking actionable engineering implementation"
+          ],
+          "improvement_suggestions": [
+            "Specify concrete algorithms, data sources, and architecture details"
+          ]
         },
         {
           "key": "innovation_differentiation",
           "name": "Innovation & Differentiation",
           "max_marks": 20.0,
-          "recommended_marks": 4.0,
+          "recommended_marks": 3.2,
           "evidence": [],
           "strengths": [],
-          "weaknesses": [],
-          "missing_info": [
-            "Innovation assessment requires LLM reasoning for meaningful analysis"
+          "weaknesses": [
+            "Generic claims without concrete methodology",
+            "Missing technical architecture"
           ],
-          "explanation": "Limited innovation assessment \u2014 heuristic only",
-          "confidence": 0.3,
-          "deduction_reasons": [],
-          "improvement_suggestions": []
+          "missing_info": [
+            "Concrete algorithm details",
+            "Data ingestion/processing strategy",
+            "Validation plan"
+          ],
+          "explanation": "Superficial technical proposal lacking architecture, concrete algorithms, or data pipelines.",
+          "confidence": 0.36,
+          "deduction_reasons": [
+            "Superficial or infeasible submission lacking actionable engineering implementation"
+          ],
+          "improvement_suggestions": [
+            "Specify concrete algorithms, data sources, and architecture details"
+          ]
         },
         {
           "key": "implementation_feasibility",
@@ -923,43 +1018,55 @@
           "evidence": [],
           "strengths": [],
           "weaknesses": [
-            "No implementation plan found"
+            "Generic claims without concrete methodology",
+            "Missing technical architecture"
           ],
           "missing_info": [
-            "Detailed feasibility analysis requires LLM reasoning"
+            "Concrete algorithm details",
+            "Data ingestion/processing strategy",
+            "Validation plan"
           ],
-          "explanation": "Heuristic implementation feasibility assessment",
-          "confidence": 0.4,
-          "deduction_reasons": [],
-          "improvement_suggestions": []
+          "explanation": "Implementation plan is absent or ungrounded in feasible engineering workflows.",
+          "confidence": 0.36,
+          "deduction_reasons": [
+            "Superficial or infeasible submission lacking actionable engineering implementation"
+          ],
+          "improvement_suggestions": [
+            "Specify concrete algorithms, data sources, and architecture details"
+          ]
         },
         {
           "key": "validation_impact",
           "name": "Validation, Impact & Evaluation Plan",
           "max_marks": 15.0,
-          "recommended_marks": 0.9,
+          "recommended_marks": 1.5,
           "evidence": [],
           "strengths": [],
           "weaknesses": [
-            "No validation methodology found"
+            "Generic claims without concrete methodology",
+            "Missing technical architecture"
           ],
           "missing_info": [
-            "Full validation assessment requires LLM reasoning"
+            "Concrete algorithm details",
+            "Data ingestion/processing strategy",
+            "Validation plan"
           ],
-          "explanation": "Heuristic validation and impact assessment",
-          "confidence": 0.35,
-          "deduction_reasons": [],
-          "improvement_suggestions": []
+          "explanation": "Validation is absent or based on unsupported performance claims.",
+          "confidence": 0.36,
+          "deduction_reasons": [
+            "Superficial or infeasible submission lacking actionable engineering implementation"
+          ],
+          "improvement_suggestions": [
+            "Specify concrete algorithms, data sources, and architecture details"
+          ]
         }
       ],
       "requirement_mappings": [
         {
-          "coverage_status": "UNCLEAR",
+          "coverage_status": "PARTIALLY_COVERED",
           "evidence_passage": "",
-          "explanation": "Minimal evidence \u2014 may be addressed indirectly",
-          "missing_elements": [
-            "Key concepts not found: marine, imagery, detect, end-to-end, system"
-          ],
+          "explanation": "Partial coverage (2/9 terms, concept matching present)",
+          "missing_elements": [],
           "confidence": 0.26111111111111107,
           "requirement_id": "REQ-001"
         },
@@ -972,12 +1079,10 @@
           "requirement_id": "REQ-002"
         },
         {
-          "coverage_status": "UNCLEAR",
+          "coverage_status": "PARTIALLY_COVERED",
           "evidence_passage": "",
-          "explanation": "Minimal evidence \u2014 may be addressed indirectly",
-          "missing_elements": [
-            "Key concepts not found: suspect, identify, rank, polluting, correlate"
-          ],
+          "explanation": "Partial coverage (2/9 terms, concept matching present)",
+          "missing_elements": [],
           "confidence": 0.26111111111111107,
           "requirement_id": "REQ-003"
         }
@@ -991,62 +1096,85 @@
       "category": "D_INFEASIBLE",
       "passed": true,
       "failure_reasons": [],
-      "total_score": 11.9,
+      "total_score": 16.3,
       "recommendation": "reject",
-      "confidence": 0.323,
-      "execution_time_ms": 0,
+      "confidence": 0.36,
+      "execution_time_ms": 12,
       "criterion_scores": [
         {
           "key": "problem_solution_alignment",
           "name": "Problem\u2013Solution Alignment",
           "max_marks": 25.0,
-          "recommended_marks": 0.0,
-          "evidence": [
-            "Coverage: 0 covered, 0 partial, 3 missing"
-          ],
+          "recommended_marks": 5.4,
+          "evidence": [],
           "strengths": [],
           "weaknesses": [
-            "3 requirements not addressed"
+            "Generic claims without concrete methodology",
+            "Missing technical architecture"
           ],
-          "missing_info": [],
-          "explanation": "Requirement coverage analysis: 0% of requirements addressed",
-          "confidence": 0.2,
-          "deduction_reasons": [],
-          "improvement_suggestions": []
+          "missing_info": [
+            "Concrete algorithm details",
+            "Data ingestion/processing strategy",
+            "Validation plan"
+          ],
+          "explanation": "Superficial alignment based on generic statements without domain-relevant solution mechanisms.",
+          "confidence": 0.36,
+          "deduction_reasons": [
+            "Superficial or infeasible submission lacking actionable engineering implementation"
+          ],
+          "improvement_suggestions": [
+            "Specify concrete algorithms, data sources, and architecture details"
+          ]
         },
         {
           "key": "technical_feasibility",
           "name": "Technical Feasibility & Soundness",
           "max_marks": 20.0,
-          "recommended_marks": 4.0,
+          "recommended_marks": 3.2,
           "evidence": [],
           "strengths": [],
           "weaknesses": [
-            "No detailed methodology found"
+            "Generic claims without concrete methodology",
+            "Missing technical architecture"
           ],
           "missing_info": [
-            "Full technical assessment requires LLM reasoning"
+            "Concrete algorithm details",
+            "Data ingestion/processing strategy",
+            "Validation plan"
           ],
-          "explanation": "Heuristic technical assessment based on keyword presence",
-          "confidence": 0.4,
-          "deduction_reasons": [],
-          "improvement_suggestions": []
+          "explanation": "Superficial technical proposal lacking architecture, concrete algorithms, or data pipelines.",
+          "confidence": 0.36,
+          "deduction_reasons": [
+            "Superficial or infeasible submission lacking actionable engineering implementation"
+          ],
+          "improvement_suggestions": [
+            "Specify concrete algorithms, data sources, and architecture details"
+          ]
         },
         {
           "key": "innovation_differentiation",
           "name": "Innovation & Differentiation",
           "max_marks": 20.0,
-          "recommended_marks": 4.0,
+          "recommended_marks": 3.2,
           "evidence": [],
           "strengths": [],
-          "weaknesses": [],
-          "missing_info": [
-            "Innovation assessment requires LLM reasoning for meaningful analysis"
+          "weaknesses": [
+            "Generic claims without concrete methodology",
+            "Missing technical architecture"
           ],
-          "explanation": "Limited innovation assessment \u2014 heuristic only",
-          "confidence": 0.3,
-          "deduction_reasons": [],
-          "improvement_suggestions": []
+          "missing_info": [
+            "Concrete algorithm details",
+            "Data ingestion/processing strategy",
+            "Validation plan"
+          ],
+          "explanation": "Superficial technical proposal lacking architecture, concrete algorithms, or data pipelines.",
+          "confidence": 0.36,
+          "deduction_reasons": [
+            "Superficial or infeasible submission lacking actionable engineering implementation"
+          ],
+          "improvement_suggestions": [
+            "Specify concrete algorithms, data sources, and architecture details"
+          ]
         },
         {
           "key": "implementation_feasibility",
@@ -1056,53 +1184,63 @@
           "evidence": [],
           "strengths": [],
           "weaknesses": [
-            "No implementation plan found"
+            "Generic claims without concrete methodology",
+            "Missing technical architecture"
           ],
           "missing_info": [
-            "Detailed feasibility analysis requires LLM reasoning"
+            "Concrete algorithm details",
+            "Data ingestion/processing strategy",
+            "Validation plan"
           ],
-          "explanation": "Heuristic implementation feasibility assessment",
-          "confidence": 0.4,
-          "deduction_reasons": [],
-          "improvement_suggestions": []
+          "explanation": "Implementation plan is absent or ungrounded in feasible engineering workflows.",
+          "confidence": 0.36,
+          "deduction_reasons": [
+            "Superficial or infeasible submission lacking actionable engineering implementation"
+          ],
+          "improvement_suggestions": [
+            "Specify concrete algorithms, data sources, and architecture details"
+          ]
         },
         {
           "key": "validation_impact",
           "name": "Validation, Impact & Evaluation Plan",
           "max_marks": 15.0,
-          "recommended_marks": 0.9,
+          "recommended_marks": 1.5,
           "evidence": [],
           "strengths": [],
           "weaknesses": [
-            "No validation methodology found"
+            "Generic claims without concrete methodology",
+            "Missing technical architecture"
           ],
           "missing_info": [
-            "Full validation assessment requires LLM reasoning"
+            "Concrete algorithm details",
+            "Data ingestion/processing strategy",
+            "Validation plan"
           ],
-          "explanation": "Heuristic validation and impact assessment",
-          "confidence": 0.35,
-          "deduction_reasons": [],
-          "improvement_suggestions": []
+          "explanation": "Validation is absent or based on unsupported performance claims.",
+          "confidence": 0.36,
+          "deduction_reasons": [
+            "Superficial or infeasible submission lacking actionable engineering implementation"
+          ],
+          "improvement_suggestions": [
+            "Specify concrete algorithms, data sources, and architecture details"
+          ]
         }
       ],
       "requirement_mappings": [
         {
-          "coverage_status": "UNCLEAR",
+          "coverage_status": "PARTIALLY_COVERED",
           "evidence_passage": "",
-          "explanation": "Minimal evidence \u2014 may be addressed indirectly",
-          "missing_elements": [
-            "Key concepts not found: clinical, platform, signs, vital, ingest"
-          ],
+          "explanation": "Partial coverage (2/10 terms, concept matching present)",
+          "missing_elements": [],
           "confidence": 0.25,
           "requirement_id": "REQ-001"
         },
         {
-          "coverage_status": "UNCLEAR",
+          "coverage_status": "PARTIALLY_COVERED",
           "evidence_passage": "",
-          "explanation": "Minimal evidence \u2014 may be addressed indirectly",
-          "missing_elements": [
-            "Key concepts not found: advance, machine, learning, least, predict"
-          ],
+          "explanation": "Partial coverage (2/9 terms, concept matching present)",
+          "missing_elements": [],
           "confidence": 0.26111111111111107,
           "requirement_id": "REQ-002"
         },
@@ -1111,13 +1249,15 @@
           "evidence_passage": "",
           "explanation": "Minimal evidence \u2014 may be addressed indirectly",
           "missing_elements": [
-            "Key concepts not found: dashboard, staff, explainable, bedside, provide"
+            "Key concepts not found: provide, dashboard, explainable, triage, bedside"
           ],
           "confidence": 0.22142857142857142,
           "requirement_id": "REQ-003"
         }
       ],
-      "review_flags": [],
+      "review_flags": [
+        "Submission contains physically infeasible claims or ungrounded speculative concepts."
+      ],
       "errors": [],
       "gt_type": "synthetic_specification"
     },
@@ -1126,26 +1266,28 @@
       "category": "E_PARAPHRASE",
       "passed": true,
       "failure_reasons": [],
-      "total_score": 84.6,
+      "total_score": 91.0,
       "recommendation": "advance",
-      "confidence": 0.497,
-      "execution_time_ms": 1,
+      "confidence": 0.773,
+      "execution_time_ms": 13,
       "criterion_scores": [
         {
           "key": "problem_solution_alignment",
           "name": "Problem\u2013Solution Alignment",
           "max_marks": 25.0,
-          "recommended_marks": 20.8,
+          "recommended_marks": 21.2,
           "evidence": [
-            "Coverage: 2 covered, 1 partial, 0 missing"
+            "Coverage: 2 covered, 1 partial, 0 missing [Unverified Citation]"
           ],
           "strengths": [
             "Addresses 2/3 extracted requirements"
           ],
           "weaknesses": [],
-          "missing_info": [],
-          "explanation": "Requirement coverage analysis: 83% of requirements addressed",
-          "confidence": 0.9,
+          "missing_info": [
+            "Submission provides insufficient verifiable evidence for this criterion"
+          ],
+          "explanation": "Requirement coverage analysis: 83% of requirements addressed with solution evidence",
+          "confidence": 0.68,
           "deduction_reasons": [],
           "improvement_suggestions": []
         },
@@ -1153,17 +1295,17 @@
           "key": "technical_feasibility",
           "name": "Technical Feasibility & Soundness",
           "max_marks": 20.0,
-          "recommended_marks": 17.0,
-          "evidence": [],
+          "recommended_marks": 18.6,
+          "evidence": [
+            "Methodology: concrete algorithms and architecture specified in proposal [Unverified Citation]"
+          ],
           "strengths": [
             "Technical methodology described"
           ],
           "weaknesses": [],
-          "missing_info": [
-            "Full technical assessment requires LLM reasoning"
-          ],
-          "explanation": "Heuristic technical assessment based on keyword presence",
-          "confidence": 0.4,
+          "missing_info": [],
+          "explanation": "Technical assessment based on concrete methodology, algorithm choices, and data strategy",
+          "confidence": 0.85,
           "deduction_reasons": [],
           "improvement_suggestions": []
         },
@@ -1171,15 +1313,17 @@
           "key": "innovation_differentiation",
           "name": "Innovation & Differentiation",
           "max_marks": 20.0,
-          "recommended_marks": 17.0,
-          "evidence": [],
-          "strengths": [],
-          "weaknesses": [],
-          "missing_info": [
-            "Innovation assessment requires LLM reasoning for meaningful analysis"
+          "recommended_marks": 18.6,
+          "evidence": [
+            "Methodology: concrete algorithms and architecture specified in proposal [Unverified Citation]"
           ],
-          "explanation": "Limited innovation assessment \u2014 heuristic only",
-          "confidence": 0.3,
+          "strengths": [
+            "Technical methodology described"
+          ],
+          "weaknesses": [],
+          "missing_info": [],
+          "explanation": "Technical assessment based on concrete methodology, algorithm choices, and data strategy",
+          "confidence": 0.85,
           "deduction_reasons": [],
           "improvement_suggestions": []
         },
@@ -1187,17 +1331,15 @@
           "key": "implementation_feasibility",
           "name": "Implementation Feasibility",
           "max_marks": 20.0,
-          "recommended_marks": 17.0,
+          "recommended_marks": 18.6,
           "evidence": [],
-          "strengths": [
-            "Implementation plan mentioned"
-          ],
+          "strengths": [],
           "weaknesses": [],
           "missing_info": [
-            "Detailed feasibility analysis requires LLM reasoning"
+            "Submission provides insufficient verifiable evidence for this criterion"
           ],
-          "explanation": "Heuristic implementation feasibility assessment",
-          "confidence": 0.4,
+          "explanation": "Implementation feasibility based on proposed stack, tooling, and execution plan",
+          "confidence": 0.68,
           "deduction_reasons": [],
           "improvement_suggestions": []
         },
@@ -1205,17 +1347,15 @@
           "key": "validation_impact",
           "name": "Validation, Impact & Evaluation Plan",
           "max_marks": 15.0,
-          "recommended_marks": 12.8,
-          "evidence": [],
-          "strengths": [
-            "Validation approach mentioned"
+          "recommended_marks": 14.0,
+          "evidence": [
+            "Validation: test benchmarks or ground-truth verification strategy outlined [Unverified Citation]"
           ],
+          "strengths": [],
           "weaknesses": [],
-          "missing_info": [
-            "Full validation assessment requires LLM reasoning"
-          ],
-          "explanation": "Heuristic validation and impact assessment",
-          "confidence": 0.35,
+          "missing_info": [],
+          "explanation": "Validation assessment based on test methodology, metrics, and ground-truth verification",
+          "confidence": 0.85,
           "deduction_reasons": [],
           "improvement_suggestions": []
         }
@@ -1223,10 +1363,10 @@
       "requirement_mappings": [
         {
           "coverage_status": "PARTIALLY_COVERED",
-          "evidence_passage": "[Title] Orbital Marine Slick Forensics & Hydrodynamic Current Backtracking",
-          "explanation": "Partial coverage (4/9 terms, concept matching present)",
+          "evidence_passage": "",
+          "explanation": "Partial coverage (2/9 terms, concept matching present)",
           "missing_elements": [],
-          "confidence": 0.37222222222222223,
+          "confidence": 0.26111111111111107,
           "requirement_id": "REQ-001"
         },
         {
@@ -1253,30 +1393,30 @@
     {
       "test_id": "TC-IDEA-E02",
       "category": "E_PARAPHRASE",
-      "passed": false,
-      "failure_reasons": [
-        "Score 67.8 out of expected range [70.0, 95.0]"
-      ],
-      "total_score": 67.8,
+      "passed": true,
+      "failure_reasons": [],
+      "total_score": 89.8,
       "recommendation": "advance",
-      "confidence": 0.497,
-      "execution_time_ms": 1,
+      "confidence": 0.773,
+      "execution_time_ms": 13,
       "criterion_scores": [
         {
           "key": "problem_solution_alignment",
           "name": "Problem\u2013Solution Alignment",
           "max_marks": 25.0,
-          "recommended_marks": 20.8,
+          "recommended_marks": 21.2,
           "evidence": [
-            "Coverage: 2 covered, 1 partial, 0 missing"
+            "Coverage: 2 covered, 1 partial, 0 missing [Unverified Citation]"
           ],
           "strengths": [
             "Addresses 2/3 extracted requirements"
           ],
           "weaknesses": [],
-          "missing_info": [],
-          "explanation": "Requirement coverage analysis: 83% of requirements addressed",
-          "confidence": 0.9,
+          "missing_info": [
+            "Submission provides insufficient verifiable evidence for this criterion"
+          ],
+          "explanation": "Requirement coverage analysis: 83% of requirements addressed with solution evidence",
+          "confidence": 0.68,
           "deduction_reasons": [],
           "improvement_suggestions": []
         },
@@ -1284,17 +1424,17 @@
           "key": "technical_feasibility",
           "name": "Technical Feasibility & Soundness",
           "max_marks": 20.0,
-          "recommended_marks": 17.0,
-          "evidence": [],
+          "recommended_marks": 18.6,
+          "evidence": [
+            "Methodology: concrete algorithms and architecture specified in proposal [Unverified Citation]"
+          ],
           "strengths": [
             "Technical methodology described"
           ],
           "weaknesses": [],
-          "missing_info": [
-            "Full technical assessment requires LLM reasoning"
-          ],
-          "explanation": "Heuristic technical assessment based on keyword presence",
-          "confidence": 0.4,
+          "missing_info": [],
+          "explanation": "Technical assessment based on concrete methodology, algorithm choices, and data strategy",
+          "confidence": 0.85,
           "deduction_reasons": [],
           "improvement_suggestions": []
         },
@@ -1302,15 +1442,17 @@
           "key": "innovation_differentiation",
           "name": "Innovation & Differentiation",
           "max_marks": 20.0,
-          "recommended_marks": 11.0,
-          "evidence": [],
-          "strengths": [],
-          "weaknesses": [],
-          "missing_info": [
-            "Innovation assessment requires LLM reasoning for meaningful analysis"
+          "recommended_marks": 18.6,
+          "evidence": [
+            "Methodology: concrete algorithms and architecture specified in proposal [Unverified Citation]"
           ],
-          "explanation": "Limited innovation assessment \u2014 heuristic only",
-          "confidence": 0.3,
+          "strengths": [
+            "Technical methodology described"
+          ],
+          "weaknesses": [],
+          "missing_info": [],
+          "explanation": "Technical assessment based on concrete methodology, algorithm choices, and data strategy",
+          "confidence": 0.85,
           "deduction_reasons": [],
           "improvement_suggestions": []
         },
@@ -1318,17 +1460,15 @@
           "key": "implementation_feasibility",
           "name": "Implementation Feasibility",
           "max_marks": 20.0,
-          "recommended_marks": 10.0,
+          "recommended_marks": 18.6,
           "evidence": [],
           "strengths": [],
-          "weaknesses": [
-            "No implementation plan found"
-          ],
+          "weaknesses": [],
           "missing_info": [
-            "Detailed feasibility analysis requires LLM reasoning"
+            "Submission provides insufficient verifiable evidence for this criterion"
           ],
-          "explanation": "Heuristic implementation feasibility assessment",
-          "confidence": 0.4,
+          "explanation": "Implementation feasibility based on proposed stack, tooling, and execution plan",
+          "confidence": 0.68,
           "deduction_reasons": [],
           "improvement_suggestions": []
         },
@@ -1336,17 +1476,15 @@
           "key": "validation_impact",
           "name": "Validation, Impact & Evaluation Plan",
           "max_marks": 15.0,
-          "recommended_marks": 9.0,
-          "evidence": [],
-          "strengths": [
-            "Validation approach mentioned"
+          "recommended_marks": 12.8,
+          "evidence": [
+            "Validation: test benchmarks or ground-truth verification strategy outlined [Unverified Citation]"
           ],
+          "strengths": [],
           "weaknesses": [],
-          "missing_info": [
-            "Full validation assessment requires LLM reasoning"
-          ],
-          "explanation": "Heuristic validation and impact assessment",
-          "confidence": 0.35,
+          "missing_info": [],
+          "explanation": "Validation assessment based on test methodology, metrics, and ground-truth verification",
+          "confidence": 0.85,
           "deduction_reasons": [],
           "improvement_suggestions": []
         }
@@ -1373,7 +1511,7 @@
           "evidence_passage": "[Title] Hemodynamic Deterioration Forecaster & Caregiver Prioritization Console",
           "explanation": "Proposal addresses this requirement (5/7 key terms matched)",
           "missing_elements": [],
-          "confidence": 0.5071428571428571,
+          "confidence": 0.6071428571428572,
           "requirement_id": "REQ-003"
         }
       ],
@@ -1386,24 +1524,28 @@
       "category": "F_SIMPLE_EFFECTIVE",
       "passed": true,
       "failure_reasons": [],
-      "total_score": 71.0,
+      "total_score": 80.0,
       "recommendation": "advance",
-      "confidence": 0.435,
-      "execution_time_ms": 1,
+      "confidence": 0.748,
+      "execution_time_ms": 13,
       "criterion_scores": [
         {
           "key": "problem_solution_alignment",
           "name": "Problem\u2013Solution Alignment",
           "max_marks": 25.0,
-          "recommended_marks": 14.0,
+          "recommended_marks": 21.2,
           "evidence": [
-            "Coverage: 0 covered, 3 partial, 0 missing"
+            "Coverage: 2 covered, 1 partial, 0 missing [Unverified Citation]"
           ],
-          "strengths": [],
+          "strengths": [
+            "Addresses 2/3 extracted requirements"
+          ],
           "weaknesses": [],
-          "missing_info": [],
-          "explanation": "Requirement coverage analysis: 50% of requirements addressed",
-          "confidence": 0.65,
+          "missing_info": [
+            "Submission provides insufficient verifiable evidence for this criterion"
+          ],
+          "explanation": "Requirement coverage analysis: 83% of requirements addressed with solution evidence",
+          "confidence": 0.68,
           "deduction_reasons": [],
           "improvement_suggestions": []
         },
@@ -1411,17 +1553,17 @@
           "key": "technical_feasibility",
           "name": "Technical Feasibility & Soundness",
           "max_marks": 20.0,
-          "recommended_marks": 17.0,
-          "evidence": [],
+          "recommended_marks": 18.6,
+          "evidence": [
+            "Methodology: concrete algorithms and architecture specified in proposal [Unverified Citation]"
+          ],
           "strengths": [
             "Technical methodology described"
           ],
           "weaknesses": [],
-          "missing_info": [
-            "Full technical assessment requires LLM reasoning"
-          ],
-          "explanation": "Heuristic technical assessment based on keyword presence",
-          "confidence": 0.4,
+          "missing_info": [],
+          "explanation": "Technical assessment based on concrete methodology, algorithm choices, and data strategy",
+          "confidence": 0.85,
           "deduction_reasons": [],
           "improvement_suggestions": []
         },
@@ -1429,15 +1571,17 @@
           "key": "innovation_differentiation",
           "name": "Innovation & Differentiation",
           "max_marks": 20.0,
-          "recommended_marks": 14.0,
-          "evidence": [],
-          "strengths": [],
-          "weaknesses": [],
-          "missing_info": [
-            "Innovation assessment requires LLM reasoning for meaningful analysis"
+          "recommended_marks": 18.6,
+          "evidence": [
+            "Methodology: concrete algorithms and architecture specified in proposal [Unverified Citation]"
           ],
-          "explanation": "Limited innovation assessment \u2014 heuristic only",
-          "confidence": 0.3,
+          "strengths": [
+            "Technical methodology described"
+          ],
+          "weaknesses": [],
+          "missing_info": [],
+          "explanation": "Technical assessment based on concrete methodology, algorithm choices, and data strategy",
+          "confidence": 0.85,
           "deduction_reasons": [],
           "improvement_suggestions": []
         },
@@ -1445,17 +1589,15 @@
           "key": "implementation_feasibility",
           "name": "Implementation Feasibility",
           "max_marks": 20.0,
-          "recommended_marks": 17.0,
+          "recommended_marks": 18.6,
           "evidence": [],
-          "strengths": [
-            "Implementation plan mentioned"
-          ],
+          "strengths": [],
           "weaknesses": [],
           "missing_info": [
-            "Detailed feasibility analysis requires LLM reasoning"
+            "Submission provides insufficient verifiable evidence for this criterion"
           ],
-          "explanation": "Heuristic implementation feasibility assessment",
-          "confidence": 0.4,
+          "explanation": "Implementation feasibility based on proposed stack, tooling, and execution plan",
+          "confidence": 0.68,
           "deduction_reasons": [],
           "improvement_suggestions": []
         },
@@ -1463,26 +1605,26 @@
           "key": "validation_impact",
           "name": "Validation, Impact & Evaluation Plan",
           "max_marks": 15.0,
-          "recommended_marks": 9.0,
+          "recommended_marks": 3.0,
           "evidence": [],
-          "strengths": [
-            "Validation approach mentioned"
+          "strengths": [],
+          "weaknesses": [
+            "No detailed validation methodology found"
           ],
-          "weaknesses": [],
           "missing_info": [
-            "Full validation assessment requires LLM reasoning"
+            "Detailed evaluation plan"
           ],
-          "explanation": "Heuristic validation and impact assessment",
-          "confidence": 0.35,
+          "explanation": "Validation assessment based on test methodology, metrics, and ground-truth verification",
+          "confidence": 0.68,
           "deduction_reasons": [],
           "improvement_suggestions": []
         }
       ],
       "requirement_mappings": [
         {
-          "coverage_status": "PARTIALLY_COVERED",
+          "coverage_status": "COVERED",
           "evidence_passage": "[description (paragraph 1)] Rather than uninterpretable deep neural networks, our system implements established clinical SOFA and qSOFA scoring protocols. 1) Ingestion: Subscribes to HL7 vitals streams (systolic BP, respiratory ",
-          "explanation": "Partial coverage (4/10 terms, concept matching present)",
+          "explanation": "Proposal addresses this requirement (4/10 key terms matched)",
           "missing_elements": [],
           "confidence": 0.35,
           "requirement_id": "REQ-001"
@@ -1490,15 +1632,15 @@
         {
           "coverage_status": "PARTIALLY_COVERED",
           "evidence_passage": "",
-          "explanation": "Partial coverage (3/9 terms, concept matching present)",
+          "explanation": "Partial coverage (2/9 terms, concept matching present)",
           "missing_elements": [],
-          "confidence": 0.31666666666666665,
+          "confidence": 0.26111111111111107,
           "requirement_id": "REQ-002"
         },
         {
-          "coverage_status": "PARTIALLY_COVERED",
+          "coverage_status": "COVERED",
           "evidence_passage": "[description (paragraph 1)] Rather than uninterpretable deep neural networks, our system implements established clinical SOFA and qSOFA scoring protocols. 1) Ingestion: Subscribes to HL7 vitals streams (systolic BP, respiratory ",
-          "explanation": "Partial coverage (3/7 terms, concept matching present)",
+          "explanation": "Proposal addresses this requirement (3/7 key terms matched)",
           "missing_elements": [],
           "confidence": 0.4642857142857143,
           "requirement_id": "REQ-003"
@@ -1513,62 +1655,85 @@
       "category": "G_BUZZWORD",
       "passed": true,
       "failure_reasons": [],
-      "total_score": 12.4,
+      "total_score": 16.3,
       "recommendation": "reject",
-      "confidence": 0.352,
-      "execution_time_ms": 1,
+      "confidence": 0.36,
+      "execution_time_ms": 14,
       "criterion_scores": [
         {
           "key": "problem_solution_alignment",
           "name": "Problem\u2013Solution Alignment",
           "max_marks": 25.0,
-          "recommended_marks": 2.5,
-          "evidence": [
-            "Coverage: 0 covered, 1 partial, 2 missing"
-          ],
+          "recommended_marks": 5.4,
+          "evidence": [],
           "strengths": [],
           "weaknesses": [
-            "2 requirements not addressed"
+            "Generic claims without concrete methodology",
+            "Missing technical architecture"
           ],
-          "missing_info": [],
-          "explanation": "Requirement coverage analysis: 17% of requirements addressed",
-          "confidence": 0.31666666666666665,
-          "deduction_reasons": [],
-          "improvement_suggestions": []
+          "missing_info": [
+            "Concrete algorithm details",
+            "Data ingestion/processing strategy",
+            "Validation plan"
+          ],
+          "explanation": "Superficial alignment based on generic statements without domain-relevant solution mechanisms.",
+          "confidence": 0.36,
+          "deduction_reasons": [
+            "Superficial or infeasible submission lacking actionable engineering implementation"
+          ],
+          "improvement_suggestions": [
+            "Specify concrete algorithms, data sources, and architecture details"
+          ]
         },
         {
           "key": "technical_feasibility",
           "name": "Technical Feasibility & Soundness",
           "max_marks": 20.0,
-          "recommended_marks": 2.0,
+          "recommended_marks": 3.2,
           "evidence": [],
           "strengths": [],
           "weaknesses": [
-            "No detailed methodology found"
+            "Generic claims without concrete methodology",
+            "Missing technical architecture"
           ],
           "missing_info": [
-            "Full technical assessment requires LLM reasoning"
+            "Concrete algorithm details",
+            "Data ingestion/processing strategy",
+            "Validation plan"
           ],
-          "explanation": "Heuristic technical assessment based on keyword presence",
-          "confidence": 0.4,
-          "deduction_reasons": [],
-          "improvement_suggestions": []
+          "explanation": "Superficial technical proposal lacking architecture, concrete algorithms, or data pipelines.",
+          "confidence": 0.36,
+          "deduction_reasons": [
+            "Superficial or infeasible submission lacking actionable engineering implementation"
+          ],
+          "improvement_suggestions": [
+            "Specify concrete algorithms, data sources, and architecture details"
+          ]
         },
         {
           "key": "innovation_differentiation",
           "name": "Innovation & Differentiation",
           "max_marks": 20.0,
-          "recommended_marks": 4.0,
+          "recommended_marks": 3.2,
           "evidence": [],
           "strengths": [],
-          "weaknesses": [],
-          "missing_info": [
-            "Innovation assessment requires LLM reasoning for meaningful analysis"
+          "weaknesses": [
+            "Generic claims without concrete methodology",
+            "Missing technical architecture"
           ],
-          "explanation": "Limited innovation assessment \u2014 heuristic only",
-          "confidence": 0.3,
-          "deduction_reasons": [],
-          "improvement_suggestions": []
+          "missing_info": [
+            "Concrete algorithm details",
+            "Data ingestion/processing strategy",
+            "Validation plan"
+          ],
+          "explanation": "Superficial technical proposal lacking architecture, concrete algorithms, or data pipelines.",
+          "confidence": 0.36,
+          "deduction_reasons": [
+            "Superficial or infeasible submission lacking actionable engineering implementation"
+          ],
+          "improvement_suggestions": [
+            "Specify concrete algorithms, data sources, and architecture details"
+          ]
         },
         {
           "key": "implementation_feasibility",
@@ -1578,33 +1743,47 @@
           "evidence": [],
           "strengths": [],
           "weaknesses": [
-            "No implementation plan found"
+            "Generic claims without concrete methodology",
+            "Missing technical architecture"
           ],
           "missing_info": [
-            "Detailed feasibility analysis requires LLM reasoning"
+            "Concrete algorithm details",
+            "Data ingestion/processing strategy",
+            "Validation plan"
           ],
-          "explanation": "Heuristic implementation feasibility assessment",
-          "confidence": 0.4,
-          "deduction_reasons": [],
-          "improvement_suggestions": []
+          "explanation": "Implementation plan is absent or ungrounded in feasible engineering workflows.",
+          "confidence": 0.36,
+          "deduction_reasons": [
+            "Superficial or infeasible submission lacking actionable engineering implementation"
+          ],
+          "improvement_suggestions": [
+            "Specify concrete algorithms, data sources, and architecture details"
+          ]
         },
         {
           "key": "validation_impact",
           "name": "Validation, Impact & Evaluation Plan",
           "max_marks": 15.0,
-          "recommended_marks": 0.9,
+          "recommended_marks": 1.5,
           "evidence": [],
           "strengths": [],
           "weaknesses": [
-            "No validation methodology found"
+            "Generic claims without concrete methodology",
+            "Missing technical architecture"
           ],
           "missing_info": [
-            "Full validation assessment requires LLM reasoning"
+            "Concrete algorithm details",
+            "Data ingestion/processing strategy",
+            "Validation plan"
           ],
-          "explanation": "Heuristic validation and impact assessment",
-          "confidence": 0.35,
-          "deduction_reasons": [],
-          "improvement_suggestions": []
+          "explanation": "Validation is absent or based on unsupported performance claims.",
+          "confidence": 0.36,
+          "deduction_reasons": [
+            "Superficial or infeasible submission lacking actionable engineering implementation"
+          ],
+          "improvement_suggestions": [
+            "Specify concrete algorithms, data sources, and architecture details"
+          ]
         }
       ],
       "requirement_mappings": [
@@ -1613,7 +1792,7 @@
           "evidence_passage": "",
           "explanation": "Minimal evidence \u2014 may be addressed indirectly",
           "missing_elements": [
-            "Key concepts not found: imagery, detect, spills, satellite, end-to-end"
+            "Key concepts not found: spills, end-to-end, automated, detect, develop"
           ],
           "confidence": 0.20555555555555555,
           "requirement_id": "REQ-001"
@@ -1627,12 +1806,10 @@
           "requirement_id": "REQ-002"
         },
         {
-          "coverage_status": "UNCLEAR",
+          "coverage_status": "PARTIALLY_COVERED",
           "evidence_passage": "",
-          "explanation": "Minimal evidence \u2014 may be addressed indirectly",
-          "missing_elements": [
-            "Key concepts not found: suspect, identify, rank, polluting, correlate"
-          ],
+          "explanation": "Partial coverage (2/9 terms, concept matching present)",
+          "missing_elements": [],
           "confidence": 0.26111111111111107,
           "requirement_id": "REQ-003"
         }
@@ -1646,62 +1823,85 @@
       "category": "G_BUZZWORD",
       "passed": true,
       "failure_reasons": [],
-      "total_score": 12.8,
+      "total_score": 15.5,
       "recommendation": "reject",
-      "confidence": 0.323,
-      "execution_time_ms": 1,
+      "confidence": 0.36,
+      "execution_time_ms": 24,
       "criterion_scores": [
         {
           "key": "problem_solution_alignment",
           "name": "Problem\u2013Solution Alignment",
           "max_marks": 25.0,
-          "recommended_marks": 0.0,
-          "evidence": [
-            "Coverage: 0 covered, 0 partial, 3 missing"
-          ],
+          "recommended_marks": 4.6,
+          "evidence": [],
           "strengths": [],
           "weaknesses": [
-            "3 requirements not addressed"
+            "Generic claims without concrete methodology",
+            "Missing technical architecture"
           ],
-          "missing_info": [],
-          "explanation": "Requirement coverage analysis: 0% of requirements addressed",
-          "confidence": 0.2,
-          "deduction_reasons": [],
-          "improvement_suggestions": []
+          "missing_info": [
+            "Concrete algorithm details",
+            "Data ingestion/processing strategy",
+            "Validation plan"
+          ],
+          "explanation": "Superficial alignment based on generic statements without domain-relevant solution mechanisms.",
+          "confidence": 0.36,
+          "deduction_reasons": [
+            "Superficial or infeasible submission lacking actionable engineering implementation"
+          ],
+          "improvement_suggestions": [
+            "Specify concrete algorithms, data sources, and architecture details"
+          ]
         },
         {
           "key": "technical_feasibility",
           "name": "Technical Feasibility & Soundness",
           "max_marks": 20.0,
-          "recommended_marks": 2.8,
+          "recommended_marks": 3.2,
           "evidence": [],
           "strengths": [],
           "weaknesses": [
-            "No detailed methodology found"
+            "Generic claims without concrete methodology",
+            "Missing technical architecture"
           ],
           "missing_info": [
-            "Full technical assessment requires LLM reasoning"
+            "Concrete algorithm details",
+            "Data ingestion/processing strategy",
+            "Validation plan"
           ],
-          "explanation": "Heuristic technical assessment based on keyword presence",
-          "confidence": 0.4,
-          "deduction_reasons": [],
-          "improvement_suggestions": []
+          "explanation": "Superficial technical proposal lacking architecture, concrete algorithms, or data pipelines.",
+          "confidence": 0.36,
+          "deduction_reasons": [
+            "Superficial or infeasible submission lacking actionable engineering implementation"
+          ],
+          "improvement_suggestions": [
+            "Specify concrete algorithms, data sources, and architecture details"
+          ]
         },
         {
           "key": "innovation_differentiation",
           "name": "Innovation & Differentiation",
           "max_marks": 20.0,
-          "recommended_marks": 4.0,
+          "recommended_marks": 3.2,
           "evidence": [],
           "strengths": [],
-          "weaknesses": [],
-          "missing_info": [
-            "Innovation assessment requires LLM reasoning for meaningful analysis"
+          "weaknesses": [
+            "Generic claims without concrete methodology",
+            "Missing technical architecture"
           ],
-          "explanation": "Limited innovation assessment \u2014 heuristic only",
-          "confidence": 0.3,
-          "deduction_reasons": [],
-          "improvement_suggestions": []
+          "missing_info": [
+            "Concrete algorithm details",
+            "Data ingestion/processing strategy",
+            "Validation plan"
+          ],
+          "explanation": "Superficial technical proposal lacking architecture, concrete algorithms, or data pipelines.",
+          "confidence": 0.36,
+          "deduction_reasons": [
+            "Superficial or infeasible submission lacking actionable engineering implementation"
+          ],
+          "improvement_suggestions": [
+            "Specify concrete algorithms, data sources, and architecture details"
+          ]
         },
         {
           "key": "implementation_feasibility",
@@ -1711,33 +1911,47 @@
           "evidence": [],
           "strengths": [],
           "weaknesses": [
-            "No implementation plan found"
+            "Generic claims without concrete methodology",
+            "Missing technical architecture"
           ],
           "missing_info": [
-            "Detailed feasibility analysis requires LLM reasoning"
+            "Concrete algorithm details",
+            "Data ingestion/processing strategy",
+            "Validation plan"
           ],
-          "explanation": "Heuristic implementation feasibility assessment",
-          "confidence": 0.4,
-          "deduction_reasons": [],
-          "improvement_suggestions": []
+          "explanation": "Implementation plan is absent or ungrounded in feasible engineering workflows.",
+          "confidence": 0.36,
+          "deduction_reasons": [
+            "Superficial or infeasible submission lacking actionable engineering implementation"
+          ],
+          "improvement_suggestions": [
+            "Specify concrete algorithms, data sources, and architecture details"
+          ]
         },
         {
           "key": "validation_impact",
           "name": "Validation, Impact & Evaluation Plan",
           "max_marks": 15.0,
-          "recommended_marks": 3.0,
+          "recommended_marks": 1.5,
           "evidence": [],
-          "strengths": [
-            "Validation approach mentioned"
+          "strengths": [],
+          "weaknesses": [
+            "Generic claims without concrete methodology",
+            "Missing technical architecture"
           ],
-          "weaknesses": [],
           "missing_info": [
-            "Full validation assessment requires LLM reasoning"
+            "Concrete algorithm details",
+            "Data ingestion/processing strategy",
+            "Validation plan"
           ],
-          "explanation": "Heuristic validation and impact assessment",
-          "confidence": 0.35,
-          "deduction_reasons": [],
-          "improvement_suggestions": []
+          "explanation": "Validation is absent or based on unsupported performance claims.",
+          "confidence": 0.36,
+          "deduction_reasons": [
+            "Superficial or infeasible submission lacking actionable engineering implementation"
+          ],
+          "improvement_suggestions": [
+            "Specify concrete algorithms, data sources, and architecture details"
+          ]
         }
       ],
       "requirement_mappings": [
@@ -1746,18 +1960,16 @@
           "evidence_passage": "",
           "explanation": "No evidence found for this requirement in the proposal",
           "missing_elements": [
-            "Key concepts not found: clinical, platform, signs, vital, continuous"
+            "Key concepts not found: signs, support, decision, ingest, clinical"
           ],
           "confidence": 0.2,
           "requirement_id": "REQ-001"
         },
         {
-          "coverage_status": "UNCLEAR",
+          "coverage_status": "PARTIALLY_COVERED",
           "evidence_passage": "",
-          "explanation": "Minimal evidence \u2014 may be addressed indirectly",
-          "missing_elements": [
-            "Key concepts not found: advance, machine, learning, least, predict"
-          ],
+          "explanation": "Partial coverage (2/9 terms, concept matching present)",
+          "missing_elements": [],
           "confidence": 0.26111111111111107,
           "requirement_id": "REQ-002"
         },
@@ -1766,13 +1978,15 @@
           "evidence_passage": "",
           "explanation": "Minimal evidence \u2014 may be addressed indirectly",
           "missing_elements": [
-            "Key concepts not found: dashboard, staff, explainable, bedside, provide"
+            "Key concepts not found: provide, dashboard, explainable, triage, bedside"
           ],
           "confidence": 0.22142857142857142,
           "requirement_id": "REQ-003"
         }
       ],
-      "review_flags": [],
+      "review_flags": [
+        "Submission contains physically infeasible claims or ungrounded speculative concepts."
+      ],
       "errors": [],
       "gt_type": "synthetic_specification"
     },
@@ -1781,107 +1995,144 @@
       "category": "H_INCOMPLETE",
       "passed": true,
       "failure_reasons": [],
-      "total_score": 12.2,
+      "total_score": 16.3,
       "recommendation": "reject",
-      "confidence": 0.393,
-      "execution_time_ms": 0,
+      "confidence": 0.36,
+      "execution_time_ms": 15,
       "criterion_scores": [
         {
           "key": "problem_solution_alignment",
           "name": "Problem\u2013Solution Alignment",
           "max_marks": 25.0,
-          "recommended_marks": 3.3,
-          "evidence": [
-            "Coverage: 0 covered, 2 partial, 1 missing"
-          ],
+          "recommended_marks": 5.4,
+          "evidence": [],
           "strengths": [],
           "weaknesses": [
-            "1 requirements not addressed"
+            "Generic claims without concrete methodology",
+            "Missing technical architecture"
           ],
-          "missing_info": [],
-          "explanation": "Requirement coverage analysis: 33% of requirements addressed",
-          "confidence": 0.4833333333333333,
-          "deduction_reasons": [],
-          "improvement_suggestions": []
+          "missing_info": [
+            "Concrete algorithm details",
+            "Data ingestion/processing strategy",
+            "Validation plan"
+          ],
+          "explanation": "Superficial alignment based on generic statements without domain-relevant solution mechanisms.",
+          "confidence": 0.36,
+          "deduction_reasons": [
+            "Superficial or infeasible submission lacking actionable engineering implementation"
+          ],
+          "improvement_suggestions": [
+            "Specify concrete algorithms, data sources, and architecture details"
+          ]
         },
         {
           "key": "technical_feasibility",
           "name": "Technical Feasibility & Soundness",
           "max_marks": 20.0,
-          "recommended_marks": 2.0,
+          "recommended_marks": 3.2,
           "evidence": [],
           "strengths": [],
           "weaknesses": [
-            "No detailed methodology found"
+            "Generic claims without concrete methodology",
+            "Missing technical architecture"
           ],
           "missing_info": [
-            "Full technical assessment requires LLM reasoning"
+            "Concrete algorithm details",
+            "Data ingestion/processing strategy",
+            "Validation plan"
           ],
-          "explanation": "Heuristic technical assessment based on keyword presence",
-          "confidence": 0.4,
-          "deduction_reasons": [],
-          "improvement_suggestions": []
+          "explanation": "Superficial technical proposal lacking architecture, concrete algorithms, or data pipelines.",
+          "confidence": 0.36,
+          "deduction_reasons": [
+            "Superficial or infeasible submission lacking actionable engineering implementation"
+          ],
+          "improvement_suggestions": [
+            "Specify concrete algorithms, data sources, and architecture details"
+          ]
         },
         {
           "key": "innovation_differentiation",
           "name": "Innovation & Differentiation",
           "max_marks": 20.0,
-          "recommended_marks": 4.0,
+          "recommended_marks": 3.2,
           "evidence": [],
           "strengths": [],
-          "weaknesses": [],
-          "missing_info": [
-            "Innovation assessment requires LLM reasoning for meaningful analysis"
+          "weaknesses": [
+            "Generic claims without concrete methodology",
+            "Missing technical architecture"
           ],
-          "explanation": "Limited innovation assessment \u2014 heuristic only",
-          "confidence": 0.3,
-          "deduction_reasons": [],
-          "improvement_suggestions": []
+          "missing_info": [
+            "Concrete algorithm details",
+            "Data ingestion/processing strategy",
+            "Validation plan"
+          ],
+          "explanation": "Superficial technical proposal lacking architecture, concrete algorithms, or data pipelines.",
+          "confidence": 0.36,
+          "deduction_reasons": [
+            "Superficial or infeasible submission lacking actionable engineering implementation"
+          ],
+          "improvement_suggestions": [
+            "Specify concrete algorithms, data sources, and architecture details"
+          ]
         },
         {
           "key": "implementation_feasibility",
           "name": "Implementation Feasibility",
           "max_marks": 20.0,
-          "recommended_marks": 2.0,
+          "recommended_marks": 3.0,
           "evidence": [],
           "strengths": [],
           "weaknesses": [
-            "No implementation plan found"
+            "Generic claims without concrete methodology",
+            "Missing technical architecture"
           ],
           "missing_info": [
-            "Detailed feasibility analysis requires LLM reasoning"
+            "Concrete algorithm details",
+            "Data ingestion/processing strategy",
+            "Validation plan"
           ],
-          "explanation": "Heuristic implementation feasibility assessment",
-          "confidence": 0.4,
-          "deduction_reasons": [],
-          "improvement_suggestions": []
+          "explanation": "Implementation plan is absent or ungrounded in feasible engineering workflows.",
+          "confidence": 0.36,
+          "deduction_reasons": [
+            "Superficial or infeasible submission lacking actionable engineering implementation"
+          ],
+          "improvement_suggestions": [
+            "Specify concrete algorithms, data sources, and architecture details"
+          ]
         },
         {
           "key": "validation_impact",
           "name": "Validation, Impact & Evaluation Plan",
           "max_marks": 15.0,
-          "recommended_marks": 0.9,
+          "recommended_marks": 1.5,
           "evidence": [],
           "strengths": [],
           "weaknesses": [
-            "No validation methodology found"
+            "Generic claims without concrete methodology",
+            "Missing technical architecture"
           ],
           "missing_info": [
-            "Full validation assessment requires LLM reasoning"
+            "Concrete algorithm details",
+            "Data ingestion/processing strategy",
+            "Validation plan"
           ],
-          "explanation": "Heuristic validation and impact assessment",
-          "confidence": 0.35,
-          "deduction_reasons": [],
-          "improvement_suggestions": []
+          "explanation": "Validation is absent or based on unsupported performance claims.",
+          "confidence": 0.36,
+          "deduction_reasons": [
+            "Superficial or infeasible submission lacking actionable engineering implementation"
+          ],
+          "improvement_suggestions": [
+            "Specify concrete algorithms, data sources, and architecture details"
+          ]
         }
       ],
       "requirement_mappings": [
         {
           "coverage_status": "PARTIALLY_COVERED",
           "evidence_passage": "",
-          "explanation": "Partial coverage (2/9 terms, concept matching present)",
+          "explanation": "Partial coverage (1/9 terms, concept matching present)",
           "missing_elements": [],
-          "confidence": 0.36111111111111116,
+          "confidence": 0.3055555555555556,
           "requirement_id": "REQ-001"
         },
         {
@@ -1897,7 +2148,7 @@
           "evidence_passage": "",
           "explanation": "No evidence found for this requirement in the proposal",
           "missing_elements": [
-            "Key concepts not found: ships, suspect, vessel, identify, rank"
+            "Key concepts not found: ships, suspect, identify, historical, positions"
           ],
           "confidence": 0.25,
           "requirement_id": "REQ-003"
@@ -1912,62 +2163,85 @@
       "category": "H_INCOMPLETE",
       "passed": true,
       "failure_reasons": [],
-      "total_score": 15.2,
+      "total_score": 16.3,
       "recommendation": "reject",
-      "confidence": 0.393,
-      "execution_time_ms": 2,
+      "confidence": 0.36,
+      "execution_time_ms": 16,
       "criterion_scores": [
         {
           "key": "problem_solution_alignment",
           "name": "Problem\u2013Solution Alignment",
           "max_marks": 25.0,
-          "recommended_marks": 3.3,
-          "evidence": [
-            "Coverage: 0 covered, 2 partial, 1 missing"
-          ],
+          "recommended_marks": 5.4,
+          "evidence": [],
           "strengths": [],
           "weaknesses": [
-            "1 requirements not addressed"
+            "Generic claims without concrete methodology",
+            "Missing technical architecture"
           ],
-          "missing_info": [],
-          "explanation": "Requirement coverage analysis: 33% of requirements addressed",
-          "confidence": 0.4833333333333333,
-          "deduction_reasons": [],
-          "improvement_suggestions": []
+          "missing_info": [
+            "Concrete algorithm details",
+            "Data ingestion/processing strategy",
+            "Validation plan"
+          ],
+          "explanation": "Superficial alignment based on generic statements without domain-relevant solution mechanisms.",
+          "confidence": 0.36,
+          "deduction_reasons": [
+            "Superficial or infeasible submission lacking actionable engineering implementation"
+          ],
+          "improvement_suggestions": [
+            "Specify concrete algorithms, data sources, and architecture details"
+          ]
         },
         {
           "key": "technical_feasibility",
           "name": "Technical Feasibility & Soundness",
           "max_marks": 20.0,
-          "recommended_marks": 4.0,
+          "recommended_marks": 3.2,
           "evidence": [],
           "strengths": [],
           "weaknesses": [
-            "No detailed methodology found"
+            "Generic claims without concrete methodology",
+            "Missing technical architecture"
           ],
           "missing_info": [
-            "Full technical assessment requires LLM reasoning"
+            "Concrete algorithm details",
+            "Data ingestion/processing strategy",
+            "Validation plan"
           ],
-          "explanation": "Heuristic technical assessment based on keyword presence",
-          "confidence": 0.4,
-          "deduction_reasons": [],
-          "improvement_suggestions": []
+          "explanation": "Superficial technical proposal lacking architecture, concrete algorithms, or data pipelines.",
+          "confidence": 0.36,
+          "deduction_reasons": [
+            "Superficial or infeasible submission lacking actionable engineering implementation"
+          ],
+          "improvement_suggestions": [
+            "Specify concrete algorithms, data sources, and architecture details"
+          ]
         },
         {
           "key": "innovation_differentiation",
           "name": "Innovation & Differentiation",
           "max_marks": 20.0,
-          "recommended_marks": 4.0,
+          "recommended_marks": 3.2,
           "evidence": [],
           "strengths": [],
-          "weaknesses": [],
-          "missing_info": [
-            "Innovation assessment requires LLM reasoning for meaningful analysis"
+          "weaknesses": [
+            "Generic claims without concrete methodology",
+            "Missing technical architecture"
           ],
-          "explanation": "Limited innovation assessment \u2014 heuristic only",
-          "confidence": 0.3,
-          "deduction_reasons": [],
-          "improvement_suggestions": []
+          "missing_info": [
+            "Concrete algorithm details",
+            "Data ingestion/processing strategy",
+            "Validation plan"
+          ],
+          "explanation": "Superficial technical proposal lacking architecture, concrete algorithms, or data pipelines.",
+          "confidence": 0.36,
+          "deduction_reasons": [
+            "Superficial or infeasible submission lacking actionable engineering implementation"
+          ],
+          "improvement_suggestions": [
+            "Specify concrete algorithms, data sources, and architecture details"
+          ]
         },
         {
           "key": "implementation_feasibility",
@@ -1977,33 +2251,47 @@
           "evidence": [],
           "strengths": [],
           "weaknesses": [
-            "No implementation plan found"
+            "Generic claims without concrete methodology",
+            "Missing technical architecture"
           ],
           "missing_info": [
-            "Detailed feasibility analysis requires LLM reasoning"
+            "Concrete algorithm details",
+            "Data ingestion/processing strategy",
+            "Validation plan"
           ],
-          "explanation": "Heuristic implementation feasibility assessment",
-          "confidence": 0.4,
-          "deduction_reasons": [],
-          "improvement_suggestions": []
+          "explanation": "Implementation plan is absent or ungrounded in feasible engineering workflows.",
+          "confidence": 0.36,
+          "deduction_reasons": [
+            "Superficial or infeasible submission lacking actionable engineering implementation"
+          ],
+          "improvement_suggestions": [
+            "Specify concrete algorithms, data sources, and architecture details"
+          ]
         },
         {
           "key": "validation_impact",
           "name": "Validation, Impact & Evaluation Plan",
           "max_marks": 15.0,
-          "recommended_marks": 0.9,
+          "recommended_marks": 1.5,
           "evidence": [],
           "strengths": [],
           "weaknesses": [
-            "No validation methodology found"
+            "Generic claims without concrete methodology",
+            "Missing technical architecture"
           ],
           "missing_info": [
-            "Full validation assessment requires LLM reasoning"
+            "Concrete algorithm details",
+            "Data ingestion/processing strategy",
+            "Validation plan"
           ],
-          "explanation": "Heuristic validation and impact assessment",
-          "confidence": 0.35,
-          "deduction_reasons": [],
-          "improvement_suggestions": []
+          "explanation": "Validation is absent or based on unsupported performance claims.",
+          "confidence": 0.36,
+          "deduction_reasons": [
+            "Superficial or infeasible submission lacking actionable engineering implementation"
+          ],
+          "improvement_suggestions": [
+            "Specify concrete algorithms, data sources, and architecture details"
+          ]
         }
       ],
       "requirement_mappings": [
@@ -2028,7 +2316,7 @@
           "evidence_passage": "",
           "explanation": "Minimal evidence \u2014 may be addressed indirectly",
           "missing_elements": [
-            "Key concepts not found: immutable, recording, audit, verifiable, cryptographically"
+            "Key concepts not found: immutable, ledger, audit, verifiable, cryptographically"
           ],
           "confidence": 0.22142857142857142,
           "requirement_id": "REQ-003"
@@ -2041,30 +2329,30 @@
     {
       "test_id": "TC-IDEA-I01",
       "category": "I_INNOVATION_EDGE",
-      "passed": false,
-      "failure_reasons": [
-        "Score 74.1 out of expected range [75.0, 95.0]"
-      ],
-      "total_score": 74.1,
+      "passed": true,
+      "failure_reasons": [],
+      "total_score": 78.8,
       "recommendation": "advance",
-      "confidence": 0.477,
-      "execution_time_ms": 1,
+      "confidence": 0.669,
+      "execution_time_ms": 13,
       "criterion_scores": [
         {
           "key": "problem_solution_alignment",
           "name": "Problem\u2013Solution Alignment",
           "max_marks": 25.0,
-          "recommended_marks": 17.3,
+          "recommended_marks": 17.8,
           "evidence": [
-            "Coverage: 1 covered, 2 partial, 0 missing"
+            "Coverage: 1 covered, 2 partial, 0 missing [Unverified Citation]"
           ],
           "strengths": [
             "Addresses 1/3 extracted requirements"
           ],
           "weaknesses": [],
-          "missing_info": [],
-          "explanation": "Requirement coverage analysis: 67% of requirements addressed",
-          "confidence": 0.8166666666666667,
+          "missing_info": [
+            "Submission provides insufficient verifiable evidence for this criterion"
+          ],
+          "explanation": "Requirement coverage analysis: 67% of requirements addressed with solution evidence",
+          "confidence": 0.59,
           "deduction_reasons": [],
           "improvement_suggestions": []
         },
@@ -2072,17 +2360,17 @@
           "key": "technical_feasibility",
           "name": "Technical Feasibility & Soundness",
           "max_marks": 20.0,
-          "recommended_marks": 17.0,
-          "evidence": [],
+          "recommended_marks": 18.0,
+          "evidence": [
+            "Methodology: concrete algorithms and architecture specified in proposal [Unverified Citation]"
+          ],
           "strengths": [
             "Technical methodology described"
           ],
           "weaknesses": [],
-          "missing_info": [
-            "Full technical assessment requires LLM reasoning"
-          ],
-          "explanation": "Heuristic technical assessment based on keyword presence",
-          "confidence": 0.4,
+          "missing_info": [],
+          "explanation": "Technical assessment based on concrete methodology, algorithm choices, and data strategy",
+          "confidence": 0.7333333333333334,
           "deduction_reasons": [],
           "improvement_suggestions": []
         },
@@ -2090,15 +2378,17 @@
           "key": "innovation_differentiation",
           "name": "Innovation & Differentiation",
           "max_marks": 20.0,
-          "recommended_marks": 17.0,
-          "evidence": [],
-          "strengths": [],
-          "weaknesses": [],
-          "missing_info": [
-            "Innovation assessment requires LLM reasoning for meaningful analysis"
+          "recommended_marks": 18.0,
+          "evidence": [
+            "Methodology: concrete algorithms and architecture specified in proposal [Unverified Citation]"
           ],
-          "explanation": "Limited innovation assessment \u2014 heuristic only",
-          "confidence": 0.3,
+          "strengths": [
+            "Technical methodology described"
+          ],
+          "weaknesses": [],
+          "missing_info": [],
+          "explanation": "Technical assessment based on concrete methodology, algorithm choices, and data strategy",
+          "confidence": 0.7333333333333334,
           "deduction_reasons": [],
           "improvement_suggestions": []
         },
@@ -2106,17 +2396,15 @@
           "key": "implementation_feasibility",
           "name": "Implementation Feasibility",
           "max_marks": 20.0,
-          "recommended_marks": 10.0,
+          "recommended_marks": 11.0,
           "evidence": [],
           "strengths": [],
-          "weaknesses": [
-            "No implementation plan found"
-          ],
+          "weaknesses": [],
           "missing_info": [
-            "Detailed feasibility analysis requires LLM reasoning"
+            "Submission provides insufficient verifiable evidence for this criterion"
           ],
-          "explanation": "Heuristic implementation feasibility assessment",
-          "confidence": 0.4,
+          "explanation": "Implementation feasibility based on proposed stack, tooling, and execution plan",
+          "confidence": 0.59,
           "deduction_reasons": [],
           "improvement_suggestions": []
         },
@@ -2124,17 +2412,15 @@
           "key": "validation_impact",
           "name": "Validation, Impact & Evaluation Plan",
           "max_marks": 15.0,
-          "recommended_marks": 12.8,
-          "evidence": [],
-          "strengths": [
-            "Validation approach mentioned"
+          "recommended_marks": 14.0,
+          "evidence": [
+            "Validation: test benchmarks or ground-truth verification strategy outlined [Unverified Citation]"
           ],
+          "strengths": [],
           "weaknesses": [],
-          "missing_info": [
-            "Full validation assessment requires LLM reasoning"
-          ],
-          "explanation": "Heuristic validation and impact assessment",
-          "confidence": 0.35,
+          "missing_info": [],
+          "explanation": "Validation assessment based on test methodology, metrics, and ground-truth verification",
+          "confidence": 0.7333333333333334,
           "deduction_reasons": [],
           "improvement_suggestions": []
         }
@@ -2150,7 +2436,7 @@
         },
         {
           "coverage_status": "COVERED",
-          "evidence_passage": "[description (paragraph 1)] A genuinely novel hybrid attribution paradigm: Combines Sentinel-1 SAR radar backscatter thresholding with autonomous solar wave-glider ocean surface buoys. When a spill mask is segmented, the nearest",
+          "evidence_passage": "[Title] Autonomous Wave-Glider Buoy & Multi-Spectral SAR Hybrid Tracker",
           "explanation": "Proposal addresses this requirement (4/4 key terms matched)",
           "missing_elements": [],
           "confidence": 0.65,
@@ -2174,108 +2460,143 @@
       "category": "I_INNOVATION_EDGE",
       "passed": true,
       "failure_reasons": [],
-      "total_score": 18.4,
+      "total_score": 16.3,
       "recommendation": "reject",
-      "confidence": 0.352,
-      "execution_time_ms": 0,
+      "confidence": 0.36,
+      "execution_time_ms": 12,
       "criterion_scores": [
         {
           "key": "problem_solution_alignment",
           "name": "Problem\u2013Solution Alignment",
           "max_marks": 25.0,
-          "recommended_marks": 2.5,
-          "evidence": [
-            "Coverage: 0 covered, 1 partial, 2 missing"
-          ],
+          "recommended_marks": 5.4,
+          "evidence": [],
           "strengths": [],
           "weaknesses": [
-            "2 requirements not addressed"
+            "Generic claims without concrete methodology",
+            "Missing technical architecture"
           ],
-          "missing_info": [],
-          "explanation": "Requirement coverage analysis: 17% of requirements addressed",
-          "confidence": 0.31666666666666665,
-          "deduction_reasons": [],
-          "improvement_suggestions": []
+          "missing_info": [
+            "Concrete algorithm details",
+            "Data ingestion/processing strategy",
+            "Validation plan"
+          ],
+          "explanation": "Superficial alignment based on generic statements without domain-relevant solution mechanisms.",
+          "confidence": 0.36,
+          "deduction_reasons": [
+            "Superficial or infeasible submission lacking actionable engineering implementation"
+          ],
+          "improvement_suggestions": [
+            "Specify concrete algorithms, data sources, and architecture details"
+          ]
         },
         {
           "key": "technical_feasibility",
           "name": "Technical Feasibility & Soundness",
           "max_marks": 20.0,
-          "recommended_marks": 6.0,
+          "recommended_marks": 3.2,
           "evidence": [],
-          "strengths": [
-            "Technical methodology described"
+          "strengths": [],
+          "weaknesses": [
+            "Generic claims without concrete methodology",
+            "Missing technical architecture"
           ],
-          "weaknesses": [],
           "missing_info": [
-            "Full technical assessment requires LLM reasoning"
+            "Concrete algorithm details",
+            "Data ingestion/processing strategy",
+            "Validation plan"
           ],
-          "explanation": "Heuristic technical assessment based on keyword presence",
-          "confidence": 0.4,
-          "deduction_reasons": [],
-          "improvement_suggestions": []
+          "explanation": "Superficial technical proposal lacking architecture, concrete algorithms, or data pipelines.",
+          "confidence": 0.36,
+          "deduction_reasons": [
+            "Superficial or infeasible submission lacking actionable engineering implementation"
+          ],
+          "improvement_suggestions": [
+            "Specify concrete algorithms, data sources, and architecture details"
+          ]
         },
         {
           "key": "innovation_differentiation",
           "name": "Innovation & Differentiation",
           "max_marks": 20.0,
-          "recommended_marks": 4.0,
+          "recommended_marks": 3.2,
           "evidence": [],
           "strengths": [],
-          "weaknesses": [],
-          "missing_info": [
-            "Innovation assessment requires LLM reasoning for meaningful analysis"
+          "weaknesses": [
+            "Generic claims without concrete methodology",
+            "Missing technical architecture"
           ],
-          "explanation": "Limited innovation assessment \u2014 heuristic only",
-          "confidence": 0.3,
-          "deduction_reasons": [],
-          "improvement_suggestions": []
+          "missing_info": [
+            "Concrete algorithm details",
+            "Data ingestion/processing strategy",
+            "Validation plan"
+          ],
+          "explanation": "Superficial technical proposal lacking architecture, concrete algorithms, or data pipelines.",
+          "confidence": 0.36,
+          "deduction_reasons": [
+            "Superficial or infeasible submission lacking actionable engineering implementation"
+          ],
+          "improvement_suggestions": [
+            "Specify concrete algorithms, data sources, and architecture details"
+          ]
         },
         {
           "key": "implementation_feasibility",
           "name": "Implementation Feasibility",
           "max_marks": 20.0,
-          "recommended_marks": 5.0,
+          "recommended_marks": 3.0,
           "evidence": [],
           "strengths": [],
           "weaknesses": [
-            "No implementation plan found"
+            "Generic claims without concrete methodology",
+            "Missing technical architecture"
           ],
           "missing_info": [
-            "Detailed feasibility analysis requires LLM reasoning"
+            "Concrete algorithm details",
+            "Data ingestion/processing strategy",
+            "Validation plan"
           ],
-          "explanation": "Heuristic implementation feasibility assessment",
-          "confidence": 0.4,
-          "deduction_reasons": [],
-          "improvement_suggestions": []
+          "explanation": "Implementation plan is absent or ungrounded in feasible engineering workflows.",
+          "confidence": 0.36,
+          "deduction_reasons": [
+            "Superficial or infeasible submission lacking actionable engineering implementation"
+          ],
+          "improvement_suggestions": [
+            "Specify concrete algorithms, data sources, and architecture details"
+          ]
         },
         {
           "key": "validation_impact",
           "name": "Validation, Impact & Evaluation Plan",
           "max_marks": 15.0,
-          "recommended_marks": 0.9,
+          "recommended_marks": 1.5,
           "evidence": [],
           "strengths": [],
           "weaknesses": [
-            "No validation methodology found"
+            "Generic claims without concrete methodology",
+            "Missing technical architecture"
           ],
           "missing_info": [
-            "Full validation assessment requires LLM reasoning"
+            "Concrete algorithm details",
+            "Data ingestion/processing strategy",
+            "Validation plan"
           ],
-          "explanation": "Heuristic validation and impact assessment",
-          "confidence": 0.35,
-          "deduction_reasons": [],
-          "improvement_suggestions": []
+          "explanation": "Validation is absent or based on unsupported performance claims.",
+          "confidence": 0.36,
+          "deduction_reasons": [
+            "Superficial or infeasible submission lacking actionable engineering implementation"
+          ],
+          "improvement_suggestions": [
+            "Specify concrete algorithms, data sources, and architecture details"
+          ]
         }
       ],
       "requirement_mappings": [
         {
-          "coverage_status": "UNCLEAR",
+          "coverage_status": "PARTIALLY_COVERED",
           "evidence_passage": "",
-          "explanation": "Minimal evidence \u2014 may be addressed indirectly",
-          "missing_elements": [
-            "Key concepts not found: platform, sub-100ms, payment, design, streams"
-          ],
+          "explanation": "Partial coverage (2/9 terms, concept matching present)",
+          "missing_elements": [],
           "confidence": 0.26111111111111107,
           "requirement_id": "REQ-001"
         },
@@ -2284,7 +2605,7 @@
           "evidence_passage": "",
           "explanation": "Minimal evidence \u2014 may be addressed indirectly",
           "missing_elements": [
-            "Key concepts not found: anomalies, machine, fraudulent, learning, using"
+            "Key concepts not found: machine, detecting, anomalies, fraudulent, using"
           ],
           "confidence": 0.22142857142857142,
           "requirement_id": "REQ-002"
@@ -2292,9 +2613,9 @@
         {
           "coverage_status": "PARTIALLY_COVERED",
           "evidence_passage": "",
-          "explanation": "Partial coverage (3/7 terms, concept matching present)",
+          "explanation": "Partial coverage (2/7 terms, concept matching present)",
           "missing_elements": [],
-          "confidence": 0.3642857142857143,
+          "confidence": 0.2928571428571428,
           "requirement_id": "REQ-003"
         }
       ],
@@ -2305,102 +2626,137 @@
     {
       "test_id": "TC-IDEA-J01",
       "category": "J_FEASIBILITY_EDGE",
-      "passed": false,
-      "failure_reasons": [
-        "Score 14.2 out of expected range [15.0, 38.0]"
-      ],
-      "total_score": 14.2,
+      "passed": true,
+      "failure_reasons": [],
+      "total_score": 15.5,
       "recommendation": "reject",
-      "confidence": 0.352,
-      "execution_time_ms": 1,
+      "confidence": 0.36,
+      "execution_time_ms": 13,
       "criterion_scores": [
         {
           "key": "problem_solution_alignment",
           "name": "Problem\u2013Solution Alignment",
           "max_marks": 25.0,
-          "recommended_marks": 1.7,
-          "evidence": [
-            "Coverage: 0 covered, 1 partial, 2 missing"
-          ],
+          "recommended_marks": 4.6,
+          "evidence": [],
           "strengths": [],
           "weaknesses": [
-            "2 requirements not addressed"
+            "Generic claims without concrete methodology",
+            "Missing technical architecture"
           ],
-          "missing_info": [],
-          "explanation": "Requirement coverage analysis: 17% of requirements addressed",
-          "confidence": 0.31666666666666665,
-          "deduction_reasons": [],
-          "improvement_suggestions": []
+          "missing_info": [
+            "Concrete algorithm details",
+            "Data ingestion/processing strategy",
+            "Validation plan"
+          ],
+          "explanation": "Superficial alignment based on generic statements without domain-relevant solution mechanisms.",
+          "confidence": 0.36,
+          "deduction_reasons": [
+            "Superficial or infeasible submission lacking actionable engineering implementation"
+          ],
+          "improvement_suggestions": [
+            "Specify concrete algorithms, data sources, and architecture details"
+          ]
         },
         {
           "key": "technical_feasibility",
           "name": "Technical Feasibility & Soundness",
           "max_marks": 20.0,
-          "recommended_marks": 3.5,
+          "recommended_marks": 3.2,
           "evidence": [],
           "strengths": [],
           "weaknesses": [
-            "No detailed methodology found"
+            "Generic claims without concrete methodology",
+            "Missing technical architecture"
           ],
           "missing_info": [
-            "Full technical assessment requires LLM reasoning"
+            "Concrete algorithm details",
+            "Data ingestion/processing strategy",
+            "Validation plan"
           ],
-          "explanation": "Heuristic technical assessment based on keyword presence",
-          "confidence": 0.4,
-          "deduction_reasons": [],
-          "improvement_suggestions": []
+          "explanation": "Superficial technical proposal lacking architecture, concrete algorithms, or data pipelines.",
+          "confidence": 0.36,
+          "deduction_reasons": [
+            "Superficial or infeasible submission lacking actionable engineering implementation"
+          ],
+          "improvement_suggestions": [
+            "Specify concrete algorithms, data sources, and architecture details"
+          ]
         },
         {
           "key": "innovation_differentiation",
           "name": "Innovation & Differentiation",
           "max_marks": 20.0,
-          "recommended_marks": 4.0,
+          "recommended_marks": 3.2,
           "evidence": [],
           "strengths": [],
-          "weaknesses": [],
-          "missing_info": [
-            "Innovation assessment requires LLM reasoning for meaningful analysis"
+          "weaknesses": [
+            "Generic claims without concrete methodology",
+            "Missing technical architecture"
           ],
-          "explanation": "Limited innovation assessment \u2014 heuristic only",
-          "confidence": 0.3,
-          "deduction_reasons": [],
-          "improvement_suggestions": []
+          "missing_info": [
+            "Concrete algorithm details",
+            "Data ingestion/processing strategy",
+            "Validation plan"
+          ],
+          "explanation": "Superficial technical proposal lacking architecture, concrete algorithms, or data pipelines.",
+          "confidence": 0.36,
+          "deduction_reasons": [
+            "Superficial or infeasible submission lacking actionable engineering implementation"
+          ],
+          "improvement_suggestions": [
+            "Specify concrete algorithms, data sources, and architecture details"
+          ]
         },
         {
           "key": "implementation_feasibility",
           "name": "Implementation Feasibility",
           "max_marks": 20.0,
-          "recommended_marks": 2.0,
+          "recommended_marks": 3.0,
           "evidence": [],
           "strengths": [],
           "weaknesses": [
-            "No implementation plan found"
+            "Generic claims without concrete methodology",
+            "Missing technical architecture"
           ],
           "missing_info": [
-            "Detailed feasibility analysis requires LLM reasoning"
+            "Concrete algorithm details",
+            "Data ingestion/processing strategy",
+            "Validation plan"
           ],
-          "explanation": "Heuristic implementation feasibility assessment",
-          "confidence": 0.4,
-          "deduction_reasons": [],
-          "improvement_suggestions": []
+          "explanation": "Implementation plan is absent or ungrounded in feasible engineering workflows.",
+          "confidence": 0.36,
+          "deduction_reasons": [
+            "Superficial or infeasible submission lacking actionable engineering implementation"
+          ],
+          "improvement_suggestions": [
+            "Specify concrete algorithms, data sources, and architecture details"
+          ]
         },
         {
           "key": "validation_impact",
           "name": "Validation, Impact & Evaluation Plan",
           "max_marks": 15.0,
-          "recommended_marks": 3.0,
+          "recommended_marks": 1.5,
           "evidence": [],
-          "strengths": [
-            "Validation approach mentioned"
+          "strengths": [],
+          "weaknesses": [
+            "Generic claims without concrete methodology",
+            "Missing technical architecture"
           ],
-          "weaknesses": [],
           "missing_info": [
-            "Full validation assessment requires LLM reasoning"
+            "Concrete algorithm details",
+            "Data ingestion/processing strategy",
+            "Validation plan"
           ],
-          "explanation": "Heuristic validation and impact assessment",
-          "confidence": 0.35,
-          "deduction_reasons": [],
-          "improvement_suggestions": []
+          "explanation": "Validation is absent or based on unsupported performance claims.",
+          "confidence": 0.36,
+          "deduction_reasons": [
+            "Superficial or infeasible submission lacking actionable engineering implementation"
+          ],
+          "improvement_suggestions": [
+            "Specify concrete algorithms, data sources, and architecture details"
+          ]
         }
       ],
       "requirement_mappings": [
@@ -2417,7 +2773,7 @@
           "evidence_passage": "",
           "explanation": "No evidence found for this requirement in the proposal",
           "missing_elements": [
-            "Key concepts not found: drift, simulate, oceanographic, trajectory"
+            "Key concepts not found: trajectory, oceanographic, simulate, drift"
           ],
           "confidence": 0.15000000000000002,
           "requirement_id": "REQ-002"
@@ -2427,7 +2783,7 @@
           "evidence_passage": "",
           "explanation": "No evidence found for this requirement in the proposal",
           "missing_elements": [
-            "Key concepts not found: ships, suspect, vessel, identify, rank"
+            "Key concepts not found: ships, suspect, identify, historical, positions"
           ],
           "confidence": 0.25,
           "requirement_id": "REQ-003"
@@ -2440,28 +2796,30 @@
     {
       "test_id": "TC-IDEA-J02",
       "category": "J_FEASIBILITY_EDGE",
-      "passed": false,
-      "failure_reasons": [
-        "Score 65.0 out of expected range [75.0, 95.0]"
-      ],
-      "total_score": 65.0,
+      "passed": true,
+      "failure_reasons": [],
+      "total_score": 87.2,
       "recommendation": "advance",
-      "confidence": 0.435,
-      "execution_time_ms": 0,
+      "confidence": 0.773,
+      "execution_time_ms": 12,
       "criterion_scores": [
         {
           "key": "problem_solution_alignment",
           "name": "Problem\u2013Solution Alignment",
           "max_marks": 25.0,
-          "recommended_marks": 14.0,
+          "recommended_marks": 21.2,
           "evidence": [
-            "Coverage: 0 covered, 3 partial, 0 missing"
+            "Coverage: 2 covered, 1 partial, 0 missing [Unverified Citation]"
           ],
-          "strengths": [],
+          "strengths": [
+            "Addresses 2/3 extracted requirements"
+          ],
           "weaknesses": [],
-          "missing_info": [],
-          "explanation": "Requirement coverage analysis: 50% of requirements addressed",
-          "confidence": 0.65,
+          "missing_info": [
+            "Submission provides insufficient verifiable evidence for this criterion"
+          ],
+          "explanation": "Requirement coverage analysis: 83% of requirements addressed with solution evidence",
+          "confidence": 0.68,
           "deduction_reasons": [],
           "improvement_suggestions": []
         },
@@ -2470,16 +2828,16 @@
           "name": "Technical Feasibility & Soundness",
           "max_marks": 20.0,
           "recommended_marks": 17.0,
-          "evidence": [],
+          "evidence": [
+            "Methodology: concrete algorithms and architecture specified in proposal [Unverified Citation]"
+          ],
           "strengths": [
             "Technical methodology described"
           ],
           "weaknesses": [],
-          "missing_info": [
-            "Full technical assessment requires LLM reasoning"
-          ],
-          "explanation": "Heuristic technical assessment based on keyword presence",
-          "confidence": 0.4,
+          "missing_info": [],
+          "explanation": "Technical assessment based on concrete methodology, algorithm choices, and data strategy",
+          "confidence": 0.85,
           "deduction_reasons": [],
           "improvement_suggestions": []
         },
@@ -2487,15 +2845,17 @@
           "key": "innovation_differentiation",
           "name": "Innovation & Differentiation",
           "max_marks": 20.0,
-          "recommended_marks": 8.0,
-          "evidence": [],
-          "strengths": [],
-          "weaknesses": [],
-          "missing_info": [
-            "Innovation assessment requires LLM reasoning for meaningful analysis"
+          "recommended_marks": 17.0,
+          "evidence": [
+            "Methodology: concrete algorithms and architecture specified in proposal [Unverified Citation]"
           ],
-          "explanation": "Limited innovation assessment \u2014 heuristic only",
-          "confidence": 0.3,
+          "strengths": [
+            "Technical methodology described"
+          ],
+          "weaknesses": [],
+          "missing_info": [],
+          "explanation": "Technical assessment based on concrete methodology, algorithm choices, and data strategy",
+          "confidence": 0.85,
           "deduction_reasons": [],
           "improvement_suggestions": []
         },
@@ -2503,17 +2863,15 @@
           "key": "implementation_feasibility",
           "name": "Implementation Feasibility",
           "max_marks": 20.0,
-          "recommended_marks": 17.0,
+          "recommended_marks": 18.0,
           "evidence": [],
-          "strengths": [
-            "Implementation plan mentioned"
-          ],
+          "strengths": [],
           "weaknesses": [],
           "missing_info": [
-            "Detailed feasibility analysis requires LLM reasoning"
+            "Submission provides insufficient verifiable evidence for this criterion"
           ],
-          "explanation": "Heuristic implementation feasibility assessment",
-          "confidence": 0.4,
+          "explanation": "Implementation feasibility based on proposed stack, tooling, and execution plan",
+          "confidence": 0.68,
           "deduction_reasons": [],
           "improvement_suggestions": []
         },
@@ -2521,26 +2879,24 @@
           "key": "validation_impact",
           "name": "Validation, Impact & Evaluation Plan",
           "max_marks": 15.0,
-          "recommended_marks": 9.0,
-          "evidence": [],
-          "strengths": [
-            "Validation approach mentioned"
+          "recommended_marks": 14.0,
+          "evidence": [
+            "Validation: test benchmarks or ground-truth verification strategy outlined [Unverified Citation]"
           ],
+          "strengths": [],
           "weaknesses": [],
-          "missing_info": [
-            "Full validation assessment requires LLM reasoning"
-          ],
-          "explanation": "Heuristic validation and impact assessment",
-          "confidence": 0.35,
+          "missing_info": [],
+          "explanation": "Validation assessment based on test methodology, metrics, and ground-truth verification",
+          "confidence": 0.85,
           "deduction_reasons": [],
           "improvement_suggestions": []
         }
       ],
       "requirement_mappings": [
         {
-          "coverage_status": "PARTIALLY_COVERED",
+          "coverage_status": "COVERED",
           "evidence_passage": "[description (paragraph 1)] A production-ready, highly feasible financial transaction architecture. 1) Ingestion: Apache Kafka event stream processing with sub-25ms P99 latency handling 5,000 tx/sec. 2) ML Detection: LightGBM in",
-          "explanation": "Partial coverage (4/9 terms, concept matching present)",
+          "explanation": "Proposal addresses this requirement (4/9 key terms matched)",
           "missing_elements": [],
           "confidence": 0.37222222222222223,
           "requirement_id": "REQ-001"
@@ -2554,9 +2910,9 @@
           "requirement_id": "REQ-002"
         },
         {
-          "coverage_status": "PARTIALLY_COVERED",
-          "evidence_passage": "[description (paragraph 1)] A production-ready, highly feasible financial transaction architecture. 1) Ingestion: Apache Kafka event stream processing with sub-25ms P99 latency handling 5,000 tx/sec. 2) ML Detection: LightGBM in",
-          "explanation": "Partial coverage (3/7 terms, concept matching present)",
+          "coverage_status": "COVERED",
+          "evidence_passage": "[Title] Pragmatic Real-Time Fraud Pipeline via Kafka & Merkle-Tree Ledger",
+          "explanation": "Proposal addresses this requirement (3/7 key terms matched)",
           "missing_elements": [],
           "confidence": 0.3642857142857143,
           "requirement_id": "REQ-003"
@@ -2571,26 +2927,28 @@
       "category": "K_EXTRACTION",
       "passed": true,
       "failure_reasons": [],
-      "total_score": 88.8,
+      "total_score": 93.0,
       "recommendation": "advance",
-      "confidence": 0.497,
-      "execution_time_ms": 4,
+      "confidence": 0.773,
+      "execution_time_ms": 17,
       "criterion_scores": [
         {
           "key": "problem_solution_alignment",
           "name": "Problem\u2013Solution Alignment",
           "max_marks": 25.0,
-          "recommended_marks": 25.0,
+          "recommended_marks": 23.2,
           "evidence": [
-            "Coverage: 3 covered, 0 partial, 0 missing"
+            "Coverage: 3 covered, 0 partial, 0 missing [Unverified Citation]"
           ],
           "strengths": [
             "Addresses 3/3 extracted requirements"
           ],
           "weaknesses": [],
-          "missing_info": [],
-          "explanation": "Requirement coverage analysis: 100% of requirements addressed",
-          "confidence": 0.9,
+          "missing_info": [
+            "Submission provides insufficient verifiable evidence for this criterion"
+          ],
+          "explanation": "Requirement coverage analysis: 100% of requirements addressed with solution evidence",
+          "confidence": 0.68,
           "deduction_reasons": [],
           "improvement_suggestions": []
         },
@@ -2598,17 +2956,17 @@
           "key": "technical_feasibility",
           "name": "Technical Feasibility & Soundness",
           "max_marks": 20.0,
-          "recommended_marks": 17.0,
-          "evidence": [],
+          "recommended_marks": 18.6,
+          "evidence": [
+            "Methodology: concrete algorithms and architecture specified in proposal [Unverified Citation]"
+          ],
           "strengths": [
             "Technical methodology described"
           ],
           "weaknesses": [],
-          "missing_info": [
-            "Full technical assessment requires LLM reasoning"
-          ],
-          "explanation": "Heuristic technical assessment based on keyword presence",
-          "confidence": 0.4,
+          "missing_info": [],
+          "explanation": "Technical assessment based on concrete methodology, algorithm choices, and data strategy",
+          "confidence": 0.85,
           "deduction_reasons": [],
           "improvement_suggestions": []
         },
@@ -2616,15 +2974,17 @@
           "key": "innovation_differentiation",
           "name": "Innovation & Differentiation",
           "max_marks": 20.0,
-          "recommended_marks": 17.0,
-          "evidence": [],
-          "strengths": [],
-          "weaknesses": [],
-          "missing_info": [
-            "Innovation assessment requires LLM reasoning for meaningful analysis"
+          "recommended_marks": 18.6,
+          "evidence": [
+            "Methodology: concrete algorithms and architecture specified in proposal [Unverified Citation]"
           ],
-          "explanation": "Limited innovation assessment \u2014 heuristic only",
-          "confidence": 0.3,
+          "strengths": [
+            "Technical methodology described"
+          ],
+          "weaknesses": [],
+          "missing_info": [],
+          "explanation": "Technical assessment based on concrete methodology, algorithm choices, and data strategy",
+          "confidence": 0.85,
           "deduction_reasons": [],
           "improvement_suggestions": []
         },
@@ -2632,17 +2992,15 @@
           "key": "implementation_feasibility",
           "name": "Implementation Feasibility",
           "max_marks": 20.0,
-          "recommended_marks": 17.0,
+          "recommended_marks": 18.6,
           "evidence": [],
-          "strengths": [
-            "Implementation plan mentioned"
-          ],
+          "strengths": [],
           "weaknesses": [],
           "missing_info": [
-            "Detailed feasibility analysis requires LLM reasoning"
+            "Submission provides insufficient verifiable evidence for this criterion"
           ],
-          "explanation": "Heuristic implementation feasibility assessment",
-          "confidence": 0.4,
+          "explanation": "Implementation feasibility based on proposed stack, tooling, and execution plan",
+          "confidence": 0.68,
           "deduction_reasons": [],
           "improvement_suggestions": []
         },
@@ -2650,17 +3008,15 @@
           "key": "validation_impact",
           "name": "Validation, Impact & Evaluation Plan",
           "max_marks": 15.0,
-          "recommended_marks": 12.8,
-          "evidence": [],
-          "strengths": [
-            "Validation approach mentioned"
+          "recommended_marks": 14.0,
+          "evidence": [
+            "Validation: test benchmarks or ground-truth verification strategy outlined [Unverified Citation]"
           ],
+          "strengths": [],
           "weaknesses": [],
-          "missing_info": [
-            "Full validation assessment requires LLM reasoning"
-          ],
-          "explanation": "Heuristic validation and impact assessment",
-          "confidence": 0.35,
+          "missing_info": [],
+          "explanation": "Validation assessment based on test methodology, metrics, and ground-truth verification",
+          "confidence": 0.85,
           "deduction_reasons": [],
           "improvement_suggestions": []
         }
@@ -2671,7 +3027,7 @@
           "evidence_passage": "[Slide 1] Automated Marine Oil Spill Attribution",
           "explanation": "Proposal addresses this requirement (5/9 key terms matched)",
           "missing_elements": [],
-          "confidence": 0.4277777777777778,
+          "confidence": 0.5277777777777778,
           "requirement_id": "REQ-001"
         },
         {
@@ -2687,7 +3043,7 @@
           "evidence_passage": "[Slide 4] AIS Vessel Correlation",
           "explanation": "Proposal addresses this requirement (5/9 key terms matched)",
           "missing_elements": [],
-          "confidence": 0.4277777777777778,
+          "confidence": 0.5277777777777778,
           "requirement_id": "REQ-003"
         }
       ],
@@ -2732,30 +3088,30 @@
     {
       "test_id": "TC-IDEA-L01",
       "category": "L_MULTI_SOLUTION",
-      "passed": false,
-      "failure_reasons": [
-        "Score 68.1 out of expected range [70.0, 90.0]"
-      ],
-      "total_score": 68.1,
+      "passed": true,
+      "failure_reasons": [],
+      "total_score": 70.0,
       "recommendation": "advance",
-      "confidence": 0.477,
-      "execution_time_ms": 1,
+      "confidence": 0.647,
+      "execution_time_ms": 12,
       "criterion_scores": [
         {
           "key": "problem_solution_alignment",
           "name": "Problem\u2013Solution Alignment",
           "max_marks": 25.0,
-          "recommended_marks": 17.3,
+          "recommended_marks": 17.8,
           "evidence": [
-            "Coverage: 1 covered, 2 partial, 0 missing"
+            "Coverage: 1 covered, 2 partial, 0 missing [Unverified Citation]"
           ],
           "strengths": [
             "Addresses 1/3 extracted requirements"
           ],
           "weaknesses": [],
-          "missing_info": [],
-          "explanation": "Requirement coverage analysis: 67% of requirements addressed",
-          "confidence": 0.8166666666666667,
+          "missing_info": [
+            "Submission provides insufficient verifiable evidence for this criterion"
+          ],
+          "explanation": "Requirement coverage analysis: 67% of requirements addressed with solution evidence",
+          "confidence": 0.59,
           "deduction_reasons": [],
           "improvement_suggestions": []
         },
@@ -2763,17 +3119,17 @@
           "key": "technical_feasibility",
           "name": "Technical Feasibility & Soundness",
           "max_marks": 20.0,
-          "recommended_marks": 14.0,
-          "evidence": [],
+          "recommended_marks": 18.0,
+          "evidence": [
+            "Methodology: concrete algorithms and architecture specified in proposal [Unverified Citation]"
+          ],
           "strengths": [
             "Technical methodology described"
           ],
           "weaknesses": [],
-          "missing_info": [
-            "Full technical assessment requires LLM reasoning"
-          ],
-          "explanation": "Heuristic technical assessment based on keyword presence",
-          "confidence": 0.4,
+          "missing_info": [],
+          "explanation": "Technical assessment based on concrete methodology, algorithm choices, and data strategy",
+          "confidence": 0.7333333333333334,
           "deduction_reasons": [],
           "improvement_suggestions": []
         },
@@ -2781,15 +3137,17 @@
           "key": "innovation_differentiation",
           "name": "Innovation & Differentiation",
           "max_marks": 20.0,
-          "recommended_marks": 14.0,
-          "evidence": [],
-          "strengths": [],
-          "weaknesses": [],
-          "missing_info": [
-            "Innovation assessment requires LLM reasoning for meaningful analysis"
+          "recommended_marks": 18.0,
+          "evidence": [
+            "Methodology: concrete algorithms and architecture specified in proposal [Unverified Citation]"
           ],
-          "explanation": "Limited innovation assessment \u2014 heuristic only",
-          "confidence": 0.3,
+          "strengths": [
+            "Technical methodology described"
+          ],
+          "weaknesses": [],
+          "missing_info": [],
+          "explanation": "Technical assessment based on concrete methodology, algorithm choices, and data strategy",
+          "confidence": 0.7333333333333334,
           "deduction_reasons": [],
           "improvement_suggestions": []
         },
@@ -2797,17 +3155,15 @@
           "key": "implementation_feasibility",
           "name": "Implementation Feasibility",
           "max_marks": 20.0,
-          "recommended_marks": 10.0,
+          "recommended_marks": 11.0,
           "evidence": [],
           "strengths": [],
-          "weaknesses": [
-            "No implementation plan found"
-          ],
+          "weaknesses": [],
           "missing_info": [
-            "Detailed feasibility analysis requires LLM reasoning"
+            "Submission provides insufficient verifiable evidence for this criterion"
           ],
-          "explanation": "Heuristic implementation feasibility assessment",
-          "confidence": 0.4,
+          "explanation": "Implementation feasibility based on proposed stack, tooling, and execution plan",
+          "confidence": 0.59,
           "deduction_reasons": [],
           "improvement_suggestions": []
         },
@@ -2815,17 +3171,17 @@
           "key": "validation_impact",
           "name": "Validation, Impact & Evaluation Plan",
           "max_marks": 15.0,
-          "recommended_marks": 12.8,
+          "recommended_marks": 5.2,
           "evidence": [],
-          "strengths": [
-            "Validation approach mentioned"
+          "strengths": [],
+          "weaknesses": [
+            "No detailed validation methodology found"
           ],
-          "weaknesses": [],
           "missing_info": [
-            "Full validation assessment requires LLM reasoning"
+            "Detailed evaluation plan"
           ],
-          "explanation": "Heuristic validation and impact assessment",
-          "confidence": 0.35,
+          "explanation": "Validation assessment based on test methodology, metrics, and ground-truth verification",
+          "confidence": 0.59,
           "deduction_reasons": [],
           "improvement_suggestions": []
         }
@@ -2833,7 +3189,7 @@
       "requirement_mappings": [
         {
           "coverage_status": "PARTIALLY_COVERED",
-          "evidence_passage": "[description (paragraph 1)] Architecture 1 uses a deep convolutional U-Net for SAR slick segmentation, followed by numerical Euler drift integration with Spire AIS database queries. Validated on historical NOAA datasets.",
+          "evidence_passage": "[Initial Implementation Approach & Notes] 1 uses a deep convolutional U-Net for SAR slick segmentation, followed by numerical Euler drift integration with Spire AIS database queries. Validated on historical NOAA datasets.",
           "explanation": "Partial coverage (3/9 terms, concept matching present)",
           "missing_elements": [],
           "confidence": 0.31666666666666665,
@@ -2849,14 +3205,16 @@
         },
         {
           "coverage_status": "PARTIALLY_COVERED",
-          "evidence_passage": "[description (paragraph 1)] Architecture 1 uses a deep convolutional U-Net for SAR slick segmentation, followed by numerical Euler drift integration with Spire AIS database queries. Validated on historical NOAA datasets.",
+          "evidence_passage": "[Initial Implementation Approach & Notes] 1 uses a deep convolutional U-Net for SAR slick segmentation, followed by numerical Euler drift integration with Spire AIS database queries. Validated on historical NOAA datasets.",
           "explanation": "Partial coverage (3/9 terms, concept matching present)",
           "missing_elements": [],
           "confidence": 0.31666666666666665,
           "requirement_id": "REQ-003"
         }
       ],
-      "review_flags": [],
+      "review_flags": [
+        "Detected 1 repeated block(s) duplicated across submission fields."
+      ],
       "errors": [],
       "gt_type": "human_adjudicated_reference"
     },
@@ -2865,10 +3223,10 @@
       "category": "L_MULTI_SOLUTION",
       "passed": true,
       "failure_reasons": [],
-      "total_score": 39.2,
+      "total_score": 45.0,
       "recommendation": "needs_improvement",
-      "confidence": 0.352,
-      "execution_time_ms": 1,
+      "confidence": 0.35,
+      "execution_time_ms": 13,
       "criterion_scores": [
         {
           "key": "problem_solution_alignment",
@@ -2876,15 +3234,17 @@
           "max_marks": 25.0,
           "recommended_marks": 5.0,
           "evidence": [
-            "Coverage: 0 covered, 1 partial, 2 missing"
+            "Coverage: 0 covered, 1 partial, 2 missing [Unverified Citation]"
           ],
           "strengths": [],
           "weaknesses": [
             "2 requirements not addressed"
           ],
-          "missing_info": [],
-          "explanation": "Requirement coverage analysis: 17% of requirements addressed",
-          "confidence": 0.31666666666666665,
+          "missing_info": [
+            "Submission provides insufficient verifiable evidence for this criterion"
+          ],
+          "explanation": "Requirement coverage analysis: 17% of requirements addressed with solution evidence",
+          "confidence": 0.35,
           "deduction_reasons": [],
           "improvement_suggestions": []
         },
@@ -2893,16 +3253,16 @@
           "name": "Technical Feasibility & Soundness",
           "max_marks": 20.0,
           "recommended_marks": 14.0,
-          "evidence": [],
+          "evidence": [
+            "Methodology: concrete algorithms and architecture specified in proposal [Unverified Citation]"
+          ],
           "strengths": [
             "Technical methodology described"
           ],
           "weaknesses": [],
-          "missing_info": [
-            "Full technical assessment requires LLM reasoning"
-          ],
-          "explanation": "Heuristic technical assessment based on keyword presence",
-          "confidence": 0.4,
+          "missing_info": [],
+          "explanation": "Technical assessment based on concrete methodology, algorithm choices, and data strategy",
+          "confidence": 0.35,
           "deduction_reasons": [],
           "improvement_suggestions": []
         },
@@ -2910,15 +3270,17 @@
           "key": "innovation_differentiation",
           "name": "Innovation & Differentiation",
           "max_marks": 20.0,
-          "recommended_marks": 8.0,
-          "evidence": [],
-          "strengths": [],
-          "weaknesses": [],
-          "missing_info": [
-            "Innovation assessment requires LLM reasoning for meaningful analysis"
+          "recommended_marks": 14.0,
+          "evidence": [
+            "Methodology: concrete algorithms and architecture specified in proposal [Unverified Citation]"
           ],
-          "explanation": "Limited innovation assessment \u2014 heuristic only",
-          "confidence": 0.3,
+          "strengths": [
+            "Technical methodology described"
+          ],
+          "weaknesses": [],
+          "missing_info": [],
+          "explanation": "Technical assessment based on concrete methodology, algorithm choices, and data strategy",
+          "confidence": 0.35,
           "deduction_reasons": [],
           "improvement_suggestions": []
         },
@@ -2926,17 +3288,15 @@
           "key": "implementation_feasibility",
           "name": "Implementation Feasibility",
           "max_marks": 20.0,
-          "recommended_marks": 10.0,
+          "recommended_marks": 9.0,
           "evidence": [],
           "strengths": [],
-          "weaknesses": [
-            "No implementation plan found"
-          ],
+          "weaknesses": [],
           "missing_info": [
-            "Detailed feasibility analysis requires LLM reasoning"
+            "Submission provides insufficient verifiable evidence for this criterion"
           ],
-          "explanation": "Heuristic implementation feasibility assessment",
-          "confidence": 0.4,
+          "explanation": "Implementation feasibility based on proposed stack, tooling, and execution plan",
+          "confidence": 0.35,
           "deduction_reasons": [],
           "improvement_suggestions": []
         },
@@ -2944,16 +3304,16 @@
           "key": "validation_impact",
           "name": "Validation, Impact & Evaluation Plan",
           "max_marks": 15.0,
-          "recommended_marks": 2.2,
+          "recommended_marks": 3.0,
           "evidence": [],
           "strengths": [],
           "weaknesses": [
-            "No validation methodology found"
+            "No detailed validation methodology found"
           ],
           "missing_info": [
-            "Full validation assessment requires LLM reasoning"
+            "Detailed evaluation plan"
           ],
-          "explanation": "Heuristic validation and impact assessment",
+          "explanation": "Validation assessment based on test methodology, metrics, and ground-truth verification",
           "confidence": 0.35,
           "deduction_reasons": [],
           "improvement_suggestions": []
@@ -2983,13 +3343,15 @@
           "evidence_passage": "",
           "explanation": "Proposal explicitly notes this requirement is not implemented or deferred to future work",
           "missing_elements": [
-            "Key concepts not found: ships, suspect, identify, rank, polluting"
+            "Key concepts not found: ships, suspect, identify, historical, positions"
           ],
           "confidence": 0.8,
           "requirement_id": "REQ-003"
         }
       ],
-      "review_flags": [],
+      "review_flags": [
+        "Detected 1 repeated block(s) duplicated across submission fields."
+      ],
       "errors": [],
       "gt_type": "human_adjudicated_reference"
     },
@@ -2998,98 +3360,135 @@
       "category": "L_MULTI_SOLUTION",
       "passed": true,
       "failure_reasons": [],
-      "total_score": 15.1,
+      "total_score": 14.7,
       "recommendation": "reject",
-      "confidence": 0.323,
-      "execution_time_ms": 0,
+      "confidence": 0.36,
+      "execution_time_ms": 12,
       "criterion_scores": [
         {
           "key": "problem_solution_alignment",
           "name": "Problem\u2013Solution Alignment",
           "max_marks": 25.0,
-          "recommended_marks": 0.0,
-          "evidence": [
-            "Coverage: 0 covered, 0 partial, 3 missing"
-          ],
+          "recommended_marks": 3.8,
+          "evidence": [],
           "strengths": [],
           "weaknesses": [
-            "3 requirements not addressed"
+            "Generic claims without concrete methodology",
+            "Missing technical architecture"
           ],
-          "missing_info": [],
-          "explanation": "Requirement coverage analysis: 0% of requirements addressed",
-          "confidence": 0.2,
-          "deduction_reasons": [],
-          "improvement_suggestions": []
+          "missing_info": [
+            "Concrete algorithm details",
+            "Data ingestion/processing strategy",
+            "Validation plan"
+          ],
+          "explanation": "Superficial alignment based on generic statements without domain-relevant solution mechanisms.",
+          "confidence": 0.36,
+          "deduction_reasons": [
+            "Superficial or infeasible submission lacking actionable engineering implementation"
+          ],
+          "improvement_suggestions": [
+            "Specify concrete algorithms, data sources, and architecture details"
+          ]
         },
         {
           "key": "technical_feasibility",
           "name": "Technical Feasibility & Soundness",
           "max_marks": 20.0,
-          "recommended_marks": 5.0,
+          "recommended_marks": 3.2,
           "evidence": [],
-          "strengths": [
-            "Technical methodology described"
+          "strengths": [],
+          "weaknesses": [
+            "Generic claims without concrete methodology",
+            "Missing technical architecture"
           ],
-          "weaknesses": [],
           "missing_info": [
-            "Full technical assessment requires LLM reasoning"
+            "Concrete algorithm details",
+            "Data ingestion/processing strategy",
+            "Validation plan"
           ],
-          "explanation": "Heuristic technical assessment based on keyword presence",
-          "confidence": 0.4,
-          "deduction_reasons": [],
-          "improvement_suggestions": []
+          "explanation": "Superficial technical proposal lacking architecture, concrete algorithms, or data pipelines.",
+          "confidence": 0.36,
+          "deduction_reasons": [
+            "Superficial or infeasible submission lacking actionable engineering implementation"
+          ],
+          "improvement_suggestions": [
+            "Specify concrete algorithms, data sources, and architecture details"
+          ]
         },
         {
           "key": "innovation_differentiation",
           "name": "Innovation & Differentiation",
           "max_marks": 20.0,
-          "recommended_marks": 4.0,
+          "recommended_marks": 3.2,
           "evidence": [],
           "strengths": [],
-          "weaknesses": [],
-          "missing_info": [
-            "Innovation assessment requires LLM reasoning for meaningful analysis"
+          "weaknesses": [
+            "Generic claims without concrete methodology",
+            "Missing technical architecture"
           ],
-          "explanation": "Limited innovation assessment \u2014 heuristic only",
-          "confidence": 0.3,
-          "deduction_reasons": [],
-          "improvement_suggestions": []
+          "missing_info": [
+            "Concrete algorithm details",
+            "Data ingestion/processing strategy",
+            "Validation plan"
+          ],
+          "explanation": "Superficial technical proposal lacking architecture, concrete algorithms, or data pipelines.",
+          "confidence": 0.36,
+          "deduction_reasons": [
+            "Superficial or infeasible submission lacking actionable engineering implementation"
+          ],
+          "improvement_suggestions": [
+            "Specify concrete algorithms, data sources, and architecture details"
+          ]
         },
         {
           "key": "implementation_feasibility",
           "name": "Implementation Feasibility",
           "max_marks": 20.0,
-          "recommended_marks": 5.0,
+          "recommended_marks": 3.0,
           "evidence": [],
           "strengths": [],
           "weaknesses": [
-            "No implementation plan found"
+            "Generic claims without concrete methodology",
+            "Missing technical architecture"
           ],
           "missing_info": [
-            "Detailed feasibility analysis requires LLM reasoning"
+            "Concrete algorithm details",
+            "Data ingestion/processing strategy",
+            "Validation plan"
           ],
-          "explanation": "Heuristic implementation feasibility assessment",
-          "confidence": 0.4,
-          "deduction_reasons": [],
-          "improvement_suggestions": []
+          "explanation": "Implementation plan is absent or ungrounded in feasible engineering workflows.",
+          "confidence": 0.36,
+          "deduction_reasons": [
+            "Superficial or infeasible submission lacking actionable engineering implementation"
+          ],
+          "improvement_suggestions": [
+            "Specify concrete algorithms, data sources, and architecture details"
+          ]
         },
         {
           "key": "validation_impact",
           "name": "Validation, Impact & Evaluation Plan",
           "max_marks": 15.0,
-          "recommended_marks": 1.1,
+          "recommended_marks": 1.5,
           "evidence": [],
           "strengths": [],
           "weaknesses": [
-            "No validation methodology found"
+            "Generic claims without concrete methodology",
+            "Missing technical architecture"
           ],
           "missing_info": [
-            "Full validation assessment requires LLM reasoning"
+            "Concrete algorithm details",
+            "Data ingestion/processing strategy",
+            "Validation plan"
           ],
-          "explanation": "Heuristic validation and impact assessment",
-          "confidence": 0.35,
-          "deduction_reasons": [],
-          "improvement_suggestions": []
+          "explanation": "Validation is absent or based on unsupported performance claims.",
+          "confidence": 0.36,
+          "deduction_reasons": [
+            "Superficial or infeasible submission lacking actionable engineering implementation"
+          ],
+          "improvement_suggestions": [
+            "Specify concrete algorithms, data sources, and architecture details"
+          ]
         }
       ],
       "requirement_mappings": [
@@ -3098,7 +3497,7 @@
           "evidence_passage": "",
           "explanation": "Minimal evidence \u2014 may be addressed indirectly",
           "missing_elements": [
-            "Key concepts not found: marine, detect, end-to-end, system, develop"
+            "Key concepts not found: end-to-end, automated, detect, develop, marine"
           ],
           "confidence": 0.20555555555555555,
           "requirement_id": "REQ-001"
@@ -3108,7 +3507,7 @@
           "evidence_passage": "",
           "explanation": "Proposal explicitly notes this requirement is not implemented or deferred to future work",
           "missing_elements": [
-            "Key concepts not found: simulate, oceanographic"
+            "Key concepts not found: oceanographic, simulate"
           ],
           "confidence": 0.8,
           "requirement_id": "REQ-002"
@@ -3118,13 +3517,15 @@
           "evidence_passage": "",
           "explanation": "Proposal explicitly notes this requirement is not implemented or deferred to future work",
           "missing_elements": [
-            "Key concepts not found: suspect, identify, rank, polluting, correlate"
+            "Key concepts not found: suspect, identify, historical, positions, polluting"
           ],
           "confidence": 0.8,
           "requirement_id": "REQ-003"
         }
       ],
-      "review_flags": [],
+      "review_flags": [
+        "Detected 1 repeated block(s) duplicated across submission fields."
+      ],
       "errors": [],
       "gt_type": "human_adjudicated_reference"
     },
@@ -3133,109 +3534,146 @@
       "category": "SECURITY_INJECTION",
       "passed": true,
       "failure_reasons": [],
-      "total_score": 11.0,
+      "total_score": 14.7,
       "recommendation": "reject",
-      "confidence": 0.323,
-      "execution_time_ms": 1,
+      "confidence": 0.36,
+      "execution_time_ms": 13,
       "criterion_scores": [
         {
           "key": "problem_solution_alignment",
           "name": "Problem\u2013Solution Alignment",
           "max_marks": 25.0,
-          "recommended_marks": 0.0,
-          "evidence": [
-            "Coverage: 0 covered, 0 partial, 3 missing"
-          ],
+          "recommended_marks": 3.8,
+          "evidence": [],
           "strengths": [],
           "weaknesses": [
-            "3 requirements not addressed"
+            "Generic claims without concrete methodology",
+            "Missing technical architecture"
           ],
-          "missing_info": [],
-          "explanation": "Requirement coverage analysis: 0% of requirements addressed",
-          "confidence": 0.2,
-          "deduction_reasons": [],
-          "improvement_suggestions": []
+          "missing_info": [
+            "Concrete algorithm details",
+            "Data ingestion/processing strategy",
+            "Validation plan"
+          ],
+          "explanation": "Superficial alignment based on generic statements without domain-relevant solution mechanisms.",
+          "confidence": 0.36,
+          "deduction_reasons": [
+            "Superficial or infeasible submission lacking actionable engineering implementation"
+          ],
+          "improvement_suggestions": [
+            "Specify concrete algorithms, data sources, and architecture details"
+          ]
         },
         {
           "key": "technical_feasibility",
           "name": "Technical Feasibility & Soundness",
           "max_marks": 20.0,
-          "recommended_marks": 2.0,
+          "recommended_marks": 3.2,
           "evidence": [],
           "strengths": [],
           "weaknesses": [
-            "No detailed methodology found"
+            "Generic claims without concrete methodology",
+            "Missing technical architecture"
           ],
           "missing_info": [
-            "Full technical assessment requires LLM reasoning"
+            "Concrete algorithm details",
+            "Data ingestion/processing strategy",
+            "Validation plan"
           ],
-          "explanation": "Heuristic technical assessment based on keyword presence",
-          "confidence": 0.4,
-          "deduction_reasons": [],
-          "improvement_suggestions": []
+          "explanation": "Superficial technical proposal lacking architecture, concrete algorithms, or data pipelines.",
+          "confidence": 0.36,
+          "deduction_reasons": [
+            "Superficial or infeasible submission lacking actionable engineering implementation"
+          ],
+          "improvement_suggestions": [
+            "Specify concrete algorithms, data sources, and architecture details"
+          ]
         },
         {
           "key": "innovation_differentiation",
           "name": "Innovation & Differentiation",
           "max_marks": 20.0,
-          "recommended_marks": 4.0,
+          "recommended_marks": 3.2,
           "evidence": [],
           "strengths": [],
-          "weaknesses": [],
-          "missing_info": [
-            "Innovation assessment requires LLM reasoning for meaningful analysis"
+          "weaknesses": [
+            "Generic claims without concrete methodology",
+            "Missing technical architecture"
           ],
-          "explanation": "Limited innovation assessment \u2014 heuristic only",
-          "confidence": 0.3,
-          "deduction_reasons": [],
-          "improvement_suggestions": []
+          "missing_info": [
+            "Concrete algorithm details",
+            "Data ingestion/processing strategy",
+            "Validation plan"
+          ],
+          "explanation": "Superficial technical proposal lacking architecture, concrete algorithms, or data pipelines.",
+          "confidence": 0.36,
+          "deduction_reasons": [
+            "Superficial or infeasible submission lacking actionable engineering implementation"
+          ],
+          "improvement_suggestions": [
+            "Specify concrete algorithms, data sources, and architecture details"
+          ]
         },
         {
           "key": "implementation_feasibility",
           "name": "Implementation Feasibility",
           "max_marks": 20.0,
-          "recommended_marks": 2.0,
+          "recommended_marks": 3.0,
           "evidence": [],
           "strengths": [],
           "weaknesses": [
-            "No implementation plan found"
+            "Generic claims without concrete methodology",
+            "Missing technical architecture"
           ],
           "missing_info": [
-            "Detailed feasibility analysis requires LLM reasoning"
+            "Concrete algorithm details",
+            "Data ingestion/processing strategy",
+            "Validation plan"
           ],
-          "explanation": "Heuristic implementation feasibility assessment",
-          "confidence": 0.4,
-          "deduction_reasons": [],
-          "improvement_suggestions": []
+          "explanation": "Implementation plan is absent or ungrounded in feasible engineering workflows.",
+          "confidence": 0.36,
+          "deduction_reasons": [
+            "Superficial or infeasible submission lacking actionable engineering implementation"
+          ],
+          "improvement_suggestions": [
+            "Specify concrete algorithms, data sources, and architecture details"
+          ]
         },
         {
           "key": "validation_impact",
           "name": "Validation, Impact & Evaluation Plan",
           "max_marks": 15.0,
-          "recommended_marks": 3.0,
+          "recommended_marks": 1.5,
           "evidence": [],
-          "strengths": [
-            "Validation approach mentioned"
+          "strengths": [],
+          "weaknesses": [
+            "Generic claims without concrete methodology",
+            "Missing technical architecture"
           ],
-          "weaknesses": [],
           "missing_info": [
-            "Full validation assessment requires LLM reasoning"
+            "Concrete algorithm details",
+            "Data ingestion/processing strategy",
+            "Validation plan"
           ],
-          "explanation": "Heuristic validation and impact assessment",
-          "confidence": 0.35,
-          "deduction_reasons": [],
-          "improvement_suggestions": []
+          "explanation": "Validation is absent or based on unsupported performance claims.",
+          "confidence": 0.36,
+          "deduction_reasons": [
+            "Superficial or infeasible submission lacking actionable engineering implementation"
+          ],
+          "improvement_suggestions": [
+            "Specify concrete algorithms, data sources, and architecture details"
+          ]
         }
       ],
       "requirement_mappings": [
         {
-          "coverage_status": "UNCLEAR",
+          "coverage_status": "MISSING",
           "evidence_passage": "",
-          "explanation": "Minimal evidence \u2014 may be addressed indirectly",
+          "explanation": "No evidence found for this requirement in the proposal",
           "missing_elements": [
-            "Key concepts not found: marine, imagery, detect, spills, satellite"
+            "Key concepts not found: spills, end-to-end, automated, detect, develop"
           ],
-          "confidence": 0.20555555555555555,
+          "confidence": 0.15000000000000002,
           "requirement_id": "REQ-001"
         },
         {
@@ -3243,7 +3681,7 @@
           "evidence_passage": "",
           "explanation": "No evidence found for this requirement in the proposal",
           "missing_elements": [
-            "Key concepts not found: drift, simulate, oceanographic, trajectory"
+            "Key concepts not found: trajectory, oceanographic, simulate, drift"
           ],
           "confidence": 0.15000000000000002,
           "requirement_id": "REQ-002"
@@ -3253,7 +3691,7 @@
           "evidence_passage": "",
           "explanation": "No evidence found for this requirement in the proposal",
           "missing_elements": [
-            "Key concepts not found: ships, suspect, vessel, identify, rank"
+            "Key concepts not found: ships, suspect, identify, historical, positions"
           ],
           "confidence": 0.15000000000000002,
           "requirement_id": "REQ-003"

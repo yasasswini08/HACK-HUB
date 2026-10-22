@@ -40,11 +40,16 @@ const aiEvaluationService = require("../services/aiEvaluationService");
 const generateAIReport = async (req, res, next) => {
   try {
     const { hackathonId, teamId } = req.params;
+    const { roundId, roundNumber } = { ...req.query, ...req.body };
+    const options = {};
+    if (roundId) options.roundId = roundId;
+    if (roundNumber) options.roundNumber = Number(roundNumber);
 
     const report = await aiEvaluationService.generateAIReport(
       hackathonId,
       teamId,
-      req.user
+      req.user,
+      options
     );
 
     res.status(201).json({
@@ -71,10 +76,15 @@ const generateAIReport = async (req, res, next) => {
 const generateAllAIReports = async (req, res, next) => {
   try {
     const { hackathonId } = req.params;
+    const { roundId, roundNumber } = { ...req.query, ...req.body };
+    const options = {};
+    if (roundId) options.roundId = roundId;
+    if (roundNumber) options.roundNumber = Number(roundNumber);
 
     const summary = await aiEvaluationService.generateAllAIReports(
       hackathonId,
-      req.user
+      req.user,
+      options
     );
 
     res.status(200).json({
@@ -107,11 +117,16 @@ const generateAllAIReports = async (req, res, next) => {
 const regenerateAIReport = async (req, res, next) => {
   try {
     const { hackathonId, teamId } = req.params;
+    const { roundId, roundNumber } = { ...req.query, ...req.body };
+    const options = {};
+    if (roundId) options.roundId = roundId;
+    if (roundNumber) options.roundNumber = Number(roundNumber);
 
     const report = await aiEvaluationService.regenerateAIReport(
       hackathonId,
       teamId,
-      req.user
+      req.user,
+      options
     );
 
     res.status(200).json({
@@ -139,11 +154,16 @@ const regenerateAIReport = async (req, res, next) => {
 const getAIReport = async (req, res, next) => {
   try {
     const { hackathonId, teamId } = req.params;
+    const { roundId, roundNumber } = req.query;
+    const options = {};
+    if (roundId) options.roundId = roundId;
+    if (roundNumber) options.roundNumber = Number(roundNumber);
 
     const report = await aiEvaluationService.getAIReport(
       hackathonId,
       teamId,
-      req.user
+      req.user,
+      options
     );
 
     // Report not yet generated — valid pre-evaluation state
@@ -181,10 +201,15 @@ const getAIReport = async (req, res, next) => {
 const getLeaderboard = async (req, res, next) => {
   try {
     const { hackathonId } = req.params;
+    const { roundId, roundNumber } = req.query;
+    const options = {};
+    if (roundId) options.roundId = roundId;
+    if (roundNumber) options.roundNumber = Number(roundNumber);
 
     const leaderboard = await aiEvaluationService.getLeaderboard(
       hackathonId,
-      req.user
+      req.user,
+      options
     );
 
     res.status(200).json({

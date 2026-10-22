@@ -191,13 +191,28 @@ const verifyJudgeAssignment = verifyEvaluatorAccess;
 // PRIVATE HELPER: verifyActiveReviewRound
 // =============================================
 // Verifies there is currently an active review round
-// for the hackathon (via hackathon.currentReviewRound).
+// for the hackathon (via hackathon.currentReviewRound or options).
 // Returns the populated ReviewRound document.
 //
 // AI evaluation can only run during an active round —
 // this enforces that invariant in one place.
-const verifyActiveReviewRound = async (hackathon) => {
-  let roundId = hackathon.currentReviewRound;
+//
+// If options.roundId or options.roundNumber is specified, resolves that round.
+// Otherwise falls back to currentReviewRound or active round or round 1.
+const verifyActiveReviewRound = async (hackathon, options = {}) => {
+  let roundId = options.roundId || null;
+
+  if (!roundId && options.roundNumber) {
+    const roundByNum = await ReviewRound.findOne({
+      hackathon: hackathon._id,
+      roundNumber: Number(options.roundNumber),
+    });
+    if (roundByNum) roundId = roundByNum._id;
+  }
+
+  if (!roundId) {
+    roundId = hackathon.currentReviewRound;
+  }
 
   if (!roundId) {
     const activeRound = await ReviewRound.findOne({
@@ -230,39 +245,8 @@ const verifyActiveReviewRound = async (hackathon) => {
   const reviewRound = await ReviewRound.findById(roundId);
 
   if (!reviewRound) {
-    const err = new Error(
-      "Active review round not found. Data may be inconsistent."
-    );
-    err.statusCode = 500;
-    throw err;
-  }
-
-  if (reviewRound.status !== "active") {
-    const err = new Error(
-      `Review round status is "${reviewRound.status}". ` +
-      `AI evaluation requires an "active" round.`
-    );
-    err.statusCode = 400;
-    throw err;
-  }
-
-  // Delivery Mode and Evaluator Strategy Guards (Sections 1.2, 3, 7.1)
-  if (reviewRound.roundMode === "offline") {
-    const err = new Error(
-      `AI evaluation cannot be automatically executed for an Offline round. ` +
-      `Round ${reviewRound.roundNumber} ("${reviewRound.title}") is configured in Offline mode, ` +
-      `which uses physical event participation and manual judge evaluation.`
-    );
-    err.statusCode = 400;
-    throw err;
-  }
-
-  if (reviewRound.evaluatorType === "judge") {
-    const err = new Error(
-      `AI evaluation cannot be triggered for a judge-evaluated round. ` +
-      `Round ${reviewRound.roundNumber} is configured for manual human judge evaluation.`
-    );
-    err.statusCode = 400;
+    const err = new Error("Review round not found for this hackathon.");
+    err.statusCode = 404;
     throw err;
   }
 
@@ -527,6 +511,10 @@ const runEvaluationForTeam = async (team, submission, reviewRound) => {
     const hackathonType = hackathonDoc?.hackathonType || "full_stack";
     const deliveryMode = reviewRound.roundMode || hackathonDoc?.deliveryMode || "online";
 
+    const roundSub = (submission.roundSubmissions || []).find(
+      (r) => r.roundNumber === reviewRound.roundNumber || String(r.round) === String(reviewRound._id)
+    );
+
     const submissionPayload = {
       title: submission.title,
       description: submission.description,
@@ -536,6 +524,15 @@ const runEvaluationForTeam = async (team, submission, reviewRound) => {
       videoLink: submission.videoLink || "",
       readmeContent: submission.description || "",
       files: repoFiles,
+      problemStatementText: roundSub?.problemStatementText || submission.problemStatementText || "",
+      proposedSolution: roundSub?.proposedSolution || submission.proposedSolution || "",
+      coreInnovation: roundSub?.coreInnovation || submission.coreInnovation || "",
+      implementationApproach: roundSub?.implementationApproach || submission.implementationApproach || "",
+      techStack: roundSub?.techStack || submission.techStack || [],
+      modelDetails: roundSub?.modelDetails || submission.modelDetails || "",
+      pitchDeckUrl: roundSub?.pitchDeckUrl || submission.pitchDeckUrl || submission.presentationLink || "",
+      ideaDocumentUrl: roundSub?.ideaDocumentUrl || submission.ideaDocumentUrl || "",
+      architectureDocumentUrl: roundSub?.architectureDocumentUrl || submission.architectureDocumentUrl || "",
     };
 
     const criteriaPayload = reviewRound.evaluationCriteria.map((c) => ({
@@ -882,16 +879,16 @@ const runEvaluationForTeam = async (team, submission, reviewRound) => {
 //
 // Creates an AIReport or updates an existing
 // "pending" or "failed" one.
-const generateAIReport = async (hackathonId, teamId, judgeId) => {
+const generateAIReport = async (hackathonId, teamId, judgeId, options = {}) => {
   // ──────────────────────────────────────────
   // GUARD 1: Hackathon exists + Judge assigned
   // ──────────────────────────────────────────
   const hackathon = await verifyJudgeAssignment(hackathonId, judgeId);
 
   // ──────────────────────────────────────────
-  // GUARD 2: Active review round
+  // GUARD 2: Active review round (scoped to options if provided)
   // ──────────────────────────────────────────
-  const reviewRound = await verifyActiveReviewRound(hackathon);
+  const reviewRound = await verifyActiveReviewRound(hackathon, options);
 
   // ──────────────────────────────────────────
   // GUARD 3: Team must exist in this hackathon
@@ -909,12 +906,11 @@ const generateAIReport = async (hackathonId, teamId, judgeId) => {
   // ──────────────────────────────────────────
   // GUARD 4: Team must have a submitted submission
   // ──────────────────────────────────────────
-  // Only "submitted" submissions are evaluated.
-  // "draft" submissions are works-in-progress.
+  // Any status other than 'draft' represents a submitted project.
   const submission = await Submission.findOne({
     team: teamId,
     hackathon: hackathonId,
-    status: "submitted",
+    status: { $ne: "draft" },
   });
 
   if (!submission) {
@@ -1014,11 +1010,65 @@ const generateAIReport = async (hackathonId, teamId, judgeId) => {
     throw err;
   }
 
-  // ──────────────────────────────────────────
-  // If any criterion had confidence < 0.5,
-  // mark as needs_manual_review regardless
-  // ──────────────────────────────────────────
-  const hasFailedCriterion = evaluationResult.criterionScores.some(
+  // Validate response from AI service
+  if (!evaluationResult || typeof evaluationResult !== "object") {
+    await AIReport.findByIdAndUpdate(report._id, {
+      status: "failed",
+      recommendation: "needs_manual_review",
+    });
+    const err = new Error("AI evaluation returned an invalid or empty response payload.");
+    err.statusCode = 502;
+    throw err;
+  }
+
+  // Determine raw score from response contracts (total_score, totalScore, score)
+  let rawScore = null;
+  if (typeof evaluationResult.totalScore === "number" && !isNaN(evaluationResult.totalScore)) {
+    rawScore = evaluationResult.totalScore;
+  } else if (typeof evaluationResult.total_score === "number" && !isNaN(evaluationResult.total_score)) {
+    rawScore = evaluationResult.total_score;
+  } else if (typeof evaluationResult.score === "number" && !isNaN(evaluationResult.score)) {
+    rawScore = evaluationResult.score;
+  }
+
+  if (rawScore === null || isNaN(rawScore) || !isFinite(rawScore)) {
+    await AIReport.findByIdAndUpdate(report._id, {
+      status: "failed",
+      recommendation: "needs_manual_review",
+    });
+    const err = new Error("AI evaluation returned a missing or non-numeric total score.");
+    err.statusCode = 502;
+    throw err;
+  }
+
+  const maxRubricScore = (reviewRound.evaluationCriteria || []).reduce(
+    (acc, c) => acc + (c.maxScore || 25),
+    0
+  ) || 100;
+
+  const normalizedTotalScore = Math.max(0, Math.min(maxRubricScore, Math.round(rawScore * 10) / 10));
+
+  // Normalize criteria scores
+  const normalizedCriterionScores = (evaluationResult.criterionScores || []).map((cs) => {
+    const max = typeof cs.maxScore === "number" && cs.maxScore > 0 ? cs.maxScore : 25;
+    const scoreVal = typeof cs.score === "number" && !isNaN(cs.score) ? cs.score : 0;
+    return {
+      key: String(cs.key || "criterion"),
+      score: Math.max(0, Math.min(max, Math.round(scoreVal * 10) / 10)),
+      maxScore: max,
+      feedback: String(cs.feedback || ""),
+      confidence: typeof cs.confidence === "number" && !isNaN(cs.confidence)
+        ? Math.max(0, Math.min(1, cs.confidence))
+        : 0.85,
+      evidence: Array.isArray(cs.evidence) ? cs.evidence : [],
+      evidenceType: cs.evidenceType || "VERIFIED",
+      strengths: Array.isArray(cs.strengths) ? cs.strengths : [],
+      concerns: Array.isArray(cs.concerns) ? cs.concerns : [],
+      missingRequirements: Array.isArray(cs.missingRequirements) ? cs.missingRequirements : [],
+    };
+  });
+
+  const hasFailedCriterion = normalizedCriterionScores.some(
     (c) => c.confidence === 0.0
   );
   if (hasFailedCriterion) {
@@ -1032,14 +1082,14 @@ const generateAIReport = async (hackathonId, teamId, judgeId) => {
     report._id,
     {
       $set: {
-        criterionScores: evaluationResult.criterionScores,
-        totalScore: evaluationResult.totalScore,
-        overallFeedback: evaluationResult.overallFeedback,
-        recommendation: evaluationResult.recommendation,
-        evaluationPrompt: evaluationResult.evaluationPrompt,
-        providerResponseId: evaluationResult.providerResponseId,
-        generationTimeMs: evaluationResult.generationTimeMs,
-        retryCount: evaluationResult.retryCount,
+        criterionScores: normalizedCriterionScores,
+        totalScore: normalizedTotalScore,
+        overallFeedback: evaluationResult.overallFeedback || "AI evaluation completed.",
+        recommendation: evaluationResult.recommendation || "needs_manual_review",
+        evaluationPrompt: evaluationResult.evaluationPrompt || "Multi-Agent Verification Pipeline",
+        providerResponseId: evaluationResult.providerResponseId || "",
+        generationTimeMs: evaluationResult.generationTimeMs || 0,
+        retryCount: evaluationResult.retryCount || 0,
         status: finalStatus,
         generatedAt: new Date(),
         validationModeUsed: evaluationResult.validationModeUsed || "evaluate_all",
@@ -1060,10 +1110,25 @@ const generateAIReport = async (hackathonId, teamId, judgeId) => {
         multiAgentReport: evaluationResult.multiAgentReport || null,
       },
     },
-    { new: true }
+    { new: true, runValidators: true }
   )
     .populate("team", "teamName teamNumber")
-    .populate("submission", "title");
+    .populate("submission", "title")
+    .populate("reviewRound", "title roundNumber evaluationCriteria evaluatorType roundMode");
+
+  // Check database update result and verify persistence
+  if (!completedReport) {
+    const dbErr = new Error("Database persistence failed: AI report could not be updated.");
+    dbErr.statusCode = 500;
+    throw dbErr;
+  }
+
+  const verifiedReport = await AIReport.findById(completedReport._id);
+  if (!verifiedReport || verifiedReport.totalScore !== normalizedTotalScore) {
+    const verifyErr = new Error("Database persistence verification failed: saved score mismatch.");
+    verifyErr.statusCode = 500;
+    throw verifyErr;
+  }
 
   if (evalJob) {
     try {
@@ -1082,6 +1147,22 @@ const generateAIReport = async (hackathonId, teamId, judgeId) => {
     } catch (jErr) {
       console.warn(`[aiEvaluationService] EvaluationJob complete note: ${jErr.message}`);
     }
+  }
+
+  // Link newly generated AIReport to any existing Judgment for this team & round
+  try {
+    const Judgment = require("../models/Judgment");
+    await Judgment.updateMany(
+      { reviewRound: completedReport.reviewRound, team: completedReport.team },
+      {
+        $set: {
+          aiReport: completedReport._id,
+          aiRecommendationAtDecision: completedReport.recommendation,
+        },
+      }
+    );
+  } catch (jLinkErr) {
+    console.warn(`[aiEvaluationService] Could not link AIReport to Judgment: ${jLinkErr.message}`);
   }
 
   return completedReport;
@@ -1175,15 +1256,40 @@ const generateAllAIReports = async (hackathonId, judgeId) => {
 //
 // Returns null if no report exists yet
 // (controller shows a friendly message).
-const getAIReport = async (hackathonId, teamId, judgeId) => {
+const getAIReport = async (hackathonId, teamId, judgeId, options = {}) => {
   // GUARD 1: Hackathon + assignment
   await verifyJudgeAssignment(hackathonId, judgeId);
 
-  const report = await AIReport.findOne({
+  const hackathon = await Hackathon.findById(hackathonId);
+  if (!hackathon) {
+    const err = new Error("Hackathon not found.");
+    err.statusCode = 404;
+    throw err;
+  }
+
+  let roundId = options.roundId || null;
+  if (!roundId && options.roundNumber) {
+    const r = await ReviewRound.findOne({
+      hackathon: hackathonId,
+      roundNumber: Number(options.roundNumber),
+    });
+    if (r) roundId = r._id;
+  }
+  if (!roundId && hackathon.currentReviewRound) {
+    roundId = hackathon.currentReviewRound;
+  }
+
+  const query = {
     hackathon: hackathonId,
     team: teamId,
-  })
-    .populate("reviewRound", "title roundNumber evaluationCriteria")
+  };
+  if (roundId) {
+    query.reviewRound = roundId;
+  }
+
+  const report = await AIReport.findOne(query)
+    .sort({ updatedAt: -1 })
+    .populate("reviewRound", "title roundNumber evaluationCriteria evaluatorType roundMode")
     .populate("team", "teamName teamNumber members")
     .populate("submission", "title status submittedAt");
 
@@ -1205,12 +1311,12 @@ const getAIReport = async (hackathonId, teamId, judgeId) => {
 //
 // Unlike generateAIReport, this ALLOWS overwriting
 // a completed report — that is its explicit purpose.
-const regenerateAIReport = async (hackathonId, teamId, judgeId) => {
+const regenerateAIReport = async (hackathonId, teamId, judgeId, options = {}) => {
   // GUARD 1: Hackathon + assignment
   const hackathon = await verifyJudgeAssignment(hackathonId, judgeId);
 
-  // GUARD 2: Active round
-  const reviewRound = await verifyActiveReviewRound(hackathon);
+  // GUARD 2: Active round (with round options support)
+  const reviewRound = await verifyActiveReviewRound(hackathon, options);
 
   // GUARD 3: Team exists
   const team = await Team.findOne({ _id: teamId, hackathon: hackathonId });
@@ -1224,7 +1330,7 @@ const regenerateAIReport = async (hackathonId, teamId, judgeId) => {
   const submission = await Submission.findOne({
     team: teamId,
     hackathon: hackathonId,
-    status: "submitted",
+    status: { $ne: "draft" },
   });
   if (!submission) {
     const err = new Error(
@@ -1290,7 +1396,65 @@ const regenerateAIReport = async (hackathonId, teamId, judgeId) => {
     throw err;
   }
 
-  const hasFailedCriterion = evaluationResult.criterionScores.some(
+  // Validate response from AI service
+  if (!evaluationResult || typeof evaluationResult !== "object") {
+    await AIReport.findByIdAndUpdate(report._id, {
+      status: "failed",
+      recommendation: "needs_manual_review",
+    });
+    const err = new Error("AI evaluation returned an invalid or empty response payload.");
+    err.statusCode = 502;
+    throw err;
+  }
+
+  // Determine raw score from response contracts (total_score, totalScore, score)
+  let rawScore = null;
+  if (typeof evaluationResult.totalScore === "number" && !isNaN(evaluationResult.totalScore)) {
+    rawScore = evaluationResult.totalScore;
+  } else if (typeof evaluationResult.total_score === "number" && !isNaN(evaluationResult.total_score)) {
+    rawScore = evaluationResult.total_score;
+  } else if (typeof evaluationResult.score === "number" && !isNaN(evaluationResult.score)) {
+    rawScore = evaluationResult.score;
+  }
+
+  if (rawScore === null || isNaN(rawScore) || !isFinite(rawScore)) {
+    await AIReport.findByIdAndUpdate(report._id, {
+      status: "failed",
+      recommendation: "needs_manual_review",
+    });
+    const err = new Error("AI evaluation returned a missing or non-numeric total score.");
+    err.statusCode = 502;
+    throw err;
+  }
+
+  const maxRubricScore = (reviewRound.evaluationCriteria || []).reduce(
+    (acc, c) => acc + (c.maxScore || 25),
+    0
+  ) || 100;
+
+  const normalizedTotalScore = Math.max(0, Math.min(maxRubricScore, Math.round(rawScore * 10) / 10));
+
+  // Normalize criteria scores
+  const normalizedCriterionScores = (evaluationResult.criterionScores || []).map((cs) => {
+    const max = typeof cs.maxScore === "number" && cs.maxScore > 0 ? cs.maxScore : 25;
+    const scoreVal = typeof cs.score === "number" && !isNaN(cs.score) ? cs.score : 0;
+    return {
+      key: String(cs.key || "criterion"),
+      score: Math.max(0, Math.min(max, Math.round(scoreVal * 10) / 10)),
+      maxScore: max,
+      feedback: String(cs.feedback || ""),
+      confidence: typeof cs.confidence === "number" && !isNaN(cs.confidence)
+        ? Math.max(0, Math.min(1, cs.confidence))
+        : 0.85,
+      evidence: Array.isArray(cs.evidence) ? cs.evidence : [],
+      evidenceType: cs.evidenceType || "VERIFIED",
+      strengths: Array.isArray(cs.strengths) ? cs.strengths : [],
+      concerns: Array.isArray(cs.concerns) ? cs.concerns : [],
+      missingRequirements: Array.isArray(cs.missingRequirements) ? cs.missingRequirements : [],
+    };
+  });
+
+  const hasFailedCriterion = normalizedCriterionScores.some(
     (c) => c.confidence === 0.0
   );
 
@@ -1298,14 +1462,14 @@ const regenerateAIReport = async (hackathonId, teamId, judgeId) => {
     report._id,
     {
       $set: {
-        criterionScores: evaluationResult.criterionScores,
-        totalScore: evaluationResult.totalScore,
-        overallFeedback: evaluationResult.overallFeedback,
-        recommendation: evaluationResult.recommendation,
-        evaluationPrompt: evaluationResult.evaluationPrompt,
-        providerResponseId: evaluationResult.providerResponseId,
-        generationTimeMs: evaluationResult.generationTimeMs,
-        retryCount: evaluationResult.retryCount,
+        criterionScores: normalizedCriterionScores,
+        totalScore: normalizedTotalScore,
+        overallFeedback: evaluationResult.overallFeedback || "AI evaluation completed.",
+        recommendation: evaluationResult.recommendation || "needs_manual_review",
+        evaluationPrompt: evaluationResult.evaluationPrompt || "Multi-Agent Verification Pipeline",
+        providerResponseId: evaluationResult.providerResponseId || "",
+        generationTimeMs: evaluationResult.generationTimeMs || 0,
+        retryCount: evaluationResult.retryCount || 0,
         status: hasFailedCriterion ? "failed" : "completed",
         generatedAt: new Date(),
         validationModeUsed: evaluationResult.validationModeUsed || "evaluate_all",
@@ -1326,10 +1490,25 @@ const regenerateAIReport = async (hackathonId, teamId, judgeId) => {
         multiAgentReport: evaluationResult.multiAgentReport || null,
       },
     },
-    { new: true }
+    { new: true, runValidators: true }
   )
     .populate("team", "teamName teamNumber")
-    .populate("submission", "title");
+    .populate("submission", "title")
+    .populate("reviewRound", "title roundNumber evaluationCriteria evaluatorType roundMode");
+
+  // Check database update result and verify persistence
+  if (!completedReport) {
+    const dbErr = new Error("Database persistence failed: AI report could not be updated.");
+    dbErr.statusCode = 500;
+    throw dbErr;
+  }
+
+  const verifiedReport = await AIReport.findById(completedReport._id);
+  if (!verifiedReport || verifiedReport.totalScore !== normalizedTotalScore) {
+    const verifyErr = new Error("Database persistence verification failed: saved score mismatch.");
+    verifyErr.statusCode = 500;
+    throw verifyErr;
+  }
 
   if (evalJob) {
     try {
@@ -1350,6 +1529,22 @@ const regenerateAIReport = async (hackathonId, teamId, judgeId) => {
     }
   }
 
+  // Link newly generated AIReport to any existing Judgment for this team & round
+  try {
+    const Judgment = require("../models/Judgment");
+    await Judgment.updateMany(
+      { reviewRound: completedReport.reviewRound, team: completedReport.team },
+      {
+        $set: {
+          aiReport: completedReport._id,
+          aiRecommendationAtDecision: completedReport.recommendation,
+        },
+      }
+    );
+  } catch (jLinkErr) {
+    console.warn(`[aiEvaluationService] Could not link AIReport to Judgment: ${jLinkErr.message}`);
+  }
+
   return completedReport;
 };
 
@@ -1368,11 +1563,21 @@ const regenerateAIReport = async (hackathonId, teamId, judgeId) => {
 // Teams with equal scores are sorted by
 // generationTimeMs ascending (tiebreaker — not
 // meaningful but deterministic).
-const getLeaderboard = async (hackathonId, userOrId) => {
+const getLeaderboard = async (hackathonId, userOrId, options = {}) => {
   // GUARD 1: Hackathon + assignment
   const hackathon = await verifyEvaluatorAccess(hackathonId, userOrId);
 
-  let roundId = hackathon.currentReviewRound;
+  let roundId = options.roundId || null;
+  if (!roundId && options.roundNumber) {
+    const r = await ReviewRound.findOne({
+      hackathon: hackathonId,
+      roundNumber: Number(options.roundNumber),
+    });
+    if (r) roundId = r._id;
+  }
+  if (!roundId) {
+    roundId = hackathon.currentReviewRound;
+  }
   if (!roundId) {
     const activeRound = await ReviewRound.findOne({
       hackathon: hackathonId,

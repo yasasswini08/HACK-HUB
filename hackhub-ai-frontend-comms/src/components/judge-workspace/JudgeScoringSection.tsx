@@ -92,6 +92,11 @@ export function JudgeScoringSection({
   const reviewRounds = roundsData?.reviewRounds || [];
   const allTeams = teamsData?.teams || [];
 
+  const currentRoundObj =
+    selectedRound ||
+    reviewRounds.find((r) => r.roundNumber === selectedRoundNumber) ||
+    reviewRounds[0];
+
   // Round qualification gate: team must have qualified for this round
   const eligibleTeams = useMemo(() => {
     return allTeams.filter((t) => {
@@ -133,7 +138,10 @@ export function JudgeScoringSection({
     data: aiData,
     isLoading: aiLoading,
     refetch: refetchAI,
-  } = useTeamAIReport(hackathonId, activeTeamId || undefined);
+  } = useTeamAIReport(hackathonId, activeTeamId || undefined, {
+    roundId: currentRoundObj?._id,
+    roundNumber: selectedRoundNumber,
+  });
 
   // Mutations
   const createMut = useCreateJudgment(hackathonId);
@@ -253,11 +261,6 @@ export function JudgeScoringSection({
     },
   ];
 
-  const currentRoundObj =
-    selectedRound ||
-    reviewRounds.find((r) => r.roundNumber === selectedRoundNumber) ||
-    reviewRounds[0];
-
   const activeRubric =
     currentRoundObj?.evaluationCriteria && currentRoundObj.evaluationCriteria.length > 0
       ? currentRoundObj.evaluationCriteria
@@ -317,6 +320,71 @@ export function JudgeScoringSection({
     (acc: number, c: any) => acc + (c.maxScore || 25),
     0
   );
+
+  // Evaluator type & configured weights from current review round
+  const roundEvaluatorType = currentRoundObj?.evaluatorType || "judge";
+  const humanWeight = currentRoundObj?.humanWeightPercent ?? 100;
+  const aiWeight = currentRoundObj?.aiWeightPercent ?? 0;
+
+  // Has the human judge submitted/saved or entered any non-zero rubric scores?
+  const hasHumanEvaluation =
+    isFinalized ||
+    existingJudgment?.status === "draft" ||
+    (existingJudgment?.totalScore !== undefined && existingJudgment?.totalScore !== null) ||
+    Object.values(criterionScores).some((s) => typeof s === "number" && s > 0);
+
+  const humanJudgeScore = existingJudgment?.totalScore ?? totalScore;
+  const hasAIScore = aiReport && typeof aiReport.totalScore === "number";
+
+  let displayedTotalScore: string | number = "—";
+  let displayedTotalStatus = "Awaiting judge evaluation";
+
+  if (roundEvaluatorType === "ai") {
+    if (isFinalized) {
+      displayedTotalScore = humanJudgeScore;
+      displayedTotalStatus = "Finalized (Override)";
+    } else if (hasAIScore) {
+      displayedTotalScore = aiReport.totalScore;
+      displayedTotalStatus = "AI Evaluated";
+    } else if (generateAIMut.isPending || aiLoading) {
+      displayedTotalScore = "—";
+      displayedTotalStatus = "Evaluating...";
+    } else {
+      displayedTotalScore = "—";
+      displayedTotalStatus = "Awaiting AI evaluation";
+    }
+  } else if (roundEvaluatorType === "hybrid") {
+    if (hasHumanEvaluation) {
+      if (hasAIScore) {
+        const weighted = Math.round(
+          ((humanJudgeScore * humanWeight) + (aiReport.totalScore * aiWeight)) / 100
+        );
+        displayedTotalScore = weighted;
+        displayedTotalStatus = isFinalized ? "Finalized (Hybrid)" : "Draft saved (Hybrid)";
+      } else {
+        displayedTotalScore = humanJudgeScore;
+        displayedTotalStatus = isFinalized ? "Finalized (Awaiting AI)" : "Draft saved (Awaiting AI)";
+      }
+    } else {
+      displayedTotalScore = "—";
+      displayedTotalStatus = "Awaiting judge evaluation";
+    }
+  } else {
+    // Standard "judge" round
+    if (isFinalized) {
+      displayedTotalScore = humanJudgeScore;
+      displayedTotalStatus = "Finalized";
+    } else if (existingJudgment?.status === "draft") {
+      displayedTotalScore = humanJudgeScore;
+      displayedTotalStatus = "Draft saved";
+    } else if (Object.values(criterionScores).some((s) => typeof s === "number" && s > 0)) {
+      displayedTotalScore = totalScore;
+      displayedTotalStatus = "In Progress";
+    } else {
+      displayedTotalScore = "—";
+      displayedTotalStatus = "Awaiting judge evaluation";
+    }
+  }
 
   // Counts for round summary strip
   const eligibleCount = eligibleTeams.length;
@@ -457,7 +525,11 @@ export function JudgeScoringSection({
   const handleRunAI = async () => {
     if (!activeTeamId) return;
     try {
-      await generateAIMut.mutateAsync(activeTeamId);
+      await generateAIMut.mutateAsync({
+        teamId: activeTeamId,
+        roundId: currentRoundObj?._id,
+        roundNumber: selectedRoundNumber,
+      });
       toast("AI evaluation completed successfully", "success");
       refetchAI();
     } catch (e) {
@@ -844,7 +916,7 @@ export function JudgeScoringSection({
                   <span>AI Evaluation</span>
                   {aiReport && (
                     <span className="ml-1 px-1.5 py-0.2 rounded-full text-[9px] bg-purple-100 text-purple-800">
-                      {aiReport.totalScore || "Report"}
+                      {typeof aiReport.totalScore === "number" ? aiReport.totalScore : "Report"}
                     </span>
                   )}
                 </button>
@@ -1151,7 +1223,7 @@ export function JudgeScoringSection({
                         </div>
                         <div className="flex items-center gap-3 font-mono text-xs">
                           <span className="font-bold text-purple-700 bg-purple-100 px-2.5 py-1 rounded-lg">
-                            Score: {aiReport.totalScore} / 100
+                            Score: {typeof aiReport.totalScore === "number" ? aiReport.totalScore : "N/A"} / 100
                           </span>
                           <Button
                             size="sm"
@@ -1447,8 +1519,22 @@ export function JudgeScoringSection({
 
             {/* Item 2: AI Evaluation */}
             <div className="flex items-center gap-3">
-              <div className="flex h-8 w-8 items-center justify-center rounded-full bg-purple-100 text-purple-700 shrink-0">
-                <Sparkles className="h-4 w-4" />
+              <div
+                className={cn(
+                  "flex h-8 w-8 items-center justify-center rounded-full shrink-0",
+                  generateAIMut.isPending || aiLoading
+                    ? "bg-purple-100 text-purple-600 animate-pulse"
+                    : aiReport
+                    ? "bg-purple-100 text-purple-700"
+                    : "bg-slate-100 text-slate-500"
+                )}
+              >
+                <Sparkles
+                  className={cn(
+                    "h-4 w-4",
+                    (generateAIMut.isPending || aiLoading) && "animate-spin"
+                  )}
+                />
               </div>
               <div>
                 <p className="text-[10px] font-medium text-slate-400">AI Evaluation</p>
@@ -1456,16 +1542,26 @@ export function JudgeScoringSection({
                   <span
                     className={cn(
                       "px-2 py-0.5 rounded-full text-xs font-semibold",
-                      aiReport
+                      generateAIMut.isPending || aiLoading
+                        ? "bg-purple-50 text-purple-700 border border-purple-200"
+                        : aiReport
                         ? "bg-purple-100 text-purple-800 border border-purple-200"
                         : "bg-slate-100 text-slate-600 border border-slate-200"
                     )}
                   >
-                    {aiReport ? "Completed" : "Not Run"}
+                    {generateAIMut.isPending || aiLoading
+                      ? "Evaluating..."
+                      : aiReport
+                      ? "Completed"
+                      : "Not Run"}
                   </span>
                   <span className="text-xs text-slate-500 hidden sm:inline">
-                    {aiReport
-                      ? `Score: ${aiReport.totalScore || 85} / 100`
+                    {generateAIMut.isPending || aiLoading
+                      ? "Running AI multi-agent evaluation..."
+                      : hasAIScore
+                      ? `Score: ${aiReport.totalScore} / 100`
+                      : aiReport
+                      ? "Evaluation completed"
                       : "Run AI evaluation to get insights"}
                   </span>
                 </div>
@@ -1481,14 +1577,10 @@ export function JudgeScoringSection({
                 <p className="text-[10px] font-medium text-slate-400">Total Score</p>
                 <div className="flex items-baseline gap-1.5 mt-0.5">
                   <span className="text-base sm:text-lg font-bold text-slate-900 font-mono">
-                    {totalScore} / {maxTotalScore}
+                    {displayedTotalScore} / {maxTotalScore}
                   </span>
-                  <span className="text-xs text-slate-400">
-                    {isFinalized
-                      ? "Finalized"
-                      : existingJudgment
-                      ? "Draft saved"
-                      : "Not evaluated yet"}
+                  <span className="text-xs text-slate-500 font-medium">
+                    {displayedTotalStatus}
                   </span>
                 </div>
               </div>

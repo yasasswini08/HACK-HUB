@@ -94,6 +94,7 @@ class MultiAgentOrchestrator:
                 submission_metadata={
                     "commitSha": request.target_commit_sha or "",
                     "githubLink": request.submission.get("githubLink", ""),
+                    "problemStatement": request.problem_statement,
                 },
                 corpus_submissions=request.corpus_submissions,
                 github_url=request.submission.get("githubLink"),
@@ -130,14 +131,9 @@ class MultiAgentOrchestrator:
                 report.critical_weaknesses = list(idea_rep.overall_weaknesses)
                 report.human_review_areas = list(idea_rep.review_flags)
 
-                if idea_rep.percentage >= 75:
-                    report.recommendation = "advance"
-                elif idea_rep.percentage >= 50:
-                    report.recommendation = "needs_manual_review"
-                elif idea_rep.percentage >= 25:
-                    report.recommendation = "needs_improvement"
-                else:
-                    report.recommendation = "at_risk"
+                report.recommendation = idea_rep.recommendation or (
+                    "advance" if idea_rep.percentage >= 65 else "needs_improvement" if idea_rep.percentage >= 35 else "reject"
+                )
 
                 report.problem_understanding.agent_status = AgentStatus.COMPLETED
                 report.problem_understanding.problem_summary = idea_rep.solution_summary

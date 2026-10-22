@@ -363,9 +363,21 @@ class OriginalityEngine:
         metadata: Dict[str, Any],
         corpus_submissions: List[Dict[str, Any]],
     ) -> List[SimilarityMatch]:
-        """Compare README/documentation text."""
+        """Compare README/documentation text while excluding official problem statement shingles."""
         from app.utils.normalization import extract_tokens, generate_shingles
         from app.utils.hashing import compute_jaccard_similarity
+
+        # Extract shingles from official problem statement to exclude common track context
+        problem_shingles = set()
+        prob_obj = (metadata or {}).get("problemStatement") or (metadata or {}).get("problem_statement")
+        if prob_obj:
+            if isinstance(prob_obj, dict):
+                prob_text = f"{prob_obj.get('title', '')} {prob_obj.get('description', '')}"
+            else:
+                prob_text = str(prob_obj)
+            prob_tokens = extract_tokens(prob_text)
+            if len(prob_tokens) >= 5:
+                problem_shingles = set(generate_shingles(prob_tokens, k=5))
 
         matches = []
         if len(readme) < 100:
@@ -375,7 +387,9 @@ class OriginalityEngine:
         if len(readme_tokens) < 20:
             return matches
 
-        readme_shingles = set(generate_shingles(readme_tokens, k=5))
+        readme_shingles = set(generate_shingles(readme_tokens, k=5)) - problem_shingles
+        if len(readme_shingles) < 10:
+            return matches
 
         for corpus_sub in corpus_submissions:
             corpus_team = corpus_sub.get("teamName", "Unknown Team")
@@ -391,17 +405,23 @@ class OriginalityEngine:
                     if len(corpus_tokens) < 20:
                         continue
 
-                    corpus_shingles = set(generate_shingles(corpus_tokens, k=5))
+                    corpus_shingles = set(generate_shingles(corpus_tokens, k=5)) - problem_shingles
+                    if len(corpus_shingles) < 10:
+                        continue
+
                     sim = compute_jaccard_similarity(readme_shingles, corpus_shingles) * 100.0
 
                     if sim >= 40.0:
+                        evidence = corpus_readme[:200]
+                        if problem_shingles:
+                            evidence += " (Official problem text excluded)"
                         matches.append(SimilarityMatch(
                             source_file="README.md",
                             matched_file="README.md",
                             matched_source=f"Submission by {corpus_team}",
                             similarity_score=round(sim, 1),
-                            method="Documentation text Jaccard similarity",
-                            evidence_excerpt=corpus_readme[:200],
+                            method="Documentation text Jaccard similarity (excluding official problem context)",
+                            evidence_excerpt=evidence,
                         ))
 
         return matches

@@ -221,7 +221,10 @@ const loadLatestJudgments = async (judgments) => {
           ? AIReport.findById(judgment.aiReport).select(
               "totalScore recommendation criterionScores"
             )
-          : null,
+          : AIReport.findOne({
+              reviewRound: judgment.reviewRound,
+              team: judgment.team,
+            }).select("totalScore recommendation criterionScores"),
         judgment.submission
           ? (await import("../models/Submission.js")).default
               ? null
@@ -324,9 +327,34 @@ const assignRanks = (entries) => {
 //   Secondary: decisionConfidence ("high" > "medium" > "low")
 //   Tertiary:  finalizedAt ASC (earlier decision wins ties)
 //
+const calculateEntryScore = (e, reviewRound) => {
+  const evaluatorType = reviewRound?.evaluatorType || "judge";
+  const humanWeight = reviewRound?.humanWeightPercent ?? 100;
+  const aiWeight = reviewRound?.aiWeightPercent ?? 0;
+
+  const humanScore = typeof e.judgment?.totalScore === "number" ? e.judgment.totalScore : null;
+  const aiScore = typeof e.aiReport?.totalScore === "number" ? e.aiReport.totalScore : null;
+
+  if (evaluatorType === "ai") {
+    return aiScore !== null ? aiScore : (humanScore !== null ? humanScore : 0);
+  } else if (evaluatorType === "hybrid") {
+    if (humanScore !== null && aiScore !== null) {
+      return Math.round((humanScore * humanWeight + aiScore * aiWeight) / 100);
+    } else if (humanScore !== null) {
+      return humanScore;
+    } else if (aiScore !== null) {
+      return aiScore;
+    }
+    return 0;
+  } else {
+    // Default: human judge authoritative
+    return humanScore !== null ? humanScore : (aiScore !== null ? aiScore : 0);
+  }
+};
+
 // Hold teams are excluded from sorting — they are
 // appended at the end by assignRanks().
-const buildLeaderboard = (enrichedJudgments) => {
+const buildLeaderboard = (enrichedJudgments, reviewRound = null) => {
   // Confidence weight map for secondary sort.
   // Higher weight = stronger confidence = sorts first.
   // Using numeric weights instead of string comparison:
@@ -340,7 +368,7 @@ const buildLeaderboard = (enrichedJudgments) => {
     .filter((e) => e.judgment.decision !== "hold")
     .map((e) => ({
       ...e,
-      totalScore: e.aiReport ? e.aiReport.totalScore : 0,
+      totalScore: calculateEntryScore(e, reviewRound),
     }))
     .sort((a, b) => {
       // 1. Higher score first (DESC)
@@ -362,7 +390,7 @@ const buildLeaderboard = (enrichedJudgments) => {
     .filter((e) => e.judgment.decision === "hold")
     .map((e) => ({
       ...e,
-      totalScore: e.aiReport ? e.aiReport.totalScore : 0,
+      totalScore: calculateEntryScore(e, reviewRound),
     }));
 
   // Combine and assign ranks
@@ -525,7 +553,7 @@ const publishResults = async (hackathonId, organizerId) => {
   // ──────────────────────────────────────────
   // COMPUTE: Build leaderboard + statistics
   // ──────────────────────────────────────────
-  const leaderboard  = buildLeaderboard(enriched);
+  const leaderboard  = buildLeaderboard(enriched, reviewRound);
   const statistics   = buildStatistics(leaderboard);
   const nextVersion  = await determineNextVersion(reviewRound._id);
 
@@ -755,4 +783,6 @@ module.exports = {
   getResultHistory,
   getTeamResult,
   getMyResult,
+  buildLeaderboard,
+  calculateEntryScore,
 };

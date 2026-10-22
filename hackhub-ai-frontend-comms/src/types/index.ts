@@ -519,6 +519,8 @@ export interface ReviewRound {
   purpose?: string;
   description?: string;
   evaluatorType?: "judge" | "ai" | "hybrid";
+  humanWeightPercent?: number;
+  aiWeightPercent?: number;
   roundMode?: "online" | "offline";
   venueDetails?: string;
   roundType: RoundType;

@@ -182,16 +182,59 @@ class RubricScorer:
 
         definitions = []
         for c in criteria:
-            max_score = float(c.get("maxScore", 20))
+            max_score = float(c.get("maxScore", c.get("max_marks", 20)))
+            weight = float(c.get("weight", max_score))
+            c_key = c.get("key") or (c.get("name", "criterion").lower().replace("-", "_").replace(" ", "_"))
             definitions.append(CriterionDefinition(
-                key=c.get("key", c.get("name", "criterion").lower().replace(" ", "_")),
+                key=c_key,
                 name=c.get("name", "Criterion"),
                 max_marks=max_score,
-                weight=max_score,  # Use max_marks as weight when weight not specified
+                weight=weight,
                 description=c.get("description", ""),
             ))
 
         return cls(rubric=definitions)
+
+    def _resolve_criterion(self, key: str, name: str = "") -> Optional[CriterionDefinition]:
+        """Resolves an incoming score key/name to a configured CriterionDefinition."""
+        norm_key = key.lower().replace("-", "_").replace(" ", "_").strip()
+        norm_name = name.lower().replace("-", "_").replace(" ", "_").strip() if name else ""
+
+        # 1. Exact or normalized key match
+        for c in self.rubric:
+            c_norm = c.key.lower().replace("-", "_").replace(" ", "_").strip()
+            if c.key == key or c_norm == norm_key:
+                return c
+
+        # 2. Match by normalized name
+        for c in self.rubric:
+            c_name_norm = c.name.lower().replace("-", "_").replace(" ", "_").strip()
+            if norm_name and c_name_norm == norm_name:
+                return c
+            if norm_key and c_name_norm == norm_key:
+                return c
+
+        # 3. Fuzzy alias match
+        alias_map = {
+            "alignment": ["problem_solution_alignment", "problem_alignment", "alignment"],
+            "problem_solution_alignment": ["alignment", "problem_solution"],
+            "feasibility": ["technical_feasibility", "technical_soundness", "feasibility"],
+            "technical_feasibility": ["feasibility", "technical_soundness", "technical"],
+            "innovation": ["innovation_differentiation", "novelty", "innovation"],
+            "innovation_differentiation": ["innovation", "novelty", "differentiation"],
+            "implementation": ["implementation_feasibility", "roadmap", "implementation"],
+            "implementation_feasibility": ["implementation", "roadmap", "execution"],
+            "roadmap": ["implementation_feasibility", "implementation"],
+            "validation": ["validation_impact", "validation_and_impact", "validation", "impact"],
+            "validation_impact": ["validation", "impact", "evaluation_plan"],
+        }
+        for c in self.rubric:
+            c_norm = c.key.lower().replace("-", "_").replace(" ", "_").strip()
+            aliases = alias_map.get(norm_key, []) + alias_map.get(norm_name, [])
+            if c_norm in aliases:
+                return c
+
+        return None
 
     def score(
         self,
@@ -208,19 +251,25 @@ class RubricScorer:
         """
         result = ScoringResult()
         rubric_map = {c.key: c for c in self.rubric}
-
         scored_keys = set()
 
         for llm_item in llm_scores:
-            key = llm_item.get("key", "")
-            if key not in rubric_map:
+            raw_key = llm_item.get("key", "")
+            raw_name = llm_item.get("name", "")
+            criterion = self._resolve_criterion(raw_key, raw_name)
+
+            if not criterion:
                 result.validation_warnings.append(
-                    f"LLM returned score for unknown criterion '{key}'. Ignored."
+                    f"LLM returned score for unknown criterion '{raw_key}'. Ignored."
                 )
                 continue
 
-            criterion = rubric_map[key]
-            scored_keys.add(key)
+            if criterion.key in scored_keys:
+                # Duplicate score for same criterion — ignore secondary
+                continue
+
+            scored_keys.add(criterion.key)
+            key = criterion.key
 
             raw_score = float(llm_item.get("recommended_marks", 0))
             clamped = False

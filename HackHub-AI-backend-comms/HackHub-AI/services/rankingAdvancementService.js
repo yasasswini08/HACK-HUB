@@ -274,19 +274,54 @@ async function finalizeRoundQualification(hackathonId, roundId, organizerId, con
     let evalSource = "none";
     let feedback = "";
 
-    if (judgeScores && judgeScores.length > 0) {
-      const totalJudge = judgeScores.reduce((acc, js) => acc + (js.totalScore || 0), 0);
-      score = Math.round(totalJudge / judgeScores.length);
-      evalSource = "judges";
-      feedback = judgeScores.map((j) => j.remarks).filter(Boolean).join("; ");
-    } else if (aiReport && (aiReport.totalScore !== undefined || aiReport.score !== undefined)) {
-      score = aiReport.totalScore ?? aiReport.score ?? 0;
-      evalSource = "ai";
-      feedback = aiReport.summary || aiReport.recommendation || "";
-    } else if (judgment && judgment.totalScore !== undefined) {
-      score = judgment.totalScore;
-      evalSource = "judge_decision";
-      feedback = judgment.decisionRemarks || "";
+    const evaluatorType = round.evaluatorType || "judge";
+    const humanWeight = round.humanWeightPercent ?? 100;
+    const aiWeight = round.aiWeightPercent ?? 0;
+
+    const judgeAvg = (judgeScores && judgeScores.length > 0)
+      ? Math.round(judgeScores.reduce((acc, js) => acc + (js.totalScore || 0), 0) / judgeScores.length)
+      : (judgment?.totalScore !== undefined && judgment.totalScore !== null ? judgment.totalScore : null);
+    const aiScore = (aiReport && (aiReport.totalScore !== undefined || aiReport.score !== undefined))
+      ? (aiReport.totalScore ?? aiReport.score ?? 0)
+      : null;
+
+    if (evaluatorType === "ai") {
+      if (aiScore !== null) {
+        score = aiScore;
+        evalSource = "ai";
+        feedback = aiReport.overallFeedback || aiReport.summary || aiReport.recommendation || "";
+      } else if (judgeAvg !== null) {
+        score = judgeAvg;
+        evalSource = "judge_fallback";
+        feedback = judgment?.notes || judgment?.decisionRemarks || "";
+      }
+    } else if (evaluatorType === "hybrid") {
+      if (judgeAvg !== null && aiScore !== null) {
+        score = Math.round((judgeAvg * humanWeight + aiScore * aiWeight) / 100);
+        evalSource = "hybrid";
+        feedback = `Hybrid evaluation (${humanWeight}% Judge, ${aiWeight}% AI)`;
+      } else if (judgeAvg !== null) {
+        score = judgeAvg;
+        evalSource = "judges";
+        feedback = judgment?.notes || "";
+      } else if (aiScore !== null) {
+        score = aiScore;
+        evalSource = "ai";
+        feedback = aiReport?.overallFeedback || "";
+      }
+    } else {
+      // Default: judge authoritative
+      if (judgeAvg !== null) {
+        score = judgeAvg;
+        evalSource = judgeScores && judgeScores.length > 0 ? "judges" : "judge_decision";
+        feedback = (judgeScores && judgeScores.length > 0)
+          ? judgeScores.map((j) => j.remarks).filter(Boolean).join("; ")
+          : (judgment?.notes || judgment?.decisionRemarks || "");
+      } else if (aiScore !== null) {
+        score = aiScore;
+        evalSource = "ai";
+        feedback = aiReport.overallFeedback || aiReport.summary || aiReport.recommendation || "";
+      }
     }
 
     teamScores.push({
