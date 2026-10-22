@@ -220,6 +220,7 @@ export const reviewRoundsApi = {
       venueDetails?: string;
       advancementPolicy?: string;
       finalistCount?: number;
+      shortlistQuotaPerJudge?: number;
       lastUpdatedAt?: string;
       force?: boolean;
     }

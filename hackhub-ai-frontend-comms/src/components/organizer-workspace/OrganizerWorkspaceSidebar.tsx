@@ -117,7 +117,7 @@ export function OrganizerWorkspaceSidebar({
     },
     {
       id: "judges" as OrganizerWorkspaceSection,
-      label: "Judges & Assignments",
+      label: "Judges & Evaluation",
       icon: Gavel,
       badge: assignedJudges > 0 ? (
         <span className="rounded-full bg-[#E0F2FE] px-2 py-0.5 text-[10px] font-bold text-[#0284C7] border border-[#0284C7]/30">
@@ -128,12 +128,6 @@ export function OrganizerWorkspaceSidebar({
           0 assigned
         </span>
       ),
-    },
-    {
-      id: "evaluation-config" as OrganizerWorkspaceSection,
-      label: "Evaluation Rubric & Limits",
-      icon: Sliders,
-      badge: null,
     },
     {
       id: "ai-reports" as OrganizerWorkspaceSection,
@@ -188,7 +182,9 @@ export function OrganizerWorkspaceSidebar({
         <nav className="space-y-1.5" aria-label="Organizer Workspace Sections">
           {navItems.map((item) => {
             const Icon = item.icon;
-            const isActive = activeSection === item.id;
+            const isActive =
+              activeSection === item.id ||
+              (item.id === "judges" && activeSection === "evaluation-config");
             return (
               <button
                 key={item.id}

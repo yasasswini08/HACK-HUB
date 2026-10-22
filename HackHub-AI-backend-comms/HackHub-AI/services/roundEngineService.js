@@ -117,6 +117,7 @@ async function createRound(hackathonId, organizerId, roundData) {
     humanReviewPolicy: roundData.humanReviewPolicy || "optional",
     advancementPolicy: roundData.advancementPolicy || "ai_recommendation_organizer_approval",
     finalistCount: roundData.finalistCount || 10,
+    shortlistQuotaPerJudge: roundData.shortlistQuotaPerJudge || 3,
     validationMode: roundData.validationMode || "evaluate_all",
     resubmissionPolicy: roundData.resubmissionPolicy || { allowResubmission: true, maxAttempts: 3 },
     evaluationCriteria: roundData.evaluationCriteria || [

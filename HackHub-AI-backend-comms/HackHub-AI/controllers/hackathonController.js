@@ -680,7 +680,7 @@ const assignJudges = async (req, res, next) => {
   const { judgeIds } = req.body;
 
   try {
-    if (!judgeIds || !Array.isArray(judgeIds) || judgeIds.length === 0) {
+    if (!judgeIds || !Array.isArray(judgeIds)) {
       return res.status(400).json({
         success: false,
         message: "Please provide an array of judgeIds",
@@ -702,6 +702,19 @@ const assignJudges = async (req, res, next) => {
         success: false,
         message:
           "Not authorized. Only the Organizer who created this hackathon can assign judges.",
+      });
+    }
+
+    if (judgeIds.length === 0) {
+      hackathon.assignedJudges = [];
+      await hackathon.save();
+      const updatedHackathon = await Hackathon.findById(req.params.id)
+        .populate("organizer", "name email")
+        .populate("assignedJudges", "name email");
+      return res.status(200).json({
+        success: true,
+        message: "Judges updated successfully",
+        data: updatedHackathon,
       });
     }
 

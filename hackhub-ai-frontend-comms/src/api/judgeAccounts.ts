@@ -36,4 +36,9 @@ export const judgeAccountsApi = {
         `/judge-accounts/${hackathonId}/${judgeId}/resend`
       )
       .then((r) => r.data),
+
+  remove: (hackathonId: string, judgeId: string) =>
+    apiClient
+      .delete<{ success: boolean; message: string }>(`/judge-accounts/${hackathonId}/${judgeId}`)
+      .then((r) => r.data),
 };

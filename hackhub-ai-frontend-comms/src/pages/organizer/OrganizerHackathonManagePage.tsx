@@ -78,6 +78,7 @@ import {
   OrganizerWorkspaceSidebar,
   type OrganizerWorkspaceSection,
 } from "@/components/organizer-workspace/OrganizerWorkspaceSidebar";
+import { OrganizerJudgesEvaluationSection } from "@/components/organizer-workspace/OrganizerJudgesEvaluationSection";
 import { OrganizerEvaluationConfigSection } from "@/components/organizer-workspace/OrganizerEvaluationConfigSection";
 import { OrganizerAIReportsSection } from "@/components/organizer-workspace/OrganizerAIReportsSection";
 import { OrganizerSubmissionsSection } from "@/components/organizer-workspace/OrganizerSubmissionsSection";
@@ -124,19 +125,24 @@ export function OrganizerHackathonManagePage() {
   ];
 
   const initialSection: OrganizerWorkspaceSection =
-    section && validSections.includes(section as OrganizerWorkspaceSection)
+    section === "evaluation-config"
+      ? "judges"
+      : section && validSections.includes(section as OrganizerWorkspaceSection)
       ? (section as OrganizerWorkspaceSection)
       : "overview";
 
   const [activeSection, setActiveSection] = useState<OrganizerWorkspaceSection>(initialSection);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
-  // Sync state if section in URL changes
+  // Sync state if section in URL changes, with backward compatibility redirect for evaluation-config
   useEffect(() => {
-    if (section && validSections.includes(section as OrganizerWorkspaceSection)) {
+    if (section === "evaluation-config") {
+      setActiveSection("judges");
+      navigate(`/organizer/hackathons/${id}/judges`, { replace: true });
+    } else if (section && validSections.includes(section as OrganizerWorkspaceSection)) {
       setActiveSection(section as OrganizerWorkspaceSection);
     }
-  }, [section]);
+  }, [section, id, navigate]);
 
   const { data, isLoading, isError, error, refetch } = useHackathon(id);
   const { data: registrationsData } = useHackathonRegistrations(id);
@@ -294,12 +300,8 @@ export function OrganizerHackathonManagePage() {
               />
             )}
 
-            {activeSection === "judges" && (
-              <JudgesTab hackathonId={h._id} assignedJudges={h.assignedJudges} toast={toast} />
-            )}
-
-            {activeSection === "evaluation-config" && (
-              <OrganizerEvaluationConfigSection hackathon={h} />
+            {(activeSection === "judges" || activeSection === "evaluation-config") && (
+              <OrganizerJudgesEvaluationSection hackathon={h} toast={toast} />
             )}
 
             {activeSection === "ai-reports" && (
@@ -701,216 +703,16 @@ function OverviewTab({
 }
 
 // =============================================
-// JUDGES TAB — Create, List, Resend, Message, Remove
+// JUDGES & EVALUATION TAB (Consolidated Wrapper)
 // =============================================
 function JudgesTab({
   hackathonId, assignedJudges, toast,
 }: { hackathonId: string; assignedJudges: unknown[]; toast: (msg: string, tone?: "success" | "error" | "info") => void }) {
-  const [judgeName, setJudgeName] = useState("");
-  const [judgeEmail, setJudgeEmail] = useState("");
-  const assignMut = useAssignJudges(hackathonId);
-  const { organizerJudge: messageJudgeMut } = useOpenThread();
-  const navigate = useNavigate();
-  const [messageAllOpen, setMessageAllOpen] = useState(false);
-  const [messageContent, setMessageContent] = useState("");
-  const [sendingAll, setSendingAll] = useState(false);
-  const [confirmRemove, setConfirmRemove] = useState<string | null>(null);
-
-  // Use the new judge accounts API
-  const { data: judgeData, isLoading: judgesLoading, refetch: refetchJudges } = useJudgeAccountsHook(hackathonId);
-  const createJudgeMut = useCreateJudgeMut(hackathonId);
-  const resendMut = useResendJudgeActivationMut(hackathonId);
-
-  const judges = judgeData?.judges ?? [];
-  const existingIds = (assignedJudges as { _id: string }[]).map((j) => j._id);
-
-  const handleCreateJudge = async () => {
-    const name = judgeName.trim();
-    const rawEmail = judgeEmail.trim();
-    if (!name) return toast("Judge name is required", "error");
-    if (!rawEmail) return toast("Judge email is required", "error");
-    if (!isValidEmail(rawEmail)) return toast("Invalid email format.", "error");
-
-    const email = normalizeEmail(rawEmail);
-    try {
-      const result = await createJudgeMut.mutateAsync({ name, email });
-      if (result.emailStatus === "failed") {
-        toast(result.message, "info");
-      } else {
-        toast(result.message, "success");
-      }
-      if (result.activationUrl) {
-        toast(`Activation link: ${result.activationUrl}`, "info");
-      }
-      setJudgeName("");
-      setJudgeEmail("");
-      refetchJudges();
-    } catch (e) {
-      toast(e instanceof Error ? e.message : "Failed to create judge", "error");
-    }
-  };
-
-  const handleResend = async (judgeId: string) => {
-    try {
-      const result = await resendMut.mutateAsync(judgeId);
-      if (result.emailStatus === "failed") {
-        toast(result.message, "info");
-      } else {
-        toast(result.message, "success");
-      }
-      if (result.activationUrl) {
-        toast(`Activation link: ${result.activationUrl}`, "info");
-      }
-      refetchJudges();
-    } catch (e) {
-      toast(e instanceof Error ? e.message : "Failed to resend activation", "error");
-    }
-  };
-
-  const handleRemove = async (judgeId: string) => {
-    try {
-      const remaining = existingIds.filter((id) => id !== judgeId);
-      await assignMut.mutateAsync(remaining);
-      toast("Judge removed", "success");
-      setConfirmRemove(null);
-      refetchJudges();
-    } catch (e) {
-      toast(e instanceof Error ? e.message : "Failed to remove judge", "error");
-    }
-  };
-
-  const handleMessageJudge = async (judgeId: string) => {
-    try {
-      const result = await messageJudgeMut.mutateAsync({ hackathonId, judgeId });
-      navigate("/organizer/messages", { state: { conversationId: result.conversation._id } });
-    } catch (err) {
-      toast(err instanceof Error ? err.message : "Could not open conversation", "error");
-    }
-  };
-
-  const handleMessageAll = async () => {
-    if (!messageContent.trim()) return toast("Enter a message", "error");
-    setSendingAll(true);
-    let sent = 0;
-    const activeJudges = judges.filter((j) => j.accountStatus === "active");
-    try {
-      for (const judge of activeJudges) {
-        const result = await messageJudgeMut.mutateAsync({ hackathonId, judgeId: judge.id });
-        await conversationsApi.sendMessage(result.conversation._id, messageContent.trim());
-        sent++;
-      }
-      toast(`Message sent to ${sent} judge(s)`, "success");
-      setMessageAllOpen(false);
-      setMessageContent("");
-    } catch (err) {
-      toast(`Sent to ${sent}/${activeJudges.length}. Error: ${err instanceof Error ? err.message : "Unknown"}`, "error");
-    } finally {
-      setSendingAll(false);
-    }
-  };
-
-  const statusTone = (s: string) => s === "active" ? "success" as const : s === "pending_activation" ? "warning" as const : "danger" as const;
-  const statusLabel = (s: string) => s === "active" ? "Active" : s === "pending_activation" ? "Pending Activation" : "Deactivated";
-
   return (
-    <div className="space-y-4">
-      {/* Add new judge */}
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-sm flex items-center gap-2"><UserPlus2 className="h-4 w-4" /> Add Judge</CardTitle>
-          <CardDescription>Create a judge account and assign them to this hackathon. They will receive an activation email.</CardDescription>
-        </CardHeader>
-        <CardContent>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div><Label>Name</Label><Input placeholder="Judge name" value={judgeName} onChange={(e) => setJudgeName(e.target.value)} /></div>
-            <div><Label>Email</Label><Input placeholder="judge@email.com" type="email" value={judgeEmail} onChange={(e) => setJudgeEmail(e.target.value)} /></div>
-          </div>
-          <Button className="mt-3" loading={createJudgeMut.isPending} onClick={handleCreateJudge}>
-            <Plus className="h-3.5 w-3.5 mr-1" /> Create Judge
-          </Button>
-        </CardContent>
-      </Card>
-
-      {/* Judge list */}
-      <Card>
-        <CardHeader>
-          <div className="flex items-center justify-between">
-            <CardTitle className="text-sm flex items-center gap-2"><Gavel className="h-4 w-4" /> Assigned Judges ({judges.length})</CardTitle>
-            <Button size="sm" variant="outline" disabled={judges.length === 0} onClick={() => setMessageAllOpen(true)}>
-              <Send className="h-3.5 w-3.5" /> Message all judges
-            </Button>
-          </div>
-        </CardHeader>
-        <CardContent>
-          {judgesLoading ? (
-            <Spinner label="Loading judges..." />
-          ) : judges.length === 0 ? (
-            <EmptyState icon={<Gavel className="h-5 w-5" />} title="No judges assigned yet" description="Use the form above to create and assign judges." />
-          ) : (
-            <div className="divide-y divide-[--color-border]">
-              {judges.map((judge) => (
-                <div key={judge.id} className="flex items-center justify-between py-3">
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <p className="text-sm font-medium text-[--color-text]">{judge.name}</p>
-                      <Badge tone={statusTone(judge.accountStatus)}>{statusLabel(judge.accountStatus)}</Badge>
-                      {judge.accountStatus === "pending_activation" && (
-                        judge.invitationEmailStatus === "failed" ? (
-                          <Badge tone="danger">Email Failed</Badge>
-                        ) : judge.invitationEmailStatus === "sent" ? (
-                          <Badge tone="primary">Invite Sent</Badge>
-                        ) : (
-                          <Badge tone="warning">Invite Pending</Badge>
-                        )
-                      )}
-                    </div>
-                    <p className="text-xs text-[--color-muted]">{judge.email}</p>
-                    {judge.invitationEmailError && (
-                      <p className="text-[11px] text-amber-600 mt-0.5">⚠️ {judge.invitationEmailError}</p>
-                    )}
-                  </div>
-                  <div className="flex items-center gap-2">
-                    {judge.accountStatus === "pending_activation" && (
-                      <Button size="sm" variant="outline" loading={resendMut.isPending} onClick={() => handleResend(judge.id)}>
-                        <Send className="h-3.5 w-3.5" /> Resend
-                      </Button>
-                    )}
-                    {judge.accountStatus === "active" && (
-                      <Button size="sm" variant="outline" onClick={() => handleMessageJudge(judge.id)}>
-                        <MessageSquare className="h-3.5 w-3.5" /> Message
-                      </Button>
-                    )}
-                    <Button size="sm" variant="outline" onClick={() => setConfirmRemove(judge.id)}>
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </Button>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </CardContent>
-      </Card>
-
-      {/* Confirm remove dialog */}
-      <Dialog open={!!confirmRemove} onClose={() => setConfirmRemove(null)} title="Remove judge?" description="This judge will no longer have access to evaluate submissions for this hackathon.">
-        <div className="flex justify-end gap-2">
-          <Button variant="outline" onClick={() => setConfirmRemove(null)}>Cancel</Button>
-          <Button variant="danger" loading={assignMut.isPending} onClick={() => confirmRemove && handleRemove(confirmRemove)}>Remove judge</Button>
-        </div>
-      </Dialog>
-
-      {/* Message all judges dialog */}
-      <Dialog open={messageAllOpen} onClose={() => setMessageAllOpen(false)} title="Message assigned judges" description={`Send a message to all ${judges.filter(j => j.accountStatus === "active").length} active judge(s).`}>
-        <div className="space-y-4">
-          <Badge tone="primary">{judges.filter(j => j.accountStatus === "active").length} active judge(s) will receive this message</Badge>
-          <Textarea placeholder="Type your message..." value={messageContent} onChange={(e) => setMessageContent(e.target.value)} rows={4} />
-          <div className="flex justify-end gap-2">
-            <Button variant="outline" onClick={() => setMessageAllOpen(false)}>Cancel</Button>
-            <Button loading={sendingAll} disabled={!messageContent.trim()} onClick={handleMessageAll}><Send className="h-3.5 w-3.5" /> Send message</Button>
-          </div>
-        </div>
-      </Dialog>
-    </div>
+    <OrganizerJudgesEvaluationSection
+      hackathon={{ _id: hackathonId, assignedJudges } as Hackathon}
+      toast={toast}
+    />
   );
 }
 

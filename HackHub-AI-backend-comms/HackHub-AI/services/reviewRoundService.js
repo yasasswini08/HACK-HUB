@@ -1013,6 +1013,8 @@ const updateRoundSchedule = async (roundId, hackathonId, organizerId, scheduleDa
     venueDetails,
     advancementPolicy,
     finalistCount,
+    shortlistQuotaPerJudge,
+    perJudgeShortlist,
   } = scheduleData || {};
 
   // Validate and update round title if provided
@@ -1079,6 +1081,17 @@ const updateRoundSchedule = async (roundId, hackathonId, organizerId, scheduleDa
       throw err;
     }
     round.finalistCount = parsedCount;
+  }
+
+  const incomingShortlistQuota = shortlistQuotaPerJudge !== undefined ? shortlistQuotaPerJudge : perJudgeShortlist;
+  if (incomingShortlistQuota !== undefined && incomingShortlistQuota !== null && incomingShortlistQuota !== "") {
+    const parsedQuota = Number(incomingShortlistQuota);
+    if (!Number.isFinite(parsedQuota) || parsedQuota < 1) {
+      const err = new Error("Shortlist quota per judge must be a positive number.");
+      err.statusCode = 400;
+      throw err;
+    }
+    round.shortlistQuotaPerJudge = Math.floor(parsedQuota);
   }
 
   // Validate duration if explicitly provided

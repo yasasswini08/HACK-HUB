@@ -526,6 +526,12 @@ const reviewRoundSchema = new mongoose.Schema(
       min: 1,
     },
 
+    shortlistQuotaPerJudge: {
+      type: Number,
+      default: 3,
+      min: 1,
+    },
+
     validationMode: {
       type: String,
       enum: ["evaluate_all", "fail_fast"],

@@ -187,6 +187,7 @@ export function useUpdateRoundSchedule(hackathonId: string) {
         venueDetails?: string;
         advancementPolicy?: string;
         finalistCount?: number;
+        shortlistQuotaPerJudge?: number;
         lastUpdatedAt?: string;
         force?: boolean;
       };

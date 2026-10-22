@@ -558,6 +558,7 @@ export interface ReviewRound {
     | "ai_recommendation_organizer_approval"
     | "human_decision";
   finalistCount?: number;
+  shortlistQuotaPerJudge?: number;
   validationMode?: "evaluate_all" | "fail_fast";
   resubmissionPolicy?: {
     allowResubmission: boolean;

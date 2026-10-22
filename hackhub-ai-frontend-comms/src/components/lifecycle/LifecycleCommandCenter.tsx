@@ -758,7 +758,7 @@ export function LifecycleCommandCenter({
                       else if ((st.id === "registration_open" || st.id === "registration_closed") && onNavigateSection) onNavigateSection("registrations");
                       else if (st.id === "problem_allocation" && onNavigateSection) onNavigateSection("problems");
                       else if (st.id === "hackathon_active" && onNavigateSection) onNavigateSection("submissions");
-                      else if (st.id.startsWith("round_") && onNavigateSection) onNavigateSection("evaluation-config");
+                      else if (st.id.startsWith("round_") && onNavigateSection) onNavigateSection("judges");
                       else if (st.id === "results" && onNavigateSection) onNavigateSection("results");
                       else setEditingStage(st);
                     }}

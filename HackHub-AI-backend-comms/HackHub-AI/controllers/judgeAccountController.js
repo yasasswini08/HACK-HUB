@@ -462,4 +462,54 @@ const testEmailDiagnostic = async (req, res, next) => {
 };
 
 
-module.exports = { createJudge, listJudges, resendActivation, testEmailDiagnostic };
+// =============================================
+// @desc    Remove a judge from a hackathon
+// @route   DELETE /api/judge-accounts/:hackathonId/:judgeId
+// @access  Private — Organizer only (must own hackathon)
+// =============================================
+const removeJudge = async (req, res, next) => {
+  try {
+    const { hackathonId, judgeId } = req.params;
+
+    const hackathon = await Hackathon.findById(hackathonId);
+    if (!hackathon) {
+      return res.status(404).json({
+        success: false,
+        message: "Hackathon not found.",
+      });
+    }
+
+    if (hackathon.organizer.toString() !== req.user._id.toString()) {
+      return res.status(403).json({
+        success: false,
+        message: "Only the hackathon organizer can remove judges.",
+      });
+    }
+
+    // Filter out judgeId from assignedJudges
+    const initialCount = hackathon.assignedJudges.length;
+    hackathon.assignedJudges = (hackathon.assignedJudges || []).filter(
+      (id) => id.toString() !== judgeId.toString()
+    );
+
+    if (hackathon.assignedJudges.length === initialCount) {
+      return res.status(404).json({
+        success: false,
+        message: "Judge was not assigned to this hackathon.",
+      });
+    }
+
+    await hackathon.save();
+
+    res.status(200).json({
+      success: true,
+      message: "Judge removed from hackathon successfully.",
+      assignedJudgesCount: hackathon.assignedJudges.length,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+
+module.exports = { createJudge, listJudges, resendActivation, testEmailDiagnostic, removeJudge };

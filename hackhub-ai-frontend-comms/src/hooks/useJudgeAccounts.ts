@@ -32,3 +32,15 @@ export function useResendJudgeActivation(hackathonId: string) {
       qc.invalidateQueries({ queryKey: judgeKeys(hackathonId) }),
   });
 }
+
+export function useRemoveJudge(hackathonId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (judgeId: string) =>
+      judgeAccountsApi.remove(hackathonId, judgeId),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: judgeKeys(hackathonId) });
+      qc.invalidateQueries({ queryKey: ["hackathons"] });
+    },
+  });
+}
