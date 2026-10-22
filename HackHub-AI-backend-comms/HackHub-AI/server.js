@@ -392,6 +392,12 @@ app.use("/api/disqualifications", disqualificationRoutes);
 const studentWorkspaceRoutes = require("./routes/studentWorkspaceRoutes");
 app.use("/api/student-workspace", studentWorkspaceRoutes);
 
+// Judge Code Execution Engine (Isolated Sandbox Runner & Advisory AI Evidence)
+const executionRoutes = require("./routes/executionRoutes");
+const internalExecutionRoutes = require("./routes/internalExecutionRoutes");
+app.use("/api/judge", executionRoutes);
+app.use("/api/internal/executions", internalExecutionRoutes);
+
 
 
 // ---------------------------------------------

@@ -1,0 +1,109 @@
+// =============================================
+//   HackHub AI — Code Execution API Client
+// =============================================
+import { apiClient } from "./client";
+import type {
+  ExecutionJob,
+  ExecutionLogEntry,
+  ExecutionStatus,
+} from "@/types";
+
+export interface StartExecutionPayload {
+  roundNumber?: number;
+  files?: Array<{ path: string; content: string }>;
+}
+
+export interface ExecutionLogsResponse {
+  jobId: string;
+  status: ExecutionStatus;
+  progressStage: string;
+  progressPercent: number;
+  logs: ExecutionLogEntry[];
+  nextCursor: number | null;
+  totalLogs: number;
+}
+
+export interface ExecutionReportResponse {
+  success: boolean;
+  report: ExecutionJob;
+}
+
+/**
+ * Initiates an isolated code execution job for a submission.
+ */
+export async function startExecution(
+  submissionId: string,
+  payload: StartExecutionPayload = {}
+): Promise<{ success: boolean; jobId: string; status: ExecutionStatus; execution: ExecutionJob }> {
+  const { data } = await apiClient.post(
+    `/judge/submissions/${submissionId}/executions`,
+    payload
+  );
+  return data;
+}
+
+/**
+ * Retrieves the current status, stage, and progress of an execution job.
+ */
+export async function getExecutionStatus(
+  executionId: string
+): Promise<{ success: boolean; execution: ExecutionJob }> {
+  const { data } = await apiClient.get(`/judge/executions/${executionId}`);
+  return data;
+}
+
+/**
+ * Retrieves paginated, sanitized logs for an execution job.
+ */
+export async function getExecutionLogs(
+  executionId: string,
+  cursor: number = 0,
+  limit: number = 300
+): Promise<ExecutionLogsResponse> {
+  const { data } = await apiClient.get(`/judge/executions/${executionId}/logs`, {
+    params: { cursor, limit },
+  });
+  return data;
+}
+
+/**
+ * Retrieves the full verified execution report with evidence and advisory AI analysis.
+ */
+export async function getExecutionReport(
+  executionId: string
+): Promise<ExecutionReportResponse> {
+  const { data } = await apiClient.get(`/judge/executions/${executionId}/report`);
+  return data;
+}
+
+/**
+ * Cancels an actively running execution job.
+ */
+export async function cancelExecution(
+  executionId: string
+): Promise<{ success: boolean; message: string; job: ExecutionJob }> {
+  const { data } = await apiClient.post(`/judge/executions/${executionId}/cancel`);
+  return data;
+}
+
+/**
+ * Retries execution in a fresh disposable sandbox.
+ */
+export async function retryExecution(
+  executionId: string
+): Promise<{ success: boolean; message: string; jobId: string; status: ExecutionStatus; execution: ExecutionJob }> {
+  const { data } = await apiClient.post(`/judge/executions/${executionId}/retry`);
+  return data;
+}
+
+/**
+ * Lists execution history for a submission.
+ */
+export async function listSubmissionExecutions(
+  submissionId: string
+): Promise<{ success: boolean; executions: ExecutionJob[] }> {
+  const { data } = await apiClient.get(
+    `/judge/submissions/${submissionId}/executions`
+  );
+  return data;
+}

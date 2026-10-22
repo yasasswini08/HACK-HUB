@@ -17,6 +17,8 @@ import {
   FileCode,
   Shield,
   Layers,
+  Play,
+  Terminal,
 } from "lucide-react";
 import { Card } from "@/components/ui/Card";
 import { Button } from "@/components/ui/Button";
@@ -40,6 +42,7 @@ interface JudgeSubmissionsSectionProps {
   onSelectTeamForScoring: (team: any) => void;
   onSelectTeamForAI: (team: any) => void;
   onOpenScreeningModal: (team: any) => void;
+  onSelectTeamForExecution?: (team: any) => void;
 }
 
 export function JudgeSubmissionsSection({
@@ -49,6 +52,7 @@ export function JudgeSubmissionsSection({
   onSelectTeamForScoring,
   onSelectTeamForAI,
   onOpenScreeningModal,
+  onSelectTeamForExecution,
 }: JudgeSubmissionsSectionProps) {
   const navigate = useNavigate();
   const { toast } = useToast();
@@ -354,6 +358,18 @@ export function JudgeSubmissionsSection({
                   >
                     <Sparkles className="h-3.5 w-3.5 mr-1 text-purple-600" />
                     {aiReport ? "AI Report" : "Run AI"}
+                  </Button>
+
+                  {/* Run Project in Sandbox */}
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="font-bold border-2 border-[var(--hackhub-ink)] hover:bg-orange-50 text-[var(--hackhub-ink)]"
+                    onClick={() => onSelectTeamForExecution ? onSelectTeamForExecution(team) : onSelectTeamForScoring(team)}
+                    title="Run team's submitted code in isolated sandbox"
+                  >
+                    <Play className="h-3.5 w-3.5 mr-1 text-[var(--hackhub-orange)] fill-current" />
+                    Run Project
                   </Button>
 
                   {/* Project Screening Modal */}

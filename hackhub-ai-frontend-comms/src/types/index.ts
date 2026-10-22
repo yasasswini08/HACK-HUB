@@ -1289,3 +1289,162 @@ export interface ApiError {
   message: string;
   stack?: string;
 }
+
+// =============================================
+// Code Execution Agent Types
+// =============================================
+export type ExecutionStatus =
+  | "QUEUED"
+  | "PREPARING"
+  | "CLONING_SOURCE"
+  | "VALIDATING_SOURCE"
+  | "DETECTING_RUNTIME"
+  | "INSTALLING_DEPENDENCIES"
+  | "BUILDING"
+  | "RUNNING_TESTS"
+  | "STARTING_APPLICATION"
+  | "CAPTURING_EVIDENCE"
+  | "ANALYZING_RESULTS"
+  | "COMPLETED"
+  | "PARTIAL_SUCCESS"
+  | "FAILED"
+  | "TIMED_OUT"
+  | "CANCELLED"
+  | "UNSUPPORTED";
+
+export interface ExecutionLogEntry {
+  timestamp: string;
+  stage: string;
+  level: "info" | "warn" | "error" | "debug";
+  message: string;
+}
+
+export interface DetectedRuntime {
+  language: string;
+  framework: string;
+  packageManager: string;
+  runtimeVersion: string;
+  buildSystem?: string;
+  testFramework?: string;
+  entryPoint?: string;
+  runtimeAdapter?: string;
+}
+
+export interface BuildResult {
+  status: "passed" | "failed" | "skipped" | "not_applicable" | "pending";
+  command?: string;
+  durationMs?: number;
+  exitCode?: number | null;
+  outputSummary?: string;
+  errors?: string[];
+  warnings?: string[];
+}
+
+export interface TestResult {
+  status: "passed" | "failed" | "no_tests_found" | "unsupported" | "skipped" | "pending";
+  framework?: string;
+  command?: string;
+  totalTests: number;
+  passedTests: number;
+  failedTests: number;
+  skippedTests: number;
+  durationMs?: number;
+  exitCode?: number | null;
+  failures?: Array<{ name: string; message: string; location?: string }>;
+}
+
+export interface RuntimeResult {
+  status: "healthy" | "started" | "failed" | "timeout" | "skipped" | "not_applicable" | "pending";
+  port?: number | null;
+  startupDurationMs?: number;
+  healthCheckStatus: "passed" | "failed" | "skipped" | "pending";
+  reachabilityUrl?: string;
+  exitCode?: number | null;
+  errors?: string[];
+}
+
+export interface ExecutionScreenshot {
+  id: string;
+  name: string;
+  url: string;
+  dataBase64?: string;
+  caption?: string;
+  capturedAt: string;
+}
+
+export interface ExecutionArtifact {
+  id: string;
+  name: string;
+  type: string;
+  size: number;
+  url: string;
+  checksum?: string;
+  capturedAt: string;
+}
+
+export interface ExecutionEvidence {
+  screenshots: ExecutionScreenshot[];
+  artifacts: ExecutionArtifact[];
+  limitations: string[];
+  integrity?: {
+    sourceFingerprint: string;
+    verifiedAt: string;
+  };
+}
+
+export interface ExecutionCriterionSuggestion {
+  criterionName: string;
+  suggestedScore: number;
+  maxScore: number;
+  reasoning: string;
+  confidence: "high" | "medium" | "low" | string;
+  evidenceReferences?: string[];
+  limitations?: string;
+}
+
+export interface ExecutionAIAnalysis {
+  status: "pending" | "completed" | "failed" | "skipped";
+  summary: string;
+  alignmentScore?: number | null;
+  confidence: "high" | "medium" | "low" | "pending";
+  criterionSuggestions: ExecutionCriterionSuggestion[];
+  observedStrengths: string[];
+  observedRisks: string[];
+  limitationsAndMissingEvidence: string[];
+  error?: string;
+  analyzedAt?: string;
+}
+
+export interface ExecutionJob {
+  _id?: string;
+  jobId: string;
+  hackathon: string | Hackathon;
+  round: string | ReviewRound;
+  roundNumber: number;
+  submission: string | Submission;
+  team: string | Team;
+  judge: string | User;
+  sourceType: "github" | "zip" | "artifact";
+  sourceUrl: string;
+  sourceRevision?: string;
+  status: ExecutionStatus;
+  progressStage: string;
+  progressPercent: number;
+  detectedRuntime: DetectedRuntime;
+  buildResult: BuildResult;
+  testResult: TestResult;
+  runtimeResult: RuntimeResult;
+  evidence: ExecutionEvidence;
+  aiAnalysis: ExecutionAIAnalysis;
+  logs: ExecutionLogEntry[];
+  logCount?: number;
+  failureReason?: string;
+  attemptNumber: number;
+  previousJob?: string | null;
+  startedAt?: string;
+  completedAt?: string;
+  durationMs?: number;
+  cancellationRequested?: boolean;
+  createdAt: string;
+  updatedAt: string;
+}

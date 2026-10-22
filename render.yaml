@@ -40,6 +40,16 @@ services:
         value: "10000"
       - key: GITHUB_CALLBACK_URL
         value: https://hack-hub-0ort.onrender.com/api/auth/github/callback
+      # Service-to-service discovery: Injects execution worker URL and secret
+      - key: EXECUTION_WORKER_URL
+        fromService:
+          type: web
+          name: hackhub-execution-worker
+          property: host
+      - key: EXECUTION_WORKER_SECRET
+        generateValue: true
+      - key: BACKEND_INTERNAL_URL
+        value: https://hack-hub-0ort.onrender.com/api/internal/executions
 
   # ─────────────────────────────────────────────────────────────
   # 2. HackHub AI — Python FastAPI Evaluation Engine
@@ -66,3 +76,21 @@ services:
         sync: false
       - key: SERVICE_API_KEY
         sync: false
+
+  # ─────────────────────────────────────────────────────────────
+  # 3. HackHub AI — Isolated Remote Execution Worker
+  # ─────────────────────────────────────────────────────────────
+  - type: web
+    name: hackhub-execution-worker
+    runtime: node
+    plan: free
+    rootDir: execution-worker
+    buildCommand: npm install
+    startCommand: node server.js
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: 5050
+      - key: EXECUTION_WORKER_SECRET
+        generateValue: true

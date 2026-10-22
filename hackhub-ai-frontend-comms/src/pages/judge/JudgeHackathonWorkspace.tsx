@@ -60,6 +60,9 @@ export function JudgeHackathonWorkspace() {
   } | null>(null);
 
   const [selectedRoundNumber, setSelectedRoundNumber] = useState<number>(1);
+  const [scoringInitialTab, setScoringInitialTab] = useState<
+    "submission" | "ai" | "rubric" | "feedback" | "history" | "execution"
+  >("submission");
 
   // Sync state if URL section parameter changes
   useEffect(() => {
@@ -290,6 +293,12 @@ export function JudgeHackathonWorkspace() {
                 selectedRound={selectedRound}
                 onSelectTeamForScoring={(team) => {
                   setSelectedTeamId(team._id);
+                  setScoringInitialTab("submission");
+                  handleSelectSection("scoring");
+                }}
+                onSelectTeamForExecution={(team) => {
+                  setSelectedTeamId(team._id);
+                  setScoringInitialTab("execution");
                   handleSelectSection("scoring");
                 }}
                 onSelectTeamForAI={(team) => {
@@ -320,6 +329,7 @@ export function JudgeHackathonWorkspace() {
                 selectedRound={selectedRound}
                 selectedTeamId={selectedTeamId}
                 onSelectTeam={(tId) => setSelectedTeamId(tId)}
+                initialTab={scoringInitialTab}
               />
             )}
 

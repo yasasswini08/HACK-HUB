@@ -318,6 +318,14 @@ async function evaluateIdeaSubmission({
   }, 45000);
 }
 
+/**
+ * Evaluates verified code execution evidence from the sandbox worker
+ * using the Python AI Evaluation Service.
+ */
+async function analyzeCodeExecutionEvidence(payload) {
+  return await callPythonAi("/api/v1/code-execution/analyze", payload, 45000);
+}
+
 module.exports = {
   resolvePythonAiUrl,
   getPythonAiUrl,
@@ -332,6 +340,7 @@ module.exports = {
   runAutonomousEvaluation,
   runMultiAgentEvaluation,
   evaluateIdeaSubmission,
+  analyzeCodeExecutionEvidence,
   verifyEvaluationFixtures,
   verifyMultiAgentFixtures,
 };

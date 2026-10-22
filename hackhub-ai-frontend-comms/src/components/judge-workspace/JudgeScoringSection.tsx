@@ -29,7 +29,11 @@ import {
   Shield,
   Eye,
   BarChart3,
+  Terminal,
+  Cpu,
+  Play,
 } from "lucide-react";
+import { ExecutionPanel } from "./ExecutionPanel";
 import { Button } from "@/components/ui/Button";
 import { Badge } from "@/components/ui/Badge";
 import { Input } from "@/components/ui/Input";
@@ -61,9 +65,10 @@ interface JudgeScoringSectionProps {
   selectedRound?: ReviewRound | null;
   selectedTeamId?: string | null;
   onSelectTeam: (teamId: string) => void;
+  initialTab?: WorkspaceTab;
 }
 
-type WorkspaceTab = "submission" | "ai" | "rubric" | "feedback" | "history";
+type WorkspaceTab = "submission" | "ai" | "rubric" | "feedback" | "history" | "execution";
 
 export function JudgeScoringSection({
   hackathonId,
@@ -72,12 +77,13 @@ export function JudgeScoringSection({
   selectedRound = null,
   selectedTeamId,
   onSelectTeam,
+  initialTab = "submission",
 }: JudgeScoringSectionProps) {
   const { toast } = useToast();
 
   const [searchQuery, setSearchQuery] = useState("");
   const [filterPendingOnly, setFilterPendingOnly] = useState(false);
-  const [activeTab, setActiveTab] = useState<WorkspaceTab>("submission");
+  const [activeTab, setActiveTab] = useState<WorkspaceTab>(initialTab);
   const [assignedTeamsCollapsed, setAssignedTeamsCollapsed] = useState(false);
 
   // Queries
@@ -858,6 +864,14 @@ export function JudgeScoringSection({
                     <span className="px-2.5 py-0.5 rounded-full text-xs font-medium bg-slate-100 text-slate-700 border border-slate-200">
                       {isFinalized ? "Finalized" : existingJudgment ? "Draft saved" : "Unscored"}
                     </span>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab("execution")}
+                      className="inline-flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-bold bg-[var(--hackhub-orange)] hover:bg-[var(--hackhub-orange-dark)] text-white border border-[var(--hackhub-ink)] shadow-[0_2px_0_var(--hackhub-ink)] transition-all ml-1 cursor-pointer"
+                    >
+                      <Play className="h-3 w-3 fill-current" />
+                      Run Project
+                    </button>
                   </div>
 
                   <h3 className="mt-2 text-2xl font-bold text-slate-900 tracking-tight">
@@ -911,6 +925,23 @@ export function JudgeScoringSection({
                 >
                   <FileText className="h-3.5 w-3.5" />
                   <span>Submission</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setActiveTab("execution")}
+                  className={cn(
+                    "flex items-center gap-1.5 px-3 py-1.5 rounded-lg transition-all",
+                    activeTab === "execution"
+                      ? "bg-orange-50 text-orange-800 border border-orange-300 font-bold shadow-2xs"
+                      : "text-slate-600 hover:text-slate-900 hover:bg-slate-50"
+                  )}
+                >
+                  <Terminal className="h-3.5 w-3.5 text-[var(--hackhub-orange)]" />
+                  <span>Run & Execution</span>
+                  <span className="px-1.5 py-0.2 rounded-full text-[9px] bg-orange-100 text-orange-800 font-bold">
+                    Sandbox
+                  </span>
                 </button>
 
                 <button
@@ -1499,6 +1530,19 @@ export function JudgeScoringSection({
                     </div>
                   </div>
                 </div>
+              )}
+
+              {/* -------------------------------------------------------- */}
+              {/* TAB 6: CODE EXECUTION AGENT & SANDBOX EVIDENCE           */}
+              {/* -------------------------------------------------------- */}
+              {activeTab === "execution" && (
+                <ExecutionPanel
+                  submission={subData?.submission}
+                  team={activeTeam}
+                  hackathonId={hackathonId}
+                  roundNumber={selectedRoundNumber}
+                  onNavigateToRubric={() => setActiveTab("rubric")}
+                />
               )}
             </div>
           ) : (

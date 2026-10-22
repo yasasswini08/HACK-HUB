@@ -10,6 +10,7 @@ from app.api.routes import (
     ranking,
     autonomous_eval,
     extra,
+    code_execution,
 )
 from app.api.routes import multi_agent_eval
 from app.api.routes import idea_eval
@@ -40,6 +41,7 @@ app.include_router(ranking.router, prefix=f"{settings.API_V1_STR}/ranking", tags
 app.include_router(autonomous_eval.router, prefix=f"{settings.API_V1_STR}/autonomous-eval", tags=["Autonomous Evaluation Agent"])
 app.include_router(multi_agent_eval.router, prefix=f"{settings.API_V1_STR}/multi-agent-eval", tags=["Multi-Agent Evaluation"])
 app.include_router(idea_eval.router, tags=["Idea Evaluation"])
+app.include_router(code_execution.router, prefix=f"{settings.API_V1_STR}/code-execution", tags=["Code Execution Analysis"])
 app.include_router(extra.judge_accounts_router, prefix="/api/judge-accounts", tags=["Judge Accounts"])
 app.include_router(extra.judge_accounts_router, prefix=f"{settings.API_V1_STR}/judge-accounts", tags=["Judge Accounts"])
 

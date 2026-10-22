@@ -1,0 +1,42 @@
+// =============================================
+//      HackHub AI — Execution Routes
+// =============================================
+const express = require("express");
+const router = express.Router();
+const {
+  startExecution,
+  getExecutionStatus,
+  getExecutionLogs,
+  getExecutionReport,
+  cancelExecution,
+  retryExecution,
+  listSubmissionExecutions,
+} = require("../controllers/executionController");
+const { protect } = require("../middleware/authMiddleware");
+const { authorize } = require("../middleware/roleMiddleware");
+
+// All judge routes require authentication and judge/organizer/admin authorization
+const judgeAuth = [protect, authorize("judge", "organizer", "admin")];
+
+// POST /api/judge/submissions/:submissionId/executions — Queue a new execution run
+router.post("/submissions/:submissionId/executions", ...judgeAuth, startExecution);
+
+// GET /api/judge/submissions/:submissionId/executions — Execution history
+router.get("/submissions/:submissionId/executions", ...judgeAuth, listSubmissionExecutions);
+
+// GET /api/judge/executions/:executionId — Get execution status and safe summary
+router.get("/executions/:executionId", ...judgeAuth, getExecutionStatus);
+
+// GET /api/judge/executions/:executionId/logs — Paginated bounded log viewer
+router.get("/executions/:executionId/logs", ...judgeAuth, getExecutionLogs);
+
+// GET /api/judge/executions/:executionId/report — Execution report with evidence and AI analysis
+router.get("/executions/:executionId/report", ...judgeAuth, getExecutionReport);
+
+// POST /api/judge/executions/:executionId/cancel — Cancel active job
+router.post("/executions/:executionId/cancel", ...judgeAuth, cancelExecution);
+
+// POST /api/judge/executions/:executionId/retry — Retry in fresh sandbox
+router.post("/executions/:executionId/retry", ...judgeAuth, retryExecution);
+
+module.exports = router;
