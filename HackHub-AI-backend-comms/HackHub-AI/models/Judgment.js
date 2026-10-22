@@ -156,7 +156,7 @@ const judgmentSchema = new mongoose.Schema(
     // ------------------------------------------
     aiRecommendationAtDecision: {
       type: String,
-      enum: ["advance", "hold", "eliminate", "needs_manual_review", null],
+      enum: ["advance", "hold", "eliminate", "needs_manual_review", "reject", null],
       default: null,
     },
 

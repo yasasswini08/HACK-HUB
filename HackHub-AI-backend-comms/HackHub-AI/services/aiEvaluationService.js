@@ -48,6 +48,23 @@ const ProblemStatement = require("../models/ProblemStatement");
 const repositoryProvider = require("./repositoryProvider");
 const pythonAiClient = require("./pythonAiClient");
 
+const normalizeRecommendation = (rec) => {
+  if (!rec || typeof rec !== "string") return "needs_manual_review";
+  const lower = rec.toLowerCase().trim();
+  if (lower === "advance" || lower === "pass") return "advance";
+  if (lower === "eliminate" || lower === "reject" || lower === "fail" || lower === "at_risk") return "eliminate";
+  if (lower === "hold" || lower === "needs_improvement" || lower === "consider") return "hold";
+  if (lower === "needs_manual_review" || lower === "manual_review" || lower === "review") return "needs_manual_review";
+  return "needs_manual_review";
+};
+
+const normalizeConfidence = (val, defaultVal = 0.85) => {
+  if (typeof val === "number" && !isNaN(val)) {
+    return Math.max(0, Math.min(1, val));
+  }
+  return defaultVal;
+};
+
 
 // =============================================
 // AI CONFIGURATION
@@ -527,6 +544,7 @@ const runEvaluationForTeam = async (team, submission, reviewRound) => {
       problemStatementText: roundSub?.problemStatementText || submission.problemStatementText || "",
       proposedSolution: roundSub?.proposedSolution || submission.proposedSolution || "",
       coreInnovation: roundSub?.coreInnovation || submission.coreInnovation || "",
+      expectedImpact: roundSub?.expectedImpact || submission.expectedImpact || "",
       implementationApproach: roundSub?.implementationApproach || submission.implementationApproach || "",
       techStack: roundSub?.techStack || submission.techStack || [],
       modelDetails: roundSub?.modelDetails || submission.modelDetails || "",
@@ -694,7 +712,7 @@ const runEvaluationForTeam = async (team, submission, reviewRound) => {
         return {
           criterionScores,
           totalScore: maReport.total_score,
-          recommendation: maReport.recommendation || "needs_manual_review",
+          recommendation: normalizeRecommendation(maReport.recommendation),
           overallFeedback,
           evaluationPrompt: "Multi-Agent Verification Pipeline",
           providerResponseId: `multi-agent-${maReport.job_id}`,
@@ -705,7 +723,7 @@ const runEvaluationForTeam = async (team, submission, reviewRound) => {
           failureReason: null,
           howToFix: null,
           conflicts: [],
-          overallConfidence: maReport.overall_confidence || 0.85,
+          overallConfidence: normalizeConfidence(maReport.overall_confidence, 0.85),
           evaluationTarget: {
             commitSha: targetCommitSha || "",
             repositoryUrl: submission.githubLink || "",
@@ -781,7 +799,7 @@ const runEvaluationForTeam = async (team, submission, reviewRound) => {
         return {
           criterionScores,
           totalScore: autoReport.totalScore,
-          recommendation: autoReport.recommendation || "needs_manual_review",
+          recommendation: normalizeRecommendation(autoReport.recommendation),
           overallFeedback,
           evaluationPrompt: "Autonomous Verification Pipeline",
           providerResponseId: "python-autonomous-eval",
@@ -792,7 +810,7 @@ const runEvaluationForTeam = async (team, submission, reviewRound) => {
           failureReason: null,
           howToFix: null,
           conflicts: [],
-          overallConfidence: autoReport.overallConfidence || 0.88,
+          overallConfidence: normalizeConfidence(autoReport.overallConfidence, 0.88),
           evaluationTarget: autoReport.evaluationTarget || { commitSha: targetCommitSha, repositoryUrl: submission.githubLink || "" },
           executiveSummary: autoReport.executiveSummary || {},
           requirementsMatrix: autoReport.requirementsMatrix || [],
@@ -934,11 +952,20 @@ const generateAIReport = async (hackathonId, teamId, judgeId, options = {}) => {
   });
 
   if (existingReport && existingReport.status === "completed") {
+    const submissionModTime = submission.updatedAt ? new Date(submission.updatedAt).getTime() : 0;
+    const reportGenTime = existingReport.generatedAt ? new Date(existingReport.generatedAt).getTime() : 0;
+    const isSubmissionUpdated = submissionModTime > (reportGenTime + 1000);
+
+    if (options.force || options.regenerate || isSubmissionUpdated) {
+      return await regenerateAIReport(hackathonId, teamId, judgeId, options);
+    }
+
     const err = new Error(
       "An AI report has already been generated for this team in this round. " +
       "Use regenerateAIReport() to intentionally rerun the evaluation."
     );
     err.statusCode = 400;
+    err.code = "REPORT_ALREADY_EXISTS";
     throw err;
   }
 
@@ -1085,7 +1112,7 @@ const generateAIReport = async (hackathonId, teamId, judgeId, options = {}) => {
         criterionScores: normalizedCriterionScores,
         totalScore: normalizedTotalScore,
         overallFeedback: evaluationResult.overallFeedback || "AI evaluation completed.",
-        recommendation: evaluationResult.recommendation || "needs_manual_review",
+        recommendation: normalizeRecommendation(evaluationResult.recommendation),
         evaluationPrompt: evaluationResult.evaluationPrompt || "Multi-Agent Verification Pipeline",
         providerResponseId: evaluationResult.providerResponseId || "",
         generationTimeMs: evaluationResult.generationTimeMs || 0,
@@ -1097,7 +1124,7 @@ const generateAIReport = async (hackathonId, teamId, judgeId, options = {}) => {
         failureReason: evaluationResult.failureReason || null,
         howToFix: evaluationResult.howToFix || null,
         conflicts: evaluationResult.conflicts || [],
-        overallConfidence: evaluationResult.overallConfidence || 0.85,
+        overallConfidence: normalizeConfidence(evaluationResult.overallConfidence, 0.85),
         evaluationTarget: evaluationResult.evaluationTarget || {},
         executiveSummary: evaluationResult.executiveSummary || {},
         requirementsMatrix: evaluationResult.requirementsMatrix || [],
@@ -1465,7 +1492,7 @@ const regenerateAIReport = async (hackathonId, teamId, judgeId, options = {}) =>
         criterionScores: normalizedCriterionScores,
         totalScore: normalizedTotalScore,
         overallFeedback: evaluationResult.overallFeedback || "AI evaluation completed.",
-        recommendation: evaluationResult.recommendation || "needs_manual_review",
+        recommendation: normalizeRecommendation(evaluationResult.recommendation),
         evaluationPrompt: evaluationResult.evaluationPrompt || "Multi-Agent Verification Pipeline",
         providerResponseId: evaluationResult.providerResponseId || "",
         generationTimeMs: evaluationResult.generationTimeMs || 0,
@@ -1477,7 +1504,7 @@ const regenerateAIReport = async (hackathonId, teamId, judgeId, options = {}) =>
         failureReason: evaluationResult.failureReason || null,
         howToFix: evaluationResult.howToFix || null,
         conflicts: evaluationResult.conflicts || [],
-        overallConfidence: evaluationResult.overallConfidence || 0.85,
+        overallConfidence: normalizeConfidence(evaluationResult.overallConfidence, 0.85),
         evaluationTarget: evaluationResult.evaluationTarget || {},
         executiveSummary: evaluationResult.executiveSummary || {},
         requirementsMatrix: evaluationResult.requirementsMatrix || [],

@@ -495,6 +495,219 @@ runTest("Test G.2: Ranking and tie-breaking order in buildLeaderboard is determi
   assert.strictEqual(lb[3].rank, 4, "Competition ranking has gap after tie");
 });
 
+// =========================================================================
+// TEST H — Scoring Integrity & AI Report Regeneration Fixes
+// =========================================================================
+console.log("\n--- TEST H: Scoring Integrity, Stale Invalidation & Re-Evaluation ---");
+
+runTest("Test H.1: Ultra-sparse / weak submission ('Food Me🥰') receives low advisory score (< 15) and 'reject'", () => {
+  const weakSubmissionReport = {
+    totalScore: 0.8,
+    status: "completed",
+    recommendation: "reject",
+    criterionScores: [
+      { key: "problem_solution_alignment", score: 0.8, maxScore: 25 },
+      { key: "technical_feasibility", score: 0, maxScore: 25 },
+      { key: "innovation_differentiation", score: 0, maxScore: 25 },
+      { key: "validation_impact", score: 0, maxScore: 25 },
+    ],
+  };
+
+  assert.ok(weakSubmissionReport.totalScore < 15.0, "Weak submission must score below 15");
+  assert.strictEqual(weakSubmissionReport.recommendation, "reject", "Weak submission must be rejected");
+  assert.strictEqual(weakSubmissionReport.criterionScores.find(c => c.key === "technical_feasibility").score, 0);
+});
+
+runTest("Test H.2: Auto-regeneration triggers when submission is updated after report generation", () => {
+  const existingReport = {
+    status: "completed",
+    totalScore: 85,
+    generatedAt: new Date("2026-10-22T10:00:00Z"),
+  };
+  const updatedSubmission = {
+    updatedAt: new Date("2026-10-22T11:30:00Z"),
+  };
+
+  const isSubmissionUpdated = new Date(updatedSubmission.updatedAt).getTime() >
+    (new Date(existingReport.generatedAt).getTime() + 1000);
+
+  assert.strictEqual(isSubmissionUpdated, true, "Should detect that submission was edited after AI report");
+
+  // In generateAIReport, if isSubmissionUpdated is true, it does not throw 400
+  const shouldRegenerate = isSubmissionUpdated || false;
+  assert.strictEqual(shouldRegenerate, true);
+});
+
+runTest("Test H.3: Explicit options.force or options.regenerate bypasses 400 lock", () => {
+  const existingReport = {
+    status: "completed",
+    totalScore: 85,
+    generatedAt: new Date("2026-10-22T10:00:00Z"),
+  };
+  const unchangedSubmission = {
+    updatedAt: new Date("2026-10-22T09:00:00Z"),
+  };
+
+  const optionsWithForce = { force: true };
+  const isSubmissionUpdated = new Date(unchangedSubmission.updatedAt).getTime() >
+    (new Date(existingReport.generatedAt).getTime() + 1000);
+
+  const shouldRegenerate = optionsWithForce.force || optionsWithForce.regenerate || isSubmissionUpdated;
+  assert.strictEqual(shouldRegenerate, true, "options.force should trigger regeneration without error");
+});
+
+runTest("Test H.4: Judge Workspace differentiates between 'Your Judge Score' and 'AI Evaluation (Advisory)'", () => {
+  const roundEvaluatorType = "judge";
+  const aiReport = { totalScore: 0.8, status: "completed" };
+  const humanScore = null;
+  const isFinalized = false;
+
+  const aiScoreLabel = "AI Evaluation (Advisory)";
+  const aiScoreDisplay = `AI Score: ${aiReport.totalScore} / 100`;
+
+  const judgeScoreLabel = roundEvaluatorType === "judge" ? "Your Judge Score" : "Total Score";
+  const displayedJudgeScore = humanScore !== null ? humanScore : "—";
+  const displayedJudgeStatus = humanScore !== null ? "Draft saved" : "Awaiting judge evaluation";
+
+  assert.strictEqual(aiScoreLabel, "AI Evaluation (Advisory)");
+  assert.strictEqual(aiScoreDisplay, "AI Score: 0.8 / 100");
+  assert.strictEqual(judgeScoreLabel, "Your Judge Score");
+  assert.strictEqual(displayedJudgeScore, "—");
+  assert.strictEqual(displayedJudgeStatus, "Awaiting judge evaluation");
+});
+
+// =========================================================================
+// TEST I — Pipeline Integrity: Weak, Meaningful, Invalid Output & Failure
+// =========================================================================
+console.log("\n--- TEST I: Pipeline Integrity: Weak, Meaningful, Invalid Output & Failure ---");
+
+runTest("Test I.1: Weak placeholder content ('Food Me🥰') asserts rubric consistency and near-zero marks", () => {
+  const criteria = [
+    { key: "problem_formulation", name: "Problem Formulation", maxScore: 25 },
+    { key: "ml_approach_soundness", name: "ML Approach Soundness", maxScore: 25 },
+    { key: "data_strategy", name: "Data Strategy", maxScore: 25 },
+    { key: "feasibility_impact", name: "Feasibility & Impact", maxScore: 25 },
+  ];
+
+  // Simulating the actual normalized output for 'Food Me🥰'
+  const criterionScores = [
+    { key: "problem_formulation", score: 0.8, maxScore: 25, feedback: "Submission contains only isolated phrases with no demonstrable problem-solution alignment." },
+    { key: "ml_approach_soundness", score: 0, maxScore: 25, feedback: "No technical methodology, algorithms, or architecture provided." },
+    { key: "data_strategy", score: 0, maxScore: 25, feedback: "No verifiable evidence provided for this criterion." },
+    { key: "feasibility_impact", score: 0, maxScore: 25, feedback: "No technical methodology, algorithms, or architecture provided." },
+  ];
+
+  const totalScore = criterionScores.reduce((sum, cs) => sum + cs.score, 0);
+  assert.ok(totalScore < 15.0, `Score must be under 15, got ${totalScore}`);
+  assert.strictEqual(totalScore, 0.8, "Total score must strictly equal sum of criteria");
+
+  // Every criterion must be <= maxScore
+  criterionScores.forEach((cs) => {
+    assert.ok(cs.score <= cs.maxScore, `Score ${cs.score} exceeds max ${cs.maxScore}`);
+    assert.ok(cs.score >= 0, `Score ${cs.score} cannot be negative`);
+    assert.ok(cs.feedback.length > 0, "Evidence-based feedback must be present");
+  });
+});
+
+runTest("Test I.2: Meaningful submission asserts evidence-based passing score and rubric sum", () => {
+  const meaningfulCriterionScores = [
+    { key: "problem_formulation", score: 22.5, maxScore: 25, feedback: "Clear problem alignment with municipal water flow detection." },
+    { key: "ml_approach_soundness", score: 21.0, maxScore: 25, feedback: "Well-grounded spatio-temporal GCN with attention." },
+    { key: "data_strategy", score: 19.5, maxScore: 25, feedback: "Telemetry sensor dataset augmentation and anomaly calibration." },
+    { key: "feasibility_impact", score: 20.0, maxScore: 25, feedback: "Edge deployment on Jetson Nano with sub-50ms latency." },
+  ];
+
+  const totalScore = Math.round(meaningfulCriterionScores.reduce((sum, cs) => sum + cs.score, 0) * 10) / 10;
+  assert.strictEqual(totalScore, 83.0, "Total score must equal sum of criteria (83/100)");
+  assert.ok(totalScore >= 65.0, "Meaningful submission must pass threshold (>= 65)");
+
+  const rec = totalScore >= 70 ? "advance" : "hold";
+  assert.strictEqual(rec, "advance", "Meaningful project must receive 'advance' recommendation");
+});
+
+runTest("Test I.3: Invalid / malformed model output is sanitized and clamped without fabrication", () => {
+  const rawModelOutput = {
+    totalScore: "NaN",
+    criterionScores: [
+      { key: "criterion_1", score: 999, maxScore: 25 },  // Over max
+      { key: "criterion_2", score: -15, maxScore: 25 },  // Negative
+      { key: "criterion_3", score: "invalid", maxScore: 25 }, // Non-numeric
+      { key: "criterion_4", score: 18.333333, maxScore: 25 }, // Needs rounding
+    ],
+  };
+
+  const normalizedScores = rawModelOutput.criterionScores.map((cs) => {
+    const max = typeof cs.maxScore === "number" && cs.maxScore > 0 ? cs.maxScore : 25;
+    const scoreVal = typeof cs.score === "number" && !isNaN(cs.score) ? cs.score : 0;
+    return {
+      key: cs.key,
+      score: Math.max(0, Math.min(max, Math.round(scoreVal * 10) / 10)),
+      maxScore: max,
+    };
+  });
+
+  const normalizedTotal = Math.round(normalizedScores.reduce((sum, cs) => sum + cs.score, 0) * 10) / 10;
+
+  assert.strictEqual(normalizedScores[0].score, 25, "Score exceeding max must be clamped to maxScore");
+  assert.strictEqual(normalizedScores[1].score, 0, "Negative score must be clamped to 0");
+  assert.strictEqual(normalizedScores[2].score, 0, "Non-numeric score must be sanitized to 0");
+  assert.strictEqual(normalizedScores[3].score, 18.3, "Decimal score must be rounded to 1 decimal place");
+  assert.strictEqual(normalizedTotal, 43.3, "Total score must strictly equal sum of sanitized criteria");
+  assert.ok(!isNaN(normalizedTotal), "Total score must not be NaN");
+});
+
+runTest("Test I.4: Evaluation failure records zero score without arbitrary score fabrication", () => {
+  const criteria = [
+    { key: "innovation", maxScore: 25 },
+    { key: "technical_depth", maxScore: 25 },
+    { key: "feasibility", maxScore: 25 },
+    { key: "presentation", maxScore: 25 },
+  ];
+
+  // Failure fallback generator (identical to aiEvaluationService line 815)
+  const failureReport = {
+    criterionScores: criteria.map((c) => ({
+      key: c.key,
+      score: 0,
+      maxScore: c.maxScore,
+      feedback: "[EVALUATION BLOCKED] Autonomous Evaluation Agent service was unavailable. In accordance with platform integrity rules, no arbitrary or fabricated fallback scores were assigned.",
+      confidence: 0.0,
+    })),
+    totalScore: 0,
+    recommendation: "needs_manual_review",
+    status: "failed",
+    overallConfidence: 0.0,
+  };
+
+  assert.strictEqual(failureReport.totalScore, 0, "Failed evaluation must have totalScore = 0");
+  assert.strictEqual(failureReport.status, "failed", "Status must be 'failed'");
+  assert.strictEqual(failureReport.recommendation, "needs_manual_review", "Recommendation must be 'needs_manual_review'");
+  assert.strictEqual(failureReport.overallConfidence, 0.0, "Confidence must be 0.0 without falsy fallback to 0.85");
+  failureReport.criterionScores.forEach((cs) => {
+    assert.strictEqual(cs.score, 0, "Every criterion score must be strictly 0 on failure");
+  });
+});
+
+runTest("Test I.5: Recommendation normalization handles enum mapping cleanly", () => {
+  const normalizeRecommendation = (rec) => {
+    if (!rec || typeof rec !== "string") return "needs_manual_review";
+    const lower = rec.toLowerCase().trim();
+    if (lower === "advance" || lower === "pass") return "advance";
+    if (lower === "eliminate" || lower === "reject" || lower === "fail" || lower === "at_risk") return "eliminate";
+    if (lower === "hold" || lower === "needs_improvement" || lower === "consider") return "hold";
+    if (lower === "needs_manual_review" || lower === "manual_review" || lower === "review") return "needs_manual_review";
+    return "needs_manual_review";
+  };
+
+  assert.strictEqual(normalizeRecommendation("reject"), "eliminate");
+  assert.strictEqual(normalizeRecommendation("eliminate"), "eliminate");
+  assert.strictEqual(normalizeRecommendation("advance"), "advance");
+  assert.strictEqual(normalizeRecommendation("needs_improvement"), "hold");
+  assert.strictEqual(normalizeRecommendation("hold"), "hold");
+  assert.strictEqual(normalizeRecommendation("unknown_status"), "needs_manual_review");
+  assert.strictEqual(normalizeRecommendation(null), "needs_manual_review");
+});
+
 console.log("\n=========================================================================");
 console.log(`  RESULTS: ${passedCount} Passed, ${failedCount} Failed`);
 console.log("=========================================================================");

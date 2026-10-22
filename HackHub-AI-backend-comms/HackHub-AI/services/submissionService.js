@@ -460,6 +460,7 @@ const createOrUpdateDraft = async (hackathonId, studentId, data = {}) => {
     problemStatementText,
     proposedSolution,
     coreInnovation,
+    expectedImpact,
     pitchDeckUrl,
     ideaDocumentUrl,
     architectureDocumentUrl,
@@ -489,6 +490,7 @@ const createOrUpdateDraft = async (hackathonId, studentId, data = {}) => {
   const pText = norm(problemStatementText);
   const pSol = norm(proposedSolution);
   const pInnov = norm(coreInnovation);
+  const pImpact = norm(expectedImpact);
   if (!resolvedDescription && (pSol || pText)) {
     const parts = [];
     if (pText) parts.push(`Problem Statement: ${pText}`);
@@ -525,6 +527,7 @@ const createOrUpdateDraft = async (hackathonId, studentId, data = {}) => {
       problemStatementText: pText,
       proposedSolution: pSol,
       coreInnovation: pInnov,
+      expectedImpact: pImpact,
       pitchDeckUrl: resolvedPitchDeck,
       ideaDocumentUrl: norm(ideaDocumentUrl),
       architectureDocumentUrl: norm(architectureDocumentUrl),
@@ -554,6 +557,7 @@ const createOrUpdateDraft = async (hackathonId, studentId, data = {}) => {
       problemStatementText: pText,
       proposedSolution: pSol,
       coreInnovation: pInnov,
+      expectedImpact: pImpact,
       pitchDeckUrl: resolvedPitchDeck,
       ideaDocumentUrl: norm(ideaDocumentUrl),
       architectureDocumentUrl: norm(architectureDocumentUrl),
@@ -609,6 +613,7 @@ const createOrUpdateDraft = async (hackathonId, studentId, data = {}) => {
     problemStatementText: problemStatementText !== undefined ? pText : (prevRound?.problemStatementText || existingSubmission.problemStatementText || ""),
     proposedSolution: proposedSolution !== undefined ? pSol : (prevRound?.proposedSolution || existingSubmission.proposedSolution || ""),
     coreInnovation: coreInnovation !== undefined ? pInnov : (prevRound?.coreInnovation || existingSubmission.coreInnovation || ""),
+    expectedImpact: expectedImpact !== undefined ? pImpact : (prevRound?.expectedImpact || existingSubmission.expectedImpact || ""),
     pitchDeckUrl: pitchDeckUrl !== undefined ? resolvedPitchDeck : (prevRound?.pitchDeckUrl || existingSubmission.pitchDeckUrl || ""),
     ideaDocumentUrl: ideaDocumentUrl !== undefined ? norm(ideaDocumentUrl) : (prevRound?.ideaDocumentUrl || existingSubmission.ideaDocumentUrl || ""),
     architectureDocumentUrl: architectureDocumentUrl !== undefined ? norm(architectureDocumentUrl) : (prevRound?.architectureDocumentUrl || existingSubmission.architectureDocumentUrl || ""),
@@ -648,6 +653,7 @@ const createOrUpdateDraft = async (hackathonId, studentId, data = {}) => {
   if (problemStatementText !== undefined) updates.problemStatementText = updatedRoundEntry.problemStatementText;
   if (proposedSolution !== undefined) updates.proposedSolution = updatedRoundEntry.proposedSolution;
   if (coreInnovation !== undefined) updates.coreInnovation = updatedRoundEntry.coreInnovation;
+  if (expectedImpact !== undefined) updates.expectedImpact = updatedRoundEntry.expectedImpact;
   if (ideaDocumentUrl !== undefined) updates.ideaDocumentUrl = updatedRoundEntry.ideaDocumentUrl;
   if (architectureDocumentUrl !== undefined) updates.architectureDocumentUrl = updatedRoundEntry.architectureDocumentUrl;
   if (implementationApproach !== undefined) updates.implementationApproach = updatedRoundEntry.implementationApproach;
@@ -821,6 +827,7 @@ const submitProject = async (hackathonId, studentId, data = {}) => {
   const resolvedProblemText = data?.problemStatementText !== undefined ? data.problemStatementText.trim() : (submission.problemStatementText || "");
   const resolvedProposedSolution = data?.proposedSolution !== undefined ? data.proposedSolution.trim() : (submission.proposedSolution || "");
   const resolvedCoreInnovation = data?.coreInnovation !== undefined ? data.coreInnovation.trim() : (submission.coreInnovation || "");
+  const resolvedExpectedImpact = data?.expectedImpact !== undefined ? data.expectedImpact.trim() : (submission.expectedImpact || "");
 
   const now = new Date();
   const submittedRoundEntry = {
@@ -835,6 +842,7 @@ const submitProject = async (hackathonId, studentId, data = {}) => {
     problemStatementText: resolvedProblemText,
     proposedSolution: resolvedProposedSolution,
     coreInnovation: resolvedCoreInnovation,
+    expectedImpact: resolvedExpectedImpact,
     pitchDeckUrl: data?.pitchDeckUrl ? data.pitchDeckUrl.trim() : (submission.pitchDeckUrl || resolvedPresentation),
     ideaDocumentUrl: data?.ideaDocumentUrl ? data.ideaDocumentUrl.trim() : (submission.ideaDocumentUrl || ""),
     architectureDocumentUrl: data?.architectureDocumentUrl ? data.architectureDocumentUrl.trim() : (submission.architectureDocumentUrl || ""),
@@ -871,6 +879,7 @@ const submitProject = async (hackathonId, studentId, data = {}) => {
     problemStatementText: resolvedProblemText,
     proposedSolution: resolvedProposedSolution,
     coreInnovation: resolvedCoreInnovation,
+    expectedImpact: resolvedExpectedImpact,
     pitchDeckUrl: data?.pitchDeckUrl ? data.pitchDeckUrl.trim() : (submission.pitchDeckUrl || resolvedPresentation),
     ideaDocumentUrl: data?.ideaDocumentUrl ? data.ideaDocumentUrl.trim() : (submission.ideaDocumentUrl || ""),
     architectureDocumentUrl: data?.architectureDocumentUrl ? data.architectureDocumentUrl.trim() : (submission.architectureDocumentUrl || ""),
@@ -895,6 +904,7 @@ const submitProject = async (hackathonId, studentId, data = {}) => {
         problemStatementText: resolvedProblemText,
         proposedSolution: resolvedProposedSolution,
         coreInnovation: resolvedCoreInnovation,
+        expectedImpact: resolvedExpectedImpact,
         status: "submitted",
         round: roundObjId,
         roundNumber: roundNum,

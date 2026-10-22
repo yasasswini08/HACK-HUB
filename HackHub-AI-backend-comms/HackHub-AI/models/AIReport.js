@@ -334,8 +334,15 @@ const aiReportSchema = new mongoose.Schema(
     // ------------------------------------------
     recommendation: {
       type: String,
-      enum: ["advance", "hold", "eliminate", "needs_manual_review"],
+      enum: ["advance", "hold", "eliminate", "needs_manual_review", "reject"],
       default: "needs_manual_review",
+      set: (v) => {
+        if (!v) return "needs_manual_review";
+        const lower = String(v).toLowerCase().trim();
+        if (lower === "reject" || lower === "fail" || lower === "at_risk") return "eliminate";
+        if (lower === "needs_improvement") return "hold";
+        return lower;
+      },
     },
 
     validationModeUsed: {

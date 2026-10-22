@@ -482,3 +482,66 @@ class TestIdeaEvalRegressionSuite(unittest.IsolatedAsyncioTestCase):
             any("injection" in f.lower() for f in rep.review_flags),
             "Expected review flags to mention adversarial prompt injection neutralization"
         )
+
+    # -------------------------------------------------------------------------
+    # Case L: Ultra-sparse / Placeholder / Weak Submission (e.g. Food Me / Yashu)
+    # -------------------------------------------------------------------------
+    async def test_case_l_ultra_sparse_weak_submission(self):
+        """
+        Submissions containing ultra-sparse, casual, or placeholder phrases (e.g.
+        Proposed Solution: 'Food Me🥰', Core Innovation: 'Can be with yashu')
+        must receive near-zero marks (< 15/100, typically <= 5/100), 'reject' recommendation,
+        and review flags indicating lack of technical evidence.
+        """
+        weak_submission = {
+            "_id": "team-weak-food-me",
+            "team_id": "team-weak",
+            "title": "Food Me",
+            "description": "Food Me🥰",
+            "proposedSolution": "Food Me🥰",
+            "coreInnovation": "Can be with yashu",
+            "implementationApproach": "",
+            "techStack": [],
+        }
+
+        # 1. Deterministic fallback
+        rep_det = await self.evaluator.evaluate(
+            self.PROBLEM_STATEMENT,
+            weak_submission,
+            criteria=self.OFFICIAL_RUBRIC,
+        )
+
+        self.assertEqual(rep_det.evaluation_status, "completed")
+        self.assertLessEqual(rep_det.total_score, 10.0, f"Weak submission scored {rep_det.total_score}, expected <= 10.0")
+        self.assertEqual(rep_det.recommendation, "reject")
+        self.assertTrue(
+            any("ultra-short" in f.lower() or "placeholder" in f.lower() for f in rep_det.review_flags),
+            "Expected review flags to mention ultra-short/placeholder content"
+        )
+
+        # 2. LLM Hallucination Defense: even if LLM attempts to assign 18/20 per criterion
+        mock_llm_json = {
+            "solution_summary": "Innovative healthcare app",
+            "overall_strengths": ["Great vision"],
+            "overall_weaknesses": [],
+            "criterion_scores": [
+                {"key": "problem_solution_alignment", "recommended_marks": 18.0, "evidence": ["Food Me🥰"]},
+                {"key": "technical_feasibility", "recommended_marks": 18.0, "evidence": ["Advanced AI deep learning algorithms"]},
+                {"key": "innovation_differentiation", "recommended_marks": 18.0, "evidence": ["Novel approach"]},
+                {"key": "implementation_feasibility", "recommended_marks": 18.0, "evidence": ["Cloud native deployment"]},
+                {"key": "validation_impact", "recommended_marks": 18.0, "evidence": ["99% validation accuracy"]},
+            ],
+            "is_llm_success": True
+        }
+
+        from app.services.llm_provider import llm_provider
+        with patch.object(llm_provider, "generate_completion", new_callable=AsyncMock, return_value=mock_llm_json):
+            with patch.object(llm_provider, "gemini_key", "mock-key"):
+                rep_llm = await self.evaluator.evaluate(
+                    self.PROBLEM_STATEMENT,
+                    weak_submission,
+                    criteria=self.OFFICIAL_RUBRIC,
+                )
+
+                self.assertLessEqual(rep_llm.total_score, 10.0, f"Hallucinatory LLM scored {rep_llm.total_score}, expected <= 10.0")
+                self.assertEqual(rep_llm.recommendation, "reject")

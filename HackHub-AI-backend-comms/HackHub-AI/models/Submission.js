@@ -130,6 +130,10 @@ const submissionSchema = new mongoose.Schema(
           type: String,
           default: "",
         },
+        expectedImpact: {
+          type: String,
+          default: "",
+        },
         pitchDeckUrl: {
           type: String,
           default: "",
@@ -327,6 +331,12 @@ const submissionSchema = new mongoose.Schema(
     },
 
     coreInnovation: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+
+    expectedImpact: {
       type: String,
       trim: true,
       default: "",

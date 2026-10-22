@@ -92,6 +92,11 @@ const submissionVersionSchema = new mongoose.Schema(
       trim: true,
       default: "",
     },
+    expectedImpact: {
+      type: String,
+      trim: true,
+      default: "",
+    },
     pitchDeckUrl: {
       type: String,
       trim: true,

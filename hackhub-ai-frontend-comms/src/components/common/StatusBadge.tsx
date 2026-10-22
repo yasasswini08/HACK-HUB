@@ -26,6 +26,7 @@ const statusTone: Record<string, "default" | "primary" | "success" | "warning" |
   pending_payment: "warning",
   payment_review: "warning",
   rejected: "danger",
+  reject: "danger",
   verified: "success",
   needs_manual_review: "warning",
   failed: "danger",

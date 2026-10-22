@@ -444,6 +444,7 @@ export interface RoundSubmissionItem {
   problemStatementText?: string;
   proposedSolution?: string;
   coreInnovation?: string;
+  expectedImpact?: string;
   pitchDeckUrl?: string;
   ideaDocumentUrl?: string;
   architectureDocumentUrl?: string;
@@ -472,6 +473,7 @@ export interface Submission {
   problemStatementText?: string;
   proposedSolution?: string;
   coreInnovation?: string;
+  expectedImpact?: string;
   pitchDeckUrl?: string;
   ideaDocumentUrl?: string;
   architectureDocumentUrl?: string;
@@ -581,7 +583,7 @@ export interface ReviewRound {
   updatedAt: string;
 }
 
-export type AIRecommendation = "advance" | "hold" | "eliminate" | "needs_manual_review";
+export type AIRecommendation = "advance" | "hold" | "eliminate" | "needs_manual_review" | "reject";
 export type AIReportStatus = "pending" | "completed" | "failed";
 export type EvidenceType = "claimed" | "observed" | "verified" | "not_found" | "conflicting";
 
@@ -891,6 +893,7 @@ export interface SubmissionVersion {
   problemStatementText?: string;
   proposedSolution?: string;
   coreInnovation?: string;
+  expectedImpact?: string;
   pitchDeckUrl?: string;
   ideaDocumentUrl?: string;
   architectureDocumentUrl?: string;

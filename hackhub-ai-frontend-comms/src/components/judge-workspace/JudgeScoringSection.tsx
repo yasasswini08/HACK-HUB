@@ -48,7 +48,7 @@ import {
   useUpdateJudgment,
   useFinalizeJudgment,
 } from "@/hooks/useJudgments";
-import { useTeamAIReport, useGenerateReport } from "@/hooks/useAIReports";
+import { useTeamAIReport, useGenerateReport, useRegenerateReport } from "@/hooks/useAIReports";
 import { useReviewRounds } from "@/hooks/useReviewRounds";
 import { useToast } from "@/hooks/useToast";
 import { cn, initials } from "@/lib/utils";
@@ -148,6 +148,8 @@ export function JudgeScoringSection({
   const updateMut = useUpdateJudgment(hackathonId);
   const finalizeMut = useFinalizeJudgment(hackathonId);
   const generateAIMut = useGenerateReport(hackathonId);
+  const regenerateAIMut = useRegenerateReport(hackathonId);
+  const isAIEvaluating = generateAIMut.isPending || regenerateAIMut.isPending;
 
   // Judgment for active team in this round
   const existingJudgment = useMemo(() => {
@@ -302,7 +304,7 @@ export function JudgeScoringSection({
   const isOverridingAI =
     !!aiRecommendation &&
     decision !== "hold" &&
-    ((aiRecommendation === "eliminate" && decision === "advance") ||
+    (((aiRecommendation === "eliminate" || aiRecommendation === "reject") && decision === "advance") ||
       (aiRecommendation === "advance" && decision === "eliminate"));
 
   // Calculate scores
@@ -525,12 +527,21 @@ export function JudgeScoringSection({
   const handleRunAI = async () => {
     if (!activeTeamId) return;
     try {
-      await generateAIMut.mutateAsync({
-        teamId: activeTeamId,
-        roundId: currentRoundObj?._id,
-        roundNumber: selectedRoundNumber,
-      });
-      toast("AI evaluation completed successfully", "success");
+      if (aiReport && aiReport.status === "completed") {
+        await regenerateAIMut.mutateAsync({
+          teamId: activeTeamId,
+          roundId: currentRoundObj?._id,
+          roundNumber: selectedRoundNumber,
+        });
+        toast("AI evaluation re-run successfully", "success");
+      } else {
+        await generateAIMut.mutateAsync({
+          teamId: activeTeamId,
+          roundId: currentRoundObj?._id,
+          roundNumber: selectedRoundNumber,
+        });
+        toast("AI evaluation completed successfully", "success");
+      }
       refetchAI();
     } catch (e) {
       toast(e instanceof Error ? e.message : "AI evaluation failed", "error");
@@ -1019,8 +1030,10 @@ export function JudgeScoringSection({
                     <div className="space-y-1">
                       <h4 className="text-xs font-bold text-slate-900">Expected Impact</h4>
                       <p className="text-xs text-slate-600 leading-relaxed">
-                        {subData?.submission?.coreInnovation ||
-                          "Expected impact aligns with rapid deployment and real-time efficiency."}
+                        {subData?.submission?.expectedImpact ||
+                          (subData?.submission?.coreInnovation && parsedInnovations.length === 0
+                            ? subData?.submission?.coreInnovation
+                            : "No specific expected impact entered.")}
                       </p>
                     </div>
                   </div>
@@ -1522,7 +1535,7 @@ export function JudgeScoringSection({
               <div
                 className={cn(
                   "flex h-8 w-8 items-center justify-center rounded-full shrink-0",
-                  generateAIMut.isPending || aiLoading
+                  isAIEvaluating || aiLoading
                     ? "bg-purple-100 text-purple-600 animate-pulse"
                     : aiReport
                     ? "bg-purple-100 text-purple-700"
@@ -1532,34 +1545,34 @@ export function JudgeScoringSection({
                 <Sparkles
                   className={cn(
                     "h-4 w-4",
-                    (generateAIMut.isPending || aiLoading) && "animate-spin"
+                    (isAIEvaluating || aiLoading) && "animate-spin"
                   )}
                 />
               </div>
               <div>
-                <p className="text-[10px] font-medium text-slate-400">AI Evaluation</p>
+                <p className="text-[10px] font-medium text-slate-400">AI Evaluation (Advisory)</p>
                 <div className="flex items-center gap-2 mt-0.5">
                   <span
                     className={cn(
                       "px-2 py-0.5 rounded-full text-xs font-semibold",
-                      generateAIMut.isPending || aiLoading
+                      isAIEvaluating || aiLoading
                         ? "bg-purple-50 text-purple-700 border border-purple-200"
                         : aiReport
                         ? "bg-purple-100 text-purple-800 border border-purple-200"
                         : "bg-slate-100 text-slate-600 border border-slate-200"
                     )}
                   >
-                    {generateAIMut.isPending || aiLoading
+                    {isAIEvaluating || aiLoading
                       ? "Evaluating..."
                       : aiReport
                       ? "Completed"
                       : "Not Run"}
                   </span>
                   <span className="text-xs text-slate-500 hidden sm:inline">
-                    {generateAIMut.isPending || aiLoading
+                    {isAIEvaluating || aiLoading
                       ? "Running AI multi-agent evaluation..."
                       : hasAIScore
-                      ? `Score: ${aiReport.totalScore} / 100`
+                      ? `AI Score: ${aiReport.totalScore} / 100`
                       : aiReport
                       ? "Evaluation completed"
                       : "Run AI evaluation to get insights"}
@@ -1574,7 +1587,13 @@ export function JudgeScoringSection({
                 <BarChart3 className="h-4 w-4" />
               </div>
               <div>
-                <p className="text-[10px] font-medium text-slate-400">Total Score</p>
+                <p className="text-[10px] font-medium text-slate-400">
+                  {roundEvaluatorType === "judge"
+                    ? "Your Judge Score"
+                    : roundEvaluatorType === "hybrid"
+                    ? "Total Score (Hybrid)"
+                    : "Total Score (AI)"}
+                </p>
                 <div className="flex items-baseline gap-1.5 mt-0.5">
                   <span className="text-base sm:text-lg font-bold text-slate-900 font-mono">
                     {displayedTotalScore} / {maxTotalScore}
@@ -1614,11 +1633,15 @@ export function JudgeScoringSection({
               ) : (
                 <Button
                   onClick={handleRunAI}
-                  loading={generateAIMut.isPending}
+                  loading={isAIEvaluating}
                   className="bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-700 hover:to-indigo-700 text-white font-bold px-5 py-2.5 rounded-xl flex items-center gap-2 shadow-sm text-xs sm:text-sm transition-all hover:shadow hover:-translate-y-0.5 active:translate-y-0"
                 >
                   <Sparkles className="h-4 w-4" />
-                  <span>Run AI Evaluation</span>
+                  <span>
+                    {aiReport && aiReport.status === "completed"
+                      ? "Re-run AI Evaluation"
+                      : "Run AI Evaluation"}
+                  </span>
                 </Button>
               )}
             </div>

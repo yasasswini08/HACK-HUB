@@ -40,10 +40,12 @@ const aiEvaluationService = require("../services/aiEvaluationService");
 const generateAIReport = async (req, res, next) => {
   try {
     const { hackathonId, teamId } = req.params;
-    const { roundId, roundNumber } = { ...req.query, ...req.body };
+    const { roundId, roundNumber, force, regenerate } = { ...req.query, ...req.body };
     const options = {};
     if (roundId) options.roundId = roundId;
     if (roundNumber) options.roundNumber = Number(roundNumber);
+    if (force === true || force === "true") options.force = true;
+    if (regenerate === true || regenerate === "true") options.regenerate = true;
 
     const report = await aiEvaluationService.generateAIReport(
       hackathonId,
@@ -117,10 +119,12 @@ const generateAllAIReports = async (req, res, next) => {
 const regenerateAIReport = async (req, res, next) => {
   try {
     const { hackathonId, teamId } = req.params;
-    const { roundId, roundNumber } = { ...req.query, ...req.body };
+    const { roundId, roundNumber, force, regenerate } = { ...req.query, ...req.body };
     const options = {};
     if (roundId) options.roundId = roundId;
     if (roundNumber) options.roundNumber = Number(roundNumber);
+    if (force === true || force === "true") options.force = true;
+    if (regenerate === true || regenerate === "true") options.regenerate = true;
 
     const report = await aiEvaluationService.regenerateAIReport(
       hackathonId,
