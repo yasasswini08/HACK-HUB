@@ -553,11 +553,15 @@ const runEvaluationForTeam = async (team, submission, reviewRound) => {
       architectureDocumentUrl: roundSub?.architectureDocumentUrl || submission.architectureDocumentUrl || "",
     };
 
-    const criteriaPayload = reviewRound.evaluationCriteria.map((c) => ({
-      key: c.key || (c.name ? c.name.toLowerCase().replace(/[^a-z0-9]+/g, "_") : "criterion"),
-      name: c.name,
+    // Resolve evaluation criteria: prioritize problem-statement-specific criteria if defined, else round criteria
+    const hasProblemCriteria = problemStatement && Array.isArray(problemStatement.evaluationCriteria) && problemStatement.evaluationCriteria.length > 0;
+    const rawCriteria = hasProblemCriteria ? problemStatement.evaluationCriteria : (reviewRound.evaluationCriteria || []);
+
+    const criteriaPayload = rawCriteria.map((c) => ({
+      key: c.key || (c.criterion ? c.criterion.toLowerCase().replace(/[^a-z0-9]+/g, "_") : (c.name ? c.name.toLowerCase().replace(/[^a-z0-9]+/g, "_") : "criterion")),
+      name: c.criterion || c.name || "Criterion",
       description: c.description || "",
-      maxScore: c.maxScore || 20,
+      maxScore: c.weight || c.maxScore || 20,
       passingScore: c.passingScore || 0,
       mandatory: c.mandatory || false,
     }));
@@ -829,7 +833,7 @@ const runEvaluationForTeam = async (team, submission, reviewRound) => {
 
   // 4. Strict Failure Result — Zero Fabricated Scores
   return {
-    criterionScores: reviewRound.evaluationCriteria.map((c) => ({
+    criterionScores: criteriaPayload.map((c) => ({
       key: c.key,
       score: 0,
       maxScore: c.maxScore || 20,
@@ -1068,7 +1072,10 @@ const generateAIReport = async (hackathonId, teamId, judgeId, options = {}) => {
     throw err;
   }
 
-  const maxRubricScore = (reviewRound.evaluationCriteria || []).reduce(
+  const maxRubricScore = (evaluationResult.criterionScores || []).reduce(
+    (acc, c) => acc + (c.maxScore || 25),
+    0
+  ) || (reviewRound.evaluationCriteria || []).reduce(
     (acc, c) => acc + (c.maxScore || 25),
     0
   ) || 100;
@@ -1454,7 +1461,10 @@ const regenerateAIReport = async (hackathonId, teamId, judgeId, options = {}) =>
     throw err;
   }
 
-  const maxRubricScore = (reviewRound.evaluationCriteria || []).reduce(
+  const maxRubricScore = (evaluationResult.criterionScores || []).reduce(
+    (acc, c) => acc + (c.maxScore || 25),
+    0
+  ) || (reviewRound.evaluationCriteria || []).reduce(
     (acc, c) => acc + (c.maxScore || 25),
     0
   ) || 100;

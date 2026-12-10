@@ -52,8 +52,8 @@ class TestIdeaEvalRegressionSuite(unittest.IsolatedAsyncioTestCase):
     async def test_case_a_repeated_problem_statement(self):
         """
         The team copies the official problem statement into multiple fields but provides
-        almost no original solution. Must receive < 20/100, recommendation 'reject', and
-        a review flag explaining repetition.
+        almost no original solution. Must receive 0.0 total score (no extra credit),
+        recommendation 'reject', and a review flag explaining repetition.
         """
         prob_text = self.PROBLEM_STATEMENT["description"]
         submission = {
@@ -74,15 +74,15 @@ class TestIdeaEvalRegressionSuite(unittest.IsolatedAsyncioTestCase):
         )
 
         self.assertEqual(rep.evaluation_status, "completed")
-        self.assertLess(rep.total_score, 20.0, f"Repeated problem statement scored {rep.total_score}, expected < 20.0")
+        self.assertEqual(rep.total_score, 0.0, f"Repeated problem statement scored {rep.total_score}, expected 0.0 (no extra credit)")
         self.assertEqual(rep.recommendation, "reject")
         self.assertTrue(
             any("restate" in f.lower() or "repeat" in f.lower() or "problem" in f.lower() for f in rep.review_flags),
             "Expected review flags to mention problem statement repetition"
         )
-        # Check alignment criterion received minimal points
+        # Check alignment criterion received 0 points
         alignment_score = next(cs for cs in rep.criterion_scores if "align" in cs.get("key", "").lower())
-        self.assertLessEqual(alignment_score.get("recommended_marks", 99), 5.0)
+        self.assertEqual(alignment_score.get("recommended_marks"), 0.0, "Alignment should receive 0.0 for pure repetition")
 
     # -------------------------------------------------------------------------
     # Case B: Strong technical idea
@@ -545,3 +545,137 @@ class TestIdeaEvalRegressionSuite(unittest.IsolatedAsyncioTestCase):
 
                 self.assertLessEqual(rep_llm.total_score, 10.0, f"Hallucinatory LLM scored {rep_llm.total_score}, expected <= 10.0")
                 self.assertEqual(rep_llm.recommendation, "reject")
+
+    # -------------------------------------------------------------------------
+    # Case K: Web chat & form template boilerplate cleaning
+    # -------------------------------------------------------------------------
+    async def test_case_k_chat_and_form_boilerplate_cleaning(self):
+        """
+        When a submission contains chat UI preambles ('Image of the Gemini app icon...')
+        and web form submit buttons ('Submit Idea for Round 1'), the extractor must
+        clean the boilerplate, extract the genuine solution, and avoid false repetition flags.
+        """
+        noisy_text = """Image of the Gemini app icon.
+Chat with Gemini in an app.
+Now available on Google Play.
+Conversation with Gemini
+Challenge Overview
+
+Problem Statement: Collaborative Open Hardware CAD Versioning & Distributed 3D Printing Hub
+
+My Hackathons / agent check
+Save Draft
+Submit Idea for Round 1
+
+Here is a comprehensive and structured idea submission for your Round 1 Hackathon application.
+
+Section A — Project Idea
+Project Title: CastChain: Git-Powered Open Hardware Hub & Distributed 3D Manufacturing Network
+
+Problem Statement & Problem Being Solved
+Makers lack synchronized, git-like version control and visual diff tools for 3D hardware files.
+
+Idea Summary & Proposed Solution
+What it is: A web-based open hardware platform combining git-style version control for CAD files with an automated mesh diff engine and a localized print-dispatch queue.
+
+How it works:
+Repository & Version Control: Creators fork, branch, and commit changes to 3D models (STL/STEP) and BOM specifications with full revision histories.
+Browser-Based 3D Viewer & Diffing: Users inspect models using interactive orbit, pan, cross-section clipping, and visual mesh diffing that color-codes added material (green) and removed material (red) between revisions.
+Automated Slicing & Dispatch: The platform runs automated slice-time estimations and routes verified print orders to nearby community makerspaces equipped with calibrated 3D printers.
+User Flow:
+A designer uploads a modified prosthetic hand STL file as a new branch.
+The system computes the mesh differences against the main branch, highlighting structural geometry updates in green/red.
+"""
+        extractor = SubmissionExtractor()
+        extracted = extractor.extract({
+            "title": "CastChain: Git-Powered Open Hardware Hub & Distributed 3D Manufacturing Network",
+            "proposedSolution": noisy_text,
+            "coreInnovation": "Geometric 3D mesh diffing natively in the browser alongside slice-time estimation and localized distributed fulfillment routing.",
+            "techStack": ["Three.js", "React", "Node.js"]
+        })
+
+        self.assertNotIn("Image of the Gemini app icon", extracted.proposed_solution)
+        self.assertNotIn("Submit Idea for Round 1", extracted.proposed_solution)
+        self.assertIn("What it is: A web-based open hardware platform", extracted.proposed_solution)
+        self.assertIn("Browser-Based 3D Viewer & Diffing", extracted.proposed_solution)
+        self.assertEqual(extracted.repeated_blocks_count, 0)
+
+    # -------------------------------------------------------------------------
+    # Case L: PS-002 rubric comparison (Parallax vs CastChain)
+    # -------------------------------------------------------------------------
+    async def test_case_l_ps002_rubric_evaluation_fairness(self):
+        """
+        Evaluate Team #1 (Parallax, repeating problem statement) vs Team #2 (CastChain, concrete solution details)
+        against the official PS-002 rubric:
+          - 3D CAD Visualization & Diffing (45 marks)
+          - Hardware Versioning Workflow (35 marks)
+          - Distributed Makerspace Hub (20 marks)
+        Verify that Team #1 receives 0.0 marks for pure problem statement repetition,
+        while Team #2 receives appropriate evidence-backed credit for concrete solution details.
+        """
+        ps002_problem = {
+            "title": "Collaborative Open Hardware CAD Versioning & Distributed 3D Printing Hub",
+            "description": (
+                "A git-like version control and distributed manufacturing network for 3D printable assistive devices (prosthetics, braille tools).\n\n"
+                "Problem Context & Motivation:\nMakers lack git-like branching and visual diff tools for 3D hardware files, causing fragmented designs and print failures in low-income clinics.\n\n"
+                "Objectives:\n- Render interactive 3D STL and STEP models directly in the browser with visual 3D mesh diffing.\n"
+                "- Track hardware design revisions, BOM parts lists, and assembly instructions.\n"
+                "- Route print orders to local community makerspaces with calibrated 3D printers.\n\n"
+                "Functional Requirements:\n- 3D model viewer with interactive orbit, pan, and cross-section inspection.\n"
+                "- Visual mesh diff tool highlighting added or removed material between revisions in green/red.\n"
+                "- Makerspace dispatch queue allowing local printer owners to claim and print approved designs.\n\n"
+                "Constraints:\nFast browser rendering of STL files up to 50MB; automated slice time estimation.\n\n"
+                "Expected Deliverables:\nHardware repository platform featuring 3D mesh revision diffing and localized print dispatching."
+            ),
+            "domain": "Open Innovation and Other",
+        }
+
+        ps002_rubric = [
+            {"key": "cad_visualization_diffing", "name": "3D CAD Visualization & Diffing", "maxScore": 45.0, "description": "Quality of Three.js mesh inspection and visual revision comparison."},
+            {"key": "hardware_versioning_workflow", "name": "Hardware Versioning Workflow", "maxScore": 35.0, "description": "Structured BOM tracking and assembly guide integration."},
+            {"key": "distributed_makerspace_hub", "name": "Distributed Makerspace Hub", "maxScore": 20.0, "description": "Turnkey print job dispatching to local community printers."}
+        ]
+
+        # Team 1: parallax (repeating problem statement)
+        sub_parallax = {
+            "title": "Collaborative Open Hardware CAD Versioning & Distributed 3D Printing Hub",
+            "problemStatementText": ps002_problem["description"],
+            "proposedSolution": ps002_problem["description"][:300],
+            "coreInnovation": ps002_problem["description"][:300],
+            "techStack": []
+        }
+
+        # Team 2: CastChain (concrete solution details)
+        sub_castchain = {
+            "title": "CastChain: Git-Powered Open Hardware Hub & Distributed 3D Manufacturing Network",
+            "problemStatementText": ps002_problem["description"],
+            "proposedSolution": (
+                "What it is: A web-based open hardware platform combining git-style version control for CAD files with an automated mesh diff engine and a localized print-dispatch queue.\n\n"
+                "How it works:\n"
+                "Repository & Version Control: Creators fork, branch, and commit changes to 3D models (STL/STEP) and BOM specifications with full revision histories.\n"
+                "Browser-Based 3D Viewer & Diffing: Users inspect models using interactive orbit, pan, cross-section clipping, and visual mesh diffing that color-codes added material (green) and removed material (red) between revisions.\n"
+                "Automated Slicing & Dispatch: The platform runs automated slice-time estimations and routes verified print orders to nearby community makerspaces equipped with calibrated 3D printers.\n"
+                "User Flow:\n"
+                "A designer uploads a modified prosthetic hand STL file as a new branch.\n"
+                "The system computes the mesh differences against the main branch, highlighting structural geometry updates in green/red.\n"
+                "A local clinic selects the approved design, and the platform automatically places it into the nearest community makerspace queue for local fabrication and pickup."
+            ),
+            "coreInnovation": (
+                "Novelty & Differentiation: Unlike generic code repositories (GitHub) or isolated CAD storage (Thingiverse), CastChain offers geometric 3D mesh diffing natively in the browser alongside slice-time estimation and localized distributed fulfillment routing.\n\n"
+                "Measurable Impact: Reduces design iteration cycles by 50% for open-source medical devices, cuts shipping costs and transit times to zero by utilizing hyper-local makerspaces, and guarantees clinical reliability through standardized print calibrations and version traceability."
+            ),
+            "techStack": ["Three.js", "React", "Node.js"]
+        }
+
+        rep_parallax = await self.evaluator.evaluate(ps002_problem, sub_parallax, criteria=ps002_rubric)
+        rep_castchain = await self.evaluator.evaluate(ps002_problem, sub_castchain, criteria=ps002_rubric)
+
+        # Team 1 must receive exactly 0 marks (no unearned extra credit for copying problem statement)
+        self.assertEqual(rep_parallax.total_score, 0.0, f"Parallax should receive 0.0 for pure repetition, got {rep_parallax.total_score}")
+        self.assertEqual(rep_parallax.recommendation, "reject")
+        for cs in rep_parallax.criterion_scores:
+            self.assertEqual(cs["recommended_marks"], 0.0, f"Criterion {cs['name']} should be 0.0, got {cs['recommended_marks']}")
+
+        # Team 2 must be evaluated fairly and outscore Team 1 based on concrete solution evidence
+        self.assertGreater(rep_castchain.total_score, rep_parallax.total_score, "CastChain must score higher than Parallax")
+        self.assertGreater(rep_castchain.total_score, 0.0, "CastChain must receive positive marks for concrete solution details")

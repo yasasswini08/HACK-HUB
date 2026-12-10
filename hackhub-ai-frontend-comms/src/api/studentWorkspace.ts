@@ -127,6 +127,8 @@ export interface StudentWorkspaceData {
     currentQualifiedRound?: number;
     roundStatus?: import("@/types").TeamRoundStatus[];
     isLeader?: boolean;
+    isNamePending?: boolean;
+    namingStatus?: "pending" | "completed";
     isFinalized?: boolean;
     finalizedAt?: string | null;
     isPaid?: boolean;

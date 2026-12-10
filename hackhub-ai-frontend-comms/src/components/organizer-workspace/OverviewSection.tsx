@@ -1,0 +1,616 @@
+import {
+  LayoutDashboard,
+  Users,
+  Layers,
+  FileCode,
+  Gavel,
+  Trophy,
+  Clock,
+  Calendar,
+  AlertTriangle,
+  CheckCircle2,
+  ArrowRight,
+  CreditCard,
+  Target,
+  Sparkles,
+  GitBranch,
+  MapPin,
+  Globe,
+  Activity,
+} from "lucide-react";
+import { Card, CardHeader, CardTitle, CardDescription, CardContent } from "@/components/ui/Card";
+import { Badge } from "@/components/ui/Badge";
+import { Button } from "@/components/ui/Button";
+import { StatusBadge } from "@/components/common/StatusBadge";
+import { HackathonTimer } from "@/components/hackathon/HackathonTimer";
+import { useHackathonRegistrations } from "@/hooks/useRegistrations";
+import { usePendingPayments } from "@/hooks/useRegistrationWizard";
+import { useHackathonTeams } from "@/hooks/useTeams";
+import { useHackathonSubmissions } from "@/hooks/useSubmissions";
+import { useReviewRounds } from "@/hooks/useReviewRounds";
+import { useLifecycleHistory } from "@/hooks/useHackathons";
+import { useJudgeAccounts } from "@/hooks/useJudgeAccounts";
+import { useOrganizerGithubChangeRequests } from "@/hooks/useGithubChangeRequests";
+import { useHackathonProblems } from "@/hooks/useProblemsAndAllocation";
+import { formatDate, cn } from "@/lib/utils";
+import type { Hackathon, LifecycleStage } from "@/types";
+import type { OrganizerWorkspaceSection } from "./OrganizerWorkspaceSidebar";
+
+interface OverviewSectionProps {
+  hackathon: Hackathon;
+  onNavigate: (section: OrganizerWorkspaceSection, tab?: string) => void;
+}
+
+const LIFECYCLE_LABELS: Record<LifecycleStage, string> = {
+  draft: "Created / Draft",
+  registration_open: "Registration Open",
+  registration_closed: "Registration Closed",
+  team_finalization: "Team Finalization",
+  hackathon_active: "Hackathon Active",
+  problem_allocation: "Problem Allocation",
+  evaluation: "Evaluation",
+  results: "Results",
+  completed: "Completed",
+};
+
+const STAGE_SEQUENCE: LifecycleStage[] = [
+  "draft",
+  "registration_open",
+  "registration_closed",
+  "team_finalization",
+  "hackathon_active",
+  "problem_allocation",
+  "evaluation",
+  "results",
+  "completed",
+];
+
+export function OverviewSection({ hackathon: h, onNavigate }: OverviewSectionProps) {
+  const { data: registrationsData } = useHackathonRegistrations(h._id);
+  const { data: pendingPaymentsData } = usePendingPayments(h._id);
+  const { data: teamsData } = useHackathonTeams(h._id);
+  const { data: submissionsData } = useHackathonSubmissions(h._id);
+  const { data: roundsData } = useReviewRounds(h._id);
+  const { data: historyData } = useLifecycleHistory(h._id);
+  const { data: judgeAccountsData } = useJudgeAccounts(h._id);
+  const { data: githubReqData } = useOrganizerGithubChangeRequests({ status: "pending" });
+  const { data: problemsData } = useHackathonProblems(h._id, true);
+
+  const registrations = registrationsData?.registrations ?? [];
+  const pendingPayments = pendingPaymentsData?.payments ?? [];
+  const teams = teamsData?.teams ?? [];
+  const submissions = submissionsData?.submissions ?? [];
+  const rounds = roundsData?.reviewRounds ?? [];
+  const historyEvents = historyData?.events ?? [];
+  const judges = judgeAccountsData?.judges ?? [];
+  const pendingGithubCount = githubReqData?.counts?.pending ?? 0;
+  const problems = problemsData?.problems ?? [];
+
+  const totalParticipants = h.registrationCount || registrations.length || 0;
+  const totalTeams = teams.length;
+  const finalizedTeamsCount = teams.filter((t) => t.isFinalized).length;
+  const unfinalizedTeamsCount = teams.filter((t) => !t.isFinalized).length;
+  const soloRegistrationsCount = registrations.filter((r) => !r.team && r.status === "registered").length;
+  const totalSubmissions = submissions.length;
+  const assignedJudgesCount = judges.length || h.assignedJudges?.length || 0;
+  const activeProblemsCount = problems.filter((p) => p.status === "active").length;
+
+  const sortedRounds = [...rounds].sort((a, b) => a.roundNumber - b.roundNumber);
+  const activeRound =
+    sortedRounds.find((r) => r.status === "active") ||
+    sortedRounds.find((r) => h.currentReviewRound && r._id === h.currentReviewRound) ||
+    sortedRounds[0] ||
+    null;
+
+  const currentStage: LifecycleStage = h.lifecycleStage || "draft";
+  const stageIndex = Math.max(0, STAGE_SEQUENCE.indexOf(currentStage));
+  const lifecycleProgressPct = Math.round(((stageIndex + 1) / STAGE_SEQUENCE.length) * 100);
+
+  const organizerObj = typeof h.organizer === "object" && h.organizer ? h.organizer : null;
+
+  // Build real, actionable pending action items
+  const pendingActions: Array<{
+    id: string;
+    title: string;
+    description: string;
+    tone: "amber" | "sky" | "rose" | "emerald";
+    section: OrganizerWorkspaceSection;
+    tab?: string;
+    ctaLabel: string;
+    icon: typeof AlertTriangle;
+  }> = [];
+
+  if (pendingPayments.length > 0) {
+    pendingActions.push({
+      id: "payments",
+      title: `${pendingPayments.length} payment${pendingPayments.length > 1 ? "s" : ""} awaiting verification`,
+      description: "Verify transaction references so participants can complete registration.",
+      tone: "amber",
+      section: "participants-teams",
+      tab: "payments",
+      ctaLabel: "Verify Payments",
+      icon: CreditCard,
+    });
+  }
+
+  if (pendingGithubCount > 0) {
+    pendingActions.push({
+      id: "github-requests",
+      title: `${pendingGithubCount} GitHub account request${pendingGithubCount > 1 ? "s" : ""} pending`,
+      description: "Review student GitHub identity replacement requests.",
+      tone: "amber",
+      section: "participants-teams",
+      tab: "github-requests",
+      ctaLabel: "Review Requests",
+      icon: GitBranch,
+    });
+  }
+
+  if (soloRegistrationsCount > 0 && !h.teamsFormed) {
+    pendingActions.push({
+      id: "solo-participants",
+      title: `${soloRegistrationsCount} unassigned solo participant${soloRegistrationsCount > 1 ? "s" : ""}`,
+      description: "Use AI-powered team matching or manual roster assignment to form teams.",
+      tone: "sky",
+      section: "participants-teams",
+      tab: "formation",
+      ctaLabel: "Manage Team Formation",
+      icon: Users,
+    });
+  }
+
+  if (unfinalizedTeamsCount > 0 && currentStage !== "draft" && currentStage !== "registration_open") {
+    pendingActions.push({
+      id: "team-finalisation",
+      title: `${unfinalizedTeamsCount} team${unfinalizedTeamsCount > 1 ? "s" : ""} pending finalisation`,
+      description: "Validate team sizes and lock rosters before problem allocation.",
+      tone: "amber",
+      section: "participants-teams",
+      tab: "finalisation",
+      ctaLabel: "Finalise Teams",
+      icon: Users,
+    });
+  }
+
+  if (activeProblemsCount === 0) {
+    pendingActions.push({
+      id: "problems-empty",
+      title: "No active problem statements in bank",
+      description: "Add or enable problem statements from the preset library or custom creator.",
+      tone: "rose",
+      section: "participants-teams",
+      tab: "problems",
+      ctaLabel: "Configure Problem Bank",
+      icon: Target,
+    });
+  } else if (currentStage === "problem_allocation" && h.problemAllocationStatus !== "confirmed") {
+    pendingActions.push({
+      id: "problem-allocation",
+      title: "Problem allocation awaiting confirmation",
+      description: "Generate and confirm problem statement assignments for finalized teams.",
+      tone: "amber",
+      section: "participants-teams",
+      tab: "problems",
+      ctaLabel: "Allocate Problems",
+      icon: Target,
+    });
+  }
+
+  if (assignedJudgesCount === 0) {
+    pendingActions.push({
+      id: "judges-missing",
+      title: "No judges assigned to this hackathon",
+      description: "Invite and assign judges before evaluation begins.",
+      tone: "rose",
+      section: "evaluation",
+      tab: "judges",
+      ctaLabel: "Add Judges",
+      icon: Gavel,
+    });
+  }
+
+  if (activeRound && currentStage === "evaluation" && activeRound.submissionStatus === "closed" && !activeRound.isPublished) {
+    pendingActions.push({
+      id: "round-results",
+      title: `Round ${activeRound.roundNumber} ready for review & results`,
+      description: "Review AI reports, human judge scores, and publish round outcomes.",
+      tone: "sky",
+      section: "results-finalists",
+      tab: "results",
+      ctaLabel: "Review Results",
+      icon: Trophy,
+    });
+  }
+
+  // Upcoming deadlines list from real API data
+  const deadlines: Array<{ label: string; date: string | null | undefined; status: string }> = [
+    {
+      label: "Registration Opens",
+      date: h.registrationStartAt,
+      status: h.registrationStatus === "scheduled" ? "Upcoming" : "Passed",
+    },
+    {
+      label: "Registration Deadline",
+      date: h.registrationDeadline,
+      status:
+        h.registrationStatus === "open" || h.registrationStatus === "scheduled"
+          ? "Active Window"
+          : "Closed",
+    },
+    {
+      label: "Hackathon Start",
+      date: h.hackathonStart,
+      status:
+        h.hackathonStart && new Date(h.hackathonStart).getTime() > Date.now()
+          ? "Upcoming"
+          : h.hackathonStart
+          ? "Started"
+          : "Not set",
+    },
+    {
+      label: "Hackathon End",
+      date: h.hackathonEnd,
+      status:
+        h.hackathonEnd && new Date(h.hackathonEnd).getTime() > Date.now()
+          ? "Upcoming"
+          : h.hackathonEnd
+          ? "Ended"
+          : "Not set",
+    },
+  ];
+
+  if (activeRound) {
+    deadlines.push({
+      label: `Round ${activeRound.roundNumber} (${activeRound.title}) Deadline`,
+      date: activeRound.endAt || activeRound.deadline,
+      status:
+        activeRound.status === "completed"
+          ? "Completed"
+          : activeRound.submissionStatus === "open"
+          ? "Submissions Open"
+          : "Submissions Closed",
+    });
+  }
+
+  return (
+    <div className="space-y-6">
+      {/* Section Header */}
+      <div className="rounded-2xl border-2 border-[var(--hackhub-ink)] bg-white p-5 sm:p-6 shadow-[4px_4px_0_var(--hackhub-ink)]">
+        <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
+          <div className="space-y-2 max-w-3xl">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-[#E0F2FE] border border-[#0284C7]/30 px-3 py-1 text-[11px] font-bold text-[#0284C7]">
+                <LayoutDashboard className="h-3.5 w-3.5" />
+                Hackathon Overview
+              </span>
+              <StatusBadge status={h.status} />
+              <StatusBadge status={h.registrationStatus} />
+              <Badge tone="primary" className="capitalize">
+                Stage: {LIFECYCLE_LABELS[currentStage] || currentStage.replace(/_/g, " ")}
+              </Badge>
+            </div>
+            <h2 className="text-2xl font-bold text-[#1F2937] font-[var(--font-display)]">
+              {h.title}
+            </h2>
+            <p className="text-sm text-[#64748B] leading-relaxed">
+              {h.description || "No description configured yet."}
+            </p>
+            <div className="flex flex-wrap items-center gap-4 pt-1 text-xs text-[#64748B]">
+              <span className="inline-flex items-center gap-1.5 font-medium">
+                <Globe className="h-3.5 w-3.5 text-[#0284C7]" />
+                Mode: <strong className="text-[#1F2937] capitalize">{h.deliveryMode || "online"}</strong>
+              </span>
+              {h.venue && (
+                <span className="inline-flex items-center gap-1.5 font-medium">
+                  <MapPin className="h-3.5 w-3.5 text-[#0284C7]" />
+                  Venue: <strong className="text-[#1F2937]">{h.venue}</strong>
+                </span>
+              )}
+              <span className="inline-flex items-center gap-1.5 font-medium">
+                <Users className="h-3.5 w-3.5 text-[#0284C7]" />
+                Team Size: <strong className="text-[#1F2937]">{h.minTeamSize}–{h.maxTeamSize}</strong>
+              </span>
+              {organizerObj && (
+                <span className="inline-flex items-center gap-1.5 font-medium">
+                  Organizer: <strong className="text-[#1F2937]">{organizerObj.name}</strong>
+                </span>
+              )}
+            </div>
+          </div>
+
+          <div className="shrink-0 flex flex-col items-start lg:items-end gap-2">
+            <HackathonTimer hackathonId={h._id} variant="hackathon" />
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => onNavigate("configuration", "basic")}
+              className="border-2 border-[var(--hackhub-ink)] text-xs font-bold shadow-[2px_2px_0_var(--hackhub-ink)]"
+            >
+              Open Configuration <ArrowRight className="h-3.5 w-3.5 ml-1" />
+            </Button>
+          </div>
+        </div>
+      </div>
+
+      {/* Key Metrics */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+        <Card className="border-2 border-[var(--hackhub-ink)] bg-white shadow-[3px_3px_0_var(--hackhub-ink)] rounded-2xl">
+          <CardContent className="p-4 flex items-center justify-between gap-3">
+            <div>
+              <p className="text-[11px] font-bold uppercase tracking-wider text-[#64748B]">Total Participants</p>
+              <p className="text-2xl font-bold font-mono text-[#1F2937] mt-1">{totalParticipants}</p>
+              <p className="text-[11px] text-[#64748B] mt-0.5">of {h.maxRegistrations} max capacity</p>
+            </div>
+            <div className="h-10 w-10 rounded-xl bg-[#E0F2FE] border border-[#0284C7]/30 flex items-center justify-center text-[#0284C7] shrink-0">
+              <Users className="h-5 w-5" />
+            </div>
+          </CardContent>
+        </Card>
+
+        <Card className="border-2 border-[var(--hackhub-ink)] bg-white shadow-[3px_3px_0_var(--hackhub-ink)] rounded-2xl">
+          <CardContent className="p-4 flex items-center justify-between gap-3">
+            <div>
+              <p className="text-[11px] font-bold uppercase tracking-wider text-[#64748B]">Total Teams</p>
+              <p className="text-2xl font-bold font-mono text-[#1F2937] mt-1">{totalTeams}</p>
+              <p className="text-[11px] text-emerald-700 font-semibold mt-0.5">{finalizedTeamsCount} finalized</p>
+            </div>
+            <div className="h-10 w-10 rounded-xl bg-emerald-50 border border-emerald-200 flex items-center justify-center text-emerald-700 shrink-0">
+              <CheckCircle2 className="h-5 w-5" />
+            </div>
+          </CardContent>
+        </Card>
+
+        <Card className="border-2 border-[var(--hackhub-ink)] bg-white shadow-[3px_3px_0_var(--hackhub-ink)] rounded-2xl">
+          <CardContent className="p-4 flex items-center justify-between gap-3">
+            <div>
+              <p className="text-[11px] font-bold uppercase tracking-wider text-[#64748B]">Total Submissions</p>
+              <p className="text-2xl font-bold font-mono text-[#1F2937] mt-1">{totalSubmissions}</p>
+              <p className="text-[11px] text-[#64748B] mt-0.5">
+                {activeRound ? `Active: Round ${activeRound.roundNumber}` : `${rounds.length} round(s)`}
+              </p>
+            </div>
+            <div className="h-10 w-10 rounded-xl bg-orange-50 border border-orange-200 flex items-center justify-center text-[#FF6534] shrink-0">
+              <FileCode className="h-5 w-5" />
+            </div>
+          </CardContent>
+        </Card>
+
+        <Card className="border-2 border-[var(--hackhub-ink)] bg-white shadow-[3px_3px_0_var(--hackhub-ink)] rounded-2xl">
+          <CardContent className="p-4 flex items-center justify-between gap-3">
+            <div>
+              <p className="text-[11px] font-bold uppercase tracking-wider text-[#64748B]">Lifecycle Stage</p>
+              <p className="text-lg font-bold text-[#1F2937] mt-1 truncate">
+                {LIFECYCLE_LABELS[currentStage] || currentStage}
+              </p>
+              <p className="text-[11px] text-[#0284C7] font-semibold mt-0.5">
+                Step {stageIndex + 1} of {STAGE_SEQUENCE.length} ({lifecycleProgressPct}%)
+              </p>
+            </div>
+            <div className="h-10 w-10 rounded-xl bg-[#E0F2FE] border border-[#0284C7]/30 flex items-center justify-center text-[#0284C7] shrink-0">
+              <Layers className="h-5 w-5" />
+            </div>
+          </CardContent>
+        </Card>
+      </div>
+
+      {/* Read-only Lifecycle Stage Progress Bar */}
+      <Card className="border-2 border-[var(--hackhub-ink)] bg-white shadow-[3px_3px_0_var(--hackhub-ink)] rounded-2xl">
+        <CardHeader className="pb-3 border-b border-slate-100 flex flex-row items-center justify-between gap-3">
+          <div>
+            <CardTitle className="text-base font-bold text-[#1F2937] flex items-center gap-2">
+              <Sparkles className="h-4 w-4 text-[#FF6534]" />
+              Current Lifecycle Stage
+            </CardTitle>
+            <CardDescription className="text-xs text-[#64748B]">
+              Read-only summary of hackathon progression from creation through completion.
+            </CardDescription>
+          </div>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={() => onNavigate("configuration", "schedule")}
+            className="text-xs font-bold border-2 border-[var(--hackhub-ink)] shadow-[2px_2px_0_var(--hackhub-ink)] shrink-0"
+          >
+            Manage Lifecycle <ArrowRight className="h-3.5 w-3.5 ml-1" />
+          </Button>
+        </CardHeader>
+        <CardContent className="pt-4 space-y-3">
+          <div className="flex items-center justify-between text-xs font-bold">
+            <span className="text-[#1F2937]">Overall Completion</span>
+            <span className="font-mono text-[#FF6534]">{lifecycleProgressPct}%</span>
+          </div>
+          <div className="h-3 w-full rounded-full bg-slate-100 border border-slate-200 overflow-hidden">
+            <div
+              className="h-full bg-[#FF6534] rounded-full transition-all duration-500"
+              style={{ width: `${lifecycleProgressPct}%` }}
+            />
+          </div>
+          <div className="grid grid-cols-3 sm:grid-cols-5 lg:grid-cols-9 gap-2 pt-2">
+            {STAGE_SEQUENCE.map((st, idx) => {
+              const isCompleted = idx < stageIndex;
+              const isCurrent = idx === stageIndex;
+              return (
+                <div
+                  key={st}
+                  className={cn(
+                    "rounded-xl border p-2 text-center text-[11px] font-bold transition-colors",
+                    isCurrent
+                      ? "border-[#FF6534] bg-[#FFF5F2] text-[#FF6534]"
+                      : isCompleted
+                      ? "border-emerald-300 bg-emerald-50 text-emerald-800"
+                      : "border-slate-200 bg-slate-50 text-slate-400"
+                  )}
+                >
+                  <div className="text-[10px] font-mono opacity-75">Step {idx + 1}</div>
+                  <div className="truncate mt-0.5">{LIFECYCLE_LABELS[st].split(" ")[0]}</div>
+                </div>
+              );
+            })}
+          </div>
+        </CardContent>
+      </Card>
+
+      {/* Pending Actions & Upcoming Deadlines */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        {/* Pending Actions */}
+        <Card className="border-2 border-[var(--hackhub-ink)] bg-white shadow-[3px_3px_0_var(--hackhub-ink)] rounded-2xl">
+          <CardHeader className="pb-3 border-b border-slate-100">
+            <CardTitle className="text-base font-bold text-[#1F2937] flex items-center gap-2">
+              <AlertTriangle className="h-4 w-4 text-amber-500" />
+              Pending Actions ({pendingActions.length})
+            </CardTitle>
+            <CardDescription className="text-xs text-[#64748B]">
+              Actionable items requiring organizer attention. Select any item to open its management section.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="pt-4 space-y-2.5">
+            {pendingActions.length === 0 ? (
+              <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-4 flex items-center gap-3 text-xs text-emerald-900">
+                <CheckCircle2 className="h-5 w-5 text-emerald-600 shrink-0" />
+                <div>
+                  <p className="font-bold">All caught up</p>
+                  <p className="text-emerald-800 mt-0.5">No urgent pending organizer actions at this stage.</p>
+                </div>
+              </div>
+            ) : (
+              pendingActions.map((item) => {
+                const Icon = item.icon;
+                return (
+                  <div
+                    key={item.id}
+                    className={cn(
+                      "rounded-xl border p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3",
+                      item.tone === "amber"
+                        ? "border-amber-200 bg-amber-50/60"
+                        : item.tone === "rose"
+                        ? "border-rose-200 bg-rose-50/60"
+                        : "border-[#BAE6FD] bg-[#F0F9FF]"
+                    )}
+                  >
+                    <div className="flex items-start gap-2.5 min-w-0">
+                      <Icon
+                        className={cn(
+                          "h-4 w-4 shrink-0 mt-0.5",
+                          item.tone === "amber"
+                            ? "text-amber-600"
+                            : item.tone === "rose"
+                            ? "text-rose-600"
+                            : "text-[#0284C7]"
+                        )}
+                      />
+                      <div className="min-w-0">
+                        <p className="text-xs font-bold text-[#1F2937]">{item.title}</p>
+                        <p className="text-[11px] text-[#64748B] mt-0.5">{item.description}</p>
+                      </div>
+                    </div>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => onNavigate(item.section, item.tab)}
+                      className="text-[11px] font-bold border-[var(--hackhub-ink)] bg-white shrink-0"
+                    >
+                      {item.ctaLabel} <ArrowRight className="h-3 w-3 ml-1" />
+                    </Button>
+                  </div>
+                );
+              })
+            )}
+          </CardContent>
+        </Card>
+
+        {/* Upcoming Deadlines */}
+        <Card className="border-2 border-[var(--hackhub-ink)] bg-white shadow-[3px_3px_0_var(--hackhub-ink)] rounded-2xl">
+          <CardHeader className="pb-3 border-b border-slate-100">
+            <CardTitle className="text-base font-bold text-[#1F2937] flex items-center gap-2">
+              <Calendar className="h-4 w-4 text-[#0284C7]" />
+              Upcoming Deadlines & Milestones
+            </CardTitle>
+            <CardDescription className="text-xs text-[#64748B]">
+              Key registration, event, and active round timestamps.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="pt-4">
+            <div className="divide-y divide-slate-100">
+              {deadlines.map((d) => (
+                <div key={d.label} className="py-2.5 flex items-center justify-between gap-3 text-xs">
+                  <div>
+                    <p className="font-bold text-[#1F2937]">{d.label}</p>
+                    <p className="text-[11px] font-mono text-[#64748B]">
+                      {d.date ? formatDate(d.date, true) : "Not configured"}
+                    </p>
+                  </div>
+                  <Badge
+                    tone={
+                      d.status.includes("Open") || d.status.includes("Active")
+                        ? "success"
+                        : d.status === "Upcoming"
+                        ? "primary"
+                        : "muted"
+                    }
+                    className="text-[10px] shrink-0"
+                  >
+                    {d.status}
+                  </Badge>
+                </div>
+              ))}
+            </div>
+          </CardContent>
+        </Card>
+      </div>
+
+      {/* Recent Activity (Lifecycle Audit Log) */}
+      <Card className="border-2 border-[var(--hackhub-ink)] bg-white shadow-[3px_3px_0_var(--hackhub-ink)] rounded-2xl">
+        <CardHeader className="pb-3 border-b border-slate-100 flex flex-row items-center justify-between gap-3">
+          <div>
+            <CardTitle className="text-base font-bold text-[#1F2937] flex items-center gap-2">
+              <Activity className="h-4 w-4 text-[#0284C7]" />
+              Recent Activity
+            </CardTitle>
+            <CardDescription className="text-xs text-[#64748B]">
+              Latest recorded lifecycle transitions and schedule updates.
+            </CardDescription>
+          </div>
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            onClick={() => onNavigate("configuration", "schedule")}
+            className="text-xs font-bold text-[#0284C7]"
+          >
+            View Full Audit Trail
+          </Button>
+        </CardHeader>
+        <CardContent className="pt-4">
+          {historyEvents.length === 0 ? (
+            <p className="text-xs text-[#64748B] py-4 text-center">
+              No lifecycle transitions or schedule updates recorded yet.
+            </p>
+          ) : (
+            <div className="divide-y divide-slate-100">
+              {historyEvents.slice(0, 6).map((evt) => (
+                <div key={evt._id} className="py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-1 text-xs">
+                  <div>
+                    <p className="font-bold text-[#1F2937] capitalize">
+                      {evt.previousStage && evt.previousStage !== evt.newStage
+                        ? `${evt.previousStage.replace(/_/g, " ")} → ${evt.newStage?.replace(/_/g, " ")}`
+                        : evt.eventType === "schedule_updated" || evt.eventType === "deadline_extended"
+                        ? `Schedule Updated (${evt.deadlineField || evt.newStage?.replace(/_/g, " ") || "Hackathon"})`
+                        : evt.eventType.replace(/_/g, " ")}
+                    </p>
+                    {evt.reason && <p className="text-[11px] text-[#64748B]">{evt.reason}</p>}
+                  </div>
+                  <span className="text-[11px] font-mono text-slate-400 shrink-0 flex items-center gap-1">
+                    <Clock className="h-3 w-3" /> {formatDate(evt.createdAt, true)}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </CardContent>
+      </Card>
+    </div>
+  );
+}

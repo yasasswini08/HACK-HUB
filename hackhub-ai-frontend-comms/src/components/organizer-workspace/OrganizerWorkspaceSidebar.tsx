@@ -1,35 +1,24 @@
 import {
   LayoutDashboard,
-  Layers,
-  UserCheck,
+  Settings,
   Users,
-  Target,
-  FileCode,
+  Layers,
   Gavel,
-  Sliders,
-  Sparkles,
   Trophy,
   X,
   CreditCard,
-  AlertTriangle,
   Calendar,
-  GitBranch,
 } from "lucide-react";
-import { cn } from "@/lib/utils";
+import { cn, formatDate } from "@/lib/utils";
 import type { Hackathon } from "@/types";
 
 export type OrganizerWorkspaceSection =
   | "overview"
-  | "management"
-  | "registrations"
-  | "teams"
-  | "problems"
-  | "submissions"
-  | "judges"
-  | "evaluation-config"
-  | "ai-reports"
-  | "results"
-  | "github-requests";
+  | "configuration"
+  | "participants-teams"
+  | "rounds-submissions"
+  | "evaluation"
+  | "results-finalists";
 
 interface OrganizerWorkspaceSidebarProps {
   activeSection: OrganizerWorkspaceSection;
@@ -38,8 +27,10 @@ interface OrganizerWorkspaceSidebarProps {
   counts?: {
     totalRegistrations: number;
     pendingPayments: number;
+    pendingGithubRequests?: number;
     totalTeams: number;
     totalProblems: number;
+    totalRounds?: number;
     assignedJudges: number;
     aiReportsCount: number;
   };
@@ -56,11 +47,12 @@ export function OrganizerWorkspaceSidebar({
   onCloseMobile,
 }: OrganizerWorkspaceSidebarProps) {
   const pendingPayments = counts?.pendingPayments ?? 0;
+  const pendingGithub = counts?.pendingGithubRequests ?? 0;
   const totalTeams = counts?.totalTeams ?? 0;
-  const totalRegistrations = counts?.totalRegistrations ?? 0;
-  const totalProblems = counts?.totalProblems ?? 0;
+  const totalRegistrations = counts?.totalRegistrations ?? hackathon.registrationCount ?? 0;
+  const totalRounds = counts?.totalRounds ?? hackathon.numberOfRounds ?? 0;
   const assignedJudges = counts?.assignedJudges ?? 0;
-  const aiReportsCount = counts?.aiReportsCount ?? 0;
+  const pendingParticipantsBadge = pendingPayments + pendingGithub;
 
   const navItems = [
     {
@@ -70,88 +62,97 @@ export function OrganizerWorkspaceSidebar({
       badge: null,
     },
     {
-      id: "management" as OrganizerWorkspaceSection,
-      label: "Hackathon Lifecycle & Settings",
-      icon: Layers,
+      id: "configuration" as OrganizerWorkspaceSection,
+      label: "Hackathon Configuration",
+      icon: Settings,
       badge: null,
     },
     {
-      id: "registrations" as OrganizerWorkspaceSection,
-      label: "Registrations & Payments",
-      icon: UserCheck,
-      badge: pendingPayments > 0 ? (
-        <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-900 border border-amber-300 flex items-center gap-1">
-          <CreditCard className="h-2.5 w-2.5" /> {pendingPayments} pay
+      id: "participants-teams" as OrganizerWorkspaceSection,
+      label: "Participants & Teams",
+      icon: Users,
+      badge: pendingParticipantsBadge > 0 ? (
+        <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-900 border border-amber-300 flex items-center gap-1 shrink-0">
+          <CreditCard className="h-2.5 w-2.5" /> {pendingParticipantsBadge} action{pendingParticipantsBadge > 1 ? "s" : ""}
+        </span>
+      ) : totalTeams > 0 ? (
+        <span className="rounded-full bg-[#E0F2FE] px-2 py-0.5 text-[10px] font-bold text-[#0284C7] border border-[#0284C7]/30 shrink-0">
+          {totalTeams} teams
         </span>
       ) : totalRegistrations > 0 ? (
-        <span className="rounded-full bg-[#E0F2FE] px-2 py-0.5 text-[10px] font-bold text-[#0284C7] border border-[#0284C7]/30">
+        <span className="rounded-full bg-[#E0F2FE] px-2 py-0.5 text-[10px] font-bold text-[#0284C7] border border-[#0284C7]/30 shrink-0">
           {totalRegistrations}
         </span>
       ) : null,
     },
     {
-      id: "teams" as OrganizerWorkspaceSection,
-      label: "Teams & Members",
-      icon: Users,
-      badge: totalTeams > 0 ? (
-        <span className="rounded-full bg-[#E0F2FE] px-2 py-0.5 text-[10px] font-bold text-[#0284C7] border border-[#0284C7]/30">
-          {totalTeams}
+      id: "rounds-submissions" as OrganizerWorkspaceSection,
+      label: "Rounds & Submissions",
+      icon: Layers,
+      badge: totalRounds > 0 ? (
+        <span className="rounded-full bg-[#E0F2FE] px-2 py-0.5 text-[10px] font-bold text-[#0284C7] border border-[#0284C7]/30 shrink-0">
+          {totalRounds} rd{totalRounds > 1 ? "s" : ""}
         </span>
       ) : null,
     },
     {
-      id: "problems" as OrganizerWorkspaceSection,
-      label: "Problem Bank & Allocation",
-      icon: Target,
-      badge: totalProblems > 0 ? (
-        <span className="rounded-full bg-[#E0F2FE] px-2 py-0.5 text-[10px] font-bold text-[#0284C7] border border-[#0284C7]/30">
-          {totalProblems}
-        </span>
-      ) : null,
-    },
-    {
-      id: "submissions" as OrganizerWorkspaceSection,
-      label: "Submissions & Rounds",
-      icon: FileCode,
-      badge: null,
-    },
-    {
-      id: "judges" as OrganizerWorkspaceSection,
-      label: "Judges & Evaluation",
+      id: "evaluation" as OrganizerWorkspaceSection,
+      label: "Evaluation",
       icon: Gavel,
       badge: assignedJudges > 0 ? (
-        <span className="rounded-full bg-[#E0F2FE] px-2 py-0.5 text-[10px] font-bold text-[#0284C7] border border-[#0284C7]/30">
-          {assignedJudges} judges
+        <span className="rounded-full bg-[#E0F2FE] px-2 py-0.5 text-[10px] font-bold text-[#0284C7] border border-[#0284C7]/30 shrink-0">
+          {assignedJudges} judge{assignedJudges > 1 ? "s" : ""}
         </span>
       ) : (
-        <span className="rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-bold text-rose-800 border border-rose-300">
-          0 assigned
+        <span className="rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-bold text-rose-800 border border-rose-300 shrink-0">
+          0 judges
         </span>
       ),
     },
     {
-      id: "ai-reports" as OrganizerWorkspaceSection,
-      label: "Autonomous AI Evaluation",
-      icon: Sparkles,
-      badge: aiReportsCount > 0 ? (
-        <span className="rounded-full bg-[#E0F2FE] px-2 py-0.5 text-[10px] font-bold text-[#0284C7] border border-[#0284C7]/30">
-          {aiReportsCount} reports
-        </span>
-      ) : null,
-    },
-    {
-      id: "results" as OrganizerWorkspaceSection,
+      id: "results-finalists" as OrganizerWorkspaceSection,
       label: "Results & Finalists",
       icon: Trophy,
       badge: null,
     },
-    {
-      id: "github-requests" as OrganizerWorkspaceSection,
-      label: "GitHub Account Requests",
-      icon: GitBranch,
-      badge: null,
-    },
   ];
+
+  const regCapacityPct =
+    hackathon.maxRegistrations > 0
+      ? Math.min(100, Math.round((totalRegistrations / hackathon.maxRegistrations) * 100))
+      : 0;
+
+  const regStatusLabel =
+    hackathon.registrationStatus === "open"
+      ? "Registration Open"
+      : hackathon.registrationStatus === "scheduled"
+      ? "Scheduled"
+      : hackathon.registrationStatus === "full"
+      ? "Capacity Full"
+      : "Registration Closed";
+
+  const regStatusColor =
+    hackathon.registrationStatus === "open"
+      ? "text-emerald-700"
+      : hackathon.registrationStatus === "scheduled"
+      ? "text-[#0284C7]"
+      : "text-slate-600";
+
+  const regDotColor =
+    hackathon.registrationStatus === "open"
+      ? "bg-emerald-500 animate-pulse"
+      : hackathon.registrationStatus === "scheduled"
+      ? "bg-[#0284C7]"
+      : "bg-slate-400";
+
+  const timelineText =
+    hackathon.hackathonStart && hackathon.hackathonEnd
+      ? `${formatDate(hackathon.hackathonStart, false)} – ${formatDate(hackathon.hackathonEnd, false)}`
+      : hackathon.hackathonStart
+      ? `Starts ${formatDate(hackathon.hackathonStart, false)}`
+      : hackathon.registrationDeadline
+      ? `Reg closes ${formatDate(hackathon.registrationDeadline, false)}`
+      : "Schedule not set";
 
   const sidebarContent = (
     <div className="flex h-full flex-col justify-between bg-white border-r-3 border-[var(--hackhub-ink)] w-64 lg:w-72 shrink-0 p-4">
@@ -178,13 +179,11 @@ export function OrganizerWorkspaceSidebar({
           )}
         </div>
 
-        {/* Navigation Links */}
+        {/* Navigation Links (Exactly 6 Primary Sections) */}
         <nav className="space-y-1.5" aria-label="Organizer Workspace Sections">
           {navItems.map((item) => {
             const Icon = item.icon;
-            const isActive =
-              activeSection === item.id ||
-              (item.id === "judges" && activeSection === "evaluation-config");
+            const isActive = activeSection === item.id;
             return (
               <button
                 key={item.id}
@@ -193,8 +192,9 @@ export function OrganizerWorkspaceSidebar({
                   onSelectSection(item.id);
                   if (mobileOpen) onCloseMobile();
                 }}
+                aria-current={isActive ? "page" : undefined}
                 className={cn(
-                  "flex w-full items-center justify-between rounded-xl px-3.5 py-2.5 text-left text-xs font-bold transition-all duration-150 select-none",
+                  "flex w-full items-center justify-between gap-2 rounded-xl px-3.5 py-2.5 text-left text-xs font-bold transition-all duration-150 select-none",
                   isActive
                     ? "bg-[#FF6534] text-white border-2 border-[var(--hackhub-ink)] shadow-[2px_2px_0_var(--hackhub-ink)] -translate-y-0.5"
                     : "text-[var(--hackhub-ink)]/75 hover:bg-orange-50/50 hover:text-[var(--hackhub-ink)]"
@@ -222,18 +222,18 @@ export function OrganizerWorkspaceSidebar({
           EVENT STATUS
         </p>
         <div className="flex items-center justify-between text-xs font-bold text-[var(--hackhub-ink)]">
-          <span className="flex items-center gap-1.5 text-emerald-700">
-            <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" />
-            Registration Open
+          <span className={cn("flex items-center gap-1.5", regStatusColor)}>
+            <span className={cn("h-2 w-2 rounded-full", regDotColor)} />
+            {regStatusLabel}
           </span>
           <span className="font-mono text-slate-500 text-[11px]">
-            {totalTeams} / 100 teams
+            {totalRegistrations} / {hackathon.maxRegistrations}
           </span>
         </div>
         <div className="h-2 w-full rounded-full bg-slate-100 border border-[var(--hackhub-ink)]/20 overflow-hidden">
           <div
             className="h-full bg-emerald-500 rounded-full transition-all duration-500"
-            style={{ width: `${Math.min(100, Math.max(15, totalTeams * 10))}%` }}
+            style={{ width: `${Math.max(regCapacityPct, totalRegistrations > 0 ? 8 : 0)}%` }}
           />
         </div>
         <div className="pt-1.5 border-t border-[var(--hackhub-ink)]/10 text-[11px] text-[var(--hackhub-ink)]">
@@ -242,7 +242,7 @@ export function OrganizerWorkspaceSidebar({
           </span>
           <div className="flex items-center gap-1.5 font-semibold text-slate-700 text-xs">
             <Calendar className="h-3.5 w-3.5 text-slate-500 shrink-0" />
-            <span className="truncate">May 10, 2025 – Jun 10, 2025</span>
+            <span className="truncate">{timelineText}</span>
           </div>
         </div>
       </div>

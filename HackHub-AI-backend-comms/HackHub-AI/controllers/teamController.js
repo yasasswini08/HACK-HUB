@@ -26,7 +26,7 @@ const { sendMemberRemovedEmail, sendTeamInvitationEmail } = require("../services
 const { notify } = require("../services/notificationService");
 const { generateUniqueInviteCode } = require("../utils/inviteCodeGenerator");
 const { joinByInviteCode, validateTeammate, validateInviteCode } = require("../services/registrationWizardService");
-const { generateAiTeamProposals, applyAcceptedProposals } = require("../services/aiTeamMatchingService");
+const { generateAiTeamProposals, recalculateProposedTeam, applyAcceptedProposals } = require("../services/aiTeamMatchingService");
 const { getFrontendUrl } = require("../utils/frontendUrl");
 
 // The service contains legacy team formation logic.
@@ -1406,15 +1406,12 @@ const updateTeamName = async (req, res, next) => {
       });
     }
 
-    if (
-      team.isFinalized ||
-      team.status === "active" ||
-      hackathon.teamsFormed ||
-      hackathon.lifecycleStage === "team_finalization" ||
-      ["problem_allocation", "hackathon_active", "evaluation", "results", "completed"].includes(
-        hackathon.lifecycleStage
-      )
-    ) {
+    const isLockedByFinalization = team.isFinalized || (team.status === "active" && !team.isNamePending);
+    const isStageLocked = ["problem_allocation", "hackathon_active", "evaluation", "results", "completed"].includes(
+      hackathon.lifecycleStage
+    );
+
+    if (isLockedByFinalization || isStageLocked) {
       return res.status(400).json({
         success: false,
         message: "Team details are locked. Finalized teams cannot change their name.",
@@ -1436,6 +1433,8 @@ const updateTeamName = async (req, res, next) => {
 
     const previousName = team.teamName;
     team.teamName = trimmedName;
+    team.isNamePending = false;
+    team.namingStatus = "completed";
     await team.save();
 
     try {
@@ -1690,6 +1689,7 @@ const getFinalizationStatus = async (req, res, next) => {
 const generateAiProposals = async (req, res, next) => {
   try {
     const { hackathonId } = req.params;
+    const { excludedMemberIds } = req.body || {};
     const hackathon = await Hackathon.findById(hackathonId);
     if (!hackathon) return res.status(404).json({ success: false, message: "Hackathon not found" });
 
@@ -1697,7 +1697,31 @@ const generateAiProposals = async (req, res, next) => {
       return res.status(403).json({ success: false, message: "Not authorized. Only the organizer can generate team proposals." });
     }
 
-    const result = await generateAiTeamProposals(hackathonId);
+    const result = await generateAiTeamProposals(hackathonId, { excludedMemberIds });
+    res.status(200).json(result);
+  } catch (error) {
+    next(error);
+  }
+};
+
+// =============================================
+// @desc    Live Recalculate AI Proposed Team Composition & Score
+// @route   POST /api/teams/:hackathonId/ai-proposals/recalculate
+// @access  Private — Organizer only
+// =============================================
+const recalculateAiProposal = async (req, res, next) => {
+  try {
+    const { hackathonId } = req.params;
+    const { memberIds, teamName } = req.body;
+
+    const hackathon = await Hackathon.findById(hackathonId);
+    if (!hackathon) return res.status(404).json({ success: false, message: "Hackathon not found" });
+
+    if (hackathon.organizer.toString() !== req.user._id.toString() && req.user.role !== "admin") {
+      return res.status(403).json({ success: false, message: "Not authorized. Only the organizer can recalculate proposals." });
+    }
+
+    const result = await recalculateProposedTeam(hackathonId, memberIds, teamName);
     res.status(200).json(result);
   } catch (error) {
     next(error);
@@ -2172,6 +2196,7 @@ module.exports = {
   revokeInviteCode,
   getFinalizationStatus,
   generateAiProposals,
+  recalculateAiProposal,
   applyAiProposals,
   finalizeRoster,
   reassignTeamMember,

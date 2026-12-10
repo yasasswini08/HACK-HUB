@@ -381,6 +381,8 @@ export interface Team {
   createdBy: string | null;
   leader?: Pick<User, "_id" | "name" | "email"> | string | null;
   isLeader?: boolean;
+  isNamePending?: boolean;
+  namingStatus?: "pending" | "completed";
   assignedProblem: string | null;
   status: TeamStatus;
   currentQualifiedRound?: number;

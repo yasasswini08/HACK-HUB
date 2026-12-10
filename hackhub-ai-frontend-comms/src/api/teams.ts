@@ -131,25 +131,95 @@ export const teamsApi = {
       }>(`/teams/${hackathonId}/finalization-status`)
       .then((r) => r.data),
 
-  generateAiProposals: (hackathonId: string) =>
+  generateAiProposals: (hackathonId: string, options?: { excludedMemberIds?: string[] }) =>
     apiClient
       .post<{
         success: boolean;
         totalUnassigned: number;
         proposedTeamsCount: number;
         unmatchedCount: number;
+        minTeamSize?: number;
+        maxTeamSize?: number;
         proposals: Array<{
           proposalId: string;
+          tempId?: string;
+          teamNumberSuggestion?: number;
           teamName: string;
-          members: Array<{ _id: string; name: string; email: string; skills: string[]; experienceLevel: string; role: string; contribution: string }>;
+          proposedTeamName: string;
+          dominantDomain?: string;
+          matchScore?: number;
+          compatibilityScore?: number;
+          size?: number;
+          memberCount?: number;
+          memberIds?: string[];
+          members: Array<{
+            _id: string;
+            studentId?: string;
+            name: string;
+            email: string;
+            preferredDomain?: string;
+            isInferredDomain?: boolean;
+            skills: string[];
+            experienceLevel: string;
+            role: string;
+            primaryRole?: string;
+            contribution: string;
+          }>;
           rationale: string;
+          matchRationale?: string;
+          sharedDomainExplanation?: string;
+          complementarySkillsExplanation?: string;
+          coveredPillars?: string[];
+          missingCoverage?: string[];
+          warnings?: string[];
           complementarySkills: string[];
           domainInterests: string[];
           averageTeamExperience: string;
         }>;
-        unmatched: Array<{ _id: string; name: string; email: string; skills: string[]; experienceLevel: string; reason: string }>;
+        unmatched: Array<{
+          _id: string;
+          studentId?: string;
+          name: string;
+          email: string;
+          preferredDomain?: string;
+          skills: string[];
+          experienceLevel: string;
+          reason: string;
+        }>;
         message?: string;
-      }>(`/teams/${hackathonId}/ai-proposals/generate`)
+      }>(`/teams/${hackathonId}/ai-proposals/generate`, options || {})
+      .then((r) => r.data),
+
+  recalculateAiProposal: (hackathonId: string, data: { memberIds: string[]; teamName?: string }) =>
+    apiClient
+      .post<{
+        success: boolean;
+        matchScore: number;
+        compatibilityScore: number;
+        teamName: string;
+        proposedTeamName: string;
+        dominantDomain: string;
+        size: number;
+        isSizeValid: boolean;
+        members: Array<{
+          _id: string;
+          studentId?: string;
+          name: string;
+          email: string;
+          preferredDomain?: string;
+          skills: string[];
+          experienceLevel: string;
+          role: string;
+          primaryRole?: string;
+          contribution: string;
+        }>;
+        rationale: string;
+        sharedDomainExplanation?: string;
+        complementarySkillsExplanation?: string;
+        coveredPillars?: string[];
+        missingCoverage?: string[];
+        warnings?: string[];
+      }>(`/teams/${hackathonId}/ai-proposals/recalculate`, data)
       .then((r) => r.data),
 
   applyAiProposals: (hackathonId: string, acceptedProposals: Array<{ teamName: string; memberIds: string[] }>) =>

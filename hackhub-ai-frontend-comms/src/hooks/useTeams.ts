@@ -132,10 +132,18 @@ export function useFinalizationStatus(hackathonId: string | undefined) {
 export function useGenerateAiProposals(hackathonId: string) {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: () => teamsApi.generateAiProposals(hackathonId),
+    mutationFn: (options?: { excludedMemberIds?: string[] }) =>
+      teamsApi.generateAiProposals(hackathonId, options),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["teams", "finalization-status", hackathonId] });
     },
+  });
+}
+
+export function useRecalculateAiProposal(hackathonId: string) {
+  return useMutation({
+    mutationFn: (data: { memberIds: string[]; teamName?: string }) =>
+      teamsApi.recalculateAiProposal(hackathonId, data),
   });
 }
 
@@ -146,6 +154,7 @@ export function useApplyAiProposals(hackathonId: string) {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["teams", "hackathon", hackathonId] });
       qc.invalidateQueries({ queryKey: ["teams", "finalization-status", hackathonId] });
+      qc.invalidateQueries({ queryKey: ["registrations", "hackathon", hackathonId] });
       qc.invalidateQueries({ queryKey: hackathonKeys.detail(hackathonId) });
     },
   });

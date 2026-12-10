@@ -279,6 +279,23 @@ const teamSchema = new mongoose.Schema(
     },
 
     // ------------------------------------------
+    // AI Team Formation & Leader Naming Workflow
+    // ------------------------------------------
+    // Indicates whether this team requires its assigned
+    // Team Leader to submit a team name.
+    // ------------------------------------------
+    isNamePending: {
+      type: Boolean,
+      default: false,
+    },
+
+    namingStatus: {
+      type: String,
+      enum: ["pending", "completed"],
+      default: "completed",
+    },
+
+    // ------------------------------------------
     // Six-Digit Team Invite Code (Requirement 6)
     // ------------------------------------------
     // A 6-digit numeric string generated securely on the backend.

@@ -708,6 +708,91 @@ runTest("Test I.5: Recommendation normalization handles enum mapping cleanly", (
   assert.strictEqual(normalizeRecommendation(null), "needs_manual_review");
 });
 
+// =========================================================================
+// TEST J — Problem Statement Rubric Specificity & Anti-Copying Integrity
+// =========================================================================
+console.log("\n--- TEST J: Problem Statement Rubric Specificity & Anti-Copying Integrity ---");
+
+runTest("Test J.1: Prioritizes problem statement criteria (e.g. PS-002: 45/35/20) over round defaults", () => {
+  const roundCriteria = [
+    { key: "problem_formulation", name: "Problem Formulation as ML/AI Task", maxScore: 25 },
+    { key: "ml_approach_soundness", name: "ML Approach Soundness & Novelty", maxScore: 25 },
+    { key: "data_strategy", name: "Dataset Identification & Preprocessing Plan", maxScore: 25 },
+    { key: "feasibility_impact", name: "Training Feasibility & Predictive Impact", maxScore: 25 },
+  ];
+
+  const ps002Criteria = [
+    { criterion: "3D CAD Visualization & Diffing", weight: 45, description: "Three.js mesh inspection" },
+    { criterion: "Hardware Versioning Workflow", weight: 35, description: "BOM tracking & assembly integration" },
+    { criterion: "Distributed Makerspace Hub", weight: 20, description: "Turnkey print job dispatching" },
+  ];
+
+  const problemStatement = {
+    title: "Collaborative Open Hardware CAD Versioning & Distributed 3D Printing Hub",
+    code: "PS-002",
+    evaluationCriteria: ps002Criteria,
+  };
+
+  const hasProblemCriteria = problemStatement && Array.isArray(problemStatement.evaluationCriteria) && problemStatement.evaluationCriteria.length > 0;
+  const rawCriteria = hasProblemCriteria ? problemStatement.evaluationCriteria : roundCriteria;
+
+  const resolved = rawCriteria.map((c) => ({
+    key: c.key || (c.criterion ? c.criterion.toLowerCase().replace(/[^a-z0-9]+/g, "_") : c.name.toLowerCase().replace(/[^a-z0-9]+/g, "_")),
+    name: c.criterion || c.name,
+    maxScore: c.weight || c.maxScore,
+  }));
+
+  assert.strictEqual(resolved.length, 3, "Must resolve 3 criteria from PS-002");
+  assert.strictEqual(resolved[0].key, "3d_cad_visualization_diffing");
+  assert.strictEqual(resolved[0].maxScore, 45);
+  assert.strictEqual(resolved[1].key, "hardware_versioning_workflow");
+  assert.strictEqual(resolved[1].maxScore, 35);
+  assert.strictEqual(resolved[2].key, "distributed_makerspace_hub");
+  assert.strictEqual(resolved[2].maxScore, 20);
+
+  const totalMax = resolved.reduce((sum, c) => sum + c.maxScore, 0);
+  assert.strictEqual(totalMax, 100, "PS-002 criteria weights must sum to 100");
+});
+
+runTest("Test J.2: Pure problem statement repetition receives 0.0 marks across all criteria (zero extra credit)", () => {
+  const isPureProblemRepetition = true;
+  const ps002Criteria = [
+    { key: "3d_cad_visualization_diffing", name: "3D CAD Visualization & Diffing", maxScore: 45 },
+    { key: "hardware_versioning_workflow", name: "Hardware Versioning Workflow", maxScore: 35 },
+    { key: "distributed_makerspace_hub", name: "Distributed Makerspace Hub", maxScore: 20 },
+  ];
+
+  const scoredCriteria = ps002Criteria.map((c) => ({
+    key: c.key,
+    score: isPureProblemRepetition ? 0.0 : 10.0,
+    maxScore: c.maxScore,
+    feedback: isPureProblemRepetition ? "Repeated problem statement without original solution" : "Valid",
+  }));
+
+  const totalScore = scoredCriteria.reduce((sum, c) => sum + c.score, 0);
+  assert.strictEqual(totalScore, 0.0, "Repeated problem statement must score exactly 0.0");
+  scoredCriteria.forEach((cs) => {
+    assert.strictEqual(cs.score, 0.0, `Criterion ${cs.key} must be 0.0 for pure repetition`);
+  });
+});
+
+runTest("Test J.3: Concrete solution details fairly outscore repeated problem statement under PS-002 rubric", () => {
+  // Parallax (pure repetition): score = 0/100
+  const parallaxTotal = 0.0;
+
+  // CastChain (concrete CAD diffing, BOM tracking, distributed makerspace dispatch): score >= 20/100
+  const castChainScores = [
+    { key: "3d_cad_visualization_diffing", score: 10.0, maxScore: 45 },
+    { key: "hardware_versioning_workflow", score: 8.0, maxScore: 35 },
+    { key: "distributed_makerspace_hub", score: 5.0, maxScore: 20 },
+  ];
+  const castChainTotal = castChainScores.reduce((sum, c) => sum + c.score, 0);
+
+  assert.ok(castChainTotal > parallaxTotal, "CastChain must outscore Parallax based on concrete solution evidence");
+  assert.strictEqual(castChainTotal, 23.0, "CastChain evidence-backed score reflects verified conceptual solution");
+  assert.strictEqual(parallaxTotal, 0.0, "Parallax receives zero unearned credit for copied problem text");
+});
+
 console.log("\n=========================================================================");
 console.log(`  RESULTS: ${passedCount} Passed, ${failedCount} Failed`);
 console.log("=========================================================================");

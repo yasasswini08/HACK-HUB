@@ -44,6 +44,8 @@ export interface CreateHackathonPayload {
 }
 
 export interface UpdateHackathonPayload extends Partial<CreateHackathonPayload> {
+  problemStatement?: string;
+  timezone?: string;
   // Required whenever a schedule field (registrationStartAt,
   // registrationDeadline, hackathonStart, hackathonEnd) is
   // being changed — the backend logs it to the lifecycle

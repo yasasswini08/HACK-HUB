@@ -670,7 +670,7 @@ class IdeaEvaluator:
 
 CRITICAL INSTRUCTIONS:
 1. Distinguish between official hackathon problem context and the team's actual contribution.
-2. A team must NOT receive credit merely for copying or repeating the official problem statement into submission fields.
+2. A team must NOT receive credit merely for copying or repeating the official problem statement into submission fields. If a submission merely repeats or rephrases the problem statement without providing an original solution, award 0 marks across all criteria.
 3. Evaluate ONLY the team's original contribution, proposed solution, technical methodology, and architecture.
 4. Apply the configured rubric consistently and evaluate every criterion independently.
 5. CITE SUPPORTING EVIDENCE directly from the team's proposal. Do NOT invent or hallucinate quotes or features.
@@ -681,6 +681,7 @@ CRITICAL INSTRUCTIONS:
 10. SCORING RIGOR & PENALTIES:
     - Base criterion marks STRICTLY on concrete, verifiable evidence in the proposal.
     - If a criterion lacks verifiable evidence, concrete methodology, or architecture in the submission, you MUST award between 0 and 2 marks (0%–10% of max).
+    - If a submission or criterion merely copies or echoes the assigned problem statement without proposing an original solution, mechanism, or evidence, you MUST award 0 marks (zero credit) for that criterion.
     - If the submission consists of minimal, superficial, casual, or joke text (e.g., short phrases like 'Food Me', 'Can be with you', emojis, or placeholder answers), the proposal MUST receive near-zero marks across criteria (total score < 15/100) and recommendation MUST be 'reject'.
     - NEVER award high scores (e.g., 15-20) based on speculation or benevolence. High marks require explicit, documented technical mechanisms.
 11. Return strictly valid JSON adhering to the specified schema."""
@@ -724,13 +725,13 @@ CRITICAL INSTRUCTIONS:
         if extraction.problem_statement_text:
             submission_sections.append(
                 "TEAM'S PROBLEM INTERPRETATION (Designated Field):\n"
-                f"{extraction.problem_statement_text[:2000]}"
+                f"{extraction.problem_statement_text[:5000]}"
             )
 
         if extraction.proposed_solution:
             submission_sections.append(
                 "PROPOSED SOLUTION (Team-Authored):\n"
-                f"{extraction.proposed_solution[:3000]}"
+                f"{extraction.proposed_solution[:15000]}"
             )
 
         if extraction.implementation_approach or extraction.tech_stack or extraction.model_details:
@@ -738,15 +739,15 @@ CRITICAL INSTRUCTIONS:
             if extraction.tech_stack:
                 impl_text.append(f"Tech Stack: {', '.join(extraction.tech_stack)}")
             if extraction.implementation_approach:
-                impl_text.append(f"Implementation Approach: {extraction.implementation_approach[:2500]}")
+                impl_text.append(f"Implementation Approach: {extraction.implementation_approach[:10000]}")
             if extraction.model_details:
-                impl_text.append(f"Model Details: {extraction.model_details[:1000]}")
+                impl_text.append(f"Model Details: {extraction.model_details[:2000]}")
             submission_sections.append("TECHNICAL ARCHITECTURE & IMPLEMENTATION PLAN:\n" + "\n".join(impl_text))
 
         if extraction.core_innovation:
             submission_sections.append(
                 "INNOVATION & DIFFERENTIATION (Team-Authored):\n"
-                f"{extraction.core_innovation[:2000]}"
+                f"{extraction.core_innovation[:10000]}"
             )
 
         links = []
@@ -1129,23 +1130,18 @@ Return STRICT JSON matching this schema:
             is_val = any(w in desc_lower for w in ["validat", "impact", "evaluat", "metric"])
 
             if is_pure_problem_repetition:
+                rec_marks = 0.0
                 if is_alignment:
-                    rec_marks = round(min(3.0, max_m * 0.12), 1)
-                    explanation = "Submission references the assigned problem statement but proposes no original solution mechanism or workflow."
+                    explanation = "Submission merely copies or echoes the assigned problem statement without proposing an original solution mechanism or workflow. Zero credit awarded."
                 elif is_tech:
-                    rec_marks = round(min(1.0, max_m * 0.05), 1)
                     explanation = "No original technical methodology, algorithm, or system architecture provided."
                 elif is_innov:
-                    rec_marks = round(min(1.0, max_m * 0.05), 1)
                     explanation = "No original innovative concept or technical differentiation proposed beyond the problem statement."
                 elif is_impl:
-                    rec_marks = round(min(1.0, max_m * 0.05), 1)
                     explanation = "No implementation plan, tech stack, or milestone roadmap provided."
                 elif is_val:
-                    rec_marks = 0.0
                     explanation = "No validation plan or evaluation metrics provided."
                 else:
-                    rec_marks = round(min(1.0, max_m * 0.05), 1)
                     explanation = "No original evidence provided for this criterion."
 
                 criterion_scores.append({
@@ -1153,12 +1149,12 @@ Return STRICT JSON matching this schema:
                     "name": c_name,
                     "recommended_marks": rec_marks,
                     "evidence": [],
-                    "strengths": ["Problem statement referenced in designated fields"] if is_alignment else [],
+                    "strengths": [],
                     "weaknesses": ["Submission repeats the official problem statement without original solution evidence"],
                     "missing_info": ["Specific proposed solution methodology", "Technical architecture", "Implementation roadmap", "Validation plan"],
                     "explanation": explanation,
-                    "confidence": 0.40,
-                    "deduction_reasons": ["Repeated problem statement without original solution methodology"],
+                    "confidence": 0.95,
+                    "deduction_reasons": ["Repeated problem statement without original solution methodology — zero credit awarded"],
                     "improvement_suggestions": ["Describe a concrete technical architecture, algorithm choices, and validation strategy"],
                 })
 

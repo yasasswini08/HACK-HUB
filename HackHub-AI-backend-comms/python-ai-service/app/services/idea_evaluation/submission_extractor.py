@@ -304,6 +304,28 @@ class SubmissionExtractor:
         idea_doc = (submission.get("ideaDocumentUrl") or "").strip()
         arch_doc = (submission.get("architectureDocumentUrl") or "").strip()
 
+        # Clean boilerplate / UI noise from text fields
+        prop_sol = self._clean_boilerplate(prop_sol)
+        description = self._clean_boilerplate(description)
+        core_innov = self._clean_boilerplate(core_innov)
+        impl_approach = self._clean_boilerplate(impl_approach)
+
+        # Check if prop_sol contains embedded sections (e.g. from pasted full template/response)
+        if prop_sol:
+            embedded_sol = self._parse_embedded_sections(prop_sol)
+            if embedded_sol.get("proposed_solution"):
+                prop_sol = embedded_sol["proposed_solution"]
+            if not core_innov and embedded_sol.get("core_innovation"):
+                core_innov = embedded_sol["core_innovation"]
+            if not prob_text and embedded_sol.get("problem_statement"):
+                prob_text = embedded_sol["problem_statement"]
+            if not impl_approach and embedded_sol.get("implementation_approach"):
+                impl_approach = embedded_sol["implementation_approach"]
+            if not tech_stack and embedded_sol.get("tech_stack"):
+                tech_stack = [s.strip() for s in embedded_sol["tech_stack"].split(",") if s.strip()]
+            if (not title or "collaborative open hardware" in title.lower()) and embedded_sol.get("project_title"):
+                title = embedded_sol["project_title"]
+
         # If dedicated fields are empty, check if description contains embedded sections
         if not prop_sol and description:
             embedded = self._parse_embedded_sections(description)
@@ -317,6 +339,8 @@ class SubmissionExtractor:
                 prob_text = embedded.get("problem_statement", "")
             if not tech_stack and embedded.get("tech_stack"):
                 tech_stack = [s.strip() for s in embedded["tech_stack"].split(",") if s.strip()]
+            if not title and embedded.get("project_title"):
+                title = embedded["project_title"]
 
         result.project_title = title
         result.problem_statement_text = prob_text
@@ -507,13 +531,39 @@ class SubmissionExtractor:
 
         return result
 
+    def _clean_boilerplate(self, text: str) -> str:
+        """Strip browser form template clutter, chat UI headers, and assistant greetings."""
+        if not text:
+            return ""
+        t = text.strip()
+
+        # If text contains the form submit button marker, everything before it is form template / UI echo
+        if re.search(r"Submit Idea for Round \d+", t, re.IGNORECASE):
+            parts = re.split(r"Submit Idea for Round \d+", t, flags=re.IGNORECASE)
+            t = parts[-1].strip()
+
+        # Strip chat UI preamble artifacts (e.g., copied from Gemini/ChatGPT web app)
+        chat_ui_pattern = r"(?is)^(?:image of the [^\n]+\n+|chat with [^\n]+\n+|now available on [^\n]+\n+|conversation with [^\n]+\n+|challenge overview\s*\n+)+"
+        t = re.sub(chat_ui_pattern, "", t.strip())
+
+        # Strip introductory assistant line (e.g., "Here is a comprehensive and structured idea submission...")
+        intro_pattern = r"(?is)^here is a [^\n]+(?:submission|application)[^\n]*\n+"
+        t = re.sub(intro_pattern, "", t.strip())
+
+        # Strip web form workspace headers if remaining
+        workspace_banner = r"(?is)^(?:my hackathons\s*/\s*[^\n]+\n+|project command center\s*hackathon base\s*\n+|view problem statement\s*\n+|round \d+ active\s*[^\n]+\n+|round \d+ [\u2013\-—] idea submission\s*\n+|propose your idea[^\n]*\n+)+"
+        t = re.sub(workspace_banner, "", t.strip())
+
+        return t.strip()
+
     def _parse_embedded_sections(self, text: str) -> Dict[str, str]:
         """Extract labeled sections embedded inside plain text description or readme."""
         sections = {}
         patterns = [
-            ("problem_statement", r'(?:^|\n)\s*(?:#+\s*)?(?:problem\s*statement|problem\s*being\s*solved)[:\s]*\n*(.*?)(?=\n\s*(?:#+\s*)?(?:proposed\s*solution|idea\s*summary|solution|core\s*innovation|technical\s*approach|implementation\s*approach|tech\s*stack)|\Z)'),
-            ("proposed_solution", r'(?:^|\n)\s*(?:#+\s*)?(?:proposed\s*solution|idea\s*summary|solution\s*summary|solution)[:\s]*\n*(.*?)(?=\n\s*(?:#+\s*)?(?:core\s*innovation|technical\s*approach|implementation\s*approach|tech\s*stack|validation|\bmetrics\b)|\Z)'),
-            ("core_innovation", r'(?:^|\n)\s*(?:#+\s*)?(?:core\s*innovation|innovation\s*&\s*impact|innovation)[:\s]*\n*(.*?)(?=\n\s*(?:#+\s*)?(?:technical\s*approach|implementation\s*approach|tech\s*stack|validation|roadmap)|\Z)'),
+            ("project_title", r'(?:^|\n)\s*(?:#+\s*)?(?:project\s*title)[:\s]*\n*(.*?)(?=\n\s*(?:#+\s*)?(?:assigned\s*problem|problem\s*statement|idea\s*summary|proposed\s*solution)|\Z)'),
+            ("problem_statement", r'(?:^|\n)\s*(?:#+\s*)?(?:problem\s*statement(?:\s*&\s*problem\s*being\s*solved)?|problem\s*being\s*solved)[:\s]*\n*(.*?)(?=\n\s*(?:#+\s*)?(?:(?:idea\s*summary\s*&\s*)?proposed\s*solution|idea\s*summary|solution|core\s*innovation|technical\s*approach|implementation\s*approach|tech\s*stack)|\Z)'),
+            ("proposed_solution", r'(?:^|\n)\s*(?:#+\s*)?(?:(?:idea\s*summary\s*&\s*)?proposed\s*solution|idea\s*summary|solution\s*summary|solution)[:\s]*\n*(.*?)(?=\n\s*(?:#+\s*)?(?:core\s*innovation(?:\s*&\s*expected\s*impact)?|innovation\s*&\s*expected\s*impact|technical\s*approach|implementation\s*approach|tech\s*stack|section [b-c]|validation|\bmetrics\b)|\Z)'),
+            ("core_innovation", r'(?:^|\n)\s*(?:#+\s*)?(?:core\s*innovation(?:\s*&\s*expected\s*impact)?|innovation\s*&\s*expected\s*impact|innovation\s*&\s*impact|innovation)[:\s]*\n*(.*?)(?=\n\s*(?:#+\s*)?(?:technical\s*approach|implementation\s*approach|tech\s*stack|section [b-c]|validation|roadmap)|\Z)'),
             ("implementation_approach", r'(?:^|\n)\s*(?:#+\s*)?(?:technical\s*approach|implementation\s*approach|implementation\s*notes|architecture)[:\s]*\n*(.*?)(?=\n\s*(?:#+\s*)?(?:tech\s*stack|validation|metrics|roadmap)|\Z)'),
             ("tech_stack", r'(?:^|\n)\s*(?:#+\s*)?(?:proposed\s*tech\s*stack|tech\s*stack|technology\s*stack)[:\s]*\n*(.*?)(?=\n\s*(?:#+\s*)?(?:validation|metrics|roadmap)|\Z)'),
         ]

@@ -39,6 +39,7 @@ const {
   revokeInviteCode,
   getFinalizationStatus,
   generateAiProposals,
+  recalculateAiProposal,
   applyAiProposals,
   finalizeRoster,
   reassignTeamMember,
@@ -199,6 +200,17 @@ router.post(
   protect,
   authorize("organizer", "admin"),
   generateAiProposals
+);
+
+// =============================================
+// POST /api/teams/:hackathonId/ai-proposals/recalculate
+// =============================================
+// Live recalculates compatibility score and explanations for edited proposal
+router.post(
+  "/:hackathonId/ai-proposals/recalculate",
+  protect,
+  authorize("organizer", "admin"),
+  recalculateAiProposal
 );
 
 // =============================================

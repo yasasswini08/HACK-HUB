@@ -749,6 +749,8 @@ const getWorkspaceData = async (hackathonId, studentId) => {
             createdBy: team.createdBy,
             leader: resolvedLeaderUser,
             isLeader: Boolean(isLeader),
+            isNamePending: Boolean(team.isNamePending),
+            namingStatus: team.namingStatus || (team.isNamePending ? "pending" : "completed"),
             members: team.members || [],
             description: team.description || "",
             currentQualifiedRound: team.currentQualifiedRound || 1,

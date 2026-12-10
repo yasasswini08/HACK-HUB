@@ -324,6 +324,65 @@ export function TeamSection({ data, onNavigateSection }: TeamSectionProps) {
   return (
     <div className="space-y-6">
       {/* ─────────────────────────────────────────────────────────────
+          TEAM LEADER ACTION: NAME YOUR TEAM (Requirement 16)
+      ────────────────────────────────────────────────────────────── */}
+      {(team.isNamePending || team.namingStatus === "pending") && (
+        <div className="rounded-3xl border-3 border-amber-400 bg-gradient-to-r from-amber-50 to-orange-50/60 p-6 shadow-[4px_4px_0_var(--hackhub-ink)] space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="space-y-1">
+              <div className="flex items-center gap-2">
+                <span className="flex items-center gap-1 rounded-full bg-amber-500 text-white px-2.5 py-0.5 text-xs font-bold shadow-xs">
+                  <Crown className="h-3.5 w-3.5" /> Team Leader
+                </span>
+                <span className="rounded-full bg-amber-100 border border-amber-300 text-amber-900 px-2.5 py-0.5 text-xs font-bold font-mono">
+                  Team Name: Pending
+                </span>
+              </div>
+              <h3 className="text-xl font-bold text-amber-950 font-[var(--font-display)]">
+                {isCurrentUserLeader
+                  ? "Choose a name for your team to complete your team setup"
+                  : "Team Setup in Progress"}
+              </h3>
+              <p className="text-xs text-amber-800 leading-relaxed max-w-2xl">
+                {isCurrentUserLeader
+                  ? "You have been selected as the Team Leader. Choose a name for your team to complete your team setup."
+                  : `Your team was formed by AI. Your Team Leader (${currentLeaderObj?.name || "assigned leader"}) is responsible for choosing the team name.`}
+              </p>
+            </div>
+          </div>
+
+          {isCurrentUserLeader && (
+            <div className="bg-white rounded-2xl border-2 border-amber-300 p-4 space-y-3 max-w-xl shadow-xs">
+              <div className="space-y-1">
+                <label className="text-xs font-bold text-gray-700 uppercase tracking-wider font-mono">
+                  Enter Team Name (2–50 characters)
+                </label>
+                <div className="flex items-center gap-2">
+                  <Input
+                    value={newTeamName}
+                    onChange={(e) => setNewTeamName(e.target.value)}
+                    placeholder="e.g., FinTech Pioneers, Binary Architects"
+                    className="h-10 text-sm font-semibold"
+                  />
+                  <Button
+                    onClick={handleUpdateTeamName}
+                    loading={updatingName}
+                    disabled={!newTeamName.trim()}
+                    className="bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs h-10 px-4 shrink-0 shadow-sm"
+                  >
+                    Save Team Name
+                  </Button>
+                </div>
+              </div>
+              <p className="text-[11px] text-gray-400">
+                Team names must be unique within this hackathon.
+              </p>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ─────────────────────────────────────────────────────────────
           1. TEAM OVERVIEW HEADER CARD (Matches approved reference)
       ────────────────────────────────────────────────────────────── */}
       <div className="rounded-3xl border-3 border-[var(--hackhub-ink)] bg-white p-6 sm:p-7 shadow-[4px_4px_0_var(--hackhub-ink)]">
