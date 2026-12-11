@@ -724,6 +724,45 @@ const reviewRoundSchema = new mongoose.Schema(
     },
 
     // Stores the exact deadline timestamp for which the reminder was processed
+    scoringScale: {
+      type: Number,
+      default: 10,
+      min: 5,
+      max: 100,
+    },
+
+    evaluationDomain: {
+      type: String,
+      trim: true,
+      default: "Full-stack Development",
+    },
+
+    rubricVersion: {
+      type: String,
+      trim: true,
+      default: "rubric-v1.0",
+    },
+
+    roundVisibility: {
+      type: String,
+      enum: ["public_participants", "qualified_only", "hidden"],
+      default: "public_participants",
+    },
+
+    mentorshipEnabled: {
+      type: Boolean,
+      default: true,
+    },
+
+    exceptionRules: {
+      maxAgentSpread: { type: Number, default: 25 },
+      minConfidenceThreshold: { type: Number, default: 0.6 },
+      minEvidenceCoverage: { type: Number, default: 0.4 },
+      flagExtractionFailure: { type: Boolean, default: true },
+      flagMissingInfo: { type: Boolean, default: true },
+      flagSuspectedDuplicate: { type: Boolean, default: true },
+    },
+
     deadlineReminderLastDeadline: {
       type: Date,
       default: null,

@@ -48,6 +48,27 @@ const judgeAssignmentSchema = new mongoose.Schema(
       enum: ["assigned", "in_progress", "completed", "reassigned"],
       default: "assigned",
     },
+    roleMode: {
+      type: String,
+      enum: ["evaluator", "mentor"],
+      default: "evaluator",
+      index: true,
+    },
+    capacity: {
+      type: Number,
+      default: 8,
+      min: 1,
+      max: 50,
+    },
+    availabilityStatus: {
+      type: String,
+      enum: ["available", "busy", "unavailable"],
+      default: "available",
+    },
+    expertise: {
+      type: [String],
+      default: [],
+    },
     assignedBy: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "User",

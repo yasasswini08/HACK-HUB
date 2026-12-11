@@ -1606,3 +1606,297 @@ export interface ExecutionJob {
   createdAt: string;
   updatedAt: string;
 }
+
+// =============================================
+// Round 1 AI Evaluation Center, Datasets,
+// Mentorship & Qualification Preview Types
+// =============================================
+
+export interface Round1RubricCriterionInput {
+  key: string;
+  criterion: string;
+  description: string;
+  scoringGuidance?: string;
+  weight: number;
+  maxScore?: number;
+  passingScore?: number;
+  mandatory?: boolean;
+}
+
+export interface EvaluationCenterOverviewMetrics {
+  totalRegisteredTeams: number;
+  totalSubmissions: number;
+  pendingDocumentProcessing: number;
+  completedEvaluations: number;
+  pendingEvaluations: number;
+  failedEvaluations: number;
+  openExceptions: number;
+  averageScore: number | null;
+  averageConfidence: number | null;
+}
+
+export interface EvaluationCenterRow {
+  teamId: string;
+  teamName: string;
+  teamNumber: number;
+  submissionId: string | null;
+  projectTitle: string;
+  hasSubmitted: boolean;
+  presentationFileName: string | null;
+  presentationFormat: string | null;
+  documentStatus: string;
+  domain: string;
+  aiReportId: string | null;
+  evaluationStatus: string;
+  overallScore: number | null;
+  confidence: number | null;
+  confidenceBreakdown?: {
+    extractionQuality?: number;
+    evidenceCoverage?: number;
+    agentAgreement?: number;
+    informationCompleteness?: number;
+    outputValidation?: number;
+    finalConfidence?: number;
+  } | null;
+  agentDisagreementScore?: number | null;
+  recommendation: string | null;
+  exceptionFlags: string[];
+  criterionScores: Array<{
+    key: string;
+    score: number;
+    maxScore: number;
+    feedback?: string;
+    confidence?: number;
+    evidence?: Array<{ slideNumber?: number; excerpt?: string; verified?: boolean } | string>;
+    strengths?: string[];
+    concerns?: string[];
+    missingRequirements?: string[];
+  }>;
+  strengths: string[];
+  weaknesses: string[];
+  missingInformation: string[];
+  improvementSuggestions: string[];
+  agentOutputs: Array<{
+    agentName: string;
+    focusArea: string;
+    scoreOutOf10: number;
+    reason: string;
+    rawConfidence?: number;
+  }>;
+  modelVersion: string | null;
+  rubricVersion: string;
+  generatedAt: string | null;
+}
+
+export interface EvaluationExceptionItem {
+  _id: string;
+  hackathon: string;
+  reviewRound: string;
+  team: { _id: string; teamName: string; teamNumber?: number } | string;
+  submission: { _id: string; title?: string } | string;
+  aiReport?: { _id: string; totalScore?: number; overallConfidence?: number; status?: string } | null;
+  exceptionType: string;
+  severity: "low" | "medium" | "high" | "critical";
+  reason: string;
+  status: "open" | "retrying" | "resolved" | "waived";
+  resolutionNote?: string;
+  resolvedAt?: string;
+  processingHistory: Array<{
+    event: string;
+    details?: string;
+    timestamp: string;
+  }>;
+  createdAt: string;
+}
+
+export interface BenchmarkSampleItem {
+  _id: string;
+  hackathon: string | null;
+  title: string;
+  domain: string;
+  sampleSource: "real_expert_reviewed" | "synthetic_edge_case";
+  syntheticScenario?: string;
+  datasetSplit: "train" | "validation" | "blind_test";
+  datasetVersion: string;
+  extractedContent: string;
+  slides?: Array<{ slideNumber: number; text: string }>;
+  referenceOverallScore: number;
+  expertFeedback?: string;
+  knownLimitations?: string[];
+  approvalStatus: "pending" | "approved" | "rejected";
+  rejectionReason?: string;
+  createdAt: string;
+}
+
+export interface BenchmarkRunMetrics {
+  meanAbsoluteError: number | null;
+  criterionWiseMAE: Record<string, number>;
+  agreementWithinToleranceRate: number | null;
+  spearmanRankCorrelation: number | null;
+  falseQualificationRate: number | null;
+  falseRejectionRate: number | null;
+  evidenceValidityRate: number | null;
+  extractionSuccessRate: number | null;
+  confidenceCalibrationError: number | null;
+  domainBreakdown?: Record<string, { sampleCount: number; meanAbsoluteError: number }>;
+}
+
+export interface ModelVersionItem {
+  _id: string;
+  modelVersion: string;
+  providerModel: string;
+  promptVersion: string;
+  rubricVersion: string;
+  datasetVersion: string;
+  notes?: string;
+  deploymentStatus: "draft" | "validated" | "deployed" | "rolled_back" | "archived";
+  deployedAt?: string | null;
+  previousDeployedVersionId?: string | null;
+  acceptanceThresholds: {
+    maxMeanAbsoluteError: number;
+    minRankCorrelation: number;
+    maxFalseQualificationRate: number;
+    maxFalseRejectionRate: number;
+    minEvidenceValidityRate: number;
+  };
+  latestBenchmarkRun?: {
+    _id: string;
+    sampleCount: number;
+    metrics: BenchmarkRunMetrics;
+    passedThresholds: boolean;
+    thresholdFailures: string[];
+    baselineComparison?: {
+      baselineMae: number | null;
+      maeDelta: number | null;
+      improvedOverBaseline: boolean | null;
+    };
+    createdAt: string;
+  } | null;
+  createdAt: string;
+}
+
+export interface MentorshipSessionItem {
+  _id: string;
+  hackathon: string;
+  sessionType: "one_to_one" | "group";
+  teams: Array<{ _id: string; teamName: string; teamNumber?: number }>;
+  mentor?: { _id: string; name: string; email?: string } | string;
+  title: string;
+  agenda?: string;
+  scheduledAt: string;
+  durationMinutes: number;
+  meetingLink?: string;
+  location?: string;
+  status: "scheduled" | "completed" | "cancelled";
+  summaryNotes?: string;
+}
+
+export interface MentorQueryItem {
+  _id: string;
+  team: { _id: string; teamName: string; teamNumber?: number } | string;
+  mentor?: { _id: string; name: string; email?: string } | string;
+  askedBy?: { _id: string; name: string; email?: string } | string;
+  subject: string;
+  question: string;
+  response?: string;
+  respondedAt?: string | null;
+  status: "open" | "answered" | "resolved";
+  createdAt: string;
+}
+
+export interface MentorFeedbackItem {
+  _id: string;
+  team: { _id: string; teamName: string; teamNumber?: number } | string;
+  mentor?: { _id: string; name: string; email?: string } | string;
+  strengthsObserved: string[];
+  technicalSuggestions: string[];
+  improvementRecommendations: string[];
+  architectureSuggestions?: string;
+  technologyRecommendations: string[];
+  followUpActions: Array<{
+    _id: string;
+    actionText: string;
+    addressed: boolean;
+    teamNote?: string;
+    updatedAt?: string | null;
+  }>;
+  overallGuidanceNote?: string;
+  createdAt: string;
+}
+
+export interface QualificationRuleConfig {
+  _id?: string;
+  hackathon: string;
+  reviewRound: string;
+  method: "top_n" | "top_percentage" | "minimum_score" | "hybrid";
+  topN: number;
+  topPercentage: number;
+  percentageRounding: "ceil" | "floor" | "round";
+  minScore: number;
+  maxQualificationSlots?: number | null;
+  wildcardSlots: number;
+  tieBreakingPolicy: "organizer_review" | "higher_key_criterion" | "higher_confidence" | "include_all_tied";
+  keyCriterionKey?: string;
+  pendingHandling: "exclude_from_cutoff" | "block_publish" | "mark_not_qualified";
+  eligibilityRules: {
+    requireVerifiedPayment: boolean;
+    requireFinalizedTeam: boolean;
+    requireMandatoryCriteriaPass: boolean;
+    excludeDisqualified: boolean;
+  };
+  autoPublish: boolean;
+  policyVersion: number;
+}
+
+export interface QualificationPreviewEntry {
+  rank: number | null;
+  team: string;
+  teamName: string;
+  teamNumber: number;
+  projectTitle: string;
+  overallScore: number | null;
+  confidence: number | null;
+  evaluationStatus: "completed" | "pending" | "failed";
+  qualificationStatus: "qualified" | "not_qualified" | "pending_evaluation" | "failed_evaluation" | "disqualified";
+  isWildcard: boolean;
+  isTied: boolean;
+  tieGroupScore: number | null;
+  exceptionStatus: string;
+  reasonCategory: string;
+  selectionReason: string;
+  nonSelectionReason: string;
+  evidenceCitations: Array<{ criterion?: string; slideNumber?: number; excerpt?: string }>;
+  strengths: string[];
+  weaknesses: string[];
+  improvementSuggestions: string[];
+}
+
+export interface QualificationPreviewSnapshot {
+  _id: string;
+  hackathon: string;
+  reviewRound: string;
+  policyVersion: number;
+  statistics: {
+    totalEvaluatedTeams: number;
+    qualifiedTeams: number;
+    notQualifiedTeams: number;
+    tieCases: number;
+    pendingEvaluations: number;
+    wildcardSelections: number;
+    failedEvaluations: number;
+    totalTeamsInRound: number;
+  };
+  wildcardTeamIds: string[];
+  tieGroups: Array<{
+    score: number;
+    remainingSlots: number;
+    candidates: Array<{ teamId: string; teamName: string; confidence?: number }>;
+    resolvedTeamIds: string[];
+    requiresOrganizerReview: boolean;
+  }>;
+  entries: QualificationPreviewEntry[];
+  isStale: boolean;
+  staleReason?: string;
+  reviewStatus: "pending_review" | "published" | "superseded";
+  createdAt: string;
+}

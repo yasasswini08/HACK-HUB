@@ -52,7 +52,7 @@ const qualificationRuleSchema = new mongoose.Schema(
     // ------------------------------------------
     ruleType: {
       type: String,
-      enum: ["minimum_score", "top_n", "top_percentage", "combined"],
+      enum: ["minimum_score", "top_n", "top_percentage", "combined", "hybrid"],
       required: [true, "Rule type is required"],
     },
 
@@ -71,6 +71,58 @@ const qualificationRuleSchema = new mongoose.Schema(
       min: 0,
       max: 100,
       default: null,
+    },
+
+    percentageRounding: {
+      type: String,
+      enum: ["ceil", "floor", "round"],
+      default: "ceil",
+    },
+
+    maxQualificationSlots: {
+      type: Number,
+      default: null,
+    },
+
+    wildcardSlots: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+
+    tieBreakingPolicy: {
+      type: String,
+      enum: ["higher_confidence", "highest_key_criterion", "earlier_submission", "manual_tiebreak"],
+      default: "higher_confidence",
+    },
+
+    keyCriterionKey: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+
+    pendingHandling: {
+      type: String,
+      enum: ["exclude_from_cutoff", "block_publication"],
+      default: "exclude_from_cutoff",
+    },
+
+    eligibilityRules: {
+      requireFinalizedTeam: { type: Boolean, default: false },
+      requireValidSubmission: { type: Boolean, default: true },
+      excludeDisqualified: { type: Boolean, default: true },
+    },
+
+    autoPublish: {
+      type: Boolean,
+      default: false,
+    },
+
+    policyVersion: {
+      type: Number,
+      default: 1,
+      min: 1,
     },
 
     // ------------------------------------------

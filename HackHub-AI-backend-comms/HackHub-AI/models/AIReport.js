@@ -644,6 +644,53 @@ const aiReportSchema = new mongoose.Schema(
     },
 
     // ------------------------------------------
+    // Round 1 8-Agent Idea Evaluation Extensions
+    // ------------------------------------------
+    domain: {
+      type: String,
+      trim: true,
+      default: "Full-stack Development",
+    },
+    rubricVersion: {
+      type: String,
+      trim: true,
+      default: "rubric-v1.0",
+    },
+    modelVersion: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+    agentOutputs: {
+      type: mongoose.Schema.Types.Mixed,
+      default: null,
+    },
+    confidenceBreakdown: {
+      extractionQuality: { type: Number, default: 0 },
+      evidenceCoverage: { type: Number, default: 0 },
+      agentAgreement: { type: Number, default: 0 },
+      informationCompleteness: { type: Number, default: 0 },
+      outputValidation: { type: Number, default: 0 },
+      finalConfidence: { type: Number, default: 0 },
+    },
+    agentDisagreementScore: {
+      type: Number,
+      default: 0,
+    },
+    missingInformation: {
+      type: [String],
+      default: [],
+    },
+    improvementSuggestions: {
+      type: [String],
+      default: [],
+    },
+    exceptionFlags: {
+      type: [String],
+      default: [],
+    },
+
+    // ------------------------------------------
     // generatedAt: The exact timestamp when the
     // AI evaluation completed successfully.
     // ------------------------------------------

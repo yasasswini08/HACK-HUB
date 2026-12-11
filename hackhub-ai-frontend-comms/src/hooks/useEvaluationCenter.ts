@@ -1,0 +1,157 @@
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { evaluationCenterApi } from "@/api/evaluationCenter";
+import type { Round1RubricCriterionInput } from "@/types";
+
+export function useRubricTemplates() {
+  return useQuery({
+    queryKey: ["evaluationCenter", "rubricTemplates"],
+    queryFn: () => evaluationCenterApi.getRubricTemplates(),
+  });
+}
+
+export function useEvaluationCenterOverview(
+  hackathonId: string | undefined,
+  params?: { roundId?: string; status?: string; domain?: string; onlyExceptions?: boolean; search?: string }
+) {
+  return useQuery({
+    queryKey: ["evaluationCenter", "overview", hackathonId, params],
+    queryFn: () => evaluationCenterApi.getOverview(hackathonId as string, params),
+    enabled: !!hackathonId,
+  });
+}
+
+export function useConfigureRound1Rubric(hackathonId: string, roundId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (payload: {
+      evaluationDomain?: string;
+      evaluationCriteria?: Round1RubricCriterionInput[];
+      scoringScale?: { min: number; max: number };
+      roundVisibility?: "public" | "participants_only" | "organizers_only";
+      mentorshipEnabled?: boolean;
+      exceptionRules?: Record<string, unknown>;
+    }) => evaluationCenterApi.configureRound1Rubric(hackathonId, roundId, payload),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["reviewRounds"] });
+      qc.invalidateQueries({ queryKey: ["evaluationCenter"] });
+      qc.invalidateQueries({ queryKey: ["qualification"] });
+    },
+  });
+}
+
+export function useRetryTeamEvaluation(hackathonId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ teamId, roundId }: { teamId: string; roundId?: string }) =>
+      evaluationCenterApi.retryTeamEvaluation(hackathonId, teamId, roundId),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["evaluationCenter"] });
+      qc.invalidateQueries({ queryKey: ["aiReports"] });
+      qc.invalidateQueries({ queryKey: ["qualification"] });
+    },
+  });
+}
+
+export function useEvaluationExceptions(
+  hackathonId: string | undefined,
+  params?: { roundId?: string; status?: string; exceptionType?: string }
+) {
+  return useQuery({
+    queryKey: ["evaluationCenter", "exceptions", hackathonId, params],
+    queryFn: () => evaluationCenterApi.listExceptions(hackathonId as string, params),
+    enabled: !!hackathonId,
+  });
+}
+
+export function useReviewException() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      exceptionId,
+      action,
+      resolutionNote,
+    }: {
+      exceptionId: string;
+      action: "retry" | "resolve" | "waive";
+      resolutionNote?: string;
+    }) => evaluationCenterApi.reviewException(exceptionId, { action, resolutionNote }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["evaluationCenter"] });
+      qc.invalidateQueries({ queryKey: ["qualification"] });
+    },
+  });
+}
+
+export function useBenchmarkSamples(hackathonId: string | undefined) {
+  return useQuery({
+    queryKey: ["evaluationCenter", "datasets", hackathonId],
+    queryFn: () => evaluationCenterApi.listDatasetSamples(hackathonId as string),
+    enabled: !!hackathonId,
+  });
+}
+
+export function useCreateBenchmarkSample(hackathonId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (payload: Record<string, unknown>) => evaluationCenterApi.createDatasetSample(hackathonId, payload),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["evaluationCenter", "datasets", hackathonId] }),
+  });
+}
+
+export function useSeedSyntheticSamples(hackathonId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () => evaluationCenterApi.seedSyntheticSamples(hackathonId),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["evaluationCenter", "datasets", hackathonId] }),
+  });
+}
+
+export function useReviewDatasetSample(hackathonId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ sampleId, decision, rejectionReason }: { sampleId: string; decision: "approved" | "rejected"; rejectionReason?: string }) =>
+      evaluationCenterApi.reviewDatasetSample(sampleId, { decision, rejectionReason }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["evaluationCenter", "datasets", hackathonId] }),
+  });
+}
+
+export function useModelVersions(hackathonId: string | undefined) {
+  return useQuery({
+    queryKey: ["evaluationCenter", "models", hackathonId],
+    queryFn: () => evaluationCenterApi.listModelVersions(hackathonId as string),
+    enabled: !!hackathonId,
+  });
+}
+
+export function useCreateModelVersion(hackathonId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (payload: Record<string, unknown>) => evaluationCenterApi.createModelVersion(hackathonId, payload),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["evaluationCenter", "models", hackathonId] }),
+  });
+}
+
+export function useRunBlindBenchmark(hackathonId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ modelVersionId, qualifyingCutoff, toleranceBand }: { modelVersionId: string; qualifyingCutoff?: number; toleranceBand?: number }) =>
+      evaluationCenterApi.runBlindBenchmark(hackathonId, modelVersionId, { qualifyingCutoff, toleranceBand }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["evaluationCenter", "models", hackathonId] }),
+  });
+}
+
+export function useDeployModelVersion(hackathonId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (modelVersionId: string) => evaluationCenterApi.deployModelVersion(hackathonId, modelVersionId),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["evaluationCenter", "models", hackathonId] }),
+  });
+}
+
+export function useRollbackModelVersion(hackathonId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (modelVersionId: string) => evaluationCenterApi.rollbackModelVersion(hackathonId, modelVersionId),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["evaluationCenter", "models", hackathonId] }),
+  });
+}

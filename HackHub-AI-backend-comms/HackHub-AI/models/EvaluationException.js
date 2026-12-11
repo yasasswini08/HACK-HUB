@@ -1,0 +1,105 @@
+// =============================================
+//    HackHub AI — EvaluationException Model
+// =============================================
+// Routes exceptional Round 1 cases to the Organizer
+// Exception Review Queue without blocking normal
+// automated evaluations.
+// =============================================
+
+const mongoose = require("mongoose");
+
+const evaluationExceptionSchema = new mongoose.Schema(
+  {
+    hackathon: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Hackathon",
+      required: true,
+      index: true,
+    },
+    reviewRound: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "ReviewRound",
+      required: true,
+      index: true,
+    },
+    team: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Team",
+      required: true,
+      index: true,
+    },
+    submission: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Submission",
+      required: true,
+    },
+    aiReport: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "AIReport",
+      default: null,
+    },
+    exceptionType: {
+      type: String,
+      enum: [
+        "extraction_failure",
+        "unsupported_file",
+        "missing_information",
+        "agent_disagreement",
+        "invalid_output",
+        "suspected_duplicate",
+        "low_evidence_coverage",
+        "low_confidence",
+        "ai_service_failure",
+      ],
+      required: true,
+      index: true,
+    },
+    severity: {
+      type: String,
+      enum: ["low", "medium", "high", "critical"],
+      default: "medium",
+    },
+    reason: {
+      type: String,
+      required: true,
+    },
+    agentOutputsSnapshot: {
+      type: mongoose.Schema.Types.Mixed,
+      default: null,
+    },
+    processingHistory: [
+      {
+        event: { type: String, required: true },
+        actor: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
+        details: { type: String, default: "" },
+        timestamp: { type: Date, default: Date.now },
+      },
+    ],
+    status: {
+      type: String,
+      enum: ["open", "retrying", "resolved", "waived"],
+      default: "open",
+      index: true,
+    },
+    resolutionNotes: {
+      type: String,
+      default: "",
+    },
+    resolvedBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      default: null,
+    },
+    resolvedAt: {
+      type: Date,
+      default: null,
+    },
+  },
+  { timestamps: true }
+);
+
+evaluationExceptionSchema.index({ hackathon: 1, reviewRound: 1, team: 1, exceptionType: 1 });
+
+const EvaluationException = mongoose.model("EvaluationException", evaluationExceptionSchema);
+
+module.exports = EvaluationException;

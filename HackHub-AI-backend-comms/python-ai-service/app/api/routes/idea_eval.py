@@ -9,6 +9,9 @@ from pydantic import BaseModel, Field
 from typing import List, Dict, Any, Optional
 from app.core.security import verify_internal_token as verify_internal_api_key
 from app.services.idea_evaluation.idea_evaluator import idea_evaluator
+from app.services.idea_evaluation.document_intelligence import document_intelligence_agent
+from app.services.idea_evaluation.multi_agent_idea_evaluator import round1_multi_agent_evaluator
+from app.services.idea_evaluation.benchmark_engine import run_blind_benchmark
 
 logger = logging.getLogger(__name__)
 
@@ -81,4 +84,82 @@ async def evaluate_idea(
     return IdeaEvalResponse(
         status=report.evaluation_status,
         evaluation=report_dict,
+    )
+
+
+class Round1DocIntelRequest(BaseModel):
+    submission_id: str = ""
+    submission: Dict[str, Any]
+    submission_format: Optional[str] = None
+
+
+@router.post("/api/v1/idea-eval/document-intelligence")
+async def extract_document_intelligence(
+    req: Round1DocIntelRequest,
+    _api_key: str = Depends(verify_internal_api_key),
+):
+    doc = document_intelligence_agent.process(
+        submission=req.submission,
+        submission_id=req.submission_id,
+        submission_format=req.submission_format,
+    )
+    return {"success": True, "documentIntelligence": doc.to_dict()}
+
+
+class Round1MultiAgentRequest(BaseModel):
+    hackathon_id: str
+    round_id: str
+    team_id: str
+    submission_id: str = ""
+    domain: str = "Full-stack Development"
+    scoring_scale: float = 10.0
+    model_version: str = "hackhub-round1-8agent-v1.0"
+    rubric_version: str = "rubric-v1.0"
+    problem_statement: Optional[Dict[str, Any]] = None
+    submission: Dict[str, Any]
+    criteria: Optional[List[Dict[str, Any]]] = None
+    exception_rules: Optional[Dict[str, Any]] = None
+
+
+@router.post("/api/v1/idea-eval/multi-agent-round1")
+async def evaluate_round1_multi_agent(
+    req: Round1MultiAgentRequest,
+    _api_key: str = Depends(verify_internal_api_key),
+):
+    report = await round1_multi_agent_evaluator.evaluate(
+        submission=req.submission,
+        problem_statement=req.problem_statement,
+        criteria=req.criteria,
+        domain=req.domain,
+        scoring_scale=req.scoring_scale,
+        exception_rules=req.exception_rules,
+        model_version=req.model_version,
+        rubric_version=req.rubric_version,
+        team_id=req.team_id,
+        submission_id=req.submission_id,
+    )
+    return {"success": True, "evaluation": report}
+
+
+class BlindBenchmarkRequest(BaseModel):
+    samples: List[Dict[str, Any]]
+    qualifying_cutoff: float = 70.0
+    tolerance_band: float = 10.0
+    model_version: str = "hackhub-round1-8agent-v1.0"
+    rubric_version: str = "rubric-v1.0"
+    acceptance_thresholds: Optional[Dict[str, float]] = None
+
+
+@router.post("/api/v1/idea-eval/benchmark")
+async def run_round1_benchmark(
+    req: BlindBenchmarkRequest,
+    _api_key: str = Depends(verify_internal_api_key),
+):
+    return await run_blind_benchmark(
+        samples=req.samples,
+        qualifying_cutoff=req.qualifying_cutoff,
+        tolerance_band=req.tolerance_band,
+        model_version=req.model_version,
+        rubric_version=req.rubric_version,
+        acceptance_thresholds=req.acceptance_thresholds,
     )

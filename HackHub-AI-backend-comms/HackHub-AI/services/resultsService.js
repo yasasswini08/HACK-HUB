@@ -1488,6 +1488,15 @@ const getStudentRoundResults = async (hackathonId, studentId) => {
         (e) => (e.team?._id || e.team).toString() === team._id.toString()
       );
 
+      let aiDetails = null;
+      if (entry?.aiReport) {
+        try {
+          aiDetails = await AIReport.findById(entry.aiReport)
+            .select("criterionScores executiveSummary improvementSuggestions missingInformation overallConfidence domain totalScore")
+            .lean();
+        } catch (_) {}
+      }
+
       const decision = entry ? entry.decision : (roundStatus?.status === "qualified" ? "advance" : roundStatus?.status === "not_qualified" ? "eliminate" : roundStatus?.status === "disqualified" ? "disqualify" : "hold");
       const isDisqualified = decision === "disqualify" || team.status === "disqualified" || roundStatus?.status === "disqualified";
 
@@ -1498,6 +1507,9 @@ const getStudentRoundResults = async (hackathonId, studentId) => {
         description: round.description,
         isPublished: true,
         publishedAt: publishedResult.publishedAt,
+        version: publishedResult.version,
+        isCorrection: Boolean(publishedResult.isCorrection),
+        correctionReason: publishedResult.correctionReason || "",
         decision,
         displayStatus: isDisqualified
           ? "Disqualified"
@@ -1512,8 +1524,20 @@ const getStudentRoundResults = async (hackathonId, studentId) => {
         finalScore: entry?.totalScore ?? null,
         judgeScore: entry?.judgeScore ?? null,
         aiScore: entry?.aiScore ?? null,
+        isWildcard: Boolean(entry?.isWildcard),
+        reasonCategory: entry?.reasonCategory || null,
+        selectionReasons: entry?.selectionReasons || [],
         feedback: entry?.notes || roundStatus?.feedback || "",
         organizerReason: entry?.organizerReason || roundStatus?.decisionReason || "",
+        criterionBreakdown: (entry?.criterionBreakdown && entry.criterionBreakdown.length > 0)
+          ? entry.criterionBreakdown
+          : (aiDetails?.criterionScores || []),
+        evidenceCitations: entry?.evidenceCitations || [],
+        strengths: aiDetails?.executiveSummary?.verifiedCapabilities || [],
+        weaknesses: aiDetails?.executiveSummary?.majorGaps || [],
+        improvementSuggestions: (entry?.improvementSuggestions && entry.improvementSuggestions.length > 0)
+          ? entry.improvementSuggestions
+          : (aiDetails?.improvementSuggestions || []),
         hasSubmitted: !!roundSub,
         disqualification: isDisqualified
           ? {

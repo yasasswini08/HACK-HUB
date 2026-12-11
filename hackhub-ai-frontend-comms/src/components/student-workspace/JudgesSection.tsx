@@ -17,6 +17,7 @@ import { Input } from "@/components/ui/Input";
 import { Textarea } from "@/components/ui/Textarea";
 import { Dialog } from "@/components/ui/Dialog";
 import { useOpenThread, useSendMessage } from "@/hooks/useConversations";
+import { StudentMentorshipHub } from "./StudentMentorshipHub";
 import { useToast } from "@/hooks/useToast";
 import { initials } from "@/lib/utils";
 import type { StudentWorkspaceData, WorkspaceJudge } from "@/api/studentWorkspace";
@@ -85,6 +86,8 @@ export function JudgesSection({ data }: JudgesSectionProps) {
 
   return (
     <div className="space-y-6">
+      {team && <StudentMentorshipHub hackathonId={hackathon._id} />}
+
       {/* 1. Header Banner */}
       <div className="rounded-2xl border-3 border-[var(--hackhub-ink)] bg-[var(--hackhub-cream)] p-6 shadow-[4px_4px_0_var(--hackhub-ink)]">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">

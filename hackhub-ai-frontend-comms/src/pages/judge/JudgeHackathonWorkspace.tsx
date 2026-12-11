@@ -19,6 +19,7 @@ import {
   type JudgeWorkspaceSection,
 } from "@/components/judge-workspace/JudgeWorkspaceSidebar";
 import { JudgeOverviewSection } from "@/components/judge-workspace/JudgeOverviewSection";
+import { JudgeMentorshipSection } from "@/components/judge-workspace/JudgeMentorshipSection";
 import { JudgeSubmissionsSection } from "@/components/judge-workspace/JudgeSubmissionsSection";
 import { JudgeAIEvaluationSection } from "@/components/judge-workspace/JudgeAIEvaluationSection";
 import { JudgeScoringSection } from "@/components/judge-workspace/JudgeScoringSection";
@@ -36,6 +37,7 @@ export function JudgeHackathonWorkspace() {
 
   const validSections: JudgeWorkspaceSection[] = [
     "overview",
+    "mentorship",
     "submissions",
     "ai-evaluation",
     "scoring",
@@ -283,6 +285,13 @@ export function JudgeHackathonWorkspace() {
                 activeRound={selectedRound || activeRound}
                 counts={counts}
                 onNavigateSection={handleSelectSection}
+              />
+            )}
+
+            {activeSection === "mentorship" && (
+              <JudgeMentorshipSection
+                hackathonId={hackathon._id}
+                roundId={r1Obj?._id}
               />
             )}
 

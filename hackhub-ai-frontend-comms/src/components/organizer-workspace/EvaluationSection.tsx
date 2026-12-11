@@ -21,6 +21,10 @@ import {
   X,
   Wand2,
   Check,
+  Database,
+  Cpu,
+  ShieldAlert,
+  Users,
 } from "lucide-react";
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from "@/components/ui/Card";
 import { Button } from "@/components/ui/Button";
@@ -51,15 +55,38 @@ import { useOpenThread } from "@/hooks/useConversations";
 import { conversationsApi } from "@/api/conversations";
 import { reviewRoundsApi } from "@/api/reviewRounds";
 import { OrganizerAIReportsSection } from "./OrganizerAIReportsSection";
+import {
+  Round1RubricEnginePanel,
+  EvaluationCenterAndExceptionsPanel,
+  DatasetAndBenchmarkPanel,
+  OrganizerMentorshipPanel,
+} from "./EvaluationCenterSubpanels";
 import { AiVsHumanComparison } from "@/components/analytics/AiVsHumanComparison";
 import { isValidEmail, normalizeEmail, formatDate, cn } from "@/lib/utils";
 import type { Hackathon, EvaluationCriterion } from "@/types";
 import type { JudgeAccount } from "@/api/judgeAccounts";
 import type { OrganizerWorkspaceSection } from "./OrganizerWorkspaceSidebar";
 
-export type EvaluationSubTab = "judges" | "rubrics" | "ai-evaluation" | "reports";
+export type EvaluationSubTab =
+  | "judges"
+  | "rubrics"
+  | "round1-rubric"
+  | "ai-evaluation"
+  | "eval-center"
+  | "datasets-models"
+  | "mentorship"
+  | "reports";
 
-const VALID_EVALUATION_TABS: EvaluationSubTab[] = ["judges", "rubrics", "ai-evaluation", "reports"];
+const VALID_EVALUATION_TABS: EvaluationSubTab[] = [
+  "judges",
+  "rubrics",
+  "round1-rubric",
+  "ai-evaluation",
+  "eval-center",
+  "datasets-models",
+  "mentorship",
+  "reports",
+];
 
 interface EvaluationSectionProps {
   hackathon: Hackathon;
@@ -99,7 +126,11 @@ export function EvaluationSection({
   }> = [
     { id: "judges", label: "A. Judges Management", icon: Gavel, badge: judgesCount },
     { id: "rubrics", label: "B. Evaluation Rubrics", icon: Sliders },
+    { id: "round1-rubric", label: "Round 1 Rubric Engine", icon: Cpu },
     { id: "ai-evaluation", label: "C. AI Evaluation", icon: Sparkles, badge: aiCount },
+    { id: "eval-center", label: "Evaluation Center & Exceptions", icon: ShieldAlert },
+    { id: "datasets-models", label: "Datasets & Calibration", icon: Database },
+    { id: "mentorship", label: "Round 1 Mentorship", icon: Users },
     { id: "reports", label: "D. Evaluation Reports", icon: BarChart3 },
   ];
 
@@ -164,12 +195,16 @@ export function EvaluationSection({
 
       {activeTab === "judges" && <JudgesManagementPanel hackathon={hackathon} toast={toast} />}
       {activeTab === "rubrics" && <EvaluationRubricsPanel hackathon={hackathon} toast={toast} />}
+      {activeTab === "round1-rubric" && <Round1RubricEnginePanel hackathon={hackathon} toast={toast} />}
       {activeTab === "ai-evaluation" && (
         <OrganizerAIReportsSection
           hackathon={hackathon}
           onNavigateToResults={() => onNavigate?.("results-finalists", "results")}
         />
       )}
+      {activeTab === "eval-center" && <EvaluationCenterAndExceptionsPanel hackathon={hackathon} toast={toast} />}
+      {activeTab === "datasets-models" && <DatasetAndBenchmarkPanel hackathon={hackathon} toast={toast} />}
+      {activeTab === "mentorship" && <OrganizerMentorshipPanel hackathon={hackathon} toast={toast} />}
       {activeTab === "reports" && <EvaluationReportsPanel hackathon={hackathon} toast={toast} />}
     </div>
   );

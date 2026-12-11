@@ -1,53 +1,139 @@
 // =============================================
 //      HackHub AI — Qualification Controller
 // =============================================
-// THIN controller for services/qualificationEngine.js.
-// Every route here is organizer-only, per spec Part N
-// ("Organizer controls qualification") and the
-// "qualification:configure" / "qualification:finalize"
-// permissions being explicitly FORBIDDEN for judges in
-// config/permissions.js.
-// =============================================
 
 const qualificationEngine = require("../services/qualificationEngine");
 
-// @desc  Configure (or reconfigure) a round's qualification rule
-// @route PUT /api/qualification/:hackathonId/:roundId/rule
-// @access Private — Organizer only
 const configureRule = async (req, res, next) => {
   try {
     const { hackathonId, roundId } = req.params;
-    const rule = await qualificationEngine.configureRule(hackathonId, roundId, req.user._id, req.body);
-    res.status(200).json({ success: true, rule });
-  } catch (error) {
-    next(error);
+    const rule = await qualificationEngine.configureRule(
+      hackathonId,
+      roundId,
+      req.user._id,
+      req.body
+    );
+    res.status(200).json({
+      success: true,
+      message: "Qualification rule updated successfully",
+      rule,
+    });
+  } catch (err) {
+    next(err);
   }
 };
 
-// @desc  Preview qualification outcomes without persisting anything
-// @route GET /api/qualification/:hackathonId/:roundId/preview
-// @access Private — Organizer only
+const getRule = async (req, res, next) => {
+  try {
+    const { hackathonId, roundId } = req.params;
+    const rule = await qualificationEngine.getRule(hackathonId, roundId, req.user._id);
+    res.status(200).json({ success: true, rule });
+  } catch (err) {
+    next(err);
+  }
+};
+
 const preview = async (req, res, next) => {
   try {
     const { hackathonId, roundId } = req.params;
-    const result = await qualificationEngine.previewQualification(hackathonId, roundId, req.user._id);
-    res.status(200).json({ success: true, ...result });
-  } catch (error) {
-    next(error);
+    const force = req.query.refresh === "true" || req.query.force === "true";
+    const previewDoc = force
+      ? await qualificationEngine.generateQualificationPreview(hackathonId, roundId, req.user._id)
+      : (await qualificationEngine.getLatestPreview(hackathonId, roundId, req.user._id)) ||
+        (await qualificationEngine.generateQualificationPreview(hackathonId, roundId, req.user._id));
+    res.status(200).json({
+      success: true,
+      preview: previewDoc,
+    });
+  } catch (err) {
+    next(err);
   }
 };
 
-// @desc  Finalize qualification — the only action that writes team status
-// @route POST /api/qualification/:hackathonId/:roundId/finalize
-// @access Private — Organizer only
+const generatePreview = async (req, res, next) => {
+  try {
+    const { hackathonId, roundId } = req.params;
+    const previewDoc = await qualificationEngine.generateQualificationPreview(
+      hackathonId,
+      roundId,
+      req.user._id,
+      req.body || {}
+    );
+    res.status(201).json({
+      success: true,
+      message: "Qualification preview generated for organizer review.",
+      preview: previewDoc,
+    });
+  } catch (err) {
+    next(err);
+  }
+};
+
+const updatePreviewSelections = async (req, res, next) => {
+  try {
+    const { hackathonId, roundId } = req.params;
+    const previewDoc = await qualificationEngine.updatePreviewSelections(
+      hackathonId,
+      roundId,
+      req.user._id,
+      req.body
+    );
+    res.status(200).json({
+      success: true,
+      message: "Qualification preview updated with organizer selections.",
+      preview: previewDoc,
+    });
+  } catch (err) {
+    next(err);
+  }
+};
+
 const finalize = async (req, res, next) => {
   try {
     const { hackathonId, roundId } = req.params;
-    const result = await qualificationEngine.finalizeQualification(hackathonId, roundId, req.user._id);
-    res.status(200).json({ success: true, message: "Qualification finalized.", ...result });
-  } catch (error) {
-    next(error);
+    const confirmPublication =
+      req.body?.confirmPublication === true || req.body?.confirmPublication === "true";
+    const result = await qualificationEngine.finalizeQualification(
+      hackathonId,
+      roundId,
+      req.user._id,
+      { confirmPublication }
+    );
+    res.status(200).json({
+      success: true,
+      message: "Qualification results confirmed and published successfully.",
+      ...result,
+    });
+  } catch (err) {
+    next(err);
   }
 };
 
-module.exports = { configureRule, preview, finalize };
+const correctResults = async (req, res, next) => {
+  try {
+    const { hackathonId, roundId } = req.params;
+    const corrected = await qualificationEngine.correctPublishedResults(
+      hackathonId,
+      roundId,
+      req.user._id,
+      req.body
+    );
+    res.status(200).json({
+      success: true,
+      message: `Published results corrected cleanly (v${corrected.version}).`,
+      result: corrected,
+    });
+  } catch (err) {
+    next(err);
+  }
+};
+
+module.exports = {
+  configureRule,
+  getRule,
+  preview,
+  generatePreview,
+  updatePreviewSelections,
+  finalize,
+  correctResults,
+};

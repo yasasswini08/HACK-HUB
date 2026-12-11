@@ -418,15 +418,68 @@ async function extractPdfBuffer(buffer) {
   };
 }
 
+const TOPIC_KEYWORDS = {
+  "Problem Statement": ["problem", "challenge", "pain point", "issue", "gap", "burden"],
+  "Proposed Solution": ["solution", "propose", "platform", "system", "approach", "product"],
+  "Innovation & Uniqueness": ["innovat", "novel", "unique", "differentiat", "advantage"],
+  "Target Users & Impact": ["user", "customer", "audience", "impact", "adoption", "beneficiar"],
+  "Technical Approach": ["architecture", "pipeline", "algorithm", "backend", "api", "design", "model"],
+  "Technology Stack": ["react", "node", "python", "fastapi", "mongo", "postgres", "pytorch", "aws", "docker", "stack"],
+  "Expected Outcome": ["outcome", "metric", "validation", "benchmark", "result", "milestone", "kpi"],
+};
+
+function enrichStructuredExtraction(result) {
+  const txt = String(result.extractedText || "");
+  const low = txt.toLowerCase();
+  const missingSections = [];
+  for (const [topic, kws] of Object.entries(TOPIC_KEYWORDS)) {
+    if (!kws.some((kw) => low.includes(kw))) {
+      missingSections.push(topic);
+    }
+  }
+
+  const slides = [];
+  const chunks = txt.split(/(?=\[(?:Slide|Page)\s+\d+\])/g).map((s) => s.trim()).filter(Boolean);
+  for (let i = 0; i < chunks.length; i++) {
+    const ch = chunks[i];
+    const m = /^\[(?:Slide|Page)\s+(\d+)\]\s*([\s\S]*)$/.exec(ch);
+    const num = m ? parseInt(m[1], 10) : i + 1;
+    const body = m ? m[2].trim() : ch;
+    slides.push({
+      slideNumber: num,
+      text: body,
+      visualDescription: "",
+      extractionConfidence: body.length >= 30 ? 0.9 : 0.6,
+    });
+  }
+
+  return {
+    ...result,
+    documentStatus:
+      result.status === "completed"
+        ? "processed"
+        : result.status === "failed"
+        ? "failed"
+        : "partial",
+    slides,
+    missingSections,
+    extractionVersion: "doc-intel-v2.0",
+  };
+}
+
 async function processPresentationDocument(fileType, buffer) {
-  if (fileType === "pptx") return extractPptxBuffer(buffer);
-  if (fileType === "ppt") return extractLegacyPptBuffer(buffer);
-  if (fileType === "pdf") return extractPdfBuffer(buffer);
+  if (fileType === "pptx") return enrichStructuredExtraction(extractPptxBuffer(buffer));
+  if (fileType === "ppt") return enrichStructuredExtraction(extractLegacyPptBuffer(buffer));
+  if (fileType === "pdf") return enrichStructuredExtraction(await extractPdfBuffer(buffer));
   return {
     status: "failed",
+    documentStatus: "failed",
     pageCount: 0,
     charCount: 0,
     slideTitles: [],
+    slides: [],
+    missingSections: Object.keys(TOPIC_KEYWORDS),
+    extractionVersion: "doc-intel-v2.0",
     extractedText: "",
     extractedPreview: "",
     notesIncluded: false,

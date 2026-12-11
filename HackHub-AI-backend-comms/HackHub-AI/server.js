@@ -114,6 +114,12 @@ const conversationRoutes = require("./routes/conversationRoutes");
 // Notification routes → handles /api/notifications/*
 const notificationRoutes = require("./routes/notificationRoutes");
 
+// Evaluation Center routes → handles /api/evaluation-center/*
+const evaluationCenterRoutes = require("./routes/evaluationCenterRoutes");
+
+// Round 1 Mentorship routes → handles /api/mentorship/*
+const mentorshipRoutes = require("./routes/mentorshipRoutes");
+
 // Future routes will be imported here as we
 // build each module:
 // const adminRoutes = require("./routes/adminRoutes");
@@ -331,6 +337,12 @@ app.use("/api/evaluation-scores", evaluationScoreRoutes);
 //   GET  /api/qualification/:hackathonId/:roundId/preview
 //   POST /api/qualification/:hackathonId/:roundId/finalize
 app.use("/api/qualification", qualificationRoutes);
+
+// Evaluation Center routes → handles /api/evaluation-center/*
+app.use("/api/evaluation-center", evaluationCenterRoutes);
+
+// Round 1 Mentorship routes → handles /api/mentorship/*
+app.use("/api/mentorship", mentorshipRoutes);
 
 // Conversation routes
 // Full URLs:

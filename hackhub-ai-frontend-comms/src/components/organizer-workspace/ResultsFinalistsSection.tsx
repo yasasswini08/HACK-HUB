@@ -37,12 +37,13 @@ import {
   useResultHistory,
 } from "@/hooks/useResults";
 import { useLeaderboard } from "@/hooks/useAIReports";
+import { QualificationPreviewPanel } from "./QualificationPreviewPanel";
 import { formatDate, cn } from "@/lib/utils";
 import type { Hackathon, RoundCandidate } from "@/types";
 
-export type ResultsFinalistsSubTab = "results" | "rankings" | "finalists";
+export type ResultsFinalistsSubTab = "results" | "rankings" | "finalists" | "qualification";
 
-const VALID_RESULTS_TABS: ResultsFinalistsSubTab[] = ["results", "rankings", "finalists"];
+const VALID_RESULTS_TABS: ResultsFinalistsSubTab[] = ["results", "rankings", "finalists", "qualification"];
 
 interface ResultsFinalistsSectionProps {
   hackathon: Hackathon;
@@ -246,6 +247,7 @@ export function ResultsFinalistsSection({
 
   const tabs: Array<{ id: ResultsFinalistsSubTab; label: string; icon: typeof Trophy }> = [
     { id: "results", label: "A. Results", icon: Trophy },
+    { id: "qualification", label: "Qualification Policy & Preview", icon: Eye },
     { id: "rankings", label: "B. Rankings", icon: BarChart3 },
     { id: "finalists", label: "C. Finalists & Winners", icon: Crown },
   ];
@@ -884,6 +886,16 @@ export function ResultsFinalistsSection({
                     </div>
                   </Card>
                 </div>
+              )}
+
+              {activeTab === "qualification" && selectedRound && (
+                <QualificationPreviewPanel
+                  hackathonId={hackathon._id}
+                  roundId={selectedRound._id}
+                  roundNumber={selectedRound.roundNumber}
+                  isPublished={Boolean(overviewData?.isPublished || selectedRound.isPublished)}
+                  toast={toast}
+                />
               )}
             </>
           )}

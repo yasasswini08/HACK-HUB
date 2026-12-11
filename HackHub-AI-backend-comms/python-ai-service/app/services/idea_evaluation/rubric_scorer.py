@@ -376,3 +376,229 @@ class RubricScorer:
                 for c in self.rubric
             ],
         }
+
+
+# ── Domain Rubric Templates (Section 6) ────────────────────────
+# Each template uses weights totaling strictly 100% and a 0-10 scale
+# normalized deterministically into 0-100 overall score.
+
+DOMAIN_RUBRIC_TEMPLATES: Dict[str, List[Dict[str, Any]]] = {
+    "Full-stack Development": [
+        {
+            "key": "problem_understanding",
+            "name": "Problem Understanding",
+            "weight": 20,
+            "description": "Clarity, real-world significance, and target problem understanding.",
+            "scoringGuidance": "Verify problem context, pain points, and target user clarity.",
+        },
+        {
+            "key": "innovation",
+            "name": "Innovation",
+            "weight": 20,
+            "description": "Novelty, creative approach, and differentiated value proposition.",
+            "scoringGuidance": "Require concrete differentiating mechanisms, not mere novelty claims.",
+        },
+        {
+            "key": "technical_feasibility",
+            "name": "Technical Feasibility",
+            "weight": 25,
+            "description": "Frontend/backend architecture, API design, database schema, security & scalability.",
+            "scoringGuidance": "Inspect system architecture, data model, API integration, and auth/scale plans.",
+        },
+        {
+            "key": "solution_quality",
+            "name": "Solution Quality",
+            "weight": 20,
+            "description": "Completeness of end-to-end solution, logical user flow, and usability.",
+            "scoringGuidance": "Check functional completeness and alignment between problem and user workflow.",
+        },
+        {
+            "key": "expected_impact",
+            "name": "Expected Impact",
+            "weight": 15,
+            "description": "Target users, measurable outcome, practical utility, and scalability.",
+            "scoringGuidance": "Verify target beneficiaries and realistic adoption/outcome metrics.",
+        },
+    ],
+    "Frontend Development": [
+        {
+            "key": "problem_understanding",
+            "name": "Problem Understanding",
+            "weight": 20,
+            "description": "Clarity of user friction, workflow pain points, and target user needs.",
+            "scoringGuidance": "Check explicit UX problem framing and user journey bottlenecks.",
+        },
+        {
+            "key": "innovation",
+            "name": "Innovation",
+            "weight": 25,
+            "description": "Creative interaction patterns, UX differentiation, and thoughtful interface workflows.",
+            "scoringGuidance": "Evaluate interaction novelty and usability differentiation.",
+        },
+        {
+            "key": "technical_feasibility",
+            "name": "Technical Feasibility",
+            "weight": 15,
+            "description": "Frontend state architecture, component design, performance, and API/data integration.",
+            "scoringGuidance": "Inspect component modularity, state handling, responsiveness, and feasibility.",
+        },
+        {
+            "key": "solution_quality",
+            "name": "Solution Quality",
+            "weight": 25,
+            "description": "UI/UX rationale, usability, accessibility considerations, and interaction quality.",
+            "scoringGuidance": "Check accessibility (WCAG/keyboard/contrast), ergonomics, and layout clarity.",
+        },
+        {
+            "key": "expected_impact",
+            "name": "Expected Impact",
+            "weight": 15,
+            "description": "Adoption potential, user workflow improvement, and practical value.",
+            "scoringGuidance": "Check measurable UX efficiency or accessibility gains for users.",
+        },
+    ],
+    "Model Development": [
+        {
+            "key": "problem_understanding",
+            "name": "Problem Understanding",
+            "weight": 15,
+            "description": "Quantitative ML/AI problem formulation and real-world domain understanding.",
+            "scoringGuidance": "Check crisp input/output formulation and domain context.",
+        },
+        {
+            "key": "innovation",
+            "name": "Innovation",
+            "weight": 20,
+            "description": "Novel modeling architecture, feature strategy, or algorithmic differentiation.",
+            "scoringGuidance": "Verify architectural novelty beyond generic wrapper usage.",
+        },
+        {
+            "key": "technical_feasibility",
+            "name": "Technical Feasibility",
+            "weight": 25,
+            "description": "Data availability, compute constraints, inference latency, and technical plausibility.",
+            "scoringGuidance": "Verify dataset source, scale, constraints, and deployment realism.",
+        },
+        {
+            "key": "solution_quality",
+            "name": "Solution Quality",
+            "weight": 15,
+            "description": "End-to-end pipeline usability, inference workflow, and failure-case handling.",
+            "scoringGuidance": "Check practical integration of model predictions into a usable system.",
+        },
+        {
+            "key": "expected_impact",
+            "name": "Expected Impact",
+            "weight": 10,
+            "description": "Target impact, domain adoption potential, and practical benefit.",
+            "scoringGuidance": "Check real-world utility of model accuracy/automation gains.",
+        },
+        {
+            "key": "technical_methodology",
+            "name": "Technical Methodology",
+            "weight": 15,
+            "description": "Data strategy, baseline selection, training methodology, metrics, and validation strategy.",
+            "scoringGuidance": "Check train/val/test split hygiene, baseline comparisons, and domain metrics.",
+        },
+    ],
+}
+
+
+def get_domain_rubric_template(domain: str) -> List[Dict[str, Any]]:
+    """Return a copy of the configured template for the domain (defaults to Full-stack Development)."""
+    d_lower = (domain or "").strip().lower()
+    if "model" in d_lower or "ml" in d_lower or "ai_ml" in d_lower:
+        key = "Model Development"
+    elif "frontend" in d_lower or "ui" in d_lower or "ux" in d_lower:
+        key = "Frontend Development"
+    else:
+        key = "Full-stack Development"
+    return [dict(c) for c in DOMAIN_RUBRIC_TEMPLATES[key]]
+
+
+def validate_rubric_weights(criteria: List[Dict[str, Any]]) -> Tuple[bool, float, str]:
+    """Validate that configured criterion weights strictly sum to 100%."""
+    if not criteria:
+        return False, 0.0, "At least one evaluation criterion is required."
+    total_weight = round(sum(float(c.get("weight", c.get("maxScore", 0)) or 0) for c in criteria), 4)
+    if abs(total_weight - 100.0) > 0.01:
+        return (
+            False,
+            total_weight,
+            f"Evaluation criterion weights must total 100% (currently {total_weight}%).",
+        )
+    return True, total_weight, "Valid rubric weights totaling 100%."
+
+
+def compute_deterministic_normalized_score(
+    criterion_raw_scores: List[Dict[str, Any]],
+    rubric_criteria: List[Dict[str, Any]],
+    scoring_scale: float = 10.0,
+) -> Dict[str, Any]:
+    """
+    Deterministically compute 0-100 overall score from 0-scoring_scale criterion scores
+    using validated weights totaling 100%. LLM cannot alter the formula.
+    """
+    valid_weights, total_weight, weight_msg = validate_rubric_weights(rubric_criteria)
+    raw_map = {}
+    for item in criterion_raw_scores:
+        k = str(item.get("key") or item.get("name") or "").strip().lower()
+        if k:
+            raw_map[k] = item
+
+    computed_criteria: List[Dict[str, Any]] = []
+    overall_score = 0.0
+    total_confidence = 0.0
+    mandatory_passed = True
+
+    for crit in rubric_criteria:
+        c_key = str(crit.get("key") or crit.get("name", "")).strip().lower().replace(" ", "_")
+        c_name = crit.get("name") or crit.get("criterion") or c_key
+        weight = float(crit.get("weight", crit.get("maxScore", 0)) or 0)
+        is_mandatory = bool(crit.get("mandatory", False))
+        min_qual_score = float(crit.get("minimumQualifyingScore", crit.get("passingScore", 0)) or 0)
+
+        matched = (
+            raw_map.get(c_key)
+            or raw_map.get(c_name.strip().lower())
+            or {}
+        )
+        raw_val = float(matched.get("score", 0.0) or 0.0)
+        # Clamp strictly to [0, scoring_scale]
+        clamped_score = round(min(float(scoring_scale), max(0.0, raw_val)), 2)
+        weighted_score = round((clamped_score / float(scoring_scale)) * weight, 2) if scoring_scale > 0 else 0.0
+        crit_conf = min(1.0, max(0.0, float(matched.get("confidence", 0.5) or 0.5)))
+
+        if is_mandatory and clamped_score < min_qual_score:
+            mandatory_passed = False
+
+        overall_score += weighted_score
+        total_confidence += crit_conf * (weight / 100.0)
+
+        computed_criteria.append({
+            "key": c_key,
+            "name": c_name,
+            "weight": weight,
+            "score": clamped_score,
+            "maxScale": scoring_scale,
+            "weightedScore": weighted_score,
+            "reason": matched.get("reason", ""),
+            "evidence": matched.get("evidence", []),
+            "missingEvidence": matched.get("missingEvidence", []),
+            "strengths": matched.get("strengths", []),
+            "weaknesses": matched.get("weaknesses", []),
+            "improvementSuggestions": matched.get("improvementSuggestions", []),
+            "confidence": round(crit_conf, 3),
+            "mandatory": is_mandatory,
+            "passedMandatory": (not is_mandatory) or (clamped_score >= min_qual_score),
+        })
+
+    return {
+        "overallScore": round(min(100.0, max(0.0, overall_score)), 2),
+        "weightsValid": valid_weights,
+        "totalWeight": total_weight,
+        "weightValidationMessage": weight_msg,
+        "mandatoryPassed": mandatory_passed,
+        "weightedCriterionConfidence": round(total_confidence, 3),
+        "criteria": computed_criteria,
+    }

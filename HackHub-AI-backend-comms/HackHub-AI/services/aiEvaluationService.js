@@ -45,8 +45,102 @@ const AIReport   = require("../models/AIReport");
 const EvaluationJob = require("../models/EvaluationJob");
 const Registration = require("../models/Registration");
 const ProblemStatement = require("../models/ProblemStatement");
+const EvaluationException = require("../models/EvaluationException");
+const QualificationPreview = require("../models/QualificationPreview");
+const ModelVersion = require("../models/ModelVersion");
 const repositoryProvider = require("./repositoryProvider");
 const pythonAiClient = require("./pythonAiClient");
+
+const syncEvaluationExceptions = async ({
+  hackathonId,
+  roundId,
+  teamId,
+  submissionId,
+  aiReportId,
+  exceptionFlags = [],
+  agentOutputs = [],
+  reasonSuffix = "",
+}) => {
+  try {
+    if (!Array.isArray(exceptionFlags) || exceptionFlags.length === 0) return [];
+    const created = [];
+    for (const flag of exceptionFlags) {
+      const validTypes = [
+        "extraction_failure",
+        "unsupported_file",
+        "missing_information",
+        "agent_disagreement",
+        "invalid_output",
+        "suspected_duplicate",
+        "low_evidence_coverage",
+        "low_confidence",
+        "ai_service_failure",
+      ];
+      const exceptionType = validTypes.includes(flag) ? flag : "invalid_output";
+      const severity =
+        exceptionType === "extraction_failure" || exceptionType === "ai_service_failure" || exceptionType === "invalid_output"
+          ? "high"
+          : exceptionType === "agent_disagreement" || exceptionType === "suspected_duplicate"
+            ? "medium"
+            : "low";
+      const existing = await EvaluationException.findOne({
+        reviewRound: roundId,
+        team: teamId,
+        exceptionType,
+        status: { $in: ["open", "retrying"] },
+      });
+      if (existing) {
+        existing.aiReport = aiReportId || existing.aiReport;
+        existing.submission = submissionId || existing.submission;
+        existing.agentOutputsSnapshot = agentOutputs;
+        existing.status = "open";
+        existing.processingHistory.push({
+          event: "retriggered",
+          details: reasonSuffix || `Flag '${exceptionType}' persisted after evaluation run.`,
+          timestamp: new Date(),
+        });
+        await existing.save();
+        created.push(existing);
+      } else {
+        const doc = await EvaluationException.create({
+          hackathon: hackathonId,
+          reviewRound: roundId,
+          team: teamId,
+          submission: submissionId,
+          aiReport: aiReportId || null,
+          exceptionType,
+          severity,
+          reason: reasonSuffix || `Automatic evaluation flagged '${exceptionType.replace(/_/g, " ")}' for Organizer review.`,
+          agentOutputsSnapshot: agentOutputs,
+          processingHistory: [
+            {
+              event: "flagged",
+              details: reasonSuffix || `Flagged during Round 1 AI evaluation (${exceptionType}).`,
+              timestamp: new Date(),
+            },
+          ],
+          status: "open",
+        });
+        created.push(doc);
+      }
+    }
+    return created;
+  } catch (err) {
+    console.warn(`[aiEvaluationService] syncEvaluationExceptions note: ${err.message}`);
+    return [];
+  }
+};
+
+const markQualificationPreviewsStale = async (hackathonId, roundId, reason = "AI evaluation scores updated") => {
+  try {
+    await QualificationPreview.updateMany(
+      { hackathon: hackathonId, reviewRound: roundId, isStale: false },
+      { $set: { isStale: true, staleReason: reason } }
+    );
+  } catch (err) {
+    console.warn(`[aiEvaluationService] markQualificationPreviewsStale note: ${err.message}`);
+  }
+};
 
 const normalizeRecommendation = (rec) => {
   if (!rec || typeof rec !== "string") return "needs_manual_review";
@@ -603,7 +697,134 @@ const runEvaluationForTeam = async (team, submission, reviewRound) => {
       domain: problemStatement.domain || "general",
     } : null;
 
-    // ── Try Multi-Agent Pipeline First ──
+    // ── Round 1 Specialized 8-Agent Idea Evaluation Pipeline ──
+    if (evaluationType === "idea") {
+      try {
+        const deployedModel = await ModelVersion.findOne({
+          deploymentStatus: "deployed",
+          $or: [{ hackathon: reviewRound.hackathon }, { hackathon: null }],
+        }).sort({ hackathon: -1, deployedAt: -1 });
+
+        const resolvedDomain = reviewRound.evaluationDomain || problemStatement?.domain || "Full-stack Development";
+        const r1CriteriaPayload = rawCriteria.map((c) => ({
+          key: c.key || (c.criterion ? c.criterion.toLowerCase().replace(/[^a-z0-9]+/g, "_") : (c.name ? c.name.toLowerCase().replace(/[^a-z0-9]+/g, "_") : "criterion")),
+          name: c.criterion || c.name || "Criterion",
+          description: c.description || "",
+          weight: Number(c.weight || c.maxScore || 20),
+          scoringGuidance: c.scoringGuidance || "",
+          mandatory: Boolean(c.mandatory),
+          minimumQualifyingScore: Number(c.passingScore || 0),
+        }));
+
+        const r1Resp = await pythonAiClient.runRound1MultiAgentEvaluation({
+          hackathonId: String(reviewRound.hackathon),
+          roundId: String(reviewRound._id),
+          teamId: String(team._id),
+          submissionId: String(submission._id),
+          domain: resolvedDomain,
+          scoringScale: reviewRound.scoringScale?.max || 10,
+          modelVersion: deployedModel?.modelVersion || "hackhub-round1-8agent-v1.0",
+          rubricVersion: reviewRound.rubricVersion || deployedModel?.rubricVersion || "rubric-v1.0",
+          problemStatement: problemPayload,
+          submission: submissionPayload,
+          criteria: r1CriteriaPayload.length > 0 ? r1CriteriaPayload : null,
+          exceptionRules: reviewRound.exceptionRules || null,
+        });
+
+        if (r1Resp && r1Resp.success && r1Resp.evaluation) {
+          const ev = r1Resp.evaluation;
+          const criterionScores = (ev.criteria || []).map((cs) => ({
+            key: cs.key,
+            score: cs.weightedScore !== undefined ? cs.weightedScore : (cs.score || 0),
+            maxScore: cs.weight !== undefined ? cs.weight : 20,
+            feedback: cs.reason || "",
+            confidence: normalizeConfidence(cs.confidence, 0.75),
+            evidence: Array.isArray(cs.evidence) ? cs.evidence : [],
+            evidenceType: Array.isArray(cs.evidence) && cs.evidence.length > 0 ? "VERIFIED" : "UNVERIFIED",
+            strengths: cs.strengths || [],
+            concerns: cs.weaknesses || [],
+            missingRequirements: cs.missingEvidence || [],
+          }));
+
+          const executiveSummary = {
+            projectObjective: submission.title || "Round 1 Project Idea",
+            verifiedCapabilities: ev.strengths || [],
+            majorGaps: ev.weaknesses || [],
+            unverifiedClaims: ev.contradictions || [],
+            overallLimitations: (ev.missingInformation || []).slice(0, 5),
+          };
+
+          const overallFeedback = [
+            `Round 1 Multi-Agent Evaluation (${ev.domain || resolvedDomain}): ${ev.overallScore}/100.`,
+            `${(ev.strengths || []).length} strength(s), ${(ev.weaknesses || []).length} weakness(es).`,
+            ev.exceptionFlags?.length ? `Exceptions flagged: ${ev.exceptionFlags.join(", ")}.` : "No evaluation exceptions flagged.",
+          ].join(" ");
+
+          return {
+            criterionScores,
+            totalScore: ev.overallScore,
+            recommendation: normalizeRecommendation(ev.recommendation),
+            overallFeedback,
+            evaluationPrompt: `Round 1 8-Agent Evaluation (${ev.promptVersion || "idea-eval-v2.0"})`,
+            providerResponseId: `round1-8agent-${submission._id}-${Date.now()}`,
+            generationTimeMs: Date.now() - startTime,
+            retryCount: 0,
+            validationModeUsed: reviewRound.validationMode || "evaluate_all",
+            failedCriterion: null,
+            failureReason: null,
+            howToFix: null,
+            conflicts: ev.contradictions || [],
+            overallConfidence: normalizeConfidence(ev.confidence, 0.75),
+            evaluationTarget: {
+              commitSha: targetCommitSha || "",
+              repositoryUrl: submission.githubLink || "",
+              environment: "HackHub Round 1 8-Agent Evaluator",
+            },
+            executiveSummary,
+            requirementsMatrix: [],
+            buildAndExecution: { overallStatus: "NOT_RUN" },
+            algorithmAndModel: {},
+            originality: { similarityPercentage: 0, riskLevel: "LOW" },
+            findings: (ev.exceptionFlags || []).map((flag, idx) => ({
+              id: `R1-EXC-${idx + 1}`,
+              severity: flag === "extraction_failure" ? "HIGH" : "MEDIUM",
+              title: flag.replace(/_/g, " "),
+              description: `Flagged by Evaluation & Consensus Agent: ${flag}`,
+              supportingEvidence: "Confidence / Evidence validator check",
+              impact: "Requires Organizer Exception Queue review",
+              recommendedReview: "Inspect slide evidence and re-run if needed",
+            })),
+            reproducibility: {},
+            limitations: ev.documentIntelligence?.processingWarnings || [],
+            domain: ev.domain || resolvedDomain,
+            rubricVersion: ev.rubricVersion || reviewRound.rubricVersion || "rubric-v1.0",
+            modelVersion: ev.modelVersion || deployedModel?.modelVersion || "hackhub-round1-8agent-v1.0",
+            agentOutputs: ev.agentOutputs || [],
+            confidenceBreakdown: ev.confidenceBreakdown || {},
+            agentDisagreementScore: ev.agentDisagreementScore || 0,
+            missingInformation: ev.missingInformation || [],
+            improvementSuggestions: ev.improvementSuggestions || [],
+            exceptionFlags: ev.exceptionFlags || [],
+            multiAgentReport: {
+              jobId: `r1-${submission._id}-${Date.now()}`,
+              applicableAgents: (ev.agentOutputs || []).map((a) => a.agentName),
+              agentScores: {},
+              ideaEvaluation: ev,
+              documentIntelligence: ev.documentIntelligence || null,
+              evidenceValidation: ev.evidenceValidation || null,
+            },
+          };
+        }
+      } catch (r1Err) {
+        console.warn(`[aiEvaluationService] Round 1 8-agent evaluator error: ${r1Err.message}`);
+        const err = new Error(`Round 1 AI evaluation service error: ${r1Err.message}`);
+        err.statusCode = r1Err.statusCode || 503;
+        err.exceptionType = "ai_service_failure";
+        throw err;
+      }
+    }
+
+    // ── Try Multi-Agent Pipeline First (Rounds 2 / 3) ──
     let multiAgentUsed = false;
     try {
       const maReport = await pythonAiClient.runMultiAgentEvaluation({
@@ -1063,7 +1284,18 @@ const generateAIReport = async (hackathonId, teamId, judgeId, options = {}) => {
     await AIReport.findByIdAndUpdate(report._id, {
       status: "failed",
       recommendation: "needs_manual_review",
+      exceptionFlags: [evalError.exceptionType || "ai_service_failure"],
     });
+    await syncEvaluationExceptions({
+      hackathonId,
+      roundId: reviewRound._id,
+      teamId,
+      submissionId: submission._id,
+      aiReportId: report._id,
+      exceptionFlags: [evalError.exceptionType || "ai_service_failure"],
+      reasonSuffix: evalError.message,
+    });
+    await markQualificationPreviewsStale(hackathonId, reviewRound._id, `Evaluation failure recorded for team ${team.teamName}`);
     const err = new Error(
       `AI evaluation failed: ${evalError.message}`
     );
@@ -1172,13 +1404,22 @@ const generateAIReport = async (hackathonId, teamId, judgeId, options = {}) => {
         reproducibility: evaluationResult.reproducibility || {},
         limitations: evaluationResult.limitations || [],
         multiAgentReport: evaluationResult.multiAgentReport || null,
+        domain: evaluationResult.domain || reviewRound.evaluationDomain || "Full-stack Development",
+        rubricVersion: evaluationResult.rubricVersion || reviewRound.rubricVersion || "rubric-v1.0",
+        modelVersion: evaluationResult.modelVersion || "hackhub-round1-8agent-v1.0",
+        agentOutputs: evaluationResult.agentOutputs || [],
+        confidenceBreakdown: evaluationResult.confidenceBreakdown || {},
+        agentDisagreementScore: evaluationResult.agentDisagreementScore || 0,
+        missingInformation: evaluationResult.missingInformation || [],
+        improvementSuggestions: evaluationResult.improvementSuggestions || [],
+        exceptionFlags: evaluationResult.exceptionFlags || [],
       },
     },
     { new: true, runValidators: true }
   )
     .populate("team", "teamName teamNumber")
     .populate("submission", "title")
-    .populate("reviewRound", "title roundNumber evaluationCriteria evaluatorType roundMode");
+    .populate("reviewRound", "title roundNumber evaluationCriteria evaluatorType roundMode evaluationDomain rubricVersion scoringScale");
 
   // Check database update result and verify persistence
   if (!completedReport) {
@@ -1229,6 +1470,19 @@ const generateAIReport = async (hackathonId, teamId, judgeId, options = {}) => {
     console.warn(`[aiEvaluationService] Could not link AIReport to Judgment: ${jLinkErr.message}`);
   }
 
+  if (Array.isArray(completedReport.exceptionFlags) && completedReport.exceptionFlags.length > 0) {
+    await syncEvaluationExceptions({
+      hackathonId,
+      roundId: reviewRound._id,
+      teamId,
+      submissionId: submission._id,
+      aiReportId: completedReport._id,
+      exceptionFlags: completedReport.exceptionFlags,
+      agentOutputs: completedReport.agentOutputs || [],
+    });
+  }
+  await markQualificationPreviewsStale(hackathonId, reviewRound._id, `AI evaluation completed for team ${team.teamName}`);
+
   return completedReport;
 };
 
@@ -1238,7 +1492,7 @@ const generateAIReport = async (hackathonId, teamId, judgeId, options = {}) => {
 // =============================================
 // @desc   Batch evaluate ALL submitted teams in
 //         the currently active review round
-// @access Judge only (assigned to hackathon)
+// @access Judge or Organizer
 //
 // Runs generateAIReport() for each team that:
 //   - Has a submitted submission
@@ -1246,12 +1500,12 @@ const generateAIReport = async (hackathonId, teamId, judgeId, options = {}) => {
 //
 // Returns a summary instead of all reports
 // (reports can be individually fetched via getAIReport).
-const generateAllAIReports = async (hackathonId, judgeId) => {
+const generateAllAIReports = async (hackathonId, judgeId, options = {}) => {
   // GUARD 1: Hackathon + assignment
   const hackathon = await verifyJudgeAssignment(hackathonId, judgeId);
 
-  // GUARD 2: Active round
-  const reviewRound = await verifyActiveReviewRound(hackathon);
+  // GUARD 2: Active round (or explicit round option)
+  const reviewRound = await verifyActiveReviewRound(hackathon, options);
 
   // ── Find all teams in this hackathon ───────
   const teams = await Team.find({
@@ -1295,7 +1549,7 @@ const generateAllAIReports = async (hackathonId, judgeId) => {
   // requests and hitting rate limits.
   for (const team of teamsToEvaluate) {
     try {
-      await generateAIReport(hackathonId, team._id, judgeId);
+      await generateAIReport(hackathonId, team._id, judgeId, { ...options, roundId: reviewRound._id });
       results.evaluated++;
     } catch (err) {
       // Log the failure but continue with other teams
@@ -1454,7 +1708,18 @@ const regenerateAIReport = async (hackathonId, teamId, judgeId, options = {}) =>
     await AIReport.findByIdAndUpdate(report._id, {
       status: "failed",
       recommendation: "needs_manual_review",
+      exceptionFlags: [evalError.exceptionType || "ai_service_failure"],
     });
+    await syncEvaluationExceptions({
+      hackathonId,
+      roundId: reviewRound._id,
+      teamId,
+      submissionId: submission._id,
+      aiReportId: report._id,
+      exceptionFlags: [evalError.exceptionType || "ai_service_failure"],
+      reasonSuffix: evalError.message,
+    });
+    await markQualificationPreviewsStale(hackathonId, reviewRound._id, `Regeneration failed for team ${team.teamName}`);
     const err = new Error(`Regeneration failed: ${evalError.message}`);
     err.statusCode = 500;
     throw err;
@@ -1555,13 +1820,22 @@ const regenerateAIReport = async (hackathonId, teamId, judgeId, options = {}) =>
         reproducibility: evaluationResult.reproducibility || {},
         limitations: evaluationResult.limitations || [],
         multiAgentReport: evaluationResult.multiAgentReport || null,
+        domain: evaluationResult.domain || reviewRound.evaluationDomain || "Full-stack Development",
+        rubricVersion: evaluationResult.rubricVersion || reviewRound.rubricVersion || "rubric-v1.0",
+        modelVersion: evaluationResult.modelVersion || "hackhub-round1-8agent-v1.0",
+        agentOutputs: evaluationResult.agentOutputs || [],
+        confidenceBreakdown: evaluationResult.confidenceBreakdown || {},
+        agentDisagreementScore: evaluationResult.agentDisagreementScore || 0,
+        missingInformation: evaluationResult.missingInformation || [],
+        improvementSuggestions: evaluationResult.improvementSuggestions || [],
+        exceptionFlags: evaluationResult.exceptionFlags || [],
       },
     },
     { new: true, runValidators: true }
   )
     .populate("team", "teamName teamNumber")
     .populate("submission", "title")
-    .populate("reviewRound", "title roundNumber evaluationCriteria evaluatorType roundMode");
+    .populate("reviewRound", "title roundNumber evaluationCriteria evaluatorType roundMode evaluationDomain rubricVersion scoringScale");
 
   // Check database update result and verify persistence
   if (!completedReport) {
@@ -1611,6 +1885,19 @@ const regenerateAIReport = async (hackathonId, teamId, judgeId, options = {}) =>
   } catch (jLinkErr) {
     console.warn(`[aiEvaluationService] Could not link AIReport to Judgment: ${jLinkErr.message}`);
   }
+
+  if (Array.isArray(completedReport.exceptionFlags) && completedReport.exceptionFlags.length > 0) {
+    await syncEvaluationExceptions({
+      hackathonId,
+      roundId: reviewRound._id,
+      teamId,
+      submissionId: submission._id,
+      aiReportId: completedReport._id,
+      exceptionFlags: completedReport.exceptionFlags,
+      agentOutputs: completedReport.agentOutputs || [],
+    });
+  }
+  await markQualificationPreviewsStale(hackathonId, reviewRound._id, `AI evaluation regenerated for team ${team.teamName}`);
 
   return completedReport;
 };

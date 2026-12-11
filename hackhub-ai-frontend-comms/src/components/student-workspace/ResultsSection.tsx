@@ -209,13 +209,21 @@ export function ResultsSection({ data }: ResultsSectionProps) {
                       Qualified for Round {activeRound.roundNumber + 1}! 🎉
                     </h3>
                     <p className="text-xs text-emerald-800">
-                      Congratulations! The organizer has approved your submission to advance to the next round.
+                      {(activeRound as any).organizerReason ||
+                        "Congratulations! Your team has qualified to advance to the next round."}
                     </p>
                   </div>
                 </div>
-                <Badge tone="success" className="shrink-0 text-xs px-3 py-1">
-                  Advancing
-                </Badge>
+                <div className="flex items-center gap-2 shrink-0">
+                  {(activeRound as any).isWildcard && (
+                    <Badge tone="info" className="text-xs px-3 py-1">
+                      Wildcard Selection
+                    </Badge>
+                  )}
+                  <Badge tone="success" className="text-xs px-3 py-1">
+                    Advancing
+                  </Badge>
+                </div>
               </div>
             ) : (
               <div className="rounded-2xl border-3 border-slate-300 bg-slate-50 p-5 shadow-[4px_4px_0_var(--hackhub-ink)] flex items-center justify-between gap-4">
@@ -305,16 +313,49 @@ export function ResultsSection({ data }: ResultsSectionProps) {
 
           {/* Feedback Section */}
           {activeRound.isPublished && (activeRound.feedback || activeRound.organizerReason) && (
-            <Card className="p-5 border-2 border-[var(--hackhub-ink)] shadow-[3px_3px_0_var(--hackhub-ink)]">
-              <div className="flex items-center gap-2 mb-3">
-                <Star className="h-4 w-4 text-[var(--hackhub-orange)]" />
-                <h4 className="text-sm font-bold text-[var(--hackhub-ink)] font-[var(--font-display)]">
-                  Evaluation Commentary & Feedback
-                </h4>
+            <Card className="p-5 border-2 border-[var(--hackhub-ink)] shadow-[3px_3px_0_var(--hackhub-ink)] space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Star className="h-4 w-4 text-[var(--hackhub-orange)]" />
+                  <h4 className="text-sm font-bold text-[var(--hackhub-ink)] font-[var(--font-display)]">
+                    Evaluation Commentary &amp; Selection Rationale
+                  </h4>
+                </div>
+                {(activeRound as any).reasonCategory && (
+                  <Badge tone="info">{String((activeRound as any).reasonCategory).replace(/_/g, " ")}</Badge>
+                )}
               </div>
-              <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-xs text-slate-700 italic">
-                "{activeRound.feedback || activeRound.organizerReason}"
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-xs text-slate-700">
+                {activeRound.feedback || activeRound.organizerReason}
               </div>
+
+              {Array.isArray((activeRound as any).criterionBreakdown) && (activeRound as any).criterionBreakdown.length > 0 && (
+                <div className="space-y-2 pt-2">
+                  <p className="text-[11px] font-bold uppercase text-slate-500">Criterion Breakdown &amp; Evidence</p>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                    {(activeRound as any).criterionBreakdown.map((cb: any, idx: number) => (
+                      <div key={cb.key || idx} className="rounded-xl border border-slate-200 bg-white p-3 text-xs space-y-1">
+                        <div className="flex justify-between font-bold text-[#1F2937]">
+                          <span>{(cb.name || cb.key || "Criterion").replace(/_/g, " ")}</span>
+                          <span className="text-[#FF6534]">{cb.score}/{cb.maxScore}</span>
+                        </div>
+                        {cb.feedback && <p className="text-[11px] text-slate-600">{cb.feedback}</p>}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {Array.isArray((activeRound as any).improvementSuggestions) && (activeRound as any).improvementSuggestions.length > 0 && (
+                <div className="rounded-xl border border-blue-200 bg-blue-50/50 p-3 text-xs space-y-1">
+                  <p className="font-bold text-blue-950">Actionable Improvement Suggestions</p>
+                  <ul className="list-disc pl-4 text-blue-900 space-y-0.5">
+                    {(activeRound as any).improvementSuggestions.map((sg: string, idx: number) => (
+                      <li key={idx}>{sg}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
             </Card>
           )}
         </div>

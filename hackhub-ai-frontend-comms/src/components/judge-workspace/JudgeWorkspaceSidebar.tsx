@@ -8,12 +8,14 @@ import {
   Layers,
   X,
   CheckCircle2,
+  MessageSquareHeart,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { Hackathon } from "@/types";
 
 export type JudgeWorkspaceSection =
   | "overview"
+  | "mentorship"
   | "submissions"
   | "ai-evaluation"
   | "scoring"
@@ -79,6 +81,16 @@ export function JudgeWorkspaceSidebar({
           {counts.aiReportsCount} reports
         </span>
       ) : null,
+    },
+    {
+      id: "mentorship" as JudgeWorkspaceSection,
+      label: "Round 1 Mentorship",
+      icon: MessageSquareHeart,
+      badge: (
+        <span className="rounded-full bg-[#E0F2FE] px-2 py-0.5 text-[10px] font-bold text-[#0284C7] border border-[#0284C7]/30">
+          Mentor
+        </span>
+      ),
     },
     {
       id: "scoring" as JudgeWorkspaceSection,

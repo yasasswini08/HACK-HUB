@@ -4,6 +4,8 @@ import type {
   RoundResult,
   RoundOverviewData,
   StudentRoundResultsData,
+  QualificationRuleConfig,
+  QualificationPreviewSnapshot,
 } from "@/types";
 
 export const resultsApi = {
@@ -75,5 +77,71 @@ export const resultsApi = {
   getStudentRoundResults: (hackathonId: string) =>
     apiClient
       .get<StudentRoundResultsData & { success: boolean }>(`/results/my/${hackathonId}/rounds`)
+      .then((r) => r.data),
+};
+
+export const qualificationApi = {
+  getRule: (hackathonId: string, roundId: string) =>
+    apiClient
+      .get<{ success: boolean; rule: QualificationRuleConfig }>(`/qualification/${hackathonId}/${roundId}/rule`)
+      .then((r) => r.data),
+
+  configureRule: (hackathonId: string, roundId: string, payload: Partial<QualificationRuleConfig>) =>
+    apiClient
+      .put<{ success: boolean; message: string; rule: QualificationRuleConfig }>(
+        `/qualification/${hackathonId}/${roundId}/rule`,
+        payload
+      )
+      .then((r) => r.data),
+
+  getPreview: (hackathonId: string, roundId: string, refresh?: boolean) =>
+    apiClient
+      .get<{ success: boolean; preview: QualificationPreviewSnapshot }>(
+        `/qualification/${hackathonId}/${roundId}/preview`,
+        { params: refresh ? { refresh: "true" } : undefined }
+      )
+      .then((r) => r.data),
+
+  generatePreview: (hackathonId: string, roundId: string, payload?: { wildcardTeamIds?: string[]; tieResolutionMap?: Record<string, string[]> }) =>
+    apiClient
+      .post<{ success: boolean; message: string; preview: QualificationPreviewSnapshot }>(
+        `/qualification/${hackathonId}/${roundId}/preview`,
+        payload || {}
+      )
+      .then((r) => r.data),
+
+  updatePreviewSelections: (
+    hackathonId: string,
+    roundId: string,
+    payload: { wildcardTeamIds?: string[]; tieResolutionMap?: Record<string, string[]> }
+  ) =>
+    apiClient
+      .patch<{ success: boolean; message: string; preview: QualificationPreviewSnapshot }>(
+        `/qualification/${hackathonId}/${roundId}/preview/selections`,
+        payload
+      )
+      .then((r) => r.data),
+
+  publishWithPreview: (hackathonId: string, roundId: string, confirmPublication: boolean) =>
+    apiClient
+      .post<{ success: boolean; message: string; publishedResult: RoundResult; qualifiedCount: number; notQualifiedCount: number }>(
+        `/qualification/${hackathonId}/${roundId}/publish`,
+        { confirmPublication }
+      )
+      .then((r) => r.data),
+
+  correctPublishedResults: (
+    hackathonId: string,
+    roundId: string,
+    payload: {
+      correctionReason: string;
+      corrections: Array<{ teamId: string; decision?: string; totalScore?: number; organizerReason?: string; isWildcard?: boolean }>;
+    }
+  ) =>
+    apiClient
+      .post<{ success: boolean; message: string; result: RoundResult }>(
+        `/qualification/${hackathonId}/${roundId}/correct`,
+        payload
+      )
       .then((r) => r.data),
 };

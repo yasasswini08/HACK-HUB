@@ -326,6 +326,62 @@ async function analyzeCodeExecutionEvidence(payload) {
   return await callPythonAi("/api/v1/code-execution/analyze", payload, 45000);
 }
 
+async function runRound1DocumentIntelligence({ submissionId, submission, submissionFormat }) {
+  return await callPythonAi("/api/v1/idea-eval/document-intelligence", {
+    submission_id: submissionId || "",
+    submission,
+    submission_format: submissionFormat || null,
+  }, 30000);
+}
+
+async function runRound1MultiAgentEvaluation({
+  hackathonId,
+  roundId,
+  teamId,
+  submissionId,
+  domain,
+  scoringScale,
+  modelVersion,
+  rubricVersion,
+  problemStatement,
+  submission,
+  criteria,
+  exceptionRules,
+}) {
+  return await callPythonAi("/api/v1/idea-eval/multi-agent-round1", {
+    hackathon_id: String(hackathonId),
+    round_id: String(roundId),
+    team_id: String(teamId),
+    submission_id: String(submissionId || ""),
+    domain: domain || "Full-stack Development",
+    scoring_scale: scoringScale || 10,
+    model_version: modelVersion || "hackhub-round1-8agent-v1.0",
+    rubric_version: rubricVersion || "rubric-v1.0",
+    problem_statement: problemStatement || null,
+    submission,
+    criteria: criteria || null,
+    exception_rules: exceptionRules || null,
+  }, 60000);
+}
+
+async function runBlindBenchmark({
+  samples,
+  qualifyingCutoff = 70,
+  toleranceBand = 10,
+  modelVersion = "hackhub-round1-8agent-v1.0",
+  rubricVersion = "rubric-v1.0",
+  acceptanceThresholds = null,
+}) {
+  return await callPythonAi("/api/v1/idea-eval/benchmark", {
+    samples,
+    qualifying_cutoff: qualifyingCutoff,
+    tolerance_band: toleranceBand,
+    model_version: modelVersion,
+    rubric_version: rubricVersion,
+    acceptance_thresholds: acceptanceThresholds,
+  }, 90000);
+}
+
 module.exports = {
   resolvePythonAiUrl,
   getPythonAiUrl,
@@ -341,6 +397,9 @@ module.exports = {
   runMultiAgentEvaluation,
   evaluateIdeaSubmission,
   analyzeCodeExecutionEvidence,
+  runRound1DocumentIntelligence,
+  runRound1MultiAgentEvaluation,
+  runBlindBenchmark,
   verifyEvaluationFixtures,
   verifyMultiAgentFixtures,
 };

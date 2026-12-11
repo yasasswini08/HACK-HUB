@@ -217,6 +217,40 @@ const leaderboardEntrySchema = new mongoose.Schema(
       type: String,
       default: "",
     },
+    isWildcard: {
+      type: Boolean,
+      default: false,
+    },
+    reasonCategory: {
+      type: String,
+      enum: [
+        "qualified",
+        "wildcard_qualified",
+        "evaluation_weakness",
+        "qualification_cutoff",
+        "eligibility_failure",
+        "pending_evaluation",
+        "technical_processing_failure",
+        "disqualified",
+      ],
+      default: "qualified",
+    },
+    selectionReasons: {
+      type: [String],
+      default: [],
+    },
+    evidenceCitations: {
+      type: [mongoose.Schema.Types.Mixed],
+      default: [],
+    },
+    improvementSuggestions: {
+      type: [String],
+      default: [],
+    },
+    criterionBreakdown: {
+      type: [mongoose.Schema.Types.Mixed],
+      default: [],
+    },
   },
   { _id: true }
 );
@@ -392,6 +426,29 @@ const roundResultSchema = new mongoose.Schema(
     publishedAt: {
       type: Date,
       default: null,
+    },
+    qualificationPreviewId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "QualificationPreview",
+      default: null,
+    },
+    policyVersion: {
+      type: Number,
+      default: 1,
+    },
+    isCorrection: {
+      type: Boolean,
+      default: false,
+    },
+    correctedBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      default: null,
+    },
+    correctionReason: {
+      type: String,
+      trim: true,
+      default: "",
     },
   },
 
