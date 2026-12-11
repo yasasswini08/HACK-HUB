@@ -33,6 +33,13 @@ export interface CreateHackathonPayload {
   hackathonType?: "full_stack" | "frontend" | "model" | "other";
   deliveryMode?: "online" | "offline" | "hybrid";
   evaluationStrategy?: "manual" | "ai_assisted" | "hybrid";
+  submissionConfig?: {
+    maxTitleLength?: number;
+    maxFileSizeMb?: number;
+    allowedFileTypes?: ("ppt" | "pptx" | "pdf")[];
+    maxSupportingFiles?: number;
+    maxSupportingFileSizeMb?: number;
+  };
   venue?: string;
   physicalEventDetails?: {
     venueName?: string;

@@ -1432,6 +1432,9 @@ export function RoundsSubmissionsSection({
                     const githubLink = roundSub?.githubLink || sub?.githubLink;
                     const demoLink = roundSub?.demoLink || sub?.demoLink;
                     const presLink = roundSub?.presentationLink || sub?.presentationLink;
+                    const presFile = roundSub?.presentationFile?.fileId
+                      ? roundSub.presentationFile
+                      : sub?.presentationFile;
 
                     return (
                       <div key={team._id} className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-50/70 text-xs">
@@ -1447,6 +1450,25 @@ export function RoundsSubmissionsSection({
                           </div>
                           {displayTitle && <p className="font-medium text-slate-700">{displayTitle}</p>}
                           <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                            {presFile?.fileId && (
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  const blob = await submissionsApi.fetchSubmissionFileBlob(hackathon._id, presFile.fileId, "download");
+                                  const url = URL.createObjectURL(blob);
+                                  const a = document.createElement("a");
+                                  a.href = url;
+                                  a.download = presFile.originalName;
+                                  document.body.appendChild(a);
+                                  a.click();
+                                  a.remove();
+                                  setTimeout(() => URL.revokeObjectURL(url), 1000);
+                                }}
+                                className="inline-flex items-center gap-1 rounded bg-emerald-100 px-2 py-0.5 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-200"
+                              >
+                                <FileText className="h-3 w-3" /> {presFile.originalName}
+                              </button>
+                            )}
                             {githubLink && (
                               <a href={githubLink} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 rounded bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-200">
                                 <ExternalLink className="h-3 w-3" /> GitHub

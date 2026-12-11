@@ -1,19 +1,18 @@
 """
 HackHub AI — Submission Extractor for Idea Evaluation
-Extracts structured text from PPT presentations and text pitches.
+Extracts structured text from PPT, PPTX, PDF presentations, and text pitches.
 
 Accepted formats:
-  - PowerPoint (.pptx) — extracts slide titles, body text, speaker notes, tables
+  - PowerPoint (.pptx / .ppt) — extracts slide titles, body text, speaker notes, tables
+  - PDF (.pdf) — extracts selectable text in page order, OCR when available, handles encrypted/corrupted files gracefully
   - Text pitch — processes description/readme text with passage segmentation
 
-Rejected formats:
-  - PDF — explicitly rejected per Idea Submission workflow rules
-
-Extraction failures are recorded explicitly and distinguished from
-genuinely missing content.
+Extraction failures are recorded explicitly and never auto-reject submissions.
 """
 import io
 import re
+import zlib
+import base64
 import logging
 import hashlib
 from typing import Dict, List, Any, Optional, Tuple
@@ -77,8 +76,7 @@ class ExtractionResult:
 class SubmissionExtractor:
     """
     Extracts structured text from student idea submissions.
-    Supports PPT (.pptx) and text pitches.
-    Explicitly rejects PDF submissions for Idea Submission workflow.
+    Supports PPTX, PPT, PDF, and text pitches.
     """
 
     # Maximum content limits to prevent abuse
@@ -93,28 +91,18 @@ class SubmissionExtractor:
         """
         Main extraction entry point.
         Examines submission content and extracts structured passages.
-
-        Args:
-            submission: Dict with keys like title, description, presentationLink,
-                        pptx_bytes (raw PPT content), attachments, etc.
-            submission_format: Optional hint: "pptx", "text", or "pdf"
         """
         result = ExtractionResult()
 
         # Detect format
         fmt = self._detect_format(submission, submission_format)
 
-        if fmt == "pdf":
-            result.success = False
-            result.format_type = "rejected"
-            result.extraction_errors.append(
-                "PDF format is not accepted for Idea Submission evaluation. "
-                "Please submit a PowerPoint presentation (.pptx) or a text-based pitch."
-            )
-            return result
-
         if fmt == "pptx":
             result = self._extract_pptx(submission, result)
+        elif fmt == "ppt":
+            result = self._extract_ppt(submission, result)
+        elif fmt == "pdf":
+            result = self._extract_pdf(submission, result)
         else:
             result = self._extract_text_pitch(submission, result)
 
@@ -128,50 +116,91 @@ class SubmissionExtractor:
     def _detect_format(
         self, submission: Dict[str, Any], hint: Optional[str]
     ) -> str:
-        """Detect submission format from hint, file extension, or content."""
-        if hint:
-            hint_lower = hint.lower().strip()
-            if hint_lower in ("pptx", "ppt", "powerpoint"):
+        """Detect submission format from hint, uploaded file metadata, extension, or content."""
+        fmt_hint = hint or submission.get("presentationFormat")
+        if fmt_hint:
+            hint_lower = str(fmt_hint).lower().strip()
+            if hint_lower in ("pptx", "powerpoint"):
                 return "pptx"
+            if hint_lower == "ppt":
+                return "ppt"
             if hint_lower == "pdf":
                 return "pdf"
             if hint_lower in ("text", "pitch", "text_pitch"):
                 return "text"
 
+        if submission.get("pptx_bytes") or submission.get("pptx_bytes_b64"):
+            return "pptx"
+        if submission.get("pdf_bytes") or submission.get("pdf_bytes_b64"):
+            return "pdf"
+        if submission.get("ppt_bytes") or submission.get("ppt_bytes_b64"):
+            return "ppt"
+
+        fname = (submission.get("presentationFileName") or "").lower()
+        if fname.endswith(".pptx"):
+            return "pptx"
+        if fname.endswith(".ppt"):
+            return "ppt"
+        if fname.endswith(".pdf"):
+            return "pdf"
+
         # Check attachments for file extensions
         attachments = submission.get("attachments", [])
         for att in attachments:
             name = (att.get("name", "") or att.get("url", "")).lower()
-            if name.endswith(".pptx") or name.endswith(".ppt"):
+            if name.endswith(".pptx"):
                 return "pptx"
+            if name.endswith(".ppt"):
+                return "ppt"
             if name.endswith(".pdf"):
                 return "pdf"
 
         # Check presentationLink
         plink = (submission.get("presentationLink", "") or "").lower()
-        if plink.endswith(".pptx") or plink.endswith(".ppt"):
+        if plink.endswith(".pptx"):
             return "pptx"
+        if plink.endswith(".ppt"):
+            return "ppt"
         if plink.endswith(".pdf"):
             return "pdf"
-
-        # Check for raw PPT bytes
-        if submission.get("pptx_bytes"):
-            return "pptx"
 
         # Default: text pitch
         return "text"
 
+    def _decode_bytes(self, submission: Dict[str, Any], raw_key: str, b64_key: str) -> Optional[bytes]:
+        raw = submission.get(raw_key)
+        if isinstance(raw, (bytes, bytearray)):
+            return bytes(raw)
+        b64 = submission.get(b64_key)
+        if isinstance(b64, str) and b64.strip():
+            try:
+                return base64.b64decode(b64)
+            except Exception:
+                return None
+        return None
+
     def _extract_pptx(
         self, submission: Dict[str, Any], result: ExtractionResult
     ) -> ExtractionResult:
-        """Extract text content from a PowerPoint file."""
+        """Extract text content from a PowerPoint (.pptx) file."""
         result.format_type = "pptx"
-        pptx_bytes = submission.get("pptx_bytes")
+        pptx_bytes = self._decode_bytes(submission, "pptx_bytes", "pptx_bytes_b64")
+        pre_extracted = (submission.get("presentationExtractedText") or "").strip()
 
         if not pptx_bytes:
+            if pre_extracted:
+                result.full_text = pre_extracted[:self.MAX_TEXT_LENGTH]
+                result.total_chars = len(result.full_text)
+                result.passages.append(ExtractedPassage(
+                    text=result.full_text,
+                    source_type="slide_body",
+                    location_label="Presentation Slides",
+                ))
+                self._add_supplementary_text(submission, result)
+                return result
             # No raw bytes available — fall back to text pitch with warning
             result.extraction_warnings.append(
-                "PPT file bytes not available for direct extraction. "
+                "PPTX file bytes not available for direct extraction. "
                 "Using presentation link and text description instead."
             )
             return self._extract_text_pitch(submission, result)
@@ -271,6 +300,184 @@ class SubmissionExtractor:
             return self._extract_text_pitch(submission, result)
 
         # Also include description and title if not already captured
+        self._add_supplementary_text(submission, result)
+        return result
+
+    def _extract_ppt(
+        self, submission: Dict[str, Any], result: ExtractionResult
+    ) -> ExtractionResult:
+        """Extract readable text segments from a legacy .ppt binary file gracefully."""
+        result.format_type = "ppt"
+        ppt_bytes = self._decode_bytes(submission, "ppt_bytes", "ppt_bytes_b64")
+        pre_extracted = (submission.get("presentationExtractedText") or "").strip()
+
+        if pre_extracted:
+            result.full_text = pre_extracted[:self.MAX_TEXT_LENGTH]
+            result.total_chars = len(result.full_text)
+            result.passages.append(ExtractedPassage(
+                text=result.full_text,
+                source_type="slide_body",
+                location_label="Legacy PPT Presentation",
+            ))
+            result.extraction_warnings.append(
+                "Legacy .ppt presentation processed using server text extractor; original file preserved."
+            )
+            self._add_supplementary_text(submission, result)
+            return result
+
+        if not ppt_bytes:
+            result.extraction_warnings.append("Legacy .ppt file bytes unavailable; using text context.")
+            return self._extract_text_pitch(submission, result)
+
+        latin = ppt_bytes.decode("latin1", errors="ignore")
+        segments = re.findall(r"[A-Za-z0-9][A-Za-z0-9 ,.;:!?()/'%+-]{6,}", latin)
+        unique_segs = []
+        seen = set()
+        for seg in segments:
+            s = seg.strip()
+            if s.lower() not in seen and not re.match(r"^(Root Entry|PowerPoint Document|SummaryInformation)$", s, re.I):
+                seen.add(s.lower())
+                unique_segs.append(s)
+        combined = "\n".join(unique_segs[:250])[:self.MAX_TEXT_LENGTH]
+        if combined:
+            result.passages.append(ExtractedPassage(
+                text=combined,
+                source_type="slide_body",
+                slide_number=1,
+                location_label="Legacy PPT Content",
+            ))
+        else:
+            result.extraction_warnings.append("No selectable text segments found in .ppt binary; original file preserved.")
+        result.slide_count = 1
+        result.full_text = combined
+        result.total_chars = len(combined)
+        result.extraction_warnings.append("Legacy .ppt binary uploaded; original file preserved for judge review.")
+        self._add_supplementary_text(submission, result)
+        return result
+
+    def _extract_pdf(
+        self, submission: Dict[str, Any], result: ExtractionResult
+    ) -> ExtractionResult:
+        """
+        Extract page-ordered selectable text (or OCR where available) from PDF uploads.
+        Never rejects encrypted, scanned, or unextractable PDFs; preserves original for judges.
+        """
+        result.format_type = "pdf"
+        pdf_bytes = self._decode_bytes(submission, "pdf_bytes", "pdf_bytes_b64")
+        pre_extracted = (submission.get("presentationExtractedText") or "").strip()
+
+        if not pdf_bytes:
+            if pre_extracted:
+                result.full_text = pre_extracted[:self.MAX_TEXT_LENGTH]
+                result.total_chars = len(result.full_text)
+                result.passages.append(ExtractedPassage(
+                    text=result.full_text,
+                    source_type="slide_body",
+                    location_label="PDF Document",
+                ))
+                self._add_supplementary_text(submission, result)
+                return result
+            result.extraction_warnings.append(
+                "PDF bytes not provided for direct text extraction. Original PDF preserved for judge review."
+            )
+            return self._extract_text_pitch(submission, result)
+
+        latin = pdf_bytes.decode("latin1", errors="ignore")
+        if re.search(r"/Encrypt\b", latin):
+            result.extraction_warnings.append(
+                "Uploaded PDF is password-protected or encrypted. Extraction skipped; original file preserved for judge review."
+            )
+            self._add_supplementary_text(submission, result)
+            return result
+
+        extracted_pages: List[str] = []
+        # Try pypdf / fitz if available in deployment environment
+        try:
+            import pypdf  # type: ignore
+            reader = pypdf.PdfReader(io.BytesIO(pdf_bytes))
+            for idx, page in enumerate(reader.pages[:self.MAX_SLIDES], start=1):
+                txt = (page.extract_text() or "").strip()
+                if txt:
+                    result.passages.append(ExtractedPassage(
+                        text=txt,
+                        source_type="slide_body",
+                        slide_number=idx,
+                        location_label=f"Page {idx}",
+                    ))
+                    extracted_pages.append(f"[Page {idx}]\n{txt}")
+            result.slide_count = len(reader.pages)
+        except ImportError:
+            # Built-in PDF FlateDecode / content stream text operator extractor
+            page_tokens = re.findall(r"/Type\s*/Page\b(?!s)", latin)
+            result.slide_count = max(1, len(page_tokens))
+            cursor = 0
+            page_idx = 0
+            while cursor < len(pdf_bytes):
+                s_idx = pdf_bytes.find(b"stream", cursor)
+                if s_idx == -1:
+                    break
+                d_start = s_idx + 6
+                if pdf_bytes[d_start:d_start+2] == b"\r\n":
+                    d_start += 2
+                elif pdf_bytes[d_start:d_start+1] in (b"\n", b"\r"):
+                    d_start += 1
+                else:
+                    cursor = s_idx + 6
+                    continue
+                e_idx = pdf_bytes.find(b"endstream", d_start)
+                if e_idx == -1:
+                    break
+                dict_win = pdf_bytes[max(0, s_idx - 250):s_idx].decode("latin1", errors="ignore")
+                stream_bytes = pdf_bytes[d_start:e_idx]
+                decoded = ""
+                if "/FlateDecode" in dict_win:
+                    try:
+                        decoded = zlib.decompress(stream_bytes).decode("latin1", errors="ignore")
+                    except Exception:
+                        try:
+                            decoded = zlib.decompress(stream_bytes, -zlib.MAX_WBITS).decode("latin1", errors="ignore")
+                        except Exception:
+                            decoded = ""
+                elif "/Image" not in dict_win:
+                    decoded = stream_bytes.decode("latin1", errors="ignore")
+
+                if decoded and ("BT" in decoded or "Tj" in decoded or "TJ" in decoded):
+                    segs: List[str] = []
+                    for m in re.finditer(r"\(((?:\\.|[^\\()])*)\)\s*Tj", decoded):
+                        t = m.group(1).replace("\\n", "\n").replace("\\(", "(").replace("\\)", ")").replace("\\\\", "\\").strip()
+                        if t:
+                            segs.append(t)
+                    for m in re.finditer(r"\[([\s\S]*?)\]\s*TJ", decoded):
+                        parts = [
+                            pm.group(1).replace("\\n", "\n").replace("\\(", "(").replace("\\)", ")").replace("\\\\", "\\")
+                            for pm in re.finditer(r"\(((?:\\.|[^\\()])*)\)", m.group(1))
+                        ]
+                        joined = "".join(parts).strip()
+                        if joined:
+                            segs.append(joined)
+                    if segs:
+                        page_idx += 1
+                        page_text = " ".join(segs)
+                        result.passages.append(ExtractedPassage(
+                            text=page_text,
+                            source_type="slide_body",
+                            slide_number=page_idx,
+                            location_label=f"Page {page_idx}",
+                        ))
+                        extracted_pages.append(f"[Page {page_idx}]\n{page_text}")
+                cursor = e_idx + 9
+        except Exception as e:
+            result.extraction_warnings.append(
+                f"PDF parsing encountered an error ({str(e)}); original PDF preserved for manual judge review."
+            )
+
+        result.full_text = "\n\n".join(extracted_pages)[:self.MAX_TEXT_LENGTH]
+        result.total_chars = len(result.full_text)
+        if result.total_chars < 20:
+            result.extraction_warnings.append(
+                "Uploaded PDF contains no or minimal selectable text (possibly scanned slides). OCR not available; original PDF preserved for judge review."
+            )
+
         self._add_supplementary_text(submission, result)
         return result
 

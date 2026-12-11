@@ -1120,12 +1120,36 @@ function SubmissionSettingsConfig({
   const [problemEvaluationStrategy, setProblemEvaluationStrategy] = useState<ProblemEvaluationStrategy>(
     h.problemEvaluationStrategy || "hybrid"
   );
+  const [maxTitleLength, setMaxTitleLength] = useState<number>(
+    h.submissionConfig?.maxTitleLength || 120
+  );
+  const [maxFileSizeMb, setMaxFileSizeMb] = useState<number>(
+    h.submissionConfig?.maxFileSizeMb || 25
+  );
+  const [allowedFileTypes, setAllowedFileTypes] = useState<("ppt" | "pptx" | "pdf")[]>(
+    h.submissionConfig?.allowedFileTypes?.length
+      ? h.submissionConfig.allowedFileTypes
+      : ["ppt", "pptx", "pdf"]
+  );
 
   useEffect(() => {
     setEvaluationStrategy(h.evaluationStrategy || "ai_assisted");
     setProblemAllocationStrategy(h.problemAllocationStrategy || "ai_powered");
     setProblemEvaluationStrategy(h.problemEvaluationStrategy || "hybrid");
+    setMaxTitleLength(h.submissionConfig?.maxTitleLength || 120);
+    setMaxFileSizeMb(h.submissionConfig?.maxFileSizeMb || 25);
+    setAllowedFileTypes(
+      h.submissionConfig?.allowedFileTypes?.length
+        ? h.submissionConfig.allowedFileTypes
+        : ["ppt", "pptx", "pdf"]
+    );
   }, [h]);
+
+  const toggleAllowedType = (ft: "ppt" | "pptx" | "pdf") => {
+    setAllowedFileTypes((prev) =>
+      prev.includes(ft) ? (prev.length > 1 ? prev.filter((t) => t !== ft) : prev) : [...prev, ft]
+    );
+  };
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1134,6 +1158,11 @@ function SubmissionSettingsConfig({
         evaluationStrategy,
         problemAllocationStrategy,
         problemEvaluationStrategy,
+        submissionConfig: {
+          maxTitleLength,
+          maxFileSizeMb,
+          allowedFileTypes,
+        },
         reason: "Global submission and evaluation strategies updated by organizer",
       });
       toast("Global submission & strategy settings saved.", "success");
@@ -1151,7 +1180,7 @@ function SubmissionSettingsConfig({
               Global Submission & Evaluation Defaults
             </CardTitle>
             <CardDescription className="text-xs text-[#64748B]">
-              Hackathon-wide defaults for problem allocation, submission verification, and evaluation workflows.
+              Hackathon-wide defaults for problem allocation, presentation upload limits, and evaluation workflows.
             </CardDescription>
           </CardHeader>
           <CardContent className="pt-4 space-y-4">
@@ -1191,6 +1220,52 @@ function SubmissionSettingsConfig({
                   <option value="preference_based">Preference-Based</option>
                   <option value="random">Random</option>
                 </Select>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 rounded-xl border border-slate-200 bg-slate-50/70 p-4">
+              <div className="space-y-1.5">
+                <Label className="text-xs font-bold">Max Project Title Length (chars)</Label>
+                <Input
+                  type="number"
+                  min={20}
+                  max={300}
+                  value={maxTitleLength}
+                  onChange={(e) => setMaxTitleLength(Number(e.target.value || 120))}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label className="text-xs font-bold">Max Presentation File Size (MB)</Label>
+                <Input
+                  type="number"
+                  min={1}
+                  max={100}
+                  value={maxFileSizeMb}
+                  onChange={(e) => setMaxFileSizeMb(Number(e.target.value || 25))}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label className="text-xs font-bold">Allowed Presentation Types</Label>
+                <div className="flex flex-wrap gap-2 pt-1">
+                  {(["ppt", "pptx", "pdf"] as const).map((ft) => {
+                    const active = allowedFileTypes.includes(ft);
+                    return (
+                      <button
+                        key={ft}
+                        type="button"
+                        onClick={() => toggleAllowedType(ft)}
+                        className={cn(
+                          "px-3 py-1.5 rounded-lg border-2 text-xs font-bold uppercase transition-colors",
+                          active
+                            ? "border-[var(--hackhub-ink)] bg-[#0284C7] text-white"
+                            : "border-slate-300 bg-white text-slate-500"
+                        )}
+                      >
+                        .{ft}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
             </div>
 

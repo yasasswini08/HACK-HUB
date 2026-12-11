@@ -37,6 +37,8 @@ import {
   StudentReadinessChecklistCard,
   getRoundStatusInfoHelper,
 } from "./StudentRoundTimeline";
+import { Round1IdeaSubmissionFlow } from "./Round1IdeaSubmissionFlow";
+import { SubmissionAuthorizationPanel } from "./SubmissionAuthorizationPanel";
 import { useSaveDraft, useSubmitProject } from "@/hooks/useSubmissions";
 import { useStudentPreCheck } from "@/hooks/useOriginality";
 import { useAskAssistant, useInvalidateWorkspace } from "@/hooks/useStudentWorkspace";
@@ -47,7 +49,7 @@ import { useReviewRounds } from "@/hooks/useReviewRounds";
 import { cn, formatDateTimeWithTz } from "@/lib/utils";
 import type { StudentWorkspaceData } from "@/api/studentWorkspace";
 import type { PreCheckResult } from "@/api/originality";
-import type { SubmissionVersion, ReviewRound } from "@/types";
+import type { SubmissionVersion, ReviewRound, ExternalReferenceItem } from "@/types";
 
 interface HackathonBaseSectionProps {
   data: StudentWorkspaceData;
@@ -269,17 +271,21 @@ export function HackathonBaseSection({ data }: HackathonBaseSectionProps) {
     ? roundInfo.lockReason
     : windowLockReason || roundInfo.lockReason;
 
-  // Authoritative Team Leader identification
+  // Authoritative Team Leader & Delegated Submitter identification
   const { user } = useAuth();
+  const auth = data?.submissionAuthorization;
   const leaderId = team?.leader?._id || (typeof team?.leader === "string" ? team.leader : null);
   const isLeader =
-    data?.isLeader !== undefined
+    auth?.isLeader !== undefined
+      ? Boolean(auth.isLeader)
+      : data?.isLeader !== undefined
       ? Boolean(data.isLeader)
       : team?.isLeader !== undefined
       ? Boolean(team.isLeader)
       : Boolean(leaderId && user?._id && leaderId.toString() === user._id.toString());
-  const leaderName = team?.leader?.name || "Team Leader";
-  const isInputDisabled = isLocked || !isLeader;
+  const isDelegated = Boolean(!isLeader && auth?.isDelegated);
+  const leaderName = auth?.leaderName || team?.leader?.name || "Team Leader";
+  const isInputDisabled = isLocked || (!isLeader && !isDelegated);
 
   // Countdown timer derived from persisted deadline or end date
   const countdown = useCountdownTimer(
@@ -306,6 +312,7 @@ export function HackathonBaseSection({ data }: HackathonBaseSectionProps) {
     architectureDocumentUrl: "",
     implementationApproach: "",
   });
+  const [externalRefs, setExternalRefs] = useState<ExternalReferenceItem[]>([]);
 
   // Sync form from round-specific submission or top-level submission
   useEffect(() => {
@@ -357,6 +364,9 @@ export function HackathonBaseSection({ data }: HackathonBaseSectionProps) {
         implementationApproach:
           (roundSub as any).implementationApproach || (submission as any)?.implementationApproach || "",
       });
+      setExternalRefs(
+        (roundSub as any).externalReferences || (submission as any)?.externalReferences || []
+      );
     } else if (submission) {
       setForm({
         title: submission.projectTitle || (submission as any).title || "",
@@ -374,6 +384,7 @@ export function HackathonBaseSection({ data }: HackathonBaseSectionProps) {
         architectureDocumentUrl: (submission as any)?.architectureDocumentUrl || "",
         implementationApproach: (submission as any)?.implementationApproach || "",
       });
+      setExternalRefs((submission as any)?.externalReferences || []);
     } else {
       setForm({
         title: "",
@@ -391,6 +402,7 @@ export function HackathonBaseSection({ data }: HackathonBaseSectionProps) {
         architectureDocumentUrl: "",
         implementationApproach: "",
       });
+      setExternalRefs([]);
     }
   }, [submission, selectedRoundNumber, team?.assignedProblem, data.problem]);
 
@@ -683,17 +695,42 @@ export function HackathonBaseSection({ data }: HackathonBaseSectionProps) {
         </div>
       )}
 
-      {/* Read-Only State for Non-Leader Team Members */}
+      {/* Role / Access Banner for Non-Leader Team Members */}
       {!isLeader && (
-        <div className="rounded-xl border-2 border-amber-300 bg-amber-50 p-4 text-xs font-medium text-amber-900 flex items-start gap-3 shadow-[2px_2px_0_#FCD34D]">
-          <ShieldAlert className="h-5 w-5 text-amber-700 shrink-0 mt-0.5" />
+        <div
+          className={cn(
+            "rounded-xl border-2 p-4 text-xs font-medium flex items-start gap-3",
+            isDelegated
+              ? "border-blue-300 bg-blue-50 text-blue-900 shadow-[2px_2px_0_#93C5FD]"
+              : "border-amber-300 bg-amber-50 text-amber-900 shadow-[2px_2px_0_#FCD34D]"
+          )}
+        >
+          {isDelegated ? (
+            <ShieldCheck className="h-5 w-5 text-blue-700 shrink-0 mt-0.5" />
+          ) : (
+            <ShieldAlert className="h-5 w-5 text-amber-700 shrink-0 mt-0.5" />
+          )}
           <div className="flex-1">
             <div className="flex items-center gap-2">
-              <span className="font-extrabold text-sm">Read-Only View · Team Member</span>
-              <Badge tone="warning" className="text-[10px]">Non-Leader</Badge>
+              <span className="font-extrabold text-sm">
+                {isDelegated
+                  ? "Delegated Submission Access Granted"
+                  : "Read-Only View · Team Member"}
+              </span>
+              <Badge tone={isDelegated ? "primary" : "warning"} className="text-[10px]">
+                {isDelegated ? "Delegated" : "Non-Leader"}
+              </Badge>
             </div>
-            <p className="mt-1 text-amber-800 leading-relaxed">
-              Only your Team Leader (<span className="font-bold text-amber-950">{leaderName}</span>) can create, edit, or submit deliverables for this round. You have live read access to review draft status, deliverables, timestamps, and evaluation feedback.
+            <p className="mt-1 leading-relaxed">
+              {isDelegated ? (
+                <>
+                  Your Team Leader (<strong>{leaderName}</strong>) granted you delegated access for this round. You may prepare the project idea and upload your presentation, then click <strong>Request Team Leader Approval</strong> before final submission.
+                </>
+              ) : (
+                <>
+                  Final submission is controlled by your Team Leader (<strong>{leaderName}</strong>). Ask your Team Leader to grant delegated access if you need to prepare drafts or upload the presentation.
+                </>
+              )}
             </p>
           </div>
         </div>
@@ -732,271 +769,18 @@ export function HackathonBaseSection({ data }: HackathonBaseSectionProps) {
             </div>
 
             {selectedRoundNumber === 1 ? (
-              /* ========================================================
-                 ROUND 1 — IDEA SUBMISSION FORM (SECTIONS A, B, C)
-                 ======================================================== */
-              <div className="space-y-6">
-                {/* SECTION A — Project Idea */}
-                <div className="space-y-4 rounded-xl border-2 border-slate-200 bg-slate-50/60 p-4">
-                  <div className="flex items-center justify-between border-b border-slate-200 pb-2">
-                    <span className="font-extrabold text-xs uppercase tracking-wider text-[var(--hackhub-ink)]">
-                      Section A — Project Idea
-                    </span>
-                    <Badge tone="primary" className="text-[10px]">
-                      Required
-                    </Badge>
-                  </div>
-
-                  <div>
-                    <Label
-                      htmlFor="title"
-                      className="font-bold text-[11px] uppercase tracking-wider text-[var(--hackhub-ink)]"
-                    >
-                      Project Title *
-                    </Label>
-                    <Input
-                      id="title"
-                      placeholder="e.g. EcoRoute — AI Dynamic Routing for Clean Logistics"
-                      value={form.title}
-                      disabled={isInputDisabled}
-                      onChange={(e) => setForm({ ...form, title: e.target.value })}
-                      className="mt-1 border-2 border-[var(--hackhub-ink)]/20 rounded-xl text-xs sm:text-sm font-medium bg-white"
-                    />
-                  </div>
-
-                  {/* Assigned Problem Statement Reference */}
-                  {(Boolean(team?.assignedProblem && typeof team.assignedProblem === "object") || Boolean(data.problem)) && (
-                    <div className="rounded-lg border border-blue-200 bg-blue-50/80 p-3 text-xs text-blue-900 space-y-1">
-                      <div className="flex items-center justify-between font-bold">
-                        <span className="flex items-center gap-1.5 text-blue-950">
-                          <FileText className="h-3.5 w-3.5 text-blue-600" />
-                          Assigned Problem Statement: {(team?.assignedProblem as any)?.code || (data.problem as any)?.problemId || (data.problem as any)?.code || "PS"}
-                        </span>
-                        {((team?.assignedProblem as any)?.domain || (data.problem as any)?.domain) && (
-                          <span className="text-[10px] bg-blue-100 text-blue-800 px-2 py-0.5 rounded-full">
-                            {(team?.assignedProblem as any)?.domain || (data.problem as any)?.domain}
-                          </span>
-                        )}
-                      </div>
-                      <p className="font-semibold text-blue-950">{(team?.assignedProblem as any)?.title || data.problem?.title}</p>
-                      {((team?.assignedProblem as any)?.description || data.problem?.description) && (
-                        <p className="text-[11px] text-blue-800/90 line-clamp-2">
-                          {(team?.assignedProblem as any)?.description || data.problem?.description}
-                        </p>
-                      )}
-                    </div>
-                  )}
-
-                  <div>
-                    <Label
-                      htmlFor="problemStatementText"
-                      className="font-bold text-[11px] uppercase tracking-wider text-[var(--hackhub-ink)]"
-                    >
-                      Problem Statement & Problem Being Solved *
-                    </Label>
-                    <Textarea
-                      id="problemStatementText"
-                      rows={3}
-                      placeholder="Describe the specific real-world challenge, target users, pain points, and constraints you are addressing..."
-                      value={form.problemStatementText}
-                      disabled={isInputDisabled}
-                      onChange={(e) => setForm({ ...form, problemStatementText: e.target.value })}
-                      className="mt-1 border-2 border-[var(--hackhub-ink)]/20 rounded-xl text-xs sm:text-sm font-medium bg-white"
-                    />
-                  </div>
-
-                  <div>
-                    <Label
-                      htmlFor="proposedSolution"
-                      className="font-bold text-[11px] uppercase tracking-wider text-[var(--hackhub-ink)]"
-                    >
-                      Idea Summary & Proposed Solution *
-                    </Label>
-                    <Textarea
-                      id="proposedSolution"
-                      rows={4}
-                      placeholder="Explain your proposed solution: what it is, how it works, user flow, and how it directly solves the problem..."
-                      value={form.proposedSolution}
-                      disabled={isInputDisabled}
-                      onChange={(e) => setForm({ ...form, proposedSolution: e.target.value })}
-                      className="mt-1 border-2 border-[var(--hackhub-ink)]/20 rounded-xl text-xs sm:text-sm font-medium bg-white"
-                    />
-                  </div>
-
-                  <div>
-                    <Label
-                      htmlFor="coreInnovation"
-                      className="font-bold text-[11px] uppercase tracking-wider text-[var(--hackhub-ink)]"
-                    >
-                      Core Innovation & Expected Impact *
-                    </Label>
-                    <Textarea
-                      id="coreInnovation"
-                      rows={3}
-                      placeholder="Highlight what makes your solution novel, differentiation from existing alternatives, and measurable expected impact..."
-                      value={form.coreInnovation}
-                      disabled={isInputDisabled}
-                      onChange={(e) => setForm({ ...form, coreInnovation: e.target.value })}
-                      className="mt-1 border-2 border-[var(--hackhub-ink)]/20 rounded-xl text-xs sm:text-sm font-medium bg-white"
-                    />
-                  </div>
-                </div>
-
-                {/* SECTION B — Supporting Documents (Optional) */}
-                <div className="space-y-4 rounded-xl border-2 border-slate-200 bg-slate-50/60 p-4">
-                  <div className="flex items-center justify-between border-b border-slate-200 pb-2">
-                    <span className="font-extrabold text-xs uppercase tracking-wider text-[var(--hackhub-ink)]">
-                      Section B — Supporting Documents
-                    </span>
-                    <Badge tone="muted" className="text-[10px]">
-                      Optional
-                    </Badge>
-                  </div>
-                  <p className="text-[11px] text-slate-500">
-                    Supporting documents help judges review your vision. You may submit pitch decks, concept notes, or diagrams if available.
-                  </p>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                    <div>
-                      <Label
-                        htmlFor="pitchDeckUrl"
-                        className="font-bold text-[11px] uppercase tracking-wider text-[var(--hackhub-ink)] flex items-center gap-1.5"
-                      >
-                        <Presentation className="h-3.5 w-3.5 text-slate-700" /> Pitch Deck / PPT URL
-                      </Label>
-                      <Input
-                        id="pitchDeckUrl"
-                        placeholder="https://docs.google.com/presentation/d/..."
-                        value={form.pitchDeckUrl}
-                        disabled={isInputDisabled}
-                        onChange={(e) =>
-                          setForm({ ...form, pitchDeckUrl: e.target.value, presentationLink: e.target.value })
-                        }
-                        className="mt-1 border-2 border-[var(--hackhub-ink)]/20 rounded-xl text-xs font-mono bg-white"
-                      />
-                    </div>
-
-                    <div>
-                      <Label
-                        htmlFor="ideaDocumentUrl"
-                        className="font-bold text-[11px] uppercase tracking-wider text-[var(--hackhub-ink)] flex items-center gap-1.5"
-                      >
-                        <FileText className="h-3.5 w-3.5 text-slate-700" /> Idea Proposal Document / PDF URL
-                      </Label>
-                      <Input
-                        id="ideaDocumentUrl"
-                        placeholder="https://drive.google.com/file/d/..."
-                        value={form.ideaDocumentUrl}
-                        disabled={isInputDisabled}
-                        onChange={(e) => setForm({ ...form, ideaDocumentUrl: e.target.value })}
-                        className="mt-1 border-2 border-[var(--hackhub-ink)]/20 rounded-xl text-xs font-mono bg-white"
-                      />
-                    </div>
-                  </div>
-
-                  <div>
-                    <Label
-                      htmlFor="architectureDocumentUrl"
-                      className="font-bold text-[11px] uppercase tracking-wider text-[var(--hackhub-ink)] flex items-center gap-1.5"
-                    >
-                      <Layers className="h-3.5 w-3.5 text-slate-700" /> Solution Architecture Document / Diagram URL
-                    </Label>
-                    <Input
-                      id="architectureDocumentUrl"
-                      placeholder="https://miro.com/... or Figma or Drive link"
-                      value={form.architectureDocumentUrl}
-                      disabled={isInputDisabled}
-                      onChange={(e) => setForm({ ...form, architectureDocumentUrl: e.target.value })}
-                      className="mt-1 border-2 border-[var(--hackhub-ink)]/20 rounded-xl text-xs font-mono bg-white"
-                    />
-                  </div>
-                </div>
-
-                {/* SECTION C — Proposed Technology (Optional) */}
-                <div className="space-y-4 rounded-xl border-2 border-slate-200 bg-slate-50/60 p-4">
-                  <div className="flex items-center justify-between border-b border-slate-200 pb-2">
-                    <span className="font-extrabold text-xs uppercase tracking-wider text-[var(--hackhub-ink)]">
-                      Section C — Proposed Technology
-                    </span>
-                    <Badge tone="muted" className="text-[10px]">
-                      Optional
-                    </Badge>
-                  </div>
-
-                  <div>
-                    <Label
-                      htmlFor="techStack"
-                      className="font-bold text-[11px] uppercase tracking-wider text-[var(--hackhub-ink)]"
-                    >
-                      Proposed Tech Stack (comma-separated)
-                    </Label>
-                    <Input
-                      id="techStack"
-                      placeholder="e.g. React, Node.js, Python, PostgreSQL, Hugging Face"
-                      value={form.techStack}
-                      disabled={isInputDisabled}
-                      onChange={(e) => setForm({ ...form, techStack: e.target.value })}
-                      className="mt-1 border-2 border-[var(--hackhub-ink)]/20 rounded-xl text-xs sm:text-sm font-medium bg-white"
-                    />
-                  </div>
-
-                  <div>
-                    <Label
-                      htmlFor="implementationApproach"
-                      className="font-bold text-[11px] uppercase tracking-wider text-[var(--hackhub-ink)]"
-                    >
-                      Initial Implementation Approach & Notes
-                    </Label>
-                    <Textarea
-                      id="implementationApproach"
-                      rows={2}
-                      placeholder="Optional notes on planned execution milestones, API architecture, or models to be trained..."
-                      value={form.implementationApproach}
-                      disabled={isInputDisabled}
-                      onChange={(e) => setForm({ ...form, implementationApproach: e.target.value })}
-                      className="mt-1 border-2 border-[var(--hackhub-ink)]/20 rounded-xl text-xs sm:text-sm font-medium bg-white"
-                    />
-                  </div>
-                </div>
-
-                {/* Round 1 Action Buttons */}
-                {!isLeader ? (
-                  <div className="flex items-center gap-2.5 rounded-2xl border-2 border-amber-300 bg-amber-50 px-5 py-3 text-xs font-bold text-amber-900 shadow-[2px_2px_0_#FCD34D]">
-                    <Lock className="h-4 w-4 text-amber-700 shrink-0" />
-                    <span>Only your Team Leader ({leaderName}) can edit drafts or submit Round 1.</span>
-                  </div>
-                ) : (
-                  <div className="flex flex-wrap items-center gap-3 pt-3">
-                    <Button
-                      type="button"
-                      onClick={handleSaveDraft}
-                      disabled={isInputDisabled || saveDraftMut.isPending}
-                      className="bg-[#FF6534] hover:bg-[#E55729] text-white border-2 border-[var(--hackhub-ink)] rounded-full font-bold text-xs sm:text-sm px-6 py-2.5 shadow-[2px_2px_0_var(--hackhub-ink)] flex items-center gap-2"
-                    >
-                      {saveDraftMut.isPending ? (
-                        <Loader2 className="h-4 w-4 animate-spin" />
-                      ) : (
-                        <Save className="h-4 w-4" />
-                      )}
-                      Save Draft
-                    </Button>
-
-                    <Button
-                      type="button"
-                      onClick={() => setConfirmSubmitOpen(true)}
-                      disabled={isInputDisabled || submitMut.isPending}
-                      className="bg-white hover:bg-slate-50 text-[var(--hackhub-ink)] border-2 border-[var(--hackhub-ink)] rounded-full font-bold text-xs sm:text-sm px-6 py-2.5 shadow-[2px_2px_0_var(--hackhub-ink)] flex items-center gap-2"
-                    >
-                      {submitMut.isPending ? (
-                        <Loader2 className="h-4 w-4 animate-spin" />
-                      ) : (
-                        <Send className="h-4 w-4" />
-                      )}
-                      Submit Idea for Round 1
-                    </Button>
-                  </div>
-                )}
-              </div>
+              <Round1IdeaSubmissionFlow
+                data={data}
+                selectedRound={selectedRound}
+                isLocked={isLocked}
+                effectiveLockReason={effectiveLockReason}
+                title={form.title}
+                setTitle={(val) => setForm((prev) => ({ ...prev, title: val }))}
+                description={form.description}
+                setDescription={(val) => setForm((prev) => ({ ...prev, description: val }))}
+                externalRefs={externalRefs}
+                setExternalRefs={setExternalRefs}
+              />
             ) : (
               /* ========================================================
                  ROUNDS 2 & 3 — TECHNICAL DELIVERABLES FORM
@@ -1172,7 +956,7 @@ export function HackathonBaseSection({ data }: HackathonBaseSectionProps) {
           </div>
         </div>
 
-        {/* Right Column: Round Progress & Readiness Checklist (~40%) */}
+        {/* Right Column: Round Progress, Readiness, Authorization & Guidelines */}
         <div className="lg:col-span-5 space-y-6">
           <StudentRoundProgressCard
             rounds={reviewRounds}
@@ -1187,7 +971,41 @@ export function HackathonBaseSection({ data }: HackathonBaseSectionProps) {
             submission={submission as any}
             form={form}
             selectedRoundNumber={selectedRoundNumber}
+            round1Readiness={data?.round1Readiness}
           />
+
+          <SubmissionAuthorizationPanel
+            data={data}
+            selectedRoundNumber={selectedRoundNumber}
+            onOpenHistory={handleOpenHistory}
+          />
+
+          <div className="rounded-2xl border-2.5 border-[var(--hackhub-ink)] bg-white p-5 shadow-[3px_3px_0_var(--hackhub-ink)] space-y-2.5">
+            <div className="flex items-center gap-2">
+              <FileText className="h-4 w-4 text-[#FF6534]" />
+              <h3 className="font-extrabold text-sm text-[var(--hackhub-ink)] font-[var(--font-display)]">
+                Submission Guidelines
+              </h3>
+            </div>
+            <ul className="space-y-1.5 text-xs text-slate-600 list-disc pl-4">
+              <li>
+                Upload a valid{" "}
+                <strong>
+                  {(hackathon.submissionConfig?.allowedFileTypes || ["ppt", "pptx", "pdf"])
+                    .map((t) => t.toUpperCase())
+                    .join(", ")}
+                </strong>{" "}
+                deck (up to {hackathon.submissionConfig?.maxFileSizeMb || 25} MB) for Round 1.
+              </li>
+              <li>Only your Team Leader can submit directly, or approve a delegated teammate&apos;s exact draft version.</li>
+              <li>
+                Editing project details or replacing files invalidates pending or prior approvals until re-approved.
+              </li>
+              {selectedRound?.submissionRequirements?.instructions && (
+                <li>{selectedRound.submissionRequirements.instructions}</li>
+              )}
+            </ul>
+          </div>
         </div>
       </div>
 

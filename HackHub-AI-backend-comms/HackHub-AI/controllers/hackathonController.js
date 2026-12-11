@@ -425,6 +425,26 @@ const updateHackathon = async (req, res, next) => {
     const reason = req.body.reason || "Schedule updated by organizer";
     delete req.body.reason; // not a schema field — don't pass it to findByIdAndUpdate
 
+    if (req.body.submissionConfig && typeof req.body.submissionConfig === "object") {
+      const cfg = req.body.submissionConfig;
+      const validTypes = Array.isArray(cfg.allowedFileTypes)
+        ? cfg.allowedFileTypes.filter((t) => ["ppt", "pptx", "pdf"].includes(String(t).toLowerCase()))
+        : hackathon.submissionConfig?.allowedFileTypes || ["ppt", "pptx", "pdf"];
+      if (validTypes.length === 0) {
+        return res.status(400).json({
+          success: false,
+          message: "At least one presentation file type (PPT, PPTX, or PDF) must be allowed.",
+        });
+      }
+      req.body.submissionConfig = {
+        maxTitleLength: Math.min(300, Math.max(20, Number(cfg.maxTitleLength || hackathon.submissionConfig?.maxTitleLength || 120))),
+        maxFileSizeMb: Math.min(100, Math.max(1, Number(cfg.maxFileSizeMb || hackathon.submissionConfig?.maxFileSizeMb || 25))),
+        allowedFileTypes: [...new Set(validTypes.map((t) => String(t).toLowerCase()))],
+        maxSupportingFiles: Math.min(20, Math.max(1, Number(cfg.maxSupportingFiles || hackathon.submissionConfig?.maxSupportingFiles || 5))),
+        maxSupportingFileSizeMb: Math.min(50, Math.max(1, Number(cfg.maxSupportingFileSizeMb || hackathon.submissionConfig?.maxSupportingFileSizeMb || 15))),
+      };
+    }
+
     const updatedHackathon = await Hackathon.findByIdAndUpdate(
       req.params.id,
       req.body,

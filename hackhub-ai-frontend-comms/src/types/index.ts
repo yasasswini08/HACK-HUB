@@ -133,6 +133,13 @@ export interface Hackathon {
     pendingEvaluationsCount: number;
     progressPercentage: number;
   };
+  submissionConfig?: {
+    maxTitleLength?: number;
+    maxFileSizeMb?: number;
+    allowedFileTypes?: ("ppt" | "pptx" | "pdf")[];
+    maxSupportingFiles?: number;
+    maxSupportingFileSizeMb?: number;
+  };
   createdAt: string;
   updatedAt: string;
 }
@@ -307,7 +314,16 @@ export type NotificationType =
   | "rejection"
   | "feedback_available"
   | "organizer_announcement"
-  | "message_received";
+  | "message_received"
+  | "submission_received"
+  | "submission_access_granted"
+  | "submission_access_revoked"
+  | "submission_approval_requested"
+  | "submission_approval_cancelled"
+  | "submission_approval_approved"
+  | "submission_approval_rejected"
+  | "submission_approval_invalidated"
+  | "submission_completed";
 
 export interface AppNotification {
   _id: string;
@@ -434,6 +450,127 @@ export interface SubmissionAttachment {
   url: string;
 }
 
+export interface PresentationExtractionMeta {
+  status: "pending" | "completed" | "partial" | "failed" | "unsupported_ocr";
+  pageCount: number;
+  charCount: number;
+  slideTitles?: string[];
+  extractedText?: string;
+  extractedPreview?: string;
+  notesIncluded?: boolean;
+  ocrRequired?: boolean;
+  ocrAttempted?: boolean;
+  warnings?: string[];
+  errors?: string[];
+  processedAt?: string | null;
+}
+
+export interface PresentationFileMeta {
+  fileId: string;
+  originalName: string;
+  mimeType: string;
+  fileType: "ppt" | "pptx" | "pdf" | "";
+  sizeBytes: number;
+  sha256?: string;
+  uploadedBy?: string;
+  uploadedAt?: string | null;
+  extraction?: PresentationExtractionMeta;
+}
+
+export type SupportingDocCategory =
+  | "architecture_diagram"
+  | "technical_design"
+  | "research_document"
+  | "supporting_reference"
+  | "other";
+
+export interface SupportingDocumentMeta {
+  fileId: string;
+  originalName: string;
+  mimeType: string;
+  category: SupportingDocCategory;
+  sizeBytes: number;
+  sha256?: string;
+  uploadedBy?: string;
+  uploadedAt?: string;
+}
+
+export interface ExternalReferenceItem {
+  label: string;
+  url: string;
+  category?: string;
+}
+
+export type ApprovalWorkflowStatus =
+  | "draft"
+  | "awaiting_approval"
+  | "approved"
+  | "rejected"
+  | "submitted"
+  | "revoked"
+  | "invalidated";
+
+export type DelegationPermissionStatus = "leader" | "no_access" | "granted" | "revoked";
+
+export interface TeamAccessMember {
+  userId: string;
+  name: string;
+  email: string;
+  role: string;
+  isLeader: boolean;
+  permissionStatus: DelegationPermissionStatus;
+  grantedAt?: string | null;
+  grantedBy?: { _id: string; name: string } | null;
+  revokedAt?: string | null;
+}
+
+export interface SubmissionApprovalRequestItem {
+  _id: string;
+  hackathon: string;
+  team: string;
+  submission: string;
+  roundNumber: number;
+  requestedBy: { _id: string; name: string; email: string } | string;
+  requestedByRole: string;
+  submissionVersion: number;
+  contentHash: string;
+  snapshot?: {
+    title?: string;
+    description?: string;
+    presentationFile?: PresentationFileMeta | null;
+    supportingDocuments?: SupportingDocumentMeta[];
+    externalReferences?: ExternalReferenceItem[];
+  };
+  status: ApprovalWorkflowStatus;
+  reviewedBy?: { _id: string; name: string; email: string } | string | null;
+  reviewedAt?: string | null;
+  rejectionReason?: string;
+  invalidationReason?: string;
+  submittedAt?: string | null;
+  referenceId?: string;
+  createdAt: string;
+}
+
+export interface SubmissionAuditEntry {
+  _id: string;
+  action: string;
+  userId: string;
+  userName: string;
+  userRoleAtTime: string;
+  roundNumber: number;
+  submissionVersion: number;
+  timestamp: string;
+  metadata?: Record<string, any>;
+}
+
+export interface Round1ReadinessItem {
+  key: string;
+  label: string;
+  status: "completed" | "pending" | "action_required" | "failed_validation";
+  details: string;
+  completed: boolean;
+}
+
 export interface RoundSubmissionItem {
   round?: string;
   roundNumber: number;
@@ -454,6 +591,13 @@ export interface RoundSubmissionItem {
   techStack?: string[];
   modelDetails?: string;
   attachments?: SubmissionAttachment[];
+  presentationFile?: PresentationFileMeta | null;
+  supportingDocuments?: SupportingDocumentMeta[];
+  externalReferences?: ExternalReferenceItem[];
+  referenceId?: string;
+  contentHash?: string;
+  submissionAttemptCount?: number;
+  approvalStatus?: ApprovalWorkflowStatus;
   status: string;
   qualificationStatus?: "pending" | "qualified" | "not_qualified";
   version: number;
@@ -483,6 +627,12 @@ export interface Submission {
   techStack?: string[];
   modelDetails?: string;
   attachments: SubmissionAttachment[];
+  presentationFile?: PresentationFileMeta | null;
+  supportingDocuments?: SupportingDocumentMeta[];
+  externalReferences?: ExternalReferenceItem[];
+  referenceId?: string;
+  contentHash?: string;
+  approvalStatus?: ApprovalWorkflowStatus;
   status: SubmissionStatus;
   eliminationReason?: string;
   organizerDecision?: "pending" | "advance" | "eliminate" | "manual_review";
@@ -902,6 +1052,12 @@ export interface SubmissionVersion {
   implementationApproach?: string;
   techStack?: string[];
   modelDetails?: string;
+  presentationFile?: PresentationFileMeta | null;
+  supportingDocuments?: SupportingDocumentMeta[];
+  externalReferences?: ExternalReferenceItem[];
+  referenceId?: string;
+  submissionRole?: "leader" | "delegated_member" | "member";
+  approvedBy?: { _id: string; name: string; email: string } | string | null;
   commitSha?: string;
   screeningResult?: any;
   originalityResult?: any;

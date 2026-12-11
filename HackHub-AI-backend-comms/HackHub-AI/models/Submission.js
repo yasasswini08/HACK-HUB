@@ -178,6 +178,35 @@ const submissionSchema = new mongoose.Schema(
           type: Number,
           default: 1,
         },
+        submissionAttemptCount: {
+          type: Number,
+          default: 0,
+        },
+        referenceId: {
+          type: String,
+          default: "",
+        },
+        contentHash: {
+          type: String,
+          default: "",
+        },
+        approvalStatus: {
+          type: String,
+          enum: ["draft", "awaiting_approval", "approved", "rejected", "submitted", "revoked"],
+          default: "draft",
+        },
+        presentationFile: {
+          type: mongoose.Schema.Types.Mixed,
+          default: null,
+        },
+        supportingDocuments: {
+          type: [mongoose.Schema.Types.Mixed],
+          default: [],
+        },
+        externalReferences: {
+          type: [mongoose.Schema.Types.Mixed],
+          default: [],
+        },
         submittedAt: {
           type: Date,
           default: null,
@@ -226,8 +255,9 @@ const submissionSchema = new mongoose.Schema(
     // ------------------------------------------
     description: {
       type: String,
-      required: [true, "Project description is required"],
+      required: false,
       trim: true,
+      default: "",
     },
 
     // ------------------------------------------
@@ -375,6 +405,94 @@ const submissionSchema = new mongoose.Schema(
       type: String,
       trim: true,
       default: "",
+    },
+
+    // ------------------------------------------
+    // PPT/PDF-First Presentation & Supporting Documents
+    // ------------------------------------------
+    presentationFile: {
+      fileId: { type: String, trim: true, default: "" },
+      originalName: { type: String, trim: true, default: "" },
+      storedName: { type: String, trim: true, default: "" },
+      mimeType: { type: String, trim: true, default: "" },
+      fileType: { type: String, enum: ["", "ppt", "pptx", "pdf"], default: "" },
+      sizeBytes: { type: Number, default: 0 },
+      sha256: { type: String, trim: true, default: "" },
+      uploadedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
+      uploadedAt: { type: Date, default: null },
+      extraction: {
+        status: {
+          type: String,
+          enum: ["pending", "completed", "partial", "failed", "unsupported_ocr"],
+          default: "pending",
+        },
+        pageCount: { type: Number, default: 0 },
+        charCount: { type: Number, default: 0 },
+        slideTitles: { type: [String], default: [] },
+        extractedText: { type: String, default: "" },
+        extractedPreview: { type: String, default: "" },
+        notesIncluded: { type: Boolean, default: false },
+        ocrRequired: { type: Boolean, default: false },
+        ocrAttempted: { type: Boolean, default: false },
+        warnings: { type: [String], default: [] },
+        errors: { type: [String], default: [] },
+        processedAt: { type: Date, default: null },
+      },
+    },
+
+    supportingDocuments: [
+      {
+        fileId: { type: String, trim: true, required: true },
+        originalName: { type: String, trim: true, required: true },
+        storedName: { type: String, trim: true, required: true },
+        mimeType: { type: String, trim: true, default: "" },
+        category: {
+          type: String,
+          enum: [
+            "architecture_diagram",
+            "technical_design",
+            "research_document",
+            "supporting_reference",
+            "other",
+          ],
+          default: "supporting_reference",
+        },
+        sizeBytes: { type: Number, default: 0 },
+        sha256: { type: String, trim: true, default: "" },
+        uploadedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
+        uploadedAt: { type: Date, default: Date.now },
+      },
+    ],
+
+    externalReferences: [
+      {
+        label: { type: String, trim: true, default: "" },
+        url: { type: String, trim: true, default: "" },
+        category: { type: String, trim: true, default: "reference" },
+      },
+    ],
+
+    referenceId: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+
+    contentHash: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+
+    approvalStatus: {
+      type: String,
+      enum: ["draft", "awaiting_approval", "approved", "rejected", "submitted", "revoked"],
+      default: "draft",
+    },
+
+    submissionLock: {
+      type: Boolean,
+      default: false,
     },
 
     // ------------------------------------------

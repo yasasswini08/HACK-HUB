@@ -31,11 +31,25 @@ const {
   getTeamSubmission,
   getHackathonSubmissions,
   getSubmissionHistory,
+  uploadPresentation,
+  removePresentation,
+  uploadSupportingDoc,
+  removeSupportingDoc,
+  downloadSubmissionFile,
+  getAccessRoster,
+  grantAccess,
+  revokeAccess,
+  getApprovalRequests,
+  requestApproval,
+  approveApprovalRequest,
+  rejectApprovalRequest,
+  getAuditTrail,
 } = require("../controllers/submissionController");
 
 // Import middleware
 const { protect } = require("../middleware/authMiddleware");
 const { authorize } = require("../middleware/roleMiddleware");
+const { parseMultipartUpload } = require("../middleware/uploadMiddleware");
 
 
 // =============================================
@@ -157,6 +171,101 @@ router.get(
   protect,
   authorize("student"),
   getMySubmission
+);
+
+// Presentation & Supporting Document Upload / Removal
+router.post(
+  "/presentation/:hackathonId",
+  protect,
+  authorize("student"),
+  parseMultipartUpload(),
+  uploadPresentation
+);
+
+router.delete(
+  "/presentation/:hackathonId",
+  protect,
+  authorize("student"),
+  removePresentation
+);
+
+router.post(
+  "/supporting/:hackathonId",
+  protect,
+  authorize("student"),
+  parseMultipartUpload(),
+  uploadSupportingDoc
+);
+
+router.delete(
+  "/supporting/:hackathonId/:fileId",
+  protect,
+  authorize("student"),
+  removeSupportingDoc
+);
+
+// Delegated Access & Team Leader Approval Workflows
+router.get(
+  "/:hackathonId/access",
+  protect,
+  authorize("student"),
+  getAccessRoster
+);
+
+router.post(
+  "/:hackathonId/access/grant",
+  protect,
+  authorize("student"),
+  grantAccess
+);
+
+router.post(
+  "/:hackathonId/access/revoke",
+  protect,
+  authorize("student"),
+  revokeAccess
+);
+
+router.get(
+  "/:hackathonId/approvals",
+  protect,
+  authorize("student"),
+  getApprovalRequests
+);
+
+router.post(
+  "/:hackathonId/approvals/request",
+  protect,
+  authorize("student"),
+  requestApproval
+);
+
+router.post(
+  "/:hackathonId/approvals/:requestId/approve",
+  protect,
+  authorize("student"),
+  approveApprovalRequest
+);
+
+router.post(
+  "/:hackathonId/approvals/:requestId/reject",
+  protect,
+  authorize("student"),
+  rejectApprovalRequest
+);
+
+// Authorized file preview / download (Student owner team, Organizer, Assigned Judge, Admin)
+router.get(
+  "/:hackathonId/files/:fileId",
+  protect,
+  downloadSubmissionFile
+);
+
+// Submission audit log
+router.get(
+  "/:hackathonId/audit/:teamId",
+  protect,
+  getAuditTrail
 );
 
 // GET /api/submissions/:hackathonId/team/:teamId

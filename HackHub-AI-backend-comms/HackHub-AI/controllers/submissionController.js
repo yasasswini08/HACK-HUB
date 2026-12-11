@@ -17,6 +17,9 @@
 // =============================================
 
 const submissionService = require("../services/submissionService");
+const authService = require("../services/submissionAuthorizationService");
+const Team = require("../models/Team");
+const Hackathon = require("../models/Hackathon");
 
 
 // =============================================
@@ -92,6 +95,7 @@ const submitProject = async (req, res) => {
       message: "Project submitted successfully. Your submission is now locked.",
       status: submission.status,          // "submitted"
       version: submission.version,        // Final version number
+      referenceId: submission.referenceId || "",
       submittedAt: submission.submittedAt, // Exact timestamp
       submission,
     });
@@ -153,9 +157,350 @@ const getMySubmission = async (req, res) => {
 // @route   GET /api/submissions/:hackathonId/team/:teamId
 // @access  Private — Organizer, Judge, or Team members
 // =============================================
+const uploadPresentation = async (req, res) => {
+  try {
+    const { hackathonId } = req.params;
+    const { roundNumber, roundId, title } = req.body || {};
+    const result = await submissionService.uploadPresentationFile(
+      hackathonId,
+      req.user._id,
+      req.uploadedFile,
+      { roundNumber, roundId, title }
+    );
+    res.status(200).json({
+      success: true,
+      message: "Idea presentation uploaded and validated successfully.",
+      presentationFile: result.presentationFile,
+      submission: result.submission,
+    });
+  } catch (error) {
+    const statusCode = error.statusCode || 500;
+    res.status(statusCode).json({
+      success: false,
+      message: error.message || "Failed to upload presentation file",
+    });
+  }
+};
+
+const removePresentation = async (req, res) => {
+  try {
+    const { hackathonId } = req.params;
+    const { roundNumber, roundId } = req.query || {};
+    const submission = await submissionService.removePresentationFile(
+      hackathonId,
+      req.user._id,
+      { roundNumber, roundId }
+    );
+    res.status(200).json({
+      success: true,
+      message: "Presentation file removed successfully.",
+      submission,
+    });
+  } catch (error) {
+    const statusCode = error.statusCode || 500;
+    res.status(statusCode).json({
+      success: false,
+      message: error.message || "Failed to remove presentation file",
+    });
+  }
+};
+
+const uploadSupportingDoc = async (req, res) => {
+  try {
+    const { hackathonId } = req.params;
+    const { roundNumber, roundId, category, title } = req.body || {};
+    const result = await submissionService.uploadSupportingDocument(
+      hackathonId,
+      req.user._id,
+      req.uploadedFile,
+      { roundNumber, roundId, category, title }
+    );
+    res.status(200).json({
+      success: true,
+      message: "Supporting document uploaded successfully.",
+      document: result.document,
+      submission: result.submission,
+    });
+  } catch (error) {
+    const statusCode = error.statusCode || 500;
+    res.status(statusCode).json({
+      success: false,
+      message: error.message || "Failed to upload supporting document",
+    });
+  }
+};
+
+const removeSupportingDoc = async (req, res) => {
+  try {
+    const { hackathonId, fileId } = req.params;
+    const { roundNumber, roundId } = req.query || {};
+    const submission = await submissionService.removeSupportingDocument(
+      hackathonId,
+      req.user._id,
+      fileId,
+      { roundNumber, roundId }
+    );
+    res.status(200).json({
+      success: true,
+      message: "Supporting document removed successfully.",
+      submission,
+    });
+  } catch (error) {
+    const statusCode = error.statusCode || 500;
+    res.status(statusCode).json({
+      success: false,
+      message: error.message || "Failed to remove supporting document",
+    });
+  }
+};
+
+const downloadSubmissionFile = async (req, res) => {
+  try {
+    const { hackathonId, fileId } = req.params;
+    const mode = req.query.mode === "preview" ? "inline" : "attachment";
+    const fileData = await submissionService.getAuthorizedSubmissionFile(
+      hackathonId,
+      fileId,
+      req.user
+    );
+
+    const safeFilename = encodeURIComponent(fileData.originalName || "submission-file");
+    res.setHeader("Content-Type", fileData.mimeType || "application/octet-stream");
+    res.setHeader("Content-Length", String(fileData.sizeBytes));
+    res.setHeader("Content-Disposition", `${mode}; filename*=UTF-8''${safeFilename}`);
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Content-Security-Policy", "sandbox");
+    res.status(200).send(fileData.buffer);
+  } catch (error) {
+    const statusCode = error.statusCode || 500;
+    res.status(statusCode).json({
+      success: false,
+      message: error.message || "Failed to retrieve submission file",
+    });
+  }
+};
+
+const getAccessRoster = async (req, res) => {
+  try {
+    const { hackathonId } = req.params;
+    const roundNumber = Number(req.query.roundNumber || 1);
+    const data = await authService.getTeamAccessRoster(
+      hackathonId,
+      req.user._id,
+      roundNumber
+    );
+    res.status(200).json({ success: true, ...data });
+  } catch (error) {
+    const statusCode = error.statusCode || 500;
+    res.status(statusCode).json({
+      success: false,
+      message: error.message || "Failed to load team submission access roster",
+    });
+  }
+};
+
+const grantAccess = async (req, res) => {
+  try {
+    const { hackathonId } = req.params;
+    const { memberId, roundNumber = 1 } = req.body || {};
+    const delegation = await authService.grantDelegatedAccess({
+      hackathonId,
+      memberId,
+      actorId: req.user._id,
+      roundNumber,
+    });
+    res.status(200).json({
+      success: true,
+      message: "Delegated submission access granted.",
+      delegation,
+    });
+  } catch (error) {
+    const statusCode = error.statusCode || 500;
+    res.status(statusCode).json({
+      success: false,
+      message: error.message || "Failed to grant submission access",
+    });
+  }
+};
+
+const revokeAccess = async (req, res) => {
+  try {
+    const { hackathonId } = req.params;
+    const { memberId, roundNumber = 1, reason = "" } = req.body || {};
+    const delegation = await authService.revokeDelegatedAccess({
+      hackathonId,
+      memberId,
+      actorId: req.user._id,
+      roundNumber,
+      reason,
+    });
+    res.status(200).json({
+      success: true,
+      message: "Delegated submission access revoked.",
+      delegation,
+    });
+  } catch (error) {
+    const statusCode = error.statusCode || 500;
+    res.status(statusCode).json({
+      success: false,
+      message: error.message || "Failed to revoke submission access",
+    });
+  }
+};
+
+const getApprovalRequests = async (req, res) => {
+  try {
+    const { hackathonId } = req.params;
+    const roundNumber = Number(req.query.roundNumber || 1);
+    const data = await authService.listApprovalRequests(
+      hackathonId,
+      req.user._id,
+      roundNumber
+    );
+    res.status(200).json({ success: true, ...data });
+  } catch (error) {
+    const statusCode = error.statusCode || 500;
+    res.status(statusCode).json({
+      success: false,
+      message: error.message || "Failed to load approval requests",
+    });
+  }
+};
+
+const requestApproval = async (req, res) => {
+  try {
+    const { hackathonId } = req.params;
+    const roundNumber = Number(req.body?.roundNumber || 1);
+    const requestDoc = await authService.createApprovalRequest({
+      hackathonId,
+      actorId: req.user._id,
+      roundNumber,
+      runWindowCheckFn: submissionService.evaluateSubmissionAvailability,
+    });
+    res.status(201).json({
+      success: true,
+      message: "Approval request sent to your Team Leader.",
+      approvalRequest: requestDoc,
+    });
+  } catch (error) {
+    const statusCode = error.statusCode || 500;
+    res.status(statusCode).json({
+      success: false,
+      message: error.message || "Failed to request approval",
+    });
+  }
+};
+
+const approveApprovalRequest = async (req, res) => {
+  try {
+    const { hackathonId, requestId } = req.params;
+    const approvalRequest = await authService.reviewApprovalRequest({
+      hackathonId,
+      requestId,
+      actorId: req.user._id,
+      decision: "approve",
+      runWindowCheckFn: submissionService.evaluateSubmissionAvailability,
+    });
+    res.status(200).json({
+      success: true,
+      message: "Submission version approved. The delegated member may now submit.",
+      approvalRequest,
+    });
+  } catch (error) {
+    const statusCode = error.statusCode || 500;
+    res.status(statusCode).json({
+      success: false,
+      message: error.message || "Failed to approve submission request",
+    });
+  }
+};
+
+const rejectApprovalRequest = async (req, res) => {
+  try {
+    const { hackathonId, requestId } = req.params;
+    const { reason } = req.body || {};
+    const approvalRequest = await authService.reviewApprovalRequest({
+      hackathonId,
+      requestId,
+      actorId: req.user._id,
+      decision: "reject",
+      reason,
+      runWindowCheckFn: submissionService.evaluateSubmissionAvailability,
+    });
+    res.status(200).json({
+      success: true,
+      message: "Submission approval request rejected with feedback.",
+      approvalRequest,
+    });
+  } catch (error) {
+    const statusCode = error.statusCode || 500;
+    res.status(statusCode).json({
+      success: false,
+      message: error.message || "Failed to reject submission request",
+    });
+  }
+};
+
+const getAuditTrail = async (req, res) => {
+  try {
+    const { hackathonId, teamId } = req.params;
+    const roundNumber = req.query.roundNumber ? Number(req.query.roundNumber) : null;
+    const logs = await authService.getSubmissionAuditTrail(
+      hackathonId,
+      teamId,
+      req.user,
+      roundNumber
+    );
+    res.status(200).json({
+      success: true,
+      count: logs.length,
+      logs,
+    });
+  } catch (error) {
+    const statusCode = error.statusCode || 500;
+    res.status(statusCode).json({
+      success: false,
+      message: error.message || "Failed to load submission audit trail",
+    });
+  }
+};
+
 const getTeamSubmission = async (req, res) => {
   try {
     const { hackathonId, teamId } = req.params;
+    const role = req.user?.role;
+    const userIdStr = String(req.user?._id || "");
+
+    if (role === "student") {
+      const team = await Team.findOne({ _id: teamId, hackathon: hackathonId }).select("members leader").lean();
+      const isMember =
+        team &&
+        ((team.members || []).some((m) => String(m) === userIdStr) ||
+          String(team.leader || "") === userIdStr);
+      if (!isMember) {
+        return res.status(403).json({
+          success: false,
+          message: "Forbidden: you cannot access another team's submission.",
+        });
+      }
+    } else if (role === "organizer") {
+      const h = await Hackathon.findById(hackathonId).select("organizer").lean();
+      if (!h || String(h.organizer) !== userIdStr) {
+        return res.status(403).json({
+          success: false,
+          message: "Forbidden: not the organizer of this hackathon.",
+        });
+      }
+    } else if (role === "judge") {
+      const h = await Hackathon.findById(hackathonId).select("assignedJudges").lean();
+      if (!h || !(h.assignedJudges || []).some((j) => String(j) === userIdStr)) {
+        return res.status(403).json({
+          success: false,
+          message: "Forbidden: not assigned to evaluate this hackathon.",
+        });
+      }
+    }
+
     const Submission = require("../models/Submission");
     const submission = await Submission.findOne({
       hackathon: hackathonId,
@@ -212,6 +557,20 @@ const getHackathonSubmissions = async (req, res) => {
 const getSubmissionHistory = async (req, res) => {
   try {
     const { hackathonId, teamId } = req.params;
+    if (req.user?.role === "student") {
+      const team = await Team.findOne({ _id: teamId, hackathon: hackathonId }).select("members leader").lean();
+      const userIdStr = String(req.user?._id || "");
+      const isMember =
+        team &&
+        ((team.members || []).some((m) => String(m) === userIdStr) ||
+          String(team.leader || "") === userIdStr);
+      if (!isMember) {
+        return res.status(403).json({
+          success: false,
+          message: "Forbidden: you cannot access another team's submission history.",
+        });
+      }
+    }
     const history = await submissionService.getSubmissionHistory(hackathonId, teamId);
     res.status(200).json({
       success: true,
@@ -235,5 +594,18 @@ module.exports = {
   getTeamSubmission,
   getHackathonSubmissions,
   getSubmissionHistory,
+  uploadPresentation,
+  removePresentation,
+  uploadSupportingDoc,
+  removeSupportingDoc,
+  downloadSubmissionFile,
+  getAccessRoster,
+  grantAccess,
+  revokeAccess,
+  getApprovalRequests,
+  requestApproval,
+  approveApprovalRequest,
+  rejectApprovalRequest,
+  getAuditTrail,
 };
 

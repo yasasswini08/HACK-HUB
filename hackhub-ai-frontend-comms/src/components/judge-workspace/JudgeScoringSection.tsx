@@ -46,6 +46,7 @@ import { Dialog } from "@/components/ui/Dialog";
 import { StatusBadge } from "@/components/common/StatusBadge";
 import { useHackathonTeams } from "@/hooks/useTeams";
 import { useTeamSubmission } from "@/hooks/useSubmissions";
+import { submissionsApi } from "@/api/submissions";
 import {
   useJudgmentsForRound,
   useCreateJudgment,
@@ -1085,7 +1086,42 @@ export function JudgeScoringSection({
                         <span className="text-xs font-medium text-slate-600">
                           Pitch Deck / Presentation
                         </span>
-                        {subData?.submission?.pitchDeckUrl ||
+                        {subData?.submission?.presentationFile?.fileId ? (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                const pf = subData.submission!.presentationFile!;
+                                const blob = await submissionsApi.fetchSubmissionFileBlob(
+                                  hackathonId,
+                                  pf.fileId,
+                                  "download"
+                                );
+                                const url = URL.createObjectURL(blob);
+                                const a = document.createElement("a");
+                                a.href = url;
+                                a.download = pf.originalName;
+                                document.body.appendChild(a);
+                                a.click();
+                                a.remove();
+                                setTimeout(() => URL.revokeObjectURL(url), 1000);
+                              } catch (err) {
+                                toast(err instanceof Error ? err.message : "Failed to download file", "error");
+                              }
+                            }}
+                            className="w-full flex items-center justify-between p-2 rounded-lg border border-emerald-300 bg-emerald-50/60 hover:bg-emerald-100/70 transition-colors text-xs font-medium text-slate-800 text-left"
+                          >
+                            <div className="flex items-center gap-2 min-w-0 pr-1">
+                              <FileText className="h-4 w-4 text-emerald-600 shrink-0" />
+                              <span className="truncate">
+                                {subData.submission.presentationFile.originalName}
+                              </span>
+                            </div>
+                            <span className="text-[10px] font-mono font-bold text-emerald-800 shrink-0">
+                              Download {subData.submission.presentationFile.fileType?.toUpperCase()}
+                            </span>
+                          </button>
+                        ) : subData?.submission?.pitchDeckUrl ||
                         subData?.submission?.presentationLink ? (
                           <a
                             href={

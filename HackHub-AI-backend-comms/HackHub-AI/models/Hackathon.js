@@ -650,6 +650,22 @@ const hackathonSchema = new mongoose.Schema(
       type: Number,
       default: 0,
     },
+
+    // ------------------------------------------
+    // submissionConfig: Configurable submission
+    // rules enforced server-side (title length,
+    // allowed presentation formats, max file sizes).
+    // ------------------------------------------
+    submissionConfig: {
+      maxTitleLength: { type: Number, default: 120, min: 20, max: 300 },
+      maxFileSizeMb: { type: Number, default: 25, min: 1, max: 100 },
+      allowedFileTypes: {
+        type: [String],
+        default: ["ppt", "pptx", "pdf"],
+      },
+      maxSupportingFiles: { type: Number, default: 5, min: 1, max: 20 },
+      maxSupportingFileSizeMb: { type: Number, default: 15, min: 1, max: 50 },
+    },
   },
 
   // Automatically adds createdAt and updatedAt fields

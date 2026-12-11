@@ -49,7 +49,8 @@ const submissionVersionSchema = new mongoose.Schema(
     description: {
       type: String,
       trim: true,
-      required: true,
+      required: false,
+      default: "",
     },
     githubLink: {
       type: String,
@@ -125,6 +126,38 @@ const submissionVersionSchema = new mongoose.Schema(
       type: String,
       trim: true,
       default: "",
+    },
+    presentationFile: {
+      type: mongoose.Schema.Types.Mixed,
+      default: null,
+    },
+    supportingDocuments: {
+      type: [mongoose.Schema.Types.Mixed],
+      default: [],
+    },
+    externalReferences: {
+      type: [mongoose.Schema.Types.Mixed],
+      default: [],
+    },
+    referenceId: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+    contentHash: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+    approvedBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      default: null,
+    },
+    submissionRole: {
+      type: String,
+      enum: ["leader", "delegated_member", "member"],
+      default: "leader",
     },
     commitSha: {
       type: String,

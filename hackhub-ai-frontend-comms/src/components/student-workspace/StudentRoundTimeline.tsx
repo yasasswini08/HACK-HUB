@@ -420,6 +420,13 @@ interface StudentReadinessChecklistCardProps {
     coreInnovation?: string;
   };
   selectedRoundNumber?: number;
+  round1Readiness?: {
+    completedCount: number;
+    totalCount: number;
+    percentage: number;
+    isReady: boolean;
+    items: import("@/types").Round1ReadinessItem[];
+  } | null;
 }
 
 export function StudentReadinessChecklistCard({
@@ -427,36 +434,44 @@ export function StudentReadinessChecklistCard({
   submission,
   form,
   selectedRoundNumber = 1,
+  round1Readiness,
 }: StudentReadinessChecklistCardProps) {
-  const memberCount = (team?.members?.length || 0) + ((team as any)?.leader ? 1 : 0);
-  const isTeamFormed = !!team && memberCount >= 1;
-  const hasProblemStatement =
-    !!team?.assignedProblem ||
-    !!form.problemStatementText?.trim() ||
-    !!(submission as any)?.problemStatementText;
+  const memberCount = team?.members?.length || 0;
   const hasTitle =
     !!form.title?.trim() || !!(submission as any)?.title || !!(submission as any)?.projectTitle;
   const hasDescription = !!form.description?.trim() || !!submission?.description;
-  const hasSolution =
-    !!form.proposedSolution?.trim() ||
-    !!(submission as any)?.proposedSolution ||
-    hasDescription;
-  const hasInnovation =
-    !!form.coreInnovation?.trim() ||
-    !!(submission as any)?.coreInnovation ||
-    hasDescription;
   const hasRepo = !!form.githubLink?.trim() || !!submission?.githubLink;
   const hasDemo = !!form.demoLink?.trim() || !!submission?.demoLink;
 
-  // Round 1 Checklist is idea-focused, later rounds include technical deliverables
-  const checklist =
-    selectedRoundNumber === 1
+  const statusLabelMap: Record<string, string> = {
+    completed: "Completed",
+    pending: "Pending",
+    action_required: "Action Required",
+    failed_validation: "Failed Validation",
+  };
+
+  // For Round 1, bind directly to authoritative backend readiness state
+  const r1BackendItems = round1Readiness?.items || [];
+  const checklist: Array<{
+    label: string;
+    value: string;
+    completed: boolean;
+    status?: "completed" | "pending" | "action_required" | "failed_validation";
+  }> =
+    selectedRoundNumber === 1 && r1BackendItems.length > 0
+      ? r1BackendItems.map((item) => ({
+          label: item.label,
+          value: statusLabelMap[item.status] || item.details,
+          completed: item.completed,
+          status: item.status,
+        }))
+      : selectedRoundNumber === 1
       ? [
-          { label: "Team Formed", value: `${memberCount} members`, completed: isTeamFormed },
-          { label: "Problem Statement Reviewed", value: "", completed: hasProblemStatement },
-          { label: "Project Title", value: hasTitle ? "Ready" : "Pending", completed: hasTitle },
-          { label: "Idea Summary & Proposed Solution", value: hasSolution ? "Ready" : "Pending", completed: hasSolution },
-          { label: "Core Innovation & Expected Impact", value: hasInnovation ? "Ready" : "Pending", completed: hasInnovation },
+          { label: "Team Formation Completed", value: team && memberCount >= 1 ? "Completed" : "Action Required", completed: !!team && memberCount >= 1, status: team && memberCount >= 1 ? "completed" : "action_required" },
+          { label: "Project Title Added", value: hasTitle ? "Completed" : "Pending", completed: hasTitle, status: hasTitle ? "completed" : "pending" },
+          { label: "Idea Presentation Uploaded", value: submission?.presentationFile?.fileId ? "Completed" : "Action Required", completed: !!submission?.presentationFile?.fileId, status: submission?.presentationFile?.fileId ? "completed" : "action_required" },
+          { label: "Presentation Format Validated", value: submission?.presentationFile?.fileId ? "Completed" : "Pending", completed: !!submission?.presentationFile?.fileId, status: submission?.presentationFile?.fileId ? "completed" : "pending" },
+          { label: "Submission Authorization Valid", value: "Pending", completed: false, status: "pending" },
         ]
       : selectedRoundNumber === 2
       ? [
@@ -502,20 +517,30 @@ export function StudentReadinessChecklistCard({
       {/* Checklist items */}
       <div className="space-y-2 pt-1 text-xs">
         {checklist.map((item, i) => (
-          <div key={i} className="flex items-center justify-between text-slate-700">
-            <span className="flex items-center gap-2 font-semibold">
+          <div key={i} className="flex items-center justify-between gap-2 text-slate-700">
+            <span className="flex items-center gap-2 font-semibold min-w-0">
               {item.completed ? (
                 <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
+              ) : item.status === "failed_validation" ? (
+                <AlertCircle className="h-4 w-4 text-rose-600 shrink-0" />
+              ) : item.status === "action_required" ? (
+                <Clock className="h-4 w-4 text-amber-600 shrink-0" />
               ) : (
                 <Circle className="h-4 w-4 text-slate-400 shrink-0" />
               )}
-              {item.label}
+              <span className="truncate">{item.label}</span>
             </span>
             {item.value && (
               <span
                 className={cn(
-                  "text-[11px] font-bold font-mono",
-                  item.completed ? "text-emerald-700" : "text-slate-400"
+                  "text-[10px] font-bold font-mono shrink-0 px-1.5 py-0.5 rounded",
+                  item.completed
+                    ? "text-emerald-700 bg-emerald-50"
+                    : item.status === "failed_validation"
+                    ? "text-rose-700 bg-rose-50"
+                    : item.status === "action_required"
+                    ? "text-amber-800 bg-amber-50"
+                    : "text-slate-500 bg-slate-100"
                 )}
               >
                 {item.value}

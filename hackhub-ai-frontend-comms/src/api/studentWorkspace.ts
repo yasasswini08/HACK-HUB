@@ -104,6 +104,13 @@ export interface StudentWorkspaceData {
     endDate?: string;
     deliveryMode?: "online" | "offline" | "hybrid";
     hackathonType?: string;
+    submissionConfig?: {
+      maxTitleLength?: number;
+      maxFileSizeMb?: number;
+      allowedFileTypes?: ("ppt" | "pptx" | "pdf")[];
+      maxSupportingFiles?: number;
+      maxSupportingFileSizeMb?: number;
+    };
     venue?: string;
     physicalEventDetails?: {
       venueName?: string;
@@ -177,6 +184,7 @@ export interface StudentWorkspaceData {
   submission: {
     _id: string;
     status: "draft" | "submitted" | "under_review" | "locked" | "eliminated" | "advanced";
+    title?: string;
     projectTitle: string;
     description: string;
     githubLink?: string;
@@ -188,6 +196,12 @@ export interface StudentWorkspaceData {
     roundNumber?: number;
     round?: string;
     roundSubmissions?: import("@/types").RoundSubmissionItem[];
+    presentationFile?: import("@/types").PresentationFileMeta | null;
+    supportingDocuments?: import("@/types").SupportingDocumentMeta[];
+    externalReferences?: import("@/types").ExternalReferenceItem[];
+    referenceId?: string;
+    contentHash?: string;
+    approvalStatus?: import("@/types").ApprovalWorkflowStatus;
     eliminationReason?: string;
     submittedAt?: string;
     createdAt?: string;
@@ -256,6 +270,29 @@ export interface StudentWorkspaceData {
   lifecycleStages: WorkspaceLifecycleStage[];
   isLeader?: boolean;
   resolvedLeaderUser?: any;
+  submissionAuthorization?: {
+    isLeader: boolean;
+    isDelegated: boolean;
+    leaderId: string;
+    leaderName: string;
+    delegationStatus: "leader" | "no_access" | "granted" | "revoked";
+    effectiveRole: "team_leader" | "delegated_member" | "team_member";
+    canEditDraft: boolean;
+    canUploadFiles: boolean;
+    canSubmitDirectly: boolean;
+    canGrantAccess: boolean;
+    canRevokeAccess: boolean;
+    canRequestApproval: boolean;
+    canApproveRequests: boolean;
+    latestApprovalRequest?: import("@/types").SubmissionApprovalRequestItem | null;
+  } | null;
+  round1Readiness?: {
+    completedCount: number;
+    totalCount: number;
+    percentage: number;
+    isReady: boolean;
+    items: import("@/types").Round1ReadinessItem[];
+  } | null;
 }
 
 export interface AssistantResponse {

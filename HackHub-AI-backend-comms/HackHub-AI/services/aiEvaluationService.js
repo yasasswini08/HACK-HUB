@@ -532,14 +532,37 @@ const runEvaluationForTeam = async (team, submission, reviewRound) => {
       (r) => r.roundNumber === reviewRound.roundNumber || String(r.round) === String(reviewRound._id)
     );
 
+    const activePresFile = roundSub?.presentationFile?.storedName
+      ? roundSub.presentationFile
+      : submission.presentationFile;
+
+    let presentationExtractedText = activePresFile?.extraction?.extractedText || "";
+    let presentationBytesBase64 = "";
+    let presentationFormat = activePresFile?.fileType || "";
+    if (activePresFile?.storedName) {
+      try {
+        const { readSubmissionFileBuffer } = require("../utils/submissionFileStorage");
+        const buf = await readSubmissionFileBuffer(
+          String(reviewRound.hackathon),
+          String(team._id),
+          activePresFile.storedName
+        );
+        if (buf && buf.length <= 20 * 1024 * 1024) {
+          presentationBytesBase64 = buf.toString("base64");
+        }
+      } catch (fileReadErr) {
+        console.warn(`[aiEvaluationService] Presentation file read note: ${fileReadErr.message}`);
+      }
+    }
+
     const submissionPayload = {
       title: submission.title,
-      description: submission.description,
+      description: [submission.description || "", presentationExtractedText].filter(Boolean).join("\n\n"),
       githubLink: submission.githubLink || "",
       demoLink: submission.demoLink || "",
       presentationLink: submission.presentationLink || "",
       videoLink: submission.videoLink || "",
-      readmeContent: submission.description || "",
+      readmeContent: [submission.description || "", presentationExtractedText].filter(Boolean).join("\n\n"),
       files: repoFiles,
       problemStatementText: roundSub?.problemStatementText || submission.problemStatementText || "",
       proposedSolution: roundSub?.proposedSolution || submission.proposedSolution || "",
@@ -551,6 +574,13 @@ const runEvaluationForTeam = async (team, submission, reviewRound) => {
       pitchDeckUrl: roundSub?.pitchDeckUrl || submission.pitchDeckUrl || submission.presentationLink || "",
       ideaDocumentUrl: roundSub?.ideaDocumentUrl || submission.ideaDocumentUrl || "",
       architectureDocumentUrl: roundSub?.architectureDocumentUrl || submission.architectureDocumentUrl || "",
+      presentationFormat,
+      presentationExtractedText,
+      presentationFileName: activePresFile?.originalName || "",
+      presentationExtractionStatus: activePresFile?.extraction?.status || "",
+      ...(presentationFormat === "pptx" && presentationBytesBase64 ? { pptx_bytes_b64: presentationBytesBase64 } : {}),
+      ...(presentationFormat === "pdf" && presentationBytesBase64 ? { pdf_bytes_b64: presentationBytesBase64 } : {}),
+      ...(presentationFormat === "ppt" && presentationBytesBase64 ? { ppt_bytes_b64: presentationBytesBase64 } : {}),
     };
 
     // Resolve evaluation criteria: prioritize problem-statement-specific criteria if defined, else round criteria

@@ -25,6 +25,12 @@ const Message = require("../models/Message");
 const User = require("../models/User");
 const resultsService = require("./resultsService");
 const { evaluateSubmissionAvailability } = require("./submissionService");
+const {
+  resolveActorPermission,
+  computeRound1Readiness,
+} = require("./submissionAuthorizationService");
+const SubmissionDelegation = require("../models/SubmissionDelegation");
+const SubmissionApprovalRequest = require("../models/SubmissionApprovalRequest");
 const { computeRegistrationStatus } = require("../utils/registrationTiming");
 const { generateUniqueInviteCode } = require("../utils/inviteCodeGenerator");
 
@@ -296,6 +302,8 @@ const getWorkspaceData = async (hackathonId, studentId) => {
   let myResult = null;
   let announcements = [];
   let judgeConversations = [];
+  let submissionAuthorization = null;
+  let latestApprovalRequest = null;
 
   const teamQueries = [];
 
@@ -304,6 +312,16 @@ const getWorkspaceData = async (hackathonId, studentId) => {
       Submission.findOne({ hackathon: hackathonId, team: team._id }).lean().then((sub) => {
         submission = sub;
       })
+    );
+    teamQueries.push(
+      SubmissionApprovalRequest.findOne({ hackathon: hackathonId, team: team._id, roundNumber: 1 })
+        .sort({ createdAt: -1 })
+        .populate("requestedBy", "name email")
+        .populate("reviewedBy", "name email")
+        .lean()
+        .then((reqDoc) => {
+          latestApprovalRequest = reqDoc;
+        })
     );
 
     teamQueries.push(
@@ -368,6 +386,23 @@ const getWorkspaceData = async (hackathonId, studentId) => {
   }
 
   await Promise.all(teamQueries);
+
+  if (team) {
+    submissionAuthorization = await resolveActorPermission(
+      hackathonId,
+      team,
+      studentId,
+      1
+    );
+  }
+
+  const stripStoredPathFromPres = (pf) => {
+    if (!pf || !pf.fileId) return null;
+    const { storedName, ...safe } = pf;
+    return safe;
+  };
+  const stripStoredPathFromDocs = (docs = []) =>
+    (Array.isArray(docs) ? docs : []).map(({ storedName, ...safe }) => safe);
 
   // 5. Determine assigned Problem Statement
   let assignedProblem = null;
@@ -702,6 +737,28 @@ const getWorkspaceData = async (hackathonId, studentId) => {
   // Sort descending by timestamp
   activityEvents.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
 
+  const round1Readiness = team
+    ? computeRound1Readiness({
+        hackathon,
+        team,
+        submission,
+        actorPermission: submissionAuthorization,
+        latestApprovalRequest,
+      })
+    : null;
+
+  const submissionConfig = {
+    maxTitleLength: hackathon.submissionConfig?.maxTitleLength || 120,
+    maxFileSizeMb: hackathon.submissionConfig?.maxFileSizeMb || 25,
+    allowedFileTypes:
+      Array.isArray(hackathon.submissionConfig?.allowedFileTypes) &&
+      hackathon.submissionConfig.allowedFileTypes.length > 0
+        ? hackathon.submissionConfig.allowedFileTypes
+        : ["ppt", "pptx", "pdf"],
+    maxSupportingFiles: hackathon.submissionConfig?.maxSupportingFiles || 5,
+    maxSupportingFileSizeMb: hackathon.submissionConfig?.maxSupportingFileSizeMb || 15,
+  };
+
   // Return full aggregated workspace payload
   return {
     success: true,
@@ -720,6 +777,7 @@ const getWorkspaceData = async (hackathonId, studentId) => {
         registrationFee: hackathon.registrationFee,
         registrationStatus: regStatus,
         submissionStatus: hackathon.submissionStatus,
+        submissionConfig,
         lifecycleStage: stage,
         lifecycleStageEnteredAt: hackathon.lifecycleStageEnteredAt,
         hackathonStart: hackathon.hackathonStart,
@@ -769,6 +827,13 @@ const getWorkspaceData = async (hackathonId, studentId) => {
           }
         : null,
       isLeader: Boolean(isLeader),
+      submissionAuthorization: submissionAuthorization
+        ? {
+            ...submissionAuthorization,
+            latestApprovalRequest,
+          }
+        : null,
+      round1Readiness,
       problem: formatStudentWorkspaceProblem(assignedProblem),
       submission: submission
         ? {
@@ -790,11 +855,21 @@ const getWorkspaceData = async (hackathonId, studentId) => {
             implementationApproach: submission.implementationApproach || "",
             modelDetails: submission.modelDetails || "",
             attachments: submission.attachments || [],
+            presentationFile: stripStoredPathFromPres(submission.presentationFile),
+            supportingDocuments: stripStoredPathFromDocs(submission.supportingDocuments),
+            externalReferences: submission.externalReferences || [],
+            referenceId: submission.referenceId || "",
+            contentHash: submission.contentHash || "",
+            approvalStatus: submission.approvalStatus || "draft",
             status: submission.status,
             version: submission.version,
             round: submission.round,
             roundNumber: submission.roundNumber || 1,
-            roundSubmissions: submission.roundSubmissions || [],
+            roundSubmissions: (submission.roundSubmissions || []).map((rs) => ({
+              ...rs,
+              presentationFile: stripStoredPathFromPres(rs.presentationFile),
+              supportingDocuments: stripStoredPathFromDocs(rs.supportingDocuments),
+            })),
             submittedAt: submission.submittedAt,
             createdAt: submission.createdAt,
             updatedAt: submission.updatedAt,

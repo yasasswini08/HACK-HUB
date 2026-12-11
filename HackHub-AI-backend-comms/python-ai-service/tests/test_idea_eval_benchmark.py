@@ -60,17 +60,36 @@ class TestSubmissionExtractor(unittest.TestCase):
     def setUp(self):
         self.extractor = SubmissionExtractor()
 
-    def test_pdf_rejection(self):
-        """PDF format must be explicitly rejected for Idea Submission evaluation."""
+    def test_pdf_extraction_and_graceful_handling(self):
+        """PDF format is accepted and handles selectable text, encrypted, and scanned PDFs without auto-rejecting."""
+        # Minimal valid PDF stream with selectable text
+        stream_body = b"BT /F1 12 Tf 72 720 Td (Solar Microgrid Monitoring Solution) Tj ET"
+        minimal_pdf = (
+            b"%PDF-1.4\n"
+            b"1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n"
+            b"2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n"
+            b"3 0 obj << /Type /Page /Parent 2 0 R /Contents 4 0 R >> endobj\n"
+            b"4 0 obj << /Length " + str(len(stream_body)).encode() + b" >>\nstream\n" +
+            stream_body + b"\nendstream\nendobj\n%%EOF"
+        )
         sub = {
-            "title": "My Proposal",
-            "description": "Here is our idea in PDF format.",
-            "presentationLink": "https://hackhub.storage/proposals/team-101.pdf",
+            "title": "My PDF Proposal",
+            "description": "Additional context.",
+            "pdf_bytes": minimal_pdf,
         }
         result = self.extractor.extract(sub, submission_format="pdf")
-        self.assertFalse(result.success)
-        self.assertEqual(result.format_type, "rejected")
-        self.assertTrue(any("PDF format is not accepted" in err for err in result.extraction_errors))
+        self.assertTrue(result.success)
+        self.assertEqual(result.format_type, "pdf")
+        self.assertIn("Solar Microgrid Monitoring Solution", result.full_text)
+
+        # Password-protected / encrypted PDF must warn gracefully without rejecting
+        encrypted_pdf = b"%PDF-1.4\n1 0 obj << /Encrypt 2 0 R >> endobj\n%%EOF"
+        enc_res = self.extractor.extract(
+            {"title": "Encrypted Deck", "pdf_bytes": encrypted_pdf},
+            submission_format="pdf",
+        )
+        self.assertTrue(enc_res.success)
+        self.assertTrue(any("encrypted" in w.lower() or "password" in w.lower() for w in enc_res.extraction_warnings))
 
     def test_text_pitch_extraction(self):
         """Text pitch must be extracted with proper passage segmentation."""

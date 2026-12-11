@@ -42,6 +42,10 @@ export function WorkspaceSidebar({
   const announcementsCount = workspaceData?.announcements?.length || 0;
   const teamStatus = workspaceData?.team ? "Ready" : "Pending";
   const submissionStatus = workspaceData?.submission?.status;
+  const authInfo = workspaceData?.submissionAuthorization;
+  const isTeamLeader = Boolean(authInfo?.isLeader ?? workspaceData?.isLeader ?? workspaceData?.team?.isLeader);
+  const isDelegatedMember = Boolean(!isTeamLeader && authInfo?.isDelegated);
+  const leaderName = authInfo?.leaderName || workspaceData?.team?.leader?.name || "Team Leader";
 
   const navItems = [
     {
@@ -201,11 +205,40 @@ export function WorkspaceSidebar({
           </div>
           <div className="flex flex-wrap items-center gap-1.5 pt-1">
             <span className="inline-flex items-center gap-1 rounded-full border border-emerald-300 bg-emerald-50 px-2.5 py-0.5 text-[10px] font-bold text-emerald-700">
-              ➜ Active
+              Active
             </span>
-            <span className="inline-flex items-center gap-1 rounded-full border border-amber-300 bg-amber-50 px-2.5 py-0.5 text-[10px] font-bold text-amber-800">
-              👑 Team Leader
+            <span
+              className={cn(
+                "inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[10px] font-bold",
+                isTeamLeader
+                  ? "border-amber-300 bg-amber-50 text-amber-800"
+                  : isDelegatedMember
+                  ? "border-blue-300 bg-blue-50 text-blue-800"
+                  : "border-slate-300 bg-slate-100 text-slate-700"
+              )}
+            >
+              {isTeamLeader
+                ? "Team Leader"
+                : isDelegatedMember
+                ? "Delegated Submitter"
+                : "Team Member"}
             </span>
+          </div>
+          <div className="border-t border-slate-100 pt-2 text-[11px] space-y-1">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-slate-500 font-medium">Permission:</span>
+              <span className="font-bold text-[var(--hackhub-ink)]">
+                {isTeamLeader
+                  ? "Direct Submit"
+                  : isDelegatedMember
+                  ? "Draft + Approval Req."
+                  : "View Only"}
+              </span>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-slate-500 font-medium">Leader:</span>
+              <span className="font-semibold text-slate-700 truncate">{leaderName}</span>
+            </div>
           </div>
         </div>
       )}
