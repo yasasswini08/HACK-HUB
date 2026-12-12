@@ -1086,68 +1086,68 @@ const getWorkspaceData = async (hackathonId, studentId) => {
         icon: a.type,
       })),
       lifecycleStages: [
-        {
-          key: "registration",
-          name: "Registration",
-          status: ["team_finalization", "team_formation", "hackathon_active", "problem_allocation", "evaluation", "results", "completed"].includes(stage) || (typeof stage === "string" && stage.startsWith("round_"))
-            ? "completed"
-            : ["registration_open", "registration_closed", "registration", "draft"].includes(stage)
-            ? "current"
-            : "upcoming",
-          action: "View Registration",
-          actionSection: "overview",
-        },
-        {
-          key: "team_formation",
-          name: "Team Formation",
-          status: ["hackathon_active", "problem_allocation", "evaluation", "results", "completed"].includes(stage) || (typeof stage === "string" && stage.startsWith("round_"))
-            ? "completed"
-            : ["team_finalization", "team_formation"].includes(stage)
-            ? "current"
-            : "upcoming",
-          action: "View Team",
-          actionSection: "team",
-        },
-        {
-          key: "problem_allocation",
-          name: "Problem Allocation",
-          status: ["evaluation", "results", "completed"].includes(stage) || (typeof stage === "string" && stage.startsWith("round_"))
-            ? "completed"
-            : stage === "problem_allocation"
-            ? "current"
-            : "upcoming",
-          action: "View Problem",
-          actionSection: "problem",
-        },
-        {
-          key: "submission",
-          name: "Project Submission",
-          status: ["results", "completed"].includes(stage)
-            ? "completed"
-            : (stage === "hackathon_active" || stage === "evaluation" || (typeof stage === "string" && stage.startsWith("round_")) || stage === "submission")
-            ? "current"
-            : "upcoming",
-          action: "Go to Base",
-          actionSection: "base",
-        },
-        {
-          key: "evaluation",
-          name: "Judging & Screening",
-          status: ["results", "completed"].includes(stage)
-            ? "completed"
-            : (stage === "evaluation" || (typeof stage === "string" && stage.startsWith("round_")))
-            ? "current"
-            : "upcoming",
-          action: "View Evaluation",
-          actionSection: "base",
-        },
-        {
-          key: "results",
-          name: "Final Results",
-          status: stage === "results" ? "current" : stage === "completed" ? "completed" : "upcoming",
+        ...(timeline?.preStages || []).map((ps) => ({
+          key: ps.key,
+          name: ps.label,
+          status: ps.status === "active" ? "current" : ps.status,
+          stateLabel: ps.stateLabel || ps.status,
+          description: ps.description || "",
+          startAt: ps.startAt || null,
+          endAt: ps.endAt || null,
+          action:
+            ps.key === "team_finalization"
+              ? "View Team"
+              : ps.key === "problem_allocation"
+                ? "View Problem"
+                : "View Details",
+          actionSection:
+            ps.key === "team_finalization"
+              ? "team"
+              : ps.key === "problem_allocation"
+                ? "problem"
+                : "overview",
+        })),
+        ...(timeline?.rounds || []).map((r) => {
+          const teamRoundStanding = (team?.roundStatus || []).find((rs) => Number(rs.roundNumber) === Number(r.roundNumber));
+          const teamQualifiedRound = Number(team?.currentQualifiedRound || 1);
+          const isLockedForTeam =
+            r.lifecycleState === "blocked" ||
+            team?.status === "disqualified" ||
+            team?.status === "eliminated" ||
+            teamQualifiedRound < Number(r.roundNumber);
+          const isDone = r.lifecycleState === "completed";
+          const isCurr = ["open", "closed", "evaluating", "qualification_pending", "results_published"].includes(
+            r.lifecycleState
+          );
+          let teamStandingLabel = r.statusExplanation || "";
+          if (teamRoundStanding?.status === "qualified") teamStandingLabel = "Qualified";
+          else if (teamRoundStanding?.status === "not_qualified") teamStandingLabel = "Not Qualified";
+          else if (isLockedForTeam) teamStandingLabel = r.blockedReason || "Locked until previous round qualification";
+
+          return {
+            key: `round_${r.roundNumber}`,
+            roundNumber: r.roundNumber,
+            name: `Round ${r.roundNumber} — ${r.title}`,
+            status: isDone ? "completed" : isCurr ? "current" : isLockedForTeam ? "blocked" : "upcoming",
+            stateLabel: r.lifecycleState,
+            evaluationMethod: r.evaluationMethod,
+            subLabel: teamStandingLabel,
+            startAt: r.startAt || null,
+            endAt: r.endAt || null,
+            blockedReason: r.blockedReason || "",
+            action: r.isPublished ? "View Results" : "Open Submissions",
+            actionSection: r.isPublished ? "results" : "base",
+          };
+        }),
+        ...(timeline?.postStages || []).map((ps) => ({
+          key: ps.key,
+          name: ps.label,
+          status: ps.status === "active" ? "current" : ps.status,
+          stateLabel: ps.stateLabel || ps.status,
+          description: ps.description || "",
           action: "View Results",
           actionSection: "results",
-        },
+        })),
       ],
     },
   };

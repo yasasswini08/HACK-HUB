@@ -14,7 +14,14 @@ import type { Hackathon, LifecycleStage, ReviewRound, Team, Registration, Submis
 import { formatDate, cn, toLocalDateTimeInput, fromLocalDateTimeInput } from "@/lib/utils";
 import { ScheduleConfirmationModal } from "./ScheduleConfirmationModal";
 import { StageScheduleEditorModal } from "./StageScheduleEditorModal";
-import { useUpdateRoundSchedule, useUpdateRoundSubmissionStatus, useActivateReviewRound, useCompleteReviewRound } from "@/hooks/useReviewRounds";
+import {
+  useUpdateRoundSchedule,
+  useUpdateRoundSubmissionStatus,
+  useActivateReviewRound,
+  useCompleteReviewRound,
+  useLifecycleTimeline,
+  useUnlockNextRound,
+} from "@/hooks/useReviewRounds";
 import { useUpdateHackathon } from "@/hooks/useHackathons";
 
 export interface LifecycleCommandCenterProps {
@@ -87,6 +94,8 @@ export function LifecycleCommandCenter({
   const updateRoundSubmissionMut = useUpdateRoundSubmissionStatus(h._id);
   const activateRoundMut = useActivateReviewRound(h._id);
   const completeRoundMut = useCompleteReviewRound(h._id);
+  const unlockNextMut = useUnlockNextRound(h._id);
+  const { data: timelineData } = useLifecycleTimeline(h._id);
   const updateHackathonMut = useUpdateHackathon(h._id);
 
   // ─────────────────────────────────────────────
@@ -186,13 +195,13 @@ export function LifecycleCommandCenter({
 
   const stagesList: UnifiedStage[] = [];
 
-  // Stage 1: Created (Always "Created", never "Draft")
+  // Stage 1: Hackathon Created
   const createdStatus = getPreRoundStatus("draft");
   stagesList.push({
     id: "created",
     stageNumber: 1,
-    name: "Created",
-    cardTitle: "1. Created",
+    name: "Hackathon Created",
+    cardTitle: "1. Hackathon Created",
     description: "Hackathon created and configured",
     longDescription: "The hackathon details, initial settings, and basic rules have been created and configured.",
     icon: FileCheck,
@@ -253,13 +262,13 @@ export function LifecycleCommandCenter({
     autoTransitionText: "Auto-synced on deadline",
   });
 
-  // Stage 4: Team Finalization
+  // Stage 4: Team Formation & Finalisation
   const teamFinalStatus = getPreRoundStatus("team_finalization");
   stagesList.push({
     id: "team_finalization",
     stageNumber: 4,
-    name: "Team Finalization",
-    cardTitle: "4. Team Finalization",
+    name: "Team Formation & Finalisation",
+    cardTitle: "4. Team Formation & Finalisation",
     description: "Teams are finalized and confirmed",
     longDescription: "Registered teams are being reviewed, locked, and finalized. Organizers approve team compositions before the event.",
     icon: Users,
@@ -277,13 +286,13 @@ export function LifecycleCommandCenter({
     autoTransitionText: "Manual organizer confirmation required",
   });
 
-  // Stage 5: Hackathon Active
+  // Stage 5: Hackathon Start
   const hackActiveStatus = getPreRoundStatus("hackathon_active");
   stagesList.push({
     id: "hackathon_active",
     stageNumber: 5,
-    name: "Hackathon Active",
-    cardTitle: "5. Hackathon Active",
+    name: "Hackathon Start",
+    cardTitle: "5. Hackathon Start",
     description: "Event is live. Teams prepare and build.",
     longDescription: "Event is live. Finalized teams can access workspace details, preparation materials, and project requirements.",
     icon: Rocket,
@@ -341,7 +350,11 @@ export function LifecycleCommandCenter({
   let nextStageNumber = 7;
 
   if (sortedRounds.length > 0) {
+    const timelineRounds = timelineData?.timeline?.rounds || [];
     sortedRounds.forEach((round) => {
+      const tlRound = timelineRounds.find(
+        (tr) => String(tr._id) === String(round._id) || tr.roundNumber === round.roundNumber
+      );
       let rStatus: "completed" | "current" | "upcoming" = "upcoming";
       let rBadge = "Upcoming";
 
@@ -356,12 +369,12 @@ export function LifecycleCommandCenter({
         ? round.isSubmissionOpen
         : (round.submissionStatus === "open" && !isScheduled && !isPastDeadline);
 
-      if (["results", "completed"].includes(currentBackendStage)) {
+      if (["results", "completed"].includes(currentBackendStage) || round.status === "completed" || tlRound?.lifecycleState === "completed") {
         rStatus = "completed";
         rBadge = "Completed";
-      } else if (round.status === "completed") {
-        rStatus = "completed";
-        rBadge = "Completed";
+      } else if (tlRound?.lifecycleState === "blocked") {
+        rStatus = "upcoming";
+        rBadge = "Blocked";
       } else if (
         isEvalPhase &&
         (round.status === "active" ||
@@ -369,15 +382,13 @@ export function LifecycleCommandCenter({
           round._id === activeRound?._id)
       ) {
         rStatus = "current";
-        if (isSubOpen) {
-          rBadge = "Submissions Open";
-        } else if (isScheduled) {
-          rBadge = "Submissions Scheduled";
-        } else if (round.submissionStatus === "closed" || isPastDeadline) {
-          rBadge = "Submissions Closed";
-        } else {
-          rBadge = "Active";
-        }
+        if (tlRound?.lifecycleState === "evaluating") rBadge = "Evaluating";
+        else if (tlRound?.lifecycleState === "qualification_pending") rBadge = "Qualification Pending";
+        else if (tlRound?.lifecycleState === "results_published") rBadge = "Results Published";
+        else if (isSubOpen) rBadge = "Submissions Open";
+        else if (isScheduled) rBadge = "Submissions Scheduled";
+        else if (round.submissionStatus === "closed" || isPastDeadline) rBadge = "Submissions Closed";
+        else rBadge = "Active";
       }
 
       const rIcon = round.roundType === "presentation" ? Presentation : Code2;
@@ -405,28 +416,31 @@ export function LifecycleCommandCenter({
           : round.submissionType || "Standard Submission";
 
       const evaluatorTypeLabel =
-        round.evaluatorType === "judge"
-          ? "Human Judges"
-          : round.evaluatorType === "ai"
-          ? "Autonomous AI Evaluation"
-          : "Hybrid (AI + Human Judges)";
+        tlRound?.evaluationMethod ||
+        (round.roundNumber === 1 || round.evaluatorType === "ai"
+          ? "AI Evaluation"
+          : round.roundNumber === sortedRounds.length && sortedRounds.length >= 2
+          ? "Independent Jury Evaluation"
+          : round.evaluatorType === "hybrid"
+          ? "AI + Judge Evaluation"
+          : "Judge Evaluation");
 
       const roundEligibility =
         round.roundNumber === 1
           ? "All finalized participating teams"
-          : `Top ${round.finalistCount || 10} advancing finalists from Round ${round.roundNumber - 1}`;
+          : `Advancing finalists from Round ${round.roundNumber - 1}`;
 
       const roundPrereq =
         round.roundNumber === 1
           ? "Problem statements allocated to all participating teams"
-          : `Completion and evaluation of Round ${round.roundNumber - 1}`;
+          : `Round ${round.roundNumber - 1} evaluation, qualification, and results completed`;
 
       stagesList.push({
         id: `round_${round.roundNumber}`,
         stageNumber: nextStageNumber,
-        name: `Round ${round.roundNumber}`,
-        cardTitle: `${nextStageNumber}. Round ${round.roundNumber}`,
-        description: round.purpose || round.description || `Round ${round.roundNumber} evaluation`,
+        name: round.title ? `Round ${round.roundNumber} — ${round.title}` : `Round ${round.roundNumber}`,
+        cardTitle: `${nextStageNumber}. Round ${round.roundNumber}${round.title ? ` (${round.title})` : ""}`,
+        description: tlRound?.statusExplanation || round.purpose || round.description || `Round ${round.roundNumber} lifecycle`,
         longDescription: `${round.title || `Round ${round.roundNumber}`} — Submission: ${submissionTypeLabel}. Evaluator: ${evaluatorTypeLabel}. Mode: ${round.roundMode === "offline" ? `In-Person (${round.venueDetails || "Venue"})` : "Online"}.`,
         icon: rIcon,
         startDate: round.startAt || (round.startDate ? new Date(round.startDate).toISOString() : null),
@@ -443,7 +457,7 @@ export function LifecycleCommandCenter({
         venueDetails: round.venueDetails,
         eligibleTeamsPolicy: roundEligibility,
         prerequisites: roundPrereq,
-        autoTransitionText: "Auto-completes when deadline elapses",
+        autoTransitionText: "Closes submissions at deadline; advances after evaluation & results publish",
         submissionStatus: round.submissionStatus,
         isSubmissionOpen: isSubOpen,
         isSubmissionScheduled: isScheduled,
@@ -467,11 +481,11 @@ export function LifecycleCommandCenter({
         status: currentBackendStage === "evaluation" && i === 1 ? "current" : "upcoming",
         statusBadgeText: currentBackendStage === "evaluation" && i === 1 ? "Current" : "Upcoming",
         targetKey: "evaluation",
-        submissionType: "GitHub Repository",
-        evaluatorType: "Hybrid (AI + Human Judges)",
-        eligibleTeamsPolicy: i === 1 ? "All finalized teams" : `Top finalists from Round ${i - 1}`,
+        submissionType: "Presentation / Repository",
+        evaluatorType: i === 1 ? "AI Evaluation" : i === roundCount && roundCount >= 2 ? "Independent Jury Evaluation" : "Judge Evaluation",
+        eligibleTeamsPolicy: i === 1 ? "All finalized teams" : `Qualified teams from Round ${i - 1}`,
         prerequisites: i === 1 ? "Problem allocation complete" : `Round ${i - 1} complete`,
-        autoTransitionText: "Auto-completes on deadline",
+        autoTransitionText: "Closes submissions at deadline; advances after evaluation & results publish",
       });
       nextStageNumber++;
     }
@@ -1023,30 +1037,54 @@ export function LifecycleCommandCenter({
 
                 {/* Quick Interactive Actions Stack (Preserving all existing organizer actions) */}
                 <div className="space-y-1.5">
-                  {/* Round Submissions Quick Toggle (if active round) */}
+                  {/* Round Submissions & Unlock Next Controls (if active round) */}
                   {currentStage.rawRound && (
-                    <button
-                      type="button"
-                      disabled={updateRoundSubmissionMut.isPending}
-                      onClick={() => currentStage.rawRound && handleToggleSubmissions(currentStage.rawRound)}
-                      className={cn(
-                        "w-full flex items-center justify-between px-3 py-2 rounded-lg border text-xs font-bold transition-colors shadow-2xs",
-                        currentStage.rawRound.submissionStatus === "open" &&
-                        (!currentStage.rawRound.startAt || Date.now() >= new Date(currentStage.rawRound.startAt).getTime())
-                          ? "border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900"
-                          : "border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-900"
-                      )}
-                    >
-                      <span className="flex items-center gap-2">
-                        {currentStage.rawRound.submissionStatus === "open" &&
-                        (!currentStage.rawRound.startAt || Date.now() >= new Date(currentStage.rawRound.startAt).getTime()) ? (
-                          <><Lock className="h-3.5 w-3.5 text-amber-600" /> Close Submissions</>
-                        ) : (
-                          <><Unlock className="h-3.5 w-3.5 text-emerald-600" /> Open Submissions</>
+                    <>
+                      <button
+                        type="button"
+                        disabled={updateRoundSubmissionMut.isPending}
+                        onClick={() => currentStage.rawRound && handleToggleSubmissions(currentStage.rawRound)}
+                        className={cn(
+                          "w-full flex items-center justify-between px-3 py-2 rounded-lg border text-xs font-bold transition-colors shadow-2xs",
+                          currentStage.rawRound.submissionStatus === "open" &&
+                          (!currentStage.rawRound.startAt || Date.now() >= new Date(currentStage.rawRound.startAt).getTime())
+                            ? "border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900"
+                            : "border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-900"
                         )}
-                      </span>
-                      <ChevronRight className="h-3.5 w-3.5 opacity-60" />
-                    </button>
+                      >
+                        <span className="flex items-center gap-2">
+                          {currentStage.rawRound.submissionStatus === "open" &&
+                          (!currentStage.rawRound.startAt || Date.now() >= new Date(currentStage.rawRound.startAt).getTime()) ? (
+                            <><Lock className="h-3.5 w-3.5 text-amber-600" /> Close Submissions</>
+                          ) : (
+                            <><Unlock className="h-3.5 w-3.5 text-emerald-600" /> Open Submissions</>
+                          )}
+                        </span>
+                        <ChevronRight className="h-3.5 w-3.5 opacity-60" />
+                      </button>
+
+                      {currentStage.rawRound.roundNumber < totalRoundsCount &&
+                        Boolean((currentStage.rawRound as any).resultsPublished || (currentStage.rawRound as any).isPublished) && (
+                          <button
+                            type="button"
+                            disabled={unlockNextMut.isPending}
+                            onClick={async () => {
+                              try {
+                                const res = await unlockNextMut.mutateAsync({ roundId: currentStage.rawRound!._id });
+                                toast(res.message || "Next round unlocked cleanly!", "success");
+                              } catch (err: any) {
+                                toast(err?.message || "Cannot unlock next round yet", "error");
+                              }
+                            }}
+                            className="w-full flex items-center justify-between px-3 py-2 rounded-lg border border-emerald-400 bg-emerald-600 hover:bg-emerald-700 text-xs font-bold text-white transition-colors shadow-2xs"
+                          >
+                            <span className="flex items-center gap-2">
+                              <Unlock className="h-3.5 w-3.5" /> Unlock Round {currentStage.rawRound.roundNumber + 1}
+                            </span>
+                            <ChevronRight className="h-3.5 w-3.5 opacity-80" />
+                          </button>
+                        )}
+                    </>
                   )}
 
                   <button

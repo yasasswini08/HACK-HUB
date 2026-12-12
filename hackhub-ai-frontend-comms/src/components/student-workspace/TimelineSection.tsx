@@ -5,6 +5,7 @@ import {
   Circle,
   ArrowRight,
   AlertCircle,
+  Lock,
   Sparkles,
 } from "lucide-react";
 import { Card } from "@/components/ui/Card";
@@ -79,11 +80,13 @@ export function TimelineSection({ data, onNavigateSection }: TimelineSectionProp
           </p>
         </div>
 
-        <div className="relative border-l-2 border-[var(--hackhub-ink)] ml-4 sm:ml-6 space-y-8 pl-6 sm:pl-8 py-2">
+        <div className="relative border-l-2 border-[var(--hackhub-ink)] ml-4 sm:ml-6 space-y-6 pl-6 sm:pl-8 py-2">
           {lifecycleStages.map((stage, idx) => {
             const isCompleted = stage.status === "completed";
             const isCurrent = stage.status === "current";
-            const isUpcoming = stage.status === "upcoming";
+            const isBlocked = stage.status === "blocked";
+            const sStart = stage.startAt || stage.startDate;
+            const sEnd = stage.endAt || stage.endDate;
 
             return (
               <div key={stage.key} className="relative group">
@@ -94,6 +97,8 @@ export function TimelineSection({ data, onNavigateSection }: TimelineSectionProp
                       ? "bg-[var(--hackhub-orange)] text-white scale-110"
                       : isCompleted
                       ? "bg-emerald-500 text-white"
+                      : isBlocked
+                      ? "bg-slate-200 text-slate-600"
                       : "bg-white text-slate-400"
                   }`}
                 >
@@ -101,6 +106,8 @@ export function TimelineSection({ data, onNavigateSection }: TimelineSectionProp
                     <CheckCircle2 className="h-4 w-4" />
                   ) : isCurrent ? (
                     <Clock className="h-4 w-4 animate-spin" style={{ animationDuration: "10s" }} />
+                  ) : isBlocked ? (
+                    <Lock className="h-3.5 w-3.5" />
                   ) : (
                     <Circle className="h-3.5 w-3.5" />
                   )}
@@ -113,12 +120,14 @@ export function TimelineSection({ data, onNavigateSection }: TimelineSectionProp
                       ? "border-[var(--hackhub-ink)] bg-orange-50/50 shadow-[3px_3px_0_var(--hackhub-ink)]"
                       : isCompleted
                       ? "border-emerald-200 bg-white"
+                      : isBlocked
+                      ? "border-slate-300 bg-slate-100/70"
                       : "border-slate-200 bg-slate-50/60"
                   }`}
                 >
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                     <div>
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         <span className="text-xs font-bold text-[--color-muted]">
                           Stage {idx + 1}
                         </span>
@@ -128,19 +137,31 @@ export function TimelineSection({ data, onNavigateSection }: TimelineSectionProp
                               ? "primary"
                               : isCompleted
                               ? "success"
+                              : isBlocked
+                              ? "warning"
                               : "muted"
                           }
                           className="capitalize text-[10px]"
                         >
-                          {stage.status}
+                          {stage.stateLabel ? stage.stateLabel.replace(/_/g, " ") : stage.status}
                         </Badge>
+                        {stage.evaluationMethod && (
+                          <Badge tone="info" className="text-[10px]">
+                            {stage.evaluationMethod}
+                          </Badge>
+                        )}
                       </div>
                       <h4 className="text-lg font-bold text-[var(--hackhub-ink)] font-[var(--font-display)] mt-0.5">
                         {stage.name}
                       </h4>
+                      {(stage.subLabel || stage.description) && (
+                        <p className="text-xs text-slate-600 mt-0.5">
+                          {stage.subLabel || stage.description}
+                        </p>
+                      )}
                     </div>
 
-                    {stage.actionSection && (
+                    {stage.actionSection && !isBlocked && (
                       <Button
                         size="sm"
                         variant={isCurrent ? "primary" : "outline"}
@@ -153,21 +174,28 @@ export function TimelineSection({ data, onNavigateSection }: TimelineSectionProp
                     )}
                   </div>
 
+                  {isBlocked && stage.blockedReason && (
+                    <div className="mt-2.5 flex items-center gap-1.5 text-xs font-medium text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-1.5">
+                      <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+                      <span>{stage.blockedReason}</span>
+                    </div>
+                  )}
+
                   {/* Dates & Deadlines */}
                   <div className="mt-3 flex flex-wrap items-center gap-4 text-xs text-[--color-muted] pt-3 border-t border-[--color-border]">
-                    {stage.startDate && (
+                    {sStart && (
                       <div className="flex items-center gap-1.5">
                         <Calendar className="h-3.5 w-3.5" />
                         <span>
-                          Starts: {new Date(stage.startDate).toLocaleDateString([], { month: "short", day: "numeric", year: "numeric" })}
+                          Starts: {new Date(sStart).toLocaleString([], { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" })}
                         </span>
                       </div>
                     )}
-                    {stage.endDate && (
+                    {sEnd && (
                       <div className="flex items-center gap-1.5">
                         <Calendar className="h-3.5 w-3.5" />
                         <span>
-                          Ends: {new Date(stage.endDate).toLocaleDateString([], { month: "short", day: "numeric", year: "numeric" })}
+                          Ends: {new Date(sEnd).toLocaleString([], { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" })}
                         </span>
                       </div>
                     )}
@@ -179,9 +207,9 @@ export function TimelineSection({ data, onNavigateSection }: TimelineSectionProp
                         </span>
                       </div>
                     )}
-                    {!stage.startDate && !stage.endDate && !stage.deadline && (
+                    {!sStart && !sEnd && !stage.deadline && (
                       <span className="text-slate-400 italic">
-                        Dates scheduled dynamically by organizer.
+                        Schedule dates managed by organizer.
                       </span>
                     )}
                   </div>

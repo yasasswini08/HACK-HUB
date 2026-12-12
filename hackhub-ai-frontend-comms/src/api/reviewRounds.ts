@@ -27,8 +27,11 @@ export interface TimelineRoundNode {
   _id: string;
   roundNumber: number;
   title: string;
+  description?: string;
   roundType?: string;
   evaluatorType?: string;
+  evaluationMethod?: string;
+  evaluationMethodKey?: "ai" | "judge" | "hybrid" | "jury";
   submissionType?: string;
   roundMode?: "online" | "offline";
   status: string;
@@ -38,6 +41,7 @@ export interface TimelineRoundNode {
   blockedReason?: string;
   statusExplanation?: string;
   qualifiedCount?: number | null;
+  isFinalRound?: boolean;
   isPublished?: boolean;
   startAt?: string | null;
   endAt?: string | null;
@@ -46,6 +50,34 @@ export interface TimelineRoundNode {
   resultsAnnouncementAt?: string | null;
   resultsPublishedAt?: string | null;
   timezone?: string;
+  submissionsMetrics?: {
+    totalEligible: number;
+    submittedCount: number;
+    pendingCount: number;
+    completionPct: number;
+  };
+  evaluationMetrics?: {
+    method: string;
+    statusLabel: string;
+    evaluatedCount: number;
+    pendingCount: number;
+    exceptionCount: number;
+    failedCount: number;
+    completionPct: number;
+    batchStatus?: string | null;
+  };
+  qualificationMetrics?: {
+    statusLabel: string;
+    evaluatedCount: number;
+    qualifiedCount?: number | null;
+    notQualifiedCount?: number | null;
+    pendingCount: number;
+    previewAvailable?: boolean;
+    published: boolean;
+  };
+  resultsStatus?: string;
+  nextRoundStatus?: string;
+  availableActions?: string[];
   subStages: TimelineSubStage[];
 }
 
@@ -54,6 +86,12 @@ export interface DynamicLifecycleTimeline {
   timezone: string;
   totalRounds: number;
   completedRoundsCount: number;
+  totalPreStagesCount?: number;
+  completedPreStagesCount?: number;
+  totalStagesCount?: number;
+  completedStagesCount?: number;
+  currentStageName?: string;
+  nextStageName?: string;
   progressPct: number;
   allRoundsCompleted: boolean;
   hackathonCompleted: boolean;
@@ -64,6 +102,8 @@ export interface DynamicLifecycleTimeline {
     label: string;
     category: string;
     status: "completed" | "active" | "upcoming";
+    stateLabel?: string;
+    description?: string;
     startAt?: string | null;
     endAt?: string | null;
     timestamp?: string | null;
@@ -75,6 +115,9 @@ export interface DynamicLifecycleTimeline {
     label: string;
     category: string;
     status: "completed" | "active" | "upcoming";
+    stateLabel?: string;
+    description?: string;
+    timestamp?: string | null;
     timezone?: string;
   }>;
 }
@@ -421,6 +464,17 @@ export const reviewRoundsApi = {
       .patch<{ success: boolean; message: string; round: ReviewRound }>(
         `/review-rounds/${hackathonId}/${roundId}/start-evaluation`
       )
+      .then((r) => r.data),
+
+  unlockNext: (hackathonId: string, roundId: string, data?: { activateNow?: boolean }) =>
+    apiClient
+      .post<{
+        success: boolean;
+        message: string;
+        currentRound: ReviewRound;
+        nextRound: ReviewRound;
+        openedImmediately: boolean;
+      }>(`/review-rounds/${hackathonId}/${roundId}/unlock-next`, data || {})
       .then((r) => r.data),
 
   updateMode: (

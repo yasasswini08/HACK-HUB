@@ -49,6 +49,7 @@ const {
   finalizeQualification,
   updateRoundSchedule,
   startRoundEvaluation,
+  unlockNextRound,
   getHackathonLifecycleTimeline,
   publishRoundResults,
   analyzeProblemCriteria,
@@ -275,6 +276,19 @@ router.post(
   protect,
   authorize("organizer"),
   startRoundEvaluation
+);
+
+router.post(
+  "/:hackathonId/:roundId/unlock-next",
+  protect,
+  authorize("organizer"),
+  unlockNextRound
+);
+router.patch(
+  "/:hackathonId/:roundId/unlock-next",
+  protect,
+  authorize("organizer"),
+  unlockNextRound
 );
 
 // =============================================

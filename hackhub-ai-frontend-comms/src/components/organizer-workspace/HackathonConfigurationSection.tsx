@@ -38,7 +38,7 @@ import {
   useTransitionLifecycle,
   useLifecycleHistory,
 } from "@/hooks/useHackathons";
-import { useReviewRounds } from "@/hooks/useReviewRounds";
+import { useReviewRounds, useLifecycleTimeline } from "@/hooks/useReviewRounds";
 import { formatDate, cn } from "@/lib/utils";
 import type {
   Hackathon,
@@ -760,6 +760,7 @@ function ScheduleLifecycleConfig({
 }) {
   const transitionMut = useTransitionLifecycle(h._id);
   const { data: historyData } = useLifecycleHistory(h._id);
+  const { data: timelineData } = useLifecycleTimeline(h._id);
   const historyEvents = historyData?.events ?? [];
 
   const [confirmTarget, setConfirmTarget] = useState<LifecycleStage | null>(null);
@@ -855,7 +856,7 @@ function ScheduleLifecycleConfig({
           </div>
         </CardHeader>
         <CardContent className="pt-5">
-          <LifecycleJourney currentStage={currentStage} />
+          <LifecycleJourney currentStage={currentStage} timeline={timelineData?.timeline} />
         </CardContent>
       </Card>
 

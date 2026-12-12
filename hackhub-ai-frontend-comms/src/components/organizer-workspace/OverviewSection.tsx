@@ -30,11 +30,17 @@ import { useHackathonRegistrations } from "@/hooks/useRegistrations";
 import { usePendingPayments } from "@/hooks/useRegistrationWizard";
 import { useHackathonTeams } from "@/hooks/useTeams";
 import { useHackathonSubmissions } from "@/hooks/useSubmissions";
-import { useReviewRounds, useLifecycleTimeline } from "@/hooks/useReviewRounds";
+import {
+  useReviewRounds,
+  useLifecycleTimeline,
+  useUnlockNextRound,
+  useUpdateRoundSubmissionStatus,
+} from "@/hooks/useReviewRounds";
 import { useLifecycleHistory } from "@/hooks/useHackathons";
 import { useJudgeAccounts } from "@/hooks/useJudgeAccounts";
 import { useOrganizerGithubChangeRequests } from "@/hooks/useGithubChangeRequests";
 import { useHackathonProblems } from "@/hooks/useProblemsAndAllocation";
+import { useToast } from "@/hooks/useToast";
 import { formatDate, cn } from "@/lib/utils";
 import type { Hackathon, LifecycleStage } from "@/types";
 import type { OrganizerWorkspaceSection } from "./OrganizerWorkspaceSidebar";
@@ -76,6 +82,9 @@ export function OverviewSection({ hackathon: h, onNavigate }: OverviewSectionPro
   const { data: roundsData } = useReviewRounds(h._id);
   const { data: timelineData } = useLifecycleTimeline(h._id);
   const timeline = timelineData?.timeline;
+  const unlockNextMut = useUnlockNextRound(h._id);
+  const updateSubStatusMut = useUpdateRoundSubmissionStatus(h._id);
+  const { toast } = useToast();
   const { data: historyData } = useLifecycleHistory(h._id);
   const { data: judgeAccountsData } = useJudgeAccounts(h._id);
   const { data: githubReqData } = useOrganizerGithubChangeRequests({ status: "pending" });
@@ -388,11 +397,13 @@ export function OverviewSection({ hackathon: h, onNavigate }: OverviewSectionPro
           <CardContent className="p-4 flex items-center justify-between gap-3">
             <div>
               <p className="text-[11px] font-bold uppercase tracking-wider text-[#64748B]">Lifecycle Stage</p>
-              <p className="text-lg font-bold text-[#1F2937] mt-1 truncate">
-                {LIFECYCLE_LABELS[currentStage] || currentStage}
+              <p className="text-base font-bold text-[#1F2937] mt-1 truncate">
+                {timeline?.currentStageName || LIFECYCLE_LABELS[currentStage] || currentStage}
               </p>
               <p className="text-[11px] text-[#0284C7] font-semibold mt-0.5">
-                Step {stageIndex + 1} of {STAGE_SEQUENCE.length} ({lifecycleProgressPct}%)
+                {timeline?.totalStagesCount
+                  ? `${timeline.completedStagesCount ?? 0} of ${timeline.totalStagesCount} stages (${lifecycleProgressPct}%)`
+                  : `Step ${stageIndex + 1} of ${STAGE_SEQUENCE.length} (${lifecycleProgressPct}%)`}
               </p>
             </div>
             <div className="h-10 w-10 rounded-xl bg-[#E0F2FE] border border-[#0284C7]/30 flex items-center justify-center text-[#0284C7] shrink-0">
@@ -411,7 +422,7 @@ export function OverviewSection({ hackathon: h, onNavigate }: OverviewSectionPro
               Current Lifecycle Stage
             </CardTitle>
             <CardDescription className="text-xs text-[#64748B]">
-              Read-only summary of hackathon progression from creation through completion.
+              Dynamic progression across setup milestones, configured rounds, evaluation, qualification, and completion.
             </CardDescription>
           </div>
           <Button
@@ -425,11 +436,13 @@ export function OverviewSection({ hackathon: h, onNavigate }: OverviewSectionPro
           </Button>
         </CardHeader>
         <CardContent className="pt-4 space-y-5">
-          <div className="space-y-2">
-            <div className="flex items-center justify-between text-xs font-bold">
+          <div className="space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-bold">
               <span className="text-[#1F2937]">
-                Overall Completion
-                {timeline ? ` (${timeline.completedRoundsCount}/${timeline.totalRounds} Rounds Completed)` : ""}
+                Overall Progress:
+                {timeline
+                  ? ` ${timeline.completedStagesCount ?? 0} of ${timeline.totalStagesCount ?? timeline.preStages.length + timeline.rounds.length + timeline.postStages.length} stages completed (${timeline.completedPreStagesCount ?? 0}/${timeline.totalPreStagesCount ?? timeline.preStages.length} Pre-Round · ${timeline.completedRoundsCount}/${timeline.totalRounds} Rounds)`
+                  : ` Step ${stageIndex + 1} of ${STAGE_SEQUENCE.length}`}
               </span>
               <span className="font-mono text-[#FF6534] font-extrabold">{lifecycleProgressPct}%</span>
             </div>
@@ -439,17 +452,39 @@ export function OverviewSection({ hackathon: h, onNavigate }: OverviewSectionPro
                 style={{ width: `${lifecycleProgressPct}%` }}
               />
             </div>
+            {timeline && (
+              <div className="flex flex-wrap items-center gap-3 text-[11px] text-[#64748B]">
+                <span>
+                  Current Stage: <strong className="text-[#1F2937]">{timeline.currentStageName}</strong>
+                </span>
+                <span>•</span>
+                <span>
+                  Next Upcoming: <strong className="text-[#0284C7]">{timeline.nextStageName}</strong>
+                </span>
+              </div>
+            )}
           </div>
 
           {timeline ? (
             <div className="space-y-5">
-              {/* Top-Level Connected Horizontal Timeline (Setup -> Rounds 1..N -> Completion) */}
+              {/* Top-Level Connected Horizontal Timeline (6 Pre-Round Stages -> Rounds 1..N -> Hackathon Completed) */}
               {(() => {
+                const formatShortStamp = (val?: string | null) => {
+                  if (!val) return null;
+                  const d = new Date(val);
+                  if (isNaN(d.getTime())) return null;
+                  return new Intl.DateTimeFormat("en-GB", {
+                    timeZone: timeline.timezone || "Asia/Kolkata",
+                    day: "2-digit",
+                    month: "short",
+                  }).format(d);
+                };
+
                 const topNodes = [
                   ...timeline.preStages.map((st) => ({
                     key: st.key,
                     primary: st.label,
-                    secondary: null as string | null,
+                    secondary: st.stateLabel || formatShortStamp(st.endAt || st.startAt || st.timestamp),
                     status: st.status as "completed" | "active" | "upcoming" | "blocked",
                   })),
                   ...timeline.rounds.map((r) => {
@@ -472,21 +507,21 @@ export function OverviewSection({ hackathon: h, onNavigate }: OverviewSectionPro
                   ...timeline.postStages.map((st) => ({
                     key: st.key,
                     primary: st.label,
-                    secondary: null as string | null,
+                    secondary: st.stateLabel || null,
                     status: st.status as "completed" | "active" | "upcoming" | "blocked",
                   })),
                 ];
 
                 return (
-                  <div className="overflow-x-auto pb-1">
-                    <div className="flex items-center min-w-max lg:min-w-0 lg:w-full gap-1">
+                  <div className="overflow-x-auto pb-1.5">
+                    <div className="flex items-center min-w-max gap-1">
                       {topNodes.map((node, idx) => {
                         const isComp = node.status === "completed";
                         const isAct = node.status === "active";
                         const isBlk = node.status === "blocked";
                         const showConnector = idx < topNodes.length - 1;
                         return (
-                          <div key={node.key} className="flex items-center flex-1 min-w-fit">
+                          <div key={node.key} className="flex items-center shrink-0">
                             <div
                               className={cn(
                                 "rounded-full border px-3 py-1.5 flex items-center justify-center gap-1.5 text-[11px] font-bold transition-colors whitespace-nowrap",
@@ -501,10 +536,11 @@ export function OverviewSection({ hackathon: h, onNavigate }: OverviewSectionPro
                             >
                               {isComp && <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 shrink-0" />}
                               {isAct && <span className="h-2 w-2 rounded-full bg-[#FF6534] shrink-0" />}
+                              {isBlk && <Lock className="h-3 w-3 text-slate-400 shrink-0" />}
                               <div className="text-center leading-tight">
                                 <div>{node.primary}</div>
                                 {node.secondary && (
-                                  <div className="text-[10px] font-semibold opacity-90 max-w-[140px] truncate">
+                                  <div className="text-[9px] font-semibold opacity-85 max-w-[140px] truncate">
                                     {node.secondary}
                                   </div>
                                 )}
@@ -513,7 +549,7 @@ export function OverviewSection({ hackathon: h, onNavigate }: OverviewSectionPro
                             {showConnector && (
                               <div
                                 className={cn(
-                                  "h-[2px] flex-1 min-w-[10px] mx-0.5",
+                                  "h-[2px] w-3 mx-0.5",
                                   isComp ? "bg-emerald-500" : "bg-slate-300"
                                 )}
                               />
@@ -526,9 +562,18 @@ export function OverviewSection({ hackathon: h, onNavigate }: OverviewSectionPro
                 );
               })()}
 
-              {/* Individual Dynamic Round Cards (3 per row on desktop, responsive wrap) */}
+              {/* Individual Dynamic Round Cards (1..N configured rounds, responsive columns) */}
               {timeline.rounds.length > 0 && (
-                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                <div
+                  className={cn(
+                    "grid grid-cols-1 gap-4",
+                    timeline.rounds.length === 1
+                      ? "lg:grid-cols-1"
+                      : timeline.rounds.length === 2
+                      ? "md:grid-cols-2"
+                      : "md:grid-cols-2 xl:grid-cols-3"
+                  )}
+                >
                   {timeline.rounds.map((r) => {
                     const isCompleted = r.lifecycleState === "completed";
                     const isActiveRound = [
@@ -578,6 +623,20 @@ export function OverviewSection({ hackathon: h, onNavigate }: OverviewSectionPro
                     const evalEndStr = formatScheduleStamp(r.evaluationEndAt);
                     const resAnnounceStr = formatScheduleStamp(r.resultsAnnouncementAt || r.resultsPublishedAt);
 
+                    const subMetrics = r.submissionsMetrics;
+                    const evalMetrics = r.evaluationMetrics;
+                    const qualMetrics = r.qualificationMetrics;
+                    const allowed = r.availableActions || [];
+
+                    const nextUnlockLabel: Record<string, string> = {
+                      locked: "Locked",
+                      eligible_to_unlock: "Eligible to Unlock",
+                      unlocked: "Unlocked",
+                      active: "Active",
+                      final_round: "Final Round",
+                      completed: "Concluded",
+                    };
+
                     return (
                       <div
                         key={r._id || r.roundNumber}
@@ -590,18 +649,25 @@ export function OverviewSection({ hackathon: h, onNavigate }: OverviewSectionPro
                             : "border-slate-300 bg-slate-50/80"
                         )}
                       >
-                        <div className="space-y-4">
-                          {/* Card Header: Round Identity + Status Pill */}
+                        <div className="space-y-3.5">
+                          {/* Card Header: Round Identity + Method + Status Pill */}
                           <div className="flex items-start justify-between gap-2">
-                            <div className="min-w-0">
-                              <span
-                                className={cn(
-                                  "text-[10px] font-bold uppercase tracking-wider",
-                                  isCompleted ? "text-emerald-700" : isBlocked ? "text-slate-500" : "text-sky-700"
+                            <div className="min-w-0 space-y-1">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span
+                                  className={cn(
+                                    "text-[10px] font-bold uppercase tracking-wider",
+                                    isCompleted ? "text-emerald-700" : isBlocked ? "text-slate-500" : "text-sky-700"
+                                  )}
+                                >
+                                  ROUND {r.roundNumber}
+                                </span>
+                                {r.evaluationMethod && (
+                                  <span className="rounded-full bg-[#E0F2FE] border border-[#0284C7]/30 px-2 py-0.5 text-[10px] font-bold text-[#0284C7]">
+                                    {r.evaluationMethod}
+                                  </span>
                                 )}
-                              >
-                                ROUND {r.roundNumber}
-                              </span>
+                              </div>
                               <h4 className="text-sm font-extrabold text-[#1F2937] leading-snug break-words">
                                 {r.title}
                               </h4>
@@ -628,7 +694,7 @@ export function OverviewSection({ hackathon: h, onNavigate }: OverviewSectionPro
                             </span>
                           </div>
 
-                          {/* Connected 5-Stage Round Progress Stepper with Labels */}
+                          {/* Connected 5-Stage Round Progress Stepper */}
                           <div className="relative pt-1">
                             <div className="grid grid-cols-5 gap-1">
                               {r.subStages.map((sub, sIdx) => {
@@ -637,7 +703,6 @@ export function OverviewSection({ hackathon: h, onNavigate }: OverviewSectionPro
                                 const isSubActive = sub.status === "active";
                                 return (
                                   <div key={sub.key} className="relative flex flex-col items-center">
-                                    {/* Left connector segment */}
                                     {sIdx > 0 && (
                                       <div
                                         className={cn(
@@ -646,7 +711,6 @@ export function OverviewSection({ hackathon: h, onNavigate }: OverviewSectionPro
                                         )}
                                       />
                                     )}
-                                    {/* Node circle */}
                                     <div
                                       className={cn(
                                         "relative z-10 h-5 w-5 rounded-full flex items-center justify-center border-2",
@@ -665,10 +729,9 @@ export function OverviewSection({ hackathon: h, onNavigate }: OverviewSectionPro
                                         <span className="h-1.5 w-1.5 rounded-full bg-slate-300" />
                                       )}
                                     </div>
-                                    {/* Stage label */}
                                     <span
                                       className={cn(
-                                        "mt-1.5 text-[10px] font-bold text-center leading-tight",
+                                        "mt-1.5 text-[9.5px] font-bold text-center leading-tight",
                                         isSubDone || isSubActive ? "text-[#1F2937]" : "text-slate-500"
                                       )}
                                     >
@@ -679,6 +742,47 @@ export function OverviewSection({ hackathon: h, onNavigate }: OverviewSectionPro
                               })}
                             </div>
                           </div>
+
+                          {/* Submission, Evaluation, Qualification & Next-Round Telemetry */}
+                          {(subMetrics || evalMetrics || qualMetrics) && (
+                            <div className="grid grid-cols-2 gap-2 text-[11px] bg-white/80 rounded-xl border border-slate-200/80 p-2.5">
+                              <div>
+                                <span className="text-[10px] font-bold uppercase text-slate-400 block">
+                                  Submissions
+                                </span>
+                                <span className="font-bold text-[#1F2937]">
+                                  {subMetrics?.submittedCount ?? 0} / {subMetrics?.totalEligible ?? 0} teams ({subMetrics?.completionPct ?? 0}%)
+                                </span>
+                              </div>
+                              <div>
+                                <span className="text-[10px] font-bold uppercase text-slate-400 block">
+                                  Evaluation Progress
+                                </span>
+                                <span className="font-bold text-[#1F2937]">
+                                  {evalMetrics?.statusLabel || "Not Started"} ({evalMetrics?.evaluatedCount ?? 0} done
+                                  {evalMetrics?.exceptionCount ? ` · ${evalMetrics.exceptionCount} exc` : ""})
+                                </span>
+                              </div>
+                              <div>
+                                <span className="text-[10px] font-bold uppercase text-slate-400 block">
+                                  {r.isFinalRound ? "Final Results" : "Qualification"}
+                                </span>
+                                <span className="font-bold text-[#1F2937]">
+                                  {qualMetrics?.qualifiedCount !== null && qualMetrics?.qualifiedCount !== undefined
+                                    ? `${qualMetrics.qualifiedCount} qualified${qualMetrics.notQualifiedCount !== null ? ` · ${qualMetrics.notQualifiedCount} out` : ""}`
+                                    : qualMetrics?.statusLabel || "Pending"}
+                                </span>
+                              </div>
+                              <div>
+                                <span className="text-[10px] font-bold uppercase text-slate-400 block">
+                                  Next Round
+                                </span>
+                                <span className="font-bold text-[#0284C7]">
+                                  {nextUnlockLabel[r.nextRoundStatus || "locked"] || "Locked"}
+                                </span>
+                              </div>
+                            </div>
+                          )}
 
                           {/* Configured Round Schedule Rows */}
                           <div className="space-y-1.5 pt-2 border-t border-slate-200/70 text-[11px] text-slate-700">
@@ -726,29 +830,130 @@ export function OverviewSection({ hackathon: h, onNavigate }: OverviewSectionPro
                           </div>
                         </div>
 
-                        {/* Contextual Round Status Explanation Banner */}
-                        <div
-                          className={cn(
-                            "rounded-xl px-3 py-2 text-[11px] font-semibold flex items-start gap-2",
-                            isCompleted
-                              ? "bg-emerald-100/80 text-emerald-900"
-                              : isBlocked
-                              ? "bg-slate-200/70 text-slate-700 border border-slate-300"
-                              : "bg-[#FFECD9] text-[#9A3412]"
+                        <div className="space-y-2.5">
+                          {/* Contextual Round Status Explanation Banner */}
+                          <div
+                            className={cn(
+                              "rounded-xl px-3 py-2 text-[11px] font-semibold flex items-start gap-2",
+                              isCompleted
+                                ? "bg-emerald-100/80 text-emerald-900"
+                                : isBlocked
+                                ? "bg-slate-200/70 text-slate-700 border border-slate-300"
+                                : "bg-[#FFECD9] text-[#9A3412]"
+                            )}
+                          >
+                            {isCompleted ? (
+                              <CheckCircle2 className="h-3.5 w-3.5 text-emerald-700 shrink-0 mt-0.5" />
+                            ) : isBlocked ? (
+                              <Lock className="h-3.5 w-3.5 text-slate-600 shrink-0 mt-0.5" />
+                            ) : (
+                              <Clock className="h-3.5 w-3.5 text-[#C2410C] shrink-0 mt-0.5" />
+                            )}
+                            <span className="leading-snug">
+                              {r.statusExplanation ||
+                                r.blockedReason ||
+                                `Round ${r.roundNumber} (${r.title}) status: ${stateLabel[r.lifecycleState] || r.lifecycleState}.`}
+                            </span>
+                          </div>
+
+                          {/* Conditional Round-Specific Organizer Controls */}
+                          {allowed.length > 0 && (
+                            <div className="flex flex-wrap gap-1.5 pt-1">
+                              {allowed.includes("open_submissions") && (
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  loading={updateSubStatusMut.isPending}
+                                  onClick={async () => {
+                                    try {
+                                      await updateSubStatusMut.mutateAsync({ roundId: r._id, status: "open" });
+                                      toast(`Opened submissions for Round ${r.roundNumber}`, "success");
+                                    } catch (err) {
+                                      toast(err instanceof Error ? err.message : "Failed to open submissions", "error");
+                                    }
+                                  }}
+                                  className="h-7 px-2.5 text-[11px] font-bold bg-white"
+                                >
+                                  Open Submissions
+                                </Button>
+                              )}
+                              {allowed.includes("close_submissions") && (
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  loading={updateSubStatusMut.isPending}
+                                  onClick={async () => {
+                                    try {
+                                      await updateSubStatusMut.mutateAsync({ roundId: r._id, status: "closed" });
+                                      toast(`Closed submissions for Round ${r.roundNumber}`, "info");
+                                    } catch (err) {
+                                      toast(err instanceof Error ? err.message : "Failed to close submissions", "error");
+                                    }
+                                  }}
+                                  className="h-7 px-2.5 text-[11px] font-bold bg-white border-amber-300 text-amber-800"
+                                >
+                                  Close Submissions
+                                </Button>
+                              )}
+                              {allowed.includes("start_ai_evaluation") && (
+                                <Button
+                                  size="sm"
+                                  onClick={() => onNavigate("evaluation", "eval-center")}
+                                  className="h-7 px-2.5 text-[11px] font-bold bg-[#FF6534] hover:bg-[#ea5222] text-white"
+                                >
+                                  Start AI Evaluation
+                                </Button>
+                              )}
+                              {(allowed.includes("monitor_judge_evaluation") ||
+                                allowed.includes("monitor_jury_evaluation")) && (
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  onClick={() => onNavigate("evaluation", "reports")}
+                                  className="h-7 px-2.5 text-[11px] font-bold bg-white"
+                                >
+                                  {allowed.includes("monitor_jury_evaluation") ? "Monitor Jury" : "Monitor Judges"}
+                                </Button>
+                              )}
+                              {(allowed.includes("manage_qualification") || allowed.includes("publish_results")) && (
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  onClick={() => onNavigate("results-finalists", "qualification")}
+                                  className="h-7 px-2.5 text-[11px] font-bold bg-white border-[#0284C7]/40 text-[#0284C7]"
+                                >
+                                  {allowed.includes("publish_results") ? "Publish Results" : "Manage Qualification"}
+                                </Button>
+                              )}
+                              {allowed.includes("unlock_next_round") && (
+                                <Button
+                                  size="sm"
+                                  loading={unlockNextMut.isPending}
+                                  onClick={async () => {
+                                    try {
+                                      const res = await unlockNextMut.mutateAsync({ roundId: r._id });
+                                      toast(res.message || "Next round unlocked!", "success");
+                                    } catch (err) {
+                                      toast(err instanceof Error ? err.message : "Cannot unlock next round yet", "error");
+                                    }
+                                  }}
+                                  className="h-7 px-2.5 text-[11px] font-bold bg-emerald-600 hover:bg-emerald-700 text-white"
+                                >
+                                  Unlock Next Round
+                                </Button>
+                              )}
+                              {allowed.includes("edit_schedule") && (
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  onClick={() => onNavigate("configuration", "schedule")}
+                                  className="h-7 px-2 text-[11px] font-bold text-slate-600"
+                                >
+                                  Edit Schedule
+                                </Button>
+                              )}
+                            </div>
                           )}
-                        >
-                          {isCompleted ? (
-                            <CheckCircle2 className="h-3.5 w-3.5 text-emerald-700 shrink-0 mt-0.5" />
-                          ) : isBlocked ? (
-                            <Lock className="h-3.5 w-3.5 text-slate-600 shrink-0 mt-0.5" />
-                          ) : (
-                            <Clock className="h-3.5 w-3.5 text-[#C2410C] shrink-0 mt-0.5" />
-                          )}
-                          <span className="leading-snug">
-                            {r.statusExplanation ||
-                              r.blockedReason ||
-                              `Round ${r.roundNumber} (${r.title}) status: ${stateLabel[r.lifecycleState] || r.lifecycleState}.`}
-                          </span>
                         </div>
                       </div>
                     );

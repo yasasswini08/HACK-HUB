@@ -50,7 +50,11 @@ export function StageScheduleEditorModal({
   // Form states
   const [startInput, setStartInput] = useState("");
   const [endInput, setEndInput] = useState("");
-  const [timezone, setTimezone] = useState("UTC");
+  const [evalStartInput, setEvalStartInput] = useState("");
+  const [evalEndInput, setEvalEndInput] = useState("");
+  const [resultsAnnounceInput, setResultsAnnounceInput] = useState("");
+  const [scheduleReason, setScheduleReason] = useState("");
+  const [timezone, setTimezone] = useState("Asia/Kolkata");
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [submissionType, setSubmissionType] = useState<string>("github");
@@ -69,9 +73,10 @@ export function StageScheduleEditorModal({
 
     const browserTz = typeof Intl !== "undefined" ? Intl.DateTimeFormat().resolvedOptions().timeZone : "UTC";
     const initialTz = isRound && rawRound
-      ? (rawRound.timezone || (h as any)?.timezone || browserTz || "UTC")
-      : ((h as any)?.timezone || browserTz || "UTC");
+      ? (rawRound.timezone || (h as any)?.timezone || browserTz || "Asia/Kolkata")
+      : ((h as any)?.timezone || browserTz || "Asia/Kolkata");
     setTimezone(initialTz);
+    setScheduleReason("");
 
     if (isRound && rawRound) {
       setTitle(rawRound.title || stage.name);
@@ -117,6 +122,27 @@ export function StageScheduleEditorModal({
         } catch (_) {}
       }
       setEndInput(endVal);
+      setEvalStartInput(
+        (rawRound as any).evaluationStartAt
+          ? toLocalDateTimeInput((rawRound as any).evaluationStartAt, initialTz)
+          : (rawRound as any).evaluationStartDate
+            ? `${(rawRound as any).evaluationStartDate}T${(rawRound as any).evaluationStartTime || "09:00"}`
+            : ""
+      );
+      setEvalEndInput(
+        (rawRound as any).evaluationEndAt
+          ? toLocalDateTimeInput((rawRound as any).evaluationEndAt, initialTz)
+          : (rawRound as any).evaluationEndDate
+            ? `${(rawRound as any).evaluationEndDate}T${(rawRound as any).evaluationEndTime || "18:00"}`
+            : ""
+      );
+      setResultsAnnounceInput(
+        (rawRound as any).resultsAnnouncementAt
+          ? toLocalDateTimeInput((rawRound as any).resultsAnnouncementAt, initialTz)
+          : (rawRound as any).resultsAnnouncementDate
+            ? `${(rawRound as any).resultsAnnouncementDate}T${(rawRound as any).resultsAnnouncementTime || "19:00"}`
+            : ""
+      );
     } else {
       // Non-round stage initialization
       setTitle(stage.name);
@@ -154,6 +180,18 @@ export function StageScheduleEditorModal({
     if (endInput) {
       const endIso = fromLocalDateTimeInput(endInput, currentTz);
       if (endIso) setEndInput(toLocalDateTimeInput(endIso, newTz));
+    }
+    if (evalStartInput) {
+      const esIso = fromLocalDateTimeInput(evalStartInput, currentTz);
+      if (esIso) setEvalStartInput(toLocalDateTimeInput(esIso, newTz));
+    }
+    if (evalEndInput) {
+      const eeIso = fromLocalDateTimeInput(evalEndInput, currentTz);
+      if (eeIso) setEvalEndInput(toLocalDateTimeInput(eeIso, newTz));
+    }
+    if (resultsAnnounceInput) {
+      const resIso = fromLocalDateTimeInput(resultsAnnounceInput, currentTz);
+      if (resIso) setResultsAnnounceInput(toLocalDateTimeInput(resIso, newTz));
     }
   };
 
@@ -237,11 +275,20 @@ export function StageScheduleEditorModal({
         setFormError("Please specify venue details for an in-person / offline round.");
         return;
       }
+      const evalStartIso = evalStartInput ? fromLocalDateTimeInput(evalStartInput, timezone) : null;
+      const evalEndIso = evalEndInput ? fromLocalDateTimeInput(evalEndInput, timezone) : null;
+      if (evalStartIso && evalEndIso && new Date(evalEndIso).getTime() <= new Date(evalStartIso).getTime()) {
+        setFormError("Evaluation end date and time must be strictly after evaluation start date and time.");
+        return;
+      }
     }
 
     setIsSaving(true);
     try {
       if (isRound && rawRound && onSaveRoundSchedule) {
+        const evalStartIso = evalStartInput ? fromLocalDateTimeInput(evalStartInput, timezone) : undefined;
+        const evalEndIso = evalEndInput ? fromLocalDateTimeInput(evalEndInput, timezone) : undefined;
+        const resAnnounceIso = resultsAnnounceInput ? fromLocalDateTimeInput(resultsAnnounceInput, timezone) : undefined;
         const payload: any = {
           startAt: isoStart,
           endAt: isoEnd,
@@ -249,6 +296,28 @@ export function StageScheduleEditorModal({
           startTime: formatTimeByTimezone(isoStart, timezone),
           endDate: isoEnd ? formatDateByTimezone(isoEnd, timezone) : undefined,
           endTime: isoEnd ? formatTimeByTimezone(isoEnd, timezone) : undefined,
+          ...(evalStartIso
+            ? {
+                evaluationStartAt: evalStartIso,
+                evaluationStartDate: formatDateByTimezone(evalStartIso, timezone),
+                evaluationStartTime: formatTimeByTimezone(evalStartIso, timezone),
+              }
+            : {}),
+          ...(evalEndIso
+            ? {
+                evaluationEndAt: evalEndIso,
+                evaluationEndDate: formatDateByTimezone(evalEndIso, timezone),
+                evaluationEndTime: formatTimeByTimezone(evalEndIso, timezone),
+              }
+            : {}),
+          ...(resAnnounceIso
+            ? {
+                resultsAnnouncementAt: resAnnounceIso,
+                resultsAnnouncementDate: formatDateByTimezone(resAnnounceIso, timezone),
+                resultsAnnouncementTime: formatTimeByTimezone(resAnnounceIso, timezone),
+              }
+            : {}),
+          reason: scheduleReason.trim() || undefined,
           title: title.trim(),
           purpose: description.trim(),
           description: description.trim(),
@@ -461,6 +530,62 @@ export function StageScheduleEditorModal({
             ))}
           </div>
         </div>
+
+        {/* Evaluation & Results Publication Schedule (for configured rounds) */}
+        {isRound && (
+          <div className="rounded-xl border border-gray-200 bg-slate-50/70 p-3.5 space-y-3">
+            <h5 className="text-[11px] font-bold uppercase tracking-wider text-gray-500 font-mono">
+              Evaluation &amp; Results Schedule
+            </h5>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <Label className="text-[11px] font-bold text-gray-700">Evaluation Start</Label>
+                <Input
+                  type="datetime-local"
+                  value={evalStartInput}
+                  onChange={(e) => {
+                    setEvalStartInput(e.target.value);
+                    setFormError(null);
+                  }}
+                  className="mt-1 text-xs bg-white"
+                />
+              </div>
+              <div>
+                <Label className="text-[11px] font-bold text-gray-700">Evaluation Deadline</Label>
+                <Input
+                  type="datetime-local"
+                  value={evalEndInput}
+                  onChange={(e) => {
+                    setEvalEndInput(e.target.value);
+                    setFormError(null);
+                  }}
+                  className="mt-1 text-xs bg-white"
+                />
+              </div>
+              <div>
+                <Label className="text-[11px] font-bold text-gray-700">Results Publication</Label>
+                <Input
+                  type="datetime-local"
+                  value={resultsAnnounceInput}
+                  onChange={(e) => {
+                    setResultsAnnounceInput(e.target.value);
+                    setFormError(null);
+                  }}
+                  className="mt-1 text-xs bg-white"
+                />
+              </div>
+            </div>
+            <div>
+              <Label className="text-[11px] font-bold text-gray-700">Schedule Revision Reason (Audit Log)</Label>
+              <Input
+                value={scheduleReason}
+                onChange={(e) => setScheduleReason(e.target.value)}
+                placeholder="Optional note recorded in lifecycle audit trail..."
+                className="mt-1 text-xs bg-white"
+              />
+            </div>
+          </div>
+        )}
 
         {/* Round-Specific Settings (Submission type, evaluator type, delivery mode, eligibility) */}
         {isRound && (

@@ -222,28 +222,31 @@ export function OverviewSection({ data, onNavigateSection }: OverviewSectionProp
           </Button>
         </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2 pt-2">
+        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-2.5 pt-2">
           {lifecycleStages.map((stage) => {
             const isCompleted = stage.status === "completed";
             const isCurrent = stage.status === "current";
+            const isBlocked = stage.status === "blocked";
 
             return (
               <div
                 key={stage.key}
                 onClick={() => {
-                  if (stage.actionSection) {
+                  if (stage.actionSection && !isBlocked) {
                     onNavigateSection(stage.actionSection as WorkspaceSection);
                   }
                 }}
-                className={`flex flex-col items-center text-center p-3 rounded-xl border-2 transition-all cursor-pointer ${
+                className={`flex flex-col items-center text-center p-3 rounded-xl border-2 transition-all ${
                   isCurrent
-                    ? "border-[var(--hackhub-orange)] bg-orange-50 shadow-[2px_2px_0_var(--hackhub-orange)]"
+                    ? "border-[var(--hackhub-orange)] bg-orange-50 shadow-[2px_2px_0_var(--hackhub-orange)] cursor-pointer"
                     : isCompleted
-                    ? "border-emerald-300 bg-emerald-50/60"
-                    : "border-slate-200 bg-slate-50 opacity-60 hover:opacity-100"
+                    ? "border-emerald-300 bg-emerald-50/60 cursor-pointer"
+                    : isBlocked
+                    ? "border-slate-300 bg-slate-100/80 opacity-75"
+                    : "border-slate-200 bg-slate-50 opacity-70 hover:opacity-100 cursor-pointer"
                 }`}
               >
-                <div className="mb-2">
+                <div className="mb-1.5">
                   {isCompleted ? (
                     <CheckCircle2 className="h-5 w-5 text-emerald-600" />
                   ) : isCurrent ? (
@@ -259,7 +262,7 @@ export function OverviewSection({ data, onNavigateSection }: OverviewSectionProp
                   {stage.name}
                 </span>
                 <span className="mt-1 text-[10px] font-semibold uppercase text-[--color-muted]">
-                  {stage.status}
+                  {stage.stateLabel ? stage.stateLabel.replace(/_/g, " ") : stage.status}
                 </span>
               </div>
             );

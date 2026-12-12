@@ -289,6 +289,20 @@ export function useStartRoundEvaluation(hackathonId: string) {
   });
 }
 
+export function useUnlockNextRound(hackathonId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ roundId, activateNow }: { roundId: string; activateNow?: boolean }) =>
+      reviewRoundsApi.unlockNext(hackathonId, roundId, { activateNow }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["reviewRounds", hackathonId] });
+      qc.invalidateQueries({ queryKey: ["lifecycleTimeline", hackathonId] });
+      qc.invalidateQueries({ queryKey: hackathonKeys.detail(hackathonId) });
+      qc.invalidateQueries({ queryKey: ["student-workspace", hackathonId] });
+    },
+  });
+}
+
 export function useUpdateRoundDeliveryMode(hackathonId: string) {
   const qc = useQueryClient();
   return useMutation({

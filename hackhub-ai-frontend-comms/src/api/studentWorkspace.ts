@@ -57,9 +57,17 @@ export interface WorkspaceActivityItem {
 export interface WorkspaceLifecycleStage {
   key: string;
   name: string;
-  status: "completed" | "current" | "upcoming";
+  status: "completed" | "current" | "upcoming" | "blocked";
+  stateLabel?: string;
+  description?: string;
+  subLabel?: string;
+  evaluationMethod?: string;
+  roundNumber?: number;
+  blockedReason?: string;
   startDate?: string | null;
   endDate?: string | null;
+  startAt?: string | null;
+  endAt?: string | null;
   deadline?: string | null;
   action?: string;
   actionSection?: string;

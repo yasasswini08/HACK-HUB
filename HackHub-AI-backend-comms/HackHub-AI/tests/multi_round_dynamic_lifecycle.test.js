@@ -42,6 +42,7 @@ const {
   startRoundEvaluation,
   markRoundEvaluationCompleted,
   markRoundResultsPublishedAndComplete,
+  unlockNextRound,
 } = roundLifecycleService;
 
 const oid = () => new mongoose.Types.ObjectId();
@@ -472,6 +473,130 @@ async function main() {
       await new Promise((r) => setTimeout(r, 20));
       assert.strictEqual(notifList.length, afterFirstSweep, "Second sweep must NOT dispatch duplicate notifications");
       assert(afterFirstSweep >= beforeNotifs);
+    });
+
+    await runTest("6. Six pre-round stages, N-round support (4 rounds), round-specific evaluation methods & conditional actions", async () => {
+      const hack = attach({
+        _id: oid(),
+        organizer: orgId,
+        title: "Mega N-Round Challenge",
+        status: "ongoing",
+        lifecycleStage: "evaluation",
+        registrationStatus: "closed",
+        teamsFormed: true,
+        problemAllocationStatus: "confirmed",
+        timezone: "Asia/Kolkata",
+      }, hackStore);
+
+      const rounds4 = [
+        attach({ _id: oid(), hackathon: hack._id, roundNumber: 1, title: "Idea Screening", evaluatorType: "ai", status: "completed", lifecycleState: "completed", resultsPublished: true, isPublished: true }, roundStore),
+        attach({ _id: oid(), hackathon: hack._id, roundNumber: 2, title: "Model Architecture", evaluatorType: "judge", status: "active", submissionStatus: "open", lifecycleState: "open" }, roundStore),
+        attach({ _id: oid(), hackathon: hack._id, roundNumber: 3, title: "Systems Integration", evaluatorType: "hybrid", status: "upcoming", submissionStatus: "closed" }, roundStore),
+        attach({ _id: oid(), hackathon: hack._id, roundNumber: 4, title: "Grand Jury Pitch", roundType: "final", evaluatorType: "judge", status: "upcoming", submissionStatus: "closed" }, roundStore),
+      ];
+
+      const tl = buildDynamicHackathonTimeline(hack, rounds4, new Date(), {
+        [String(rounds4[0]._id)]: { totalEligible: 20, submittedCount: 20, evaluatedCount: 20, qualifiedCount: 10 },
+        [String(rounds4[1]._id)]: { totalEligible: 10, submittedCount: 6, evaluatedCount: 0 },
+      });
+
+      // Verify exact 6 pre-round stages in canonical sequence
+      assert.deepStrictEqual(
+        tl.preStages.map((s) => s.label),
+        [
+          "Hackathon Created",
+          "Registration Open",
+          "Registration Closed",
+          "Team Formation & Finalisation",
+          "Hackathon Start",
+          "Problem Allocation",
+        ]
+      );
+      assert(tl.preStages.every((s) => s.status === "completed"));
+      assert.strictEqual(tl.totalStagesCount, 6 + 4 + 1); // 6 preStages + 4 rounds + 1 Hackathon Completed
+      assert.strictEqual(tl.totalRounds, 4);
+      assert.strictEqual(tl.postStages.length, 1);
+      assert.strictEqual(tl.postStages[0].label, "Hackathon Completed");
+
+      // Verify distinct evaluation methods per round (never hardcoding AI Evaluation for human/jury rounds!)
+      assert.strictEqual(tl.rounds[0].evaluationMethod, "AI Evaluation");
+      assert.strictEqual(tl.rounds[0].subStages[2].label, "AI Evaluation");
+      assert.strictEqual(tl.rounds[1].evaluationMethod, "Judge Evaluation");
+      assert.strictEqual(tl.rounds[1].subStages[2].label, "Judge Evaluation");
+      assert.strictEqual(tl.rounds[1].submissionsMetrics.submittedCount, 6);
+      assert.strictEqual(tl.rounds[1].submissionsMetrics.totalEligible, 10);
+      assert(tl.rounds[1].availableActions.includes("close_submissions"));
+      assert(!tl.rounds[1].availableActions.includes("start_ai_evaluation"), "Judge round must NOT expose AI batch trigger");
+
+      assert.strictEqual(tl.rounds[2].evaluationMethod, "AI + Judge Evaluation");
+      assert.strictEqual(tl.rounds[2].lifecycleState, "blocked");
+      assert.strictEqual(tl.rounds[3].evaluationMethod, "Independent Jury Evaluation");
+      assert.strictEqual(tl.rounds[3].isFinalRound, true);
+    });
+
+    await runTest("7. Explicit unlockNextRound blocks premature unlock and transitions next round + audit log after qualification publish", async () => {
+      const hack = attach({
+        _id: oid(),
+        organizer: orgId,
+        title: "Unlock Workflow Hack",
+        status: "ongoing",
+        lifecycleStage: "evaluation",
+        submissionStatus: "closed",
+        timezone: "Asia/Kolkata",
+      }, hackStore);
+
+      const r1 = attach({
+        _id: oid(),
+        hackathon: hack._id,
+        roundNumber: 1,
+        title: "Round 1 — Idea Pitch",
+        status: "active",
+        submissionStatus: "closed",
+        scheduleState: "closed",
+        lifecycleState: "evaluating",
+        resultsPublished: false,
+        isPublished: false,
+      }, roundStore);
+
+      const r2 = attach({
+        _id: oid(),
+        hackathon: hack._id,
+        roundNumber: 2,
+        title: "Round 2 — Final Demo",
+        status: "upcoming",
+        submissionStatus: "closed",
+        lifecycleState: "blocked",
+        autoOpenOnSchedule: false,
+        startAt: new Date(Date.now() + 3600000),
+        endAt: new Date(Date.now() + 7200000),
+      }, roundStore);
+
+      attach({
+        _id: oid(),
+        hackathon: hack._id,
+        round: r1._id,
+        roundNumber: 1,
+        isLatest: true,
+        status: "submitted",
+      }, subStore);
+
+      // Unlocking Round 2 before Round 1 results published MUST fail
+      await assert.rejects(
+        () => unlockNextRound(hack._id, r1._id, orgId),
+        /publish results before completing/i
+      );
+
+      // Publish Round 1 results without completing -> lifecycleState === "results_published"
+      await markRoundResultsPublishedAndComplete(hack._id, r1._id, orgId, { markCompleted: false });
+      assert.strictEqual(r1.lifecycleState, "results_published");
+
+      // Now unlockNextRound completes r1 cleanly & unlocks r2 -> scheduled
+      const res = await unlockNextRound(hack._id, r1._id, orgId);
+      assert.strictEqual(res.currentRound.lifecycleState, "completed");
+      assert.strictEqual(res.nextRound.lifecycleState, "scheduled");
+      assert.strictEqual(res.nextRound.blockedReason, "");
+      assert(auditList.some((a) => a.action === "NEXT_ROUND_UNLOCKED"));
+      assert(lcEvents.some((e) => e.eventType === "round_unlocked"));
     });
   } finally {
     for (const d of roundStore.values()) {
