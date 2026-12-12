@@ -33,9 +33,7 @@ const fail = (message, statusCode = 400, code = null) => {
   return err;
 };
 
-// Stages where team finalization should be treated as complete
 const FINALIZED_LIFECYCLE_STAGES = [
-  "team_finalization",
   "hackathon_active",
   "problem_allocation",
   "evaluation",
@@ -43,9 +41,9 @@ const FINALIZED_LIFECYCLE_STAGES = [
   "completed",
 ];
 
-// Helper to reconcile team finalization and hackathon.teamsFormed
+// Helper to reconcile team finalization and hackathon.teamsFormed for post-finalization stages
 const reconcileTeamFinalization = async (hackathon) => {
-  if (FINALIZED_LIFECYCLE_STAGES.includes(hackathon.lifecycleStage) || hackathon.teamsFormed) {
+  if (FINALIZED_LIFECYCLE_STAGES.includes(hackathon.lifecycleStage)) {
     const unreconciledFilter = {
       hackathon: hackathon._id,
       status: { $nin: ["eliminated", "disqualified"] },
@@ -508,7 +506,7 @@ const confirmAllocation = async (hackathonId, organizerId, allocationId, options
       opts
     );
 
-    // Apply problem assignments to teams
+    // Apply problem assignments to teams without overriding organizer team finalization lock
     for (const entry of allocation.entries) {
       if (entry.problem) {
         await Team.findByIdAndUpdate(
@@ -516,8 +514,6 @@ const confirmAllocation = async (hackathonId, organizerId, allocationId, options
           {
             $set: {
               assignedProblem: entry.problem,
-              isFinalized: true,
-              status: "active",
             },
           },
           opts
@@ -531,7 +527,6 @@ const confirmAllocation = async (hackathonId, organizerId, allocationId, options
     await allocation.save(opts);
 
     hackathon.problemAllocationStatus = "confirmed";
-    hackathon.teamsFormed = true;
     await hackathon.save(opts);
   };
 
@@ -632,8 +627,6 @@ const reassignProblem = async (hackathonId, organizerId, teamId, problemId, reas
   }
 
   team.assignedProblem = problemId;
-  team.isFinalized = true;
-  team.status = "active";
   await team.save();
 
   let activeAlloc = await ProblemAllocation.findOne({

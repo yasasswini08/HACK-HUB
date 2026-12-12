@@ -506,6 +506,7 @@ export function RegistrationWizardPage() {
       refetch();
     } catch (err: any) {
       const msg = err?.response?.data?.message || err?.message || "Failed to join team";
+      setValidatedTeam(null);
       setJoinCodeError(msg);
       toast(msg, "error");
     }

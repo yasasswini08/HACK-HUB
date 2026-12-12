@@ -87,14 +87,10 @@ export function TeamSection({ data, onNavigateSection }: TeamSectionProps) {
   const [rotatingCode, setRotatingCode] = useState(false);
   const [revokingCode, setRevokingCode] = useState(false);
 
-  // Authoritative team finalization lock status
+  // Authoritative team finalization lock status (only true when organizer finalized this team or event concluded)
   const isTeamFinalized = Boolean(
     team?.isFinalized ||
-      hackathon?.teamsFormed ||
-      hackathon?.lifecycleStage === "team_finalization" ||
-      ["hackathon_active", "problem_allocation", "evaluation", "results", "completed"].includes(
-        hackathon?.lifecycleStage || ""
-      )
+      ["results", "completed"].includes(hackathon?.lifecycleStage || "")
   );
 
   // Resolve leader and deduplicate member list

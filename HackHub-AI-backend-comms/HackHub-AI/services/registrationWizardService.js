@@ -243,9 +243,9 @@ const setMembers = async (hackathonId, studentId, memberEmails = []) => {
   const team = await Team.findById(registration.team);
   if (!team) throw fail("Team not found", 404);
 
-  // Check lock
-  if (team.isFinalized || team.status === "active") {
-    throw fail("Team membership is locked because the team is finalized.", 400);
+  // Check authoritative organizer finalization lock
+  if (isTeamFinalizedLock(team, hackathon)) {
+    throw fail("Team membership is locked because the team has been finalized by the organizer.", 400);
   }
 
   const rawEmails = Array.isArray(memberEmails) ? memberEmails : [];
@@ -469,21 +469,47 @@ const validateTeammate = async (hackathonId, studentId, email) => {
 };
 
 // =============================================
-// VALIDATE 6-DIGIT INVITE CODE (Lookup & Preview)
+// AUTHORITATIVE TEAM FINALIZATION LOCK CHECK
 // =============================================
-const validateInviteCode = async (hackathonId, studentId, inviteCode, targetEmail) => {
-  const code = typeof inviteCode === "number"
-    ? String(inviteCode).padStart(6, "0")
-    : String(inviteCode || "").trim();
+// Only authoritative organizer team finalization (team.isFinalized === true),
+// terminal team states (eliminated/disqualified/winner), or terminal
+// hackathon stages (results/completed) lock team membership.
+// Team creation, leader assignment, payment, problem allocation,
+// hackathon.teamsFormed, or being in team_finalization MUST NOT trigger
+// the finalized lock on an unfinalized team.
+const TERMINAL_LOCKED_STAGES = ["results", "completed"];
+
+const isTeamFinalizedLock = (team, hackathon) => {
+  if (!team) return false;
+  if (team.isFinalized === true) return true;
+  if (["eliminated", "disqualified", "winner"].includes(team.status)) return true;
+  if (hackathon && TERMINAL_LOCKED_STAGES.includes(hackathon.lifecycleStage)) return true;
+  return false;
+};
+
+const normalizeInviteCode = (inviteCode) => {
+  const code =
+    typeof inviteCode === "number"
+      ? String(inviteCode).padStart(6, "0")
+      : String(inviteCode || "").trim();
   if (!code || !/^\d{6}$/.test(code)) {
     throw fail("Invite code must be exactly 6 numeric digits (e.g. 004812).", 400);
   }
+  return code;
+};
 
+const resolveTeamInviteContext = async ({
+  hackathonId,
+  studentId,
+  inviteCode,
+  targetEmail,
+  populateLeader = false,
+}) => {
+  const code = normalizeInviteCode(inviteCode);
   const hackathon = await loadHackathonForWizard(hackathonId);
   const student = await User.findById(studentId);
   if (!student) throw fail("Student account not found", 404);
 
-  // Target recipient email matching, if applicable
   if (targetEmail && String(targetEmail).trim()) {
     const normTarget = String(targetEmail).trim().toLowerCase();
     if (student.email?.toLowerCase() !== normTarget) {
@@ -491,47 +517,61 @@ const validateInviteCode = async (hackathonId, studentId, inviteCode, targetEmai
     }
   }
 
-  // Look up team by code and hackathon
-  const team = await Team.findOne({
-    hackathon: hackathonId,
-    inviteCode: code,
-  })
-    .populate("members", "name email")
-    .populate("leader", "name email");
+  let teamQuery = Team.findOne({ hackathon: hackathonId, inviteCode: code }).populate(
+    "members",
+    "name email"
+  );
+  if (populateLeader) {
+    teamQuery = teamQuery.populate("leader", "name email");
+  }
+  const team = await teamQuery;
 
   if (!team) {
-    throw fail("No team found matching that 6-digit code for this hackathon. Please check the code with your team leader.", 404);
+    throw fail(
+      "No team found matching that 6-digit code for this hackathon. Please check the code with your team leader.",
+      404
+    );
   }
 
   if (team.inviteCodeStatus === "revoked") {
-    throw fail("This invite code has been revoked by the team leader. Please request an active invite code.", 400);
+    throw fail(
+      "This invite code has been revoked by the team leader. Please request an active invite code.",
+      400
+    );
   }
 
   if (team.inviteCodeStatus === "expired") {
     throw fail("This invite code has expired.", 400);
   }
 
-  // Check registration status of hackathon
-  if (
+  // Authoritative organizer finalization lock must be checked per team,
+  // independent of global hackathon.teamsFormed or team_finalization stage.
+  if (isTeamFinalizedLock(team, hackathon)) {
+    throw fail(
+      "Team membership is locked because this team has been finalized by the organizer.",
+      400
+    );
+  }
+
+  // Check registration window (already-registered participants awaiting team
+  // finalization may join unfinalized teams during team_finalization).
+  const isRegistrationClosed =
     hackathon.registrationStatus === "closed" ||
-    (hackathon.registrationDeadline && new Date() > new Date(hackathon.registrationDeadline))
-  ) {
-    throw fail("Registration for this hackathon is closed.", 400);
+    (hackathon.registrationDeadline && new Date() > new Date(hackathon.registrationDeadline));
+  if (isRegistrationClosed) {
+    const existingReg = await Registration.findOne({
+      student: studentId,
+      hackathon: hackathonId,
+    });
+    const canJoinAwaitingFinalization =
+      existingReg &&
+      existingReg.status === "registered" &&
+      !TERMINAL_LOCKED_STAGES.includes(hackathon.lifecycleStage);
+    if (!canJoinAwaitingFinalization) {
+      throw fail("Registration for this hackathon is closed.", 400);
+    }
   }
 
-  // Check finalization lock
-  if (
-    team.isFinalized ||
-    hackathon.teamsFormed ||
-    hackathon.lifecycleStage === "team_finalization" ||
-    ["hackathon_active", "problem_allocation", "evaluation", "results", "completed"].includes(
-      hackathon.lifecycleStage
-    )
-  ) {
-    throw fail("Team membership is locked because this team has been finalized by the organizer.", 400);
-  }
-
-  // Check if student is already in this team
   const alreadyInThisTeam = (team.members || []).some(
     (m) => (m._id ? m._id.toString() : m.toString()) === studentId.toString()
   );
@@ -539,20 +579,41 @@ const validateInviteCode = async (hackathonId, studentId, inviteCode, targetEmai
     throw fail(`You are already a member of "${team.teamName}".`, 400);
   }
 
-  // Check if student is already in another team in this hackathon
   const conflictTeam = await Team.findOne({
     hackathon: hackathonId,
     _id: { $ne: team._id },
     members: studentId,
   });
   if (conflictTeam) {
-    throw fail(`You are already registered with team "${conflictTeam.teamName}" for this hackathon.`, 400);
+    throw fail(
+      `You are already registered with team "${conflictTeam.teamName}" for this hackathon.`,
+      400
+    );
   }
 
-  // Check max team size
   if (team.members.length >= hackathon.maxTeamSize) {
-    throw fail(`Team "${team.teamName}" has already reached the maximum capacity of ${hackathon.maxTeamSize} members.`, 400);
+    throw fail(
+      `Team "${team.teamName}" has already reached the maximum ${
+        populateLeader ? "capacity" : "size"
+      } of ${hackathon.maxTeamSize} members.`,
+      400
+    );
   }
+
+  return { code, hackathon, student, team };
+};
+
+// =============================================
+// VALIDATE 6-DIGIT INVITE CODE (Lookup & Preview)
+// =============================================
+const validateInviteCode = async (hackathonId, studentId, inviteCode, targetEmail) => {
+  const { hackathon, team } = await resolveTeamInviteContext({
+    hackathonId,
+    studentId,
+    inviteCode,
+    targetEmail,
+    populateLeader: true,
+  });
 
   const leaderObj = typeof team.leader === "object" && team.leader ? team.leader : null;
   const leaderName = leaderObj?.name || (leaderObj?.email ? leaderObj.email : "Team Leader");
@@ -568,6 +629,7 @@ const validateInviteCode = async (hackathonId, studentId, inviteCode, targetEmai
       memberCount: team.members.length,
       maxTeamSize: hackathon.maxTeamSize,
       isPaid: Boolean(team.isPaid),
+      isFinalized: Boolean(team.isFinalized),
     },
   };
 };
@@ -576,92 +638,20 @@ const validateInviteCode = async (hackathonId, studentId, inviteCode, targetEmai
 // JOIN TEAM BY 6-DIGIT INVITE CODE (Requirement 6)
 // =============================================
 const joinByInviteCode = async (hackathonId, studentId, inviteCode, targetEmail) => {
-  const code = typeof inviteCode === "number"
-    ? String(inviteCode).padStart(6, "0")
-    : String(inviteCode || "").trim();
-  if (!code || !/^\d{6}$/.test(code)) {
-    throw fail("Invite code must be exactly 6 numeric digits (e.g. 482731).", 400);
-  }
-
-  const hackathon = await loadHackathonForWizard(hackathonId);
-  const student = await User.findById(studentId);
-  if (!student) throw fail("Student account not found", 404);
-
-  // Target recipient email matching, if applicable
-  if (targetEmail && String(targetEmail).trim()) {
-    const normTarget = String(targetEmail).trim().toLowerCase();
-    if (student.email?.toLowerCase() !== normTarget) {
-      throw fail("This invitation is targeted to a different email address.", 400);
-    }
-  }
-
-  // Look up team by code and hackathon
-  const team = await Team.findOne({
-    hackathon: hackathonId,
-    inviteCode: code,
-  }).populate("members", "name email");
-
-  if (!team) {
-    throw fail("No team found matching that 6-digit code for this hackathon. Please check the code with your team leader.", 404);
-  }
-
-  if (team.inviteCodeStatus === "revoked") {
-    throw fail("This invite code has been revoked by the team leader. Please request an active invite code.", 400);
-  }
-
-  if (team.inviteCodeStatus === "expired") {
-    throw fail("This invite code has expired.", 400);
-  }
-
-  // Check registration status of hackathon
-  if (
-    hackathon.registrationStatus === "closed" ||
-    (hackathon.registrationDeadline && new Date() > new Date(hackathon.registrationDeadline))
-  ) {
-    throw fail("Registration for this hackathon is closed.", 400);
-  }
-
-  // Check finalization lock
-  if (
-    team.isFinalized ||
-    hackathon.teamsFormed ||
-    hackathon.lifecycleStage === "team_finalization" ||
-    ["hackathon_active", "problem_allocation", "evaluation", "results", "completed"].includes(
-      hackathon.lifecycleStage
-    )
-  ) {
-    throw fail("Team membership is locked because this team has been finalized by the organizer.", 400);
-  }
-
-  // Check if student is already in this team
-  const alreadyInThisTeam = (team.members || []).some(
-    (m) => (m._id ? m._id.toString() : m.toString()) === studentId.toString()
-  );
-  if (alreadyInThisTeam) {
-    throw fail(`You are already a member of "${team.teamName}".`, 400);
-  }
-
-  // Check if student is already in another team in this hackathon
-  const conflictTeam = await Team.findOne({
-    hackathon: hackathonId,
-    _id: { $ne: team._id },
-    members: studentId,
+  const { code, hackathon, student, team } = await resolveTeamInviteContext({
+    hackathonId,
+    studentId,
+    inviteCode,
+    targetEmail,
+    populateLeader: false,
   });
-  if (conflictTeam) {
-    throw fail(`You are already registered with team "${conflictTeam.teamName}" for this hackathon.`, 400);
-  }
-
-  // Check max team size
-  if (team.members.length >= hackathon.maxTeamSize) {
-    throw fail(`Team "${team.teamName}" has already reached the maximum size of ${hackathon.maxTeamSize} members.`, 400);
-  }
 
   // Concurrency-safe atomic update
   const updatedTeam = await Team.findOneAndUpdate(
     {
       _id: team._id,
       hackathon: hackathonId,
-      isFinalized: false,
+      isFinalized: { $ne: true },
       $expr: { $lt: [{ $size: "$members" }, hackathon.maxTeamSize] },
     },
     {
@@ -1196,6 +1186,7 @@ module.exports = {
   validateTeammate,
   validateInviteCode,
   joinByInviteCode,
+  isTeamFinalizedLock,
   setSkills,
   setWizardStep,
   initiatePayment,

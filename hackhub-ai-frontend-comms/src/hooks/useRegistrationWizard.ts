@@ -68,7 +68,11 @@ export function useJoinByCode(hackathonId: string) {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: wizardKey(hackathonId) });
       qc.invalidateQueries({ queryKey: ["teams", "my", hackathonId] });
+      qc.invalidateQueries({ queryKey: ["teams", "hackathon", hackathonId] });
+      qc.invalidateQueries({ queryKey: ["teams", "finalization-status", hackathonId] });
+      qc.invalidateQueries({ queryKey: ["student-workspace", hackathonId] });
       qc.invalidateQueries({ queryKey: ["registrations", "my"] });
+      qc.invalidateQueries({ queryKey: ["my-registrations"] });
     },
   });
 }

@@ -25,7 +25,12 @@ const AuditLog = require("../models/AuditLog");
 const { sendMemberRemovedEmail, sendTeamInvitationEmail } = require("../services/emailService");
 const { notify } = require("../services/notificationService");
 const { generateUniqueInviteCode } = require("../utils/inviteCodeGenerator");
-const { joinByInviteCode, validateTeammate, validateInviteCode } = require("../services/registrationWizardService");
+const {
+  joinByInviteCode,
+  validateTeammate,
+  validateInviteCode,
+  isTeamFinalizedLock,
+} = require("../services/registrationWizardService");
 const { generateAiTeamProposals, recalculateProposedTeam, applyAcceptedProposals } = require("../services/aiTeamMatchingService");
 const { getFrontendUrl } = require("../utils/frontendUrl");
 
@@ -344,10 +349,11 @@ const finalizeTeam = async (req, res, next) => {
       return res.status(404).json({ success: false, message: "Team not found" });
     }
 
-    if (team.status === "active" || team.isFinalized) {
-      team.isFinalized = true;
-      if (!team.finalizedAt) team.finalizedAt = new Date();
-      await team.save();
+    if (team.isFinalized === true) {
+      if (!team.finalizedAt) {
+        team.finalizedAt = new Date();
+        await team.save();
+      }
       return res.status(200).json({
         success: true,
         message: `Team "${team.teamName}" is already finalized.`,
@@ -360,7 +366,14 @@ const finalizeTeam = async (req, res, next) => {
     team.finalizedAt = new Date();
     await team.save();
 
-    await Hackathon.findByIdAndUpdate(hackathonId, { teamsFormed: true });
+    const remainingUnfinalized = await Team.countDocuments({
+      hackathon: hackathonId,
+      isFinalized: { $ne: true },
+      status: { $nin: ["eliminated", "disqualified"] },
+    });
+    if (remainingUnfinalized === 0) {
+      await Hackathon.findByIdAndUpdate(hackathonId, { teamsFormed: true });
+    }
 
     res.status(200).json({
       success: true,
@@ -401,11 +414,18 @@ const finalizeTeams = async (req, res, next) => {
     }
 
     const result = await Team.updateMany(
-      { ...query, status: "forming" },
+      { ...query, isFinalized: { $ne: true }, status: { $nin: ["eliminated", "disqualified"] } },
       { $set: { status: "active", isFinalized: true, finalizedAt: new Date() } }
     );
 
-    await Hackathon.findByIdAndUpdate(hackathonId, { teamsFormed: true });
+    const remainingUnfinalized = await Team.countDocuments({
+      hackathon: hackathonId,
+      isFinalized: { $ne: true },
+      status: { $nin: ["eliminated", "disqualified"] },
+    });
+    if (remainingUnfinalized === 0) {
+      await Hackathon.findByIdAndUpdate(hackathonId, { teamsFormed: true });
+    }
 
     const teams = await Team.find({ hackathon: hackathonId })
       .populate("members", "name email skills interests preferredDomain experienceLevel")
@@ -471,7 +491,7 @@ const changeTeamLeader = async (req, res, next) => {
     }
 
     // Lock check: Once finalized, ordinary leader cannot change leadership
-    if (!isOrganizer && (team.isFinalized || team.status === "active" || hackathon.teamsFormed || hackathon.lifecycleStage === "team_finalization")) {
+    if (!isOrganizer && isTeamFinalizedLock(team, hackathon)) {
       return res.status(400).json({
         success: false,
         message: "Team leadership changes are locked. Finalized teams cannot modify team leadership.",
@@ -611,7 +631,7 @@ const addTeamMember = async (req, res, next) => {
     }
 
     // Lock check: Must NOT be finalized
-    if (team.isFinalized || team.status === "active" || hackathon.teamsFormed || hackathon.lifecycleStage === "team_finalization") {
+    if (isTeamFinalizedLock(team, hackathon)) {
       return res.status(400).json({
         success: false,
         message: "Team membership is locked. Finalized teams cannot modify their member roster.",
@@ -789,7 +809,7 @@ const removeTeamMember = async (req, res, next) => {
     }
 
     // Lock check: Must NOT be finalized
-    if (team.isFinalized || team.status === "active" || hackathon.teamsFormed || hackathon.lifecycleStage === "team_finalization") {
+    if (isTeamFinalizedLock(team, hackathon)) {
       return res.status(400).json({
         success: false,
         message: "Team membership is locked. Finalized teams cannot modify their member roster.",
@@ -944,7 +964,7 @@ const replaceTeamMember = async (req, res, next) => {
     }
 
     // Lock check & Organizer Override (Requirement 4C)
-    const isLocked = team.isFinalized || team.status === "active" || hackathon.teamsFormed || hackathon.lifecycleStage === "team_finalization";
+    const isLocked = isTeamFinalizedLock(team, hackathon);
     if (isLocked) {
       if (!isOrganizer) {
         return res.status(400).json({
@@ -1181,14 +1201,7 @@ const inviteTeammateByEmail = async (req, res, next) => {
     }
 
     // Lock check: Must NOT be finalized
-    if (
-      team.isFinalized ||
-      hackathon.teamsFormed ||
-      hackathon.lifecycleStage === "team_finalization" ||
-      ["problem_allocation", "hackathon_active", "evaluation", "results", "completed"].includes(
-        hackathon.lifecycleStage
-      )
-    ) {
+    if (isTeamFinalizedLock(team, hackathon)) {
       return res.status(400).json({
         success: false,
         message: "Team membership is locked. Finalized teams cannot invite new members.",
@@ -1406,7 +1419,7 @@ const updateTeamName = async (req, res, next) => {
       });
     }
 
-    const isLockedByFinalization = team.isFinalized || (team.status === "active" && !team.isNamePending);
+    const isLockedByFinalization = Boolean(team.isFinalized);
     const isStageLocked = ["problem_allocation", "hackathon_active", "evaluation", "results", "completed"].includes(
       hackathon.lifecycleStage
     );
@@ -1627,32 +1640,12 @@ const getFinalizationStatus = async (req, res, next) => {
       team: null,
     }).populate("student", "name email skills technologyPreferences domainInterests preferredDomain experienceLevel");
 
-    if (["hackathon_active", "problem_allocation", "evaluation", "results", "completed"].includes(hackathon.lifecycleStage) || hackathon.teamsFormed) {
-      const hasUnreconciled = teams.some((t) => !t.isFinalized || t.status === "forming");
-      if (hasUnreconciled) {
-        await Team.updateMany(
-          { hackathon: hackathonId, status: { $nin: ["eliminated", "disqualified"] } },
-          { $set: { isFinalized: true, status: "active", finalizedAt: new Date() } }
-        );
-        if (!hackathon.teamsFormed) {
-          hackathon.teamsFormed = true;
-          await Hackathon.findByIdAndUpdate(hackathonId, { teamsFormed: true });
-        }
-        teams.forEach((t) => {
-          if (t.status !== "eliminated" && t.status !== "disqualified") {
-            t.isFinalized = true;
-            t.status = "active";
-          }
-        });
-      }
-    }
-
     const totalTeams = teams.length;
     const finalizedCount = teams.filter((t) => t.isFinalized === true).length;
-    const formingCount = teams.filter((t) => !t.isFinalized).length;
+    const formingCount = teams.filter((t) => t.isFinalized !== true).length;
 
     let finalizationState = "not_started";
-    if (totalTeams > 0 && finalizedCount === totalTeams && (hackathon.teamsFormed || ["team_finalization", "hackathon_active", "problem_allocation", "evaluation", "results", "completed"].includes(hackathon.lifecycleStage))) {
+    if (totalTeams > 0 && finalizedCount === totalTeams) {
       finalizationState = "finalized";
     } else if (formingCount > 0 || finalizedCount > 0 || hackathon.lifecycleStage === "team_finalization") {
       finalizationState = "in_progress";
@@ -1933,15 +1926,11 @@ const reassignTeamMember = async (req, res, next) => {
       });
     }
 
-    // Check finalization lock - only locked after roster finalization has executed (teamsFormed)
-    // or when the hackathon has advanced past team_finalization into active hacking/evaluation
-    if (
-      hackathon.teamsFormed ||
-      ["problem_allocation", "hackathon_active", "evaluation", "results", "completed"].includes(hackathon.lifecycleStage)
-    ) {
+    // Terminal hackathon stages lock all team modifications
+    if (["results", "completed"].includes(hackathon.lifecycleStage)) {
       return res.status(400).json({
         success: false,
-        message: "Team membership is locked. Finalized teams cannot reassign members.",
+        message: "Team membership is locked. Completed hackathons cannot reassign members.",
       });
     }
 
@@ -2117,10 +2106,10 @@ const deleteEmptyTeam = async (req, res, next) => {
       });
     }
 
-    if (hackathon.teamsFormed || hackathon.lifecycleStage === "team_finalization") {
+    if (["results", "completed"].includes(hackathon.lifecycleStage)) {
       return res.status(400).json({
         success: false,
-        message: "Cannot delete team after finalization lock.",
+        message: "Cannot delete team after hackathon completion.",
       });
     }
 
@@ -2129,7 +2118,7 @@ const deleteEmptyTeam = async (req, res, next) => {
       return res.status(404).json({ success: false, message: "Team not found." });
     }
 
-    if (team.isFinalized || team.status === "active") {
+    if (team.isFinalized === true) {
       return res.status(400).json({
         success: false,
         message: "Cannot delete a finalized team.",
@@ -2176,6 +2165,76 @@ const deleteEmptyTeam = async (req, res, next) => {
   }
 };
 
+// =============================================
+// @desc    Reopen / Unfinalize an individual team
+// @route   PATCH /api/teams/:hackathonId/:teamId/unfinalize
+// @access  Private — Organizer only
+// =============================================
+const unfinalizeTeam = async (req, res, next) => {
+  try {
+    const { hackathonId, teamId } = req.params;
+    const hackathon = await Hackathon.findById(hackathonId);
+    if (!hackathon) return res.status(404).json({ success: false, message: "Hackathon not found" });
+
+    if (hackathon.organizer.toString() !== req.user._id.toString() && req.user.role !== "admin") {
+      return res.status(403).json({
+        success: false,
+        message: "Not authorized. Only the organizer can reopen finalized teams.",
+      });
+    }
+
+    if (["results", "completed"].includes(hackathon.lifecycleStage)) {
+      return res.status(400).json({
+        success: false,
+        message: "Cannot reopen teams after results have been published or hackathon completed.",
+      });
+    }
+
+    const team = await Team.findOne({ _id: teamId, hackathon: hackathonId });
+    if (!team) return res.status(404).json({ success: false, message: "Team not found" });
+
+    if (!team.isFinalized) {
+      return res.status(200).json({
+        success: true,
+        message: `Team "${team.teamName}" is already unfinalized and accepting eligible updates.`,
+        team,
+      });
+    }
+
+    team.isFinalized = false;
+    team.finalizedAt = null;
+    if (team.status === "active") {
+      team.status = "forming";
+    }
+    await team.save();
+
+    if (hackathon.teamsFormed) {
+      await Hackathon.findByIdAndUpdate(hackathonId, { teamsFormed: false });
+    }
+
+    try {
+      await AuditLog.create({
+        hackathon: hackathonId,
+        actor: req.user._id,
+        action: "TEAM_UNFINALIZED",
+        details: {
+          teamId: team._id,
+          teamName: team.teamName,
+        },
+        timestamp: new Date(),
+      });
+    } catch (_) {}
+
+    res.status(200).json({
+      success: true,
+      message: `Team "${team.teamName}" has been reopened for membership updates.`,
+      team,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
 // Export all controller functions
 module.exports = {
   formTeams,
@@ -2183,6 +2242,7 @@ module.exports = {
   getMyTeam,
   finalizeTeam,
   finalizeTeams,
+  unfinalizeTeam,
   changeTeamLeader,
   addTeamMember,
   removeTeamMember,

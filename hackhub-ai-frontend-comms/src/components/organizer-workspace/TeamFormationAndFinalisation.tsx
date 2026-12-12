@@ -32,6 +32,7 @@ import { Dialog } from "@/components/ui/Dialog";
 import {
   useHackathonTeams,
   useFinalizeTeam,
+  useUnfinalizeTeam,
   useFinalizeTeams,
   useFinalizationStatus,
   useGenerateAiProposals,
@@ -67,7 +68,7 @@ export function TeamFormationPanel({
 
   const { data: teamsData, isLoading: teamsLoading, refetch: refetchTeams } = useHackathonTeams(hackathonId);
   const { data: registrationsData } = useHackathonRegistrations(hackathonId);
-  const { data: finalizationData, refetch: refetchFinalization } = useFinalizationStatus(hackathonId);
+  const { refetch: refetchFinalization } = useFinalizationStatus(hackathonId);
 
   const generateProposalsMut = useGenerateAiProposals(hackathonId);
   const recalculateProposalMut = useRecalculateAiProposal(hackathonId);
@@ -104,10 +105,7 @@ export function TeamFormationPanel({
   const formingTeams = teams.filter((t) => !t.isFinalized);
 
   const isRosterFinalized = Boolean(
-    (teams.length > 0 && finalizedTeams.length === teams.length && (h.teamsFormed || finalizationData?.finalizationState === "finalized")) ||
-      h.lifecycleStage === "problem_allocation" ||
-      h.lifecycleStage === "hackathon_active" ||
-      h.lifecycleStage === "evaluation" ||
+    (teams.length > 0 && finalizedTeams.length === teams.length) ||
       h.lifecycleStage === "results" ||
       h.lifecycleStage === "completed"
   );
@@ -873,7 +871,7 @@ export function TeamFormationPanel({
           ) : (
             <div className="grid gap-3.5 sm:grid-cols-2">
               {filteredTeams.map((t) => {
-                const isFinalized = t.isFinalized || t.status === "active";
+                const isFinalized = Boolean(t.isFinalized);
                 const inviteCode = t.inviteCode || t.joinCode;
 
                 return (
@@ -1143,9 +1141,10 @@ export function TeamFinalisationPanel({
   toast,
 }: TeamPanelProps) {
   const { data: teamsData, isLoading: teamsLoading, refetch: refetchTeams } = useHackathonTeams(hackathonId);
-  const { data: finalizationData, refetch: refetchFinalization } = useFinalizationStatus(hackathonId);
+  const { refetch: refetchFinalization } = useFinalizationStatus(hackathonId);
 
   const finalizeTeamMut = useFinalizeTeam(hackathonId);
+  const unfinalizeTeamMut = useUnfinalizeTeam(hackathonId);
   const finalizeTeamsMut = useFinalizeTeams(hackathonId);
   const finalizeRosterMut = useFinalizeRoster(hackathonId);
   const reassignMemberMut = useReassignMember(hackathonId);
@@ -1183,10 +1182,7 @@ export function TeamFinalisationPanel({
   const totalAssignedParticipants = teams.reduce((acc, t) => acc + (t.members || []).length, 0);
 
   const isRosterFinalized = Boolean(
-    (teams.length > 0 && finalizedTeams.length === teams.length && (h.teamsFormed || finalizationData?.finalizationState === "finalized")) ||
-      h.lifecycleStage === "problem_allocation" ||
-      h.lifecycleStage === "hackathon_active" ||
-      h.lifecycleStage === "evaluation" ||
+    (teams.length > 0 && finalizedTeams.length === teams.length) ||
       h.lifecycleStage === "results" ||
       h.lifecycleStage === "completed"
   );
@@ -1213,8 +1209,19 @@ export function TeamFinalisationPanel({
       setSelectedTeamIds((prev) => prev.filter((id) => id !== teamId));
       refetchTeams();
       refetchFinalization();
-    } catch (e) {
-      toast(e instanceof Error ? e.message : "Failed to finalize team", "error");
+    } catch (e: any) {
+      toast(e?.response?.data?.message || (e instanceof Error ? e.message : "Failed to finalize team"), "error");
+    }
+  };
+
+  const handleUnfinalizeTeam = async (teamId: string, teamName: string) => {
+    try {
+      const res = await unfinalizeTeamMut.mutateAsync(teamId);
+      toast(res.message || `Team "${teamName}" reopened for membership updates.`, "success");
+      refetchTeams();
+      refetchFinalization();
+    } catch (e: any) {
+      toast(e?.response?.data?.message || (e instanceof Error ? e.message : "Failed to reopen team"), "error");
     }
   };
 
@@ -1512,7 +1519,7 @@ export function TeamFinalisationPanel({
                               </Button>
                             ) : (
                               <>
-                                {!isFinalized && (
+                                {!isFinalized ? (
                                   <Button
                                     size="sm"
                                     variant="success"
@@ -1523,6 +1530,19 @@ export function TeamFinalisationPanel({
                                   >
                                     <Check className="h-3 w-3 mr-1" /> Finalise
                                   </Button>
+                                ) : (
+                                  !["results", "completed"].includes(h.lifecycleStage || "") && (
+                                    <Button
+                                      size="sm"
+                                      variant="outline"
+                                      loading={unfinalizeTeamMut.isPending}
+                                      onClick={() => handleUnfinalizeTeam(t._id, t.teamName)}
+                                      className="text-[10px] h-7 px-2 font-bold border-amber-300 text-amber-800 hover:bg-amber-50"
+                                      title="Reopen team to allow membership changes"
+                                    >
+                                      Reopen
+                                    </Button>
+                                  )
                                 )}
                                 <Button
                                   size="sm"

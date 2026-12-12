@@ -26,6 +26,7 @@ const {
   getMyTeam,
   finalizeTeam,
   finalizeTeams,
+  unfinalizeTeam,
   changeTeamLeader,
   addTeamMember,
   removeTeamMember,
@@ -302,6 +303,17 @@ router.patch(
   protect,
   authorize("organizer", "admin"),
   finalizeTeam
+);
+
+// =============================================
+// PATCH /api/teams/:hackathonId/:teamId/unfinalize
+// =============================================
+// Organizer reopens / unfinalizes an individual team.
+router.patch(
+  "/:hackathonId/:teamId/unfinalize",
+  protect,
+  authorize("organizer", "admin"),
+  unfinalizeTeam
 );
 
 

@@ -35,6 +35,25 @@ export function useFinalizeTeam(hackathonId: string) {
     mutationFn: (teamId: string) => teamsApi.finalizeTeam(hackathonId, teamId),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["teams", "hackathon", hackathonId] });
+      qc.invalidateQueries({ queryKey: ["teams", "finalization-status", hackathonId] });
+      qc.invalidateQueries({ queryKey: ["teams", "my", hackathonId] });
+      qc.invalidateQueries({ queryKey: ["student-workspace", hackathonId] });
+      qc.invalidateQueries({ queryKey: ["registration-wizard", hackathonId] });
+      qc.invalidateQueries({ queryKey: hackathonKeys.detail(hackathonId) });
+    },
+  });
+}
+
+export function useUnfinalizeTeam(hackathonId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (teamId: string) => teamsApi.unfinalizeTeam(hackathonId, teamId),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["teams", "hackathon", hackathonId] });
+      qc.invalidateQueries({ queryKey: ["teams", "finalization-status", hackathonId] });
+      qc.invalidateQueries({ queryKey: ["teams", "my", hackathonId] });
+      qc.invalidateQueries({ queryKey: ["student-workspace", hackathonId] });
+      qc.invalidateQueries({ queryKey: ["registration-wizard", hackathonId] });
       qc.invalidateQueries({ queryKey: hackathonKeys.detail(hackathonId) });
     },
   });
@@ -46,6 +65,10 @@ export function useFinalizeTeams(hackathonId: string) {
     mutationFn: (teamIds?: string[] | void) => teamsApi.finalizeTeams(hackathonId, teamIds || undefined),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["teams", "hackathon", hackathonId] });
+      qc.invalidateQueries({ queryKey: ["teams", "finalization-status", hackathonId] });
+      qc.invalidateQueries({ queryKey: ["teams", "my", hackathonId] });
+      qc.invalidateQueries({ queryKey: ["student-workspace", hackathonId] });
+      qc.invalidateQueries({ queryKey: ["registration-wizard", hackathonId] });
       qc.invalidateQueries({ queryKey: hackathonKeys.detail(hackathonId) });
     },
   });
@@ -167,6 +190,9 @@ export function useFinalizeRoster(hackathonId: string) {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["teams", "hackathon", hackathonId] });
       qc.invalidateQueries({ queryKey: ["teams", "finalization-status", hackathonId] });
+      qc.invalidateQueries({ queryKey: ["teams", "my", hackathonId] });
+      qc.invalidateQueries({ queryKey: ["student-workspace", hackathonId] });
+      qc.invalidateQueries({ queryKey: ["registration-wizard", hackathonId] });
       qc.invalidateQueries({ queryKey: hackathonKeys.detail(hackathonId) });
     },
   });

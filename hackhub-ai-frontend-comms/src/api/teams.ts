@@ -31,6 +31,13 @@ export const teamsApi = {
       )
       .then((r) => r.data),
 
+  unfinalizeTeam: (hackathonId: string, teamId: string) =>
+    apiClient
+      .patch<{ success: boolean; message: string; team: Team }>(
+        `/teams/${hackathonId}/${teamId}/unfinalize`
+      )
+      .then((r) => r.data),
+
   finalizeTeams: (hackathonId: string, teamIds?: string[]) =>
     apiClient
       .post<{ success: boolean; message: string; modifiedCount: number; teams: Team[] }>(
