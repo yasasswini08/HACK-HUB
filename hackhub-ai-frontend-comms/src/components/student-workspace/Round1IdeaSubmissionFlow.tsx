@@ -42,6 +42,7 @@ import {
   useUploadSupportingDoc,
   useRemoveSupportingDoc,
   useRequestSubmissionApproval,
+  useSubmissionApprovals,
 } from "@/hooks/useSubmissions";
 import { useInvalidateWorkspace } from "@/hooks/useStudentWorkspace";
 import { useToast } from "@/hooks/useToast";
@@ -133,8 +134,14 @@ export function Round1IdeaSubmissionFlow({
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [previewMeta, setPreviewMeta] = useState<{
+    fileId: string;
     name: string;
     mimeType: string;
+    fileType?: string;
+    sizeBytes?: number;
+    uploadedAt?: string | null;
+    uploadedByName?: string | null;
+    documentVersion?: number | null;
     extractedText?: string;
     warnings?: string[];
   } | null>(null);
@@ -169,9 +176,17 @@ export function Round1IdeaSubmissionFlow({
   const isDelegated = Boolean(!isLeader && auth?.isDelegated);
   const canEdit = Boolean(auth?.canEditDraft ?? isLeader);
   const leaderName = auth?.leaderName || team?.leader?.name || "Team Leader";
-  const latestApproval = auth?.latestApprovalRequest || null;
+  const { data: approvalsData } = useSubmissionApprovals(
+    isLeader || isDelegated ? hackathonId : undefined,
+    1
+  );
+  const approvalSummary = approvalsData?.approvalSummary || auth?.approvalSummary || null;
+  const latestApproval = approvalSummary?.latestRequest || auth?.latestApprovalRequest || null;
   const approvalStatus =
-    (round1Entry as any)?.approvalStatus || submission?.approvalStatus || "draft";
+    approvalSummary?.status ||
+    (round1Entry as any)?.approvalStatus ||
+    submission?.approvalStatus ||
+    "not_requested";
 
   const isRound1Submitted = round1Entry?.status === "submitted";
   const resubPolicy = selectedRound?.resubmissionPolicy || {
@@ -355,11 +370,29 @@ export function Round1IdeaSubmissionFlow({
     name: string,
     mimeType: string,
     extractedText?: string,
-    warnings?: string[]
+    warnings?: string[],
+    meta?: {
+      fileType?: string;
+      sizeBytes?: number;
+      uploadedAt?: string | null;
+      uploadedByName?: string | null;
+      documentVersion?: number | null;
+    }
   ) => {
     if (previewUrl) URL.revokeObjectURL(previewUrl);
     setPreviewUrl(null);
-    setPreviewMeta({ name, mimeType, extractedText, warnings });
+    setPreviewMeta({
+      fileId,
+      name,
+      mimeType,
+      fileType: meta?.fileType,
+      sizeBytes: meta?.sizeBytes,
+      uploadedAt: meta?.uploadedAt,
+      uploadedByName: meta?.uploadedByName,
+      documentVersion: meta?.documentVersion,
+      extractedText,
+      warnings,
+    });
     setPreviewOpen(true);
     setPreviewLoading(true);
     try {
@@ -423,8 +456,18 @@ export function Round1IdeaSubmissionFlow({
       toast("Mandatory Idea Presentation upload is required for Round 1.", "error");
       return;
     }
+    if (!isLeader && (!isApprovedForCurrentVersion || hasUnsavedChanges)) {
+      setConfirmSubmitOpen(false);
+      toast(
+        hasUnsavedChanges
+          ? "You have unsaved edits. Save your changes and request fresh Team Leader approval."
+          : invalidationReason || "Team Leader approval is required before submitting.",
+        "error"
+      );
+      return;
+    }
     try {
-      if (isLeader || !isApprovedForCurrentVersion) {
+      if (isLeader) {
         await saveDraftMut.mutateAsync({
           title: title.trim(),
           description: description.trim(),
@@ -445,21 +488,64 @@ export function Round1IdeaSubmissionFlow({
         "success"
       );
     } catch (err) {
+      setConfirmSubmitOpen(false);
+      invalidateWorkspace(hackathonId);
       toast(err instanceof Error ? err.message : "Submission failed", "error");
     }
   };
 
-  const currentRoundVersion = round1Entry?.version || submission?.version || 1;
-  const isApprovedForCurrentVersion = Boolean(
-    latestApproval &&
-      latestApproval.status === "approved" &&
-      latestApproval.submissionVersion === currentRoundVersion &&
-      latestApproval.contentHash === ((round1Entry as any)?.contentHash || submission?.contentHash)
+  const currentRoundVersion =
+    approvalSummary?.currentVersion || round1Entry?.version || submission?.version || 1;
+  const persistedTitle = String(round1Entry?.title ?? submission?.title ?? "").trim();
+  const persistedDescription = String(
+    round1Entry?.description ?? submission?.description ?? ""
+  ).trim();
+  const persistedExternalRefs =
+    round1Entry?.externalReferences || submission?.externalReferences || [];
+  const hasUnsavedChanges =
+    Boolean(submission) &&
+    (title.trim() !== persistedTitle ||
+      description.trim() !== persistedDescription ||
+      JSON.stringify(externalRefs) !== JSON.stringify(persistedExternalRefs));
+
+  const persistedContentHash =
+    approvalSummary?.currentContentHash ||
+    (round1Entry as any)?.contentHash ||
+    submission?.contentHash;
+
+  const isApprovedPersisted = approvalSummary
+    ? Boolean(approvalSummary.isApprovedForCurrentVersion)
+    : Boolean(
+        latestApproval &&
+          latestApproval.status === "approved" &&
+          latestApproval.submissionVersion === currentRoundVersion &&
+          latestApproval.contentHash === persistedContentHash
+      );
+
+  const isApprovedForCurrentVersion = Boolean(isApprovedPersisted && !hasUnsavedChanges);
+  const isInvalidatedApproval = Boolean(
+    approvalSummary?.status === "invalidated" ||
+      latestApproval?.status === "invalidated" ||
+      (isApprovedPersisted && hasUnsavedChanges)
   );
+  const invalidationReason =
+    isApprovedPersisted && hasUnsavedChanges
+      ? "You have unsaved draft changes that differ from the Team Leader approved version. Save your draft and request fresh approval."
+      : approvalSummary?.invalidationReason ||
+        latestApproval?.invalidationReason ||
+        "Submission content or version changed after approval.";
   const isAwaitingApproval =
-    approvalStatus === "awaiting_approval" || latestApproval?.status === "awaiting_approval";
+    !isInvalidatedApproval &&
+    (approvalStatus === "awaiting_approval" || latestApproval?.status === "awaiting_approval");
   const isRejectedApproval =
-    approvalStatus === "rejected" || latestApproval?.status === "rejected";
+    !isInvalidatedApproval &&
+    (approvalStatus === "rejected" || latestApproval?.status === "rejected");
+  const approvedByName =
+    approvalSummary?.approvedBy?.name ||
+    (typeof latestApproval?.reviewedBy === "object" && latestApproval?.reviewedBy
+      ? latestApproval.reviewedBy.name
+      : leaderName);
+  const approvedAtDisplay = approvalSummary?.approvedAt || latestApproval?.reviewedAt || null;
 
   return (
     <div className="space-y-6">
@@ -476,10 +562,12 @@ export function Round1IdeaSubmissionFlow({
             <Badge tone="success" className="text-[10px]">
               Submitted {(round1Entry as any)?.referenceId ? `· ${(round1Entry as any).referenceId}` : ""}
             </Badge>
+          ) : isInvalidatedApproval ? (
+            <Badge tone="danger" className="text-[10px]">Approval Invalidated</Badge>
           ) : isAwaitingApproval ? (
-            <Badge tone="warning" className="text-[10px]">Awaiting Team Leader Approval</Badge>
+            <Badge tone="warning" className="text-[10px]">Pending Team Leader Approval</Badge>
           ) : isApprovedForCurrentVersion ? (
-            <Badge tone="success" className="text-[10px]">Approved for Submit (v{currentRoundVersion})</Badge>
+            <Badge tone="success" className="text-[10px]">Approved v{currentRoundVersion}</Badge>
           ) : isRejectedApproval ? (
             <Badge tone="danger" className="text-[10px]">Revision Requested</Badge>
           ) : (
@@ -529,6 +617,68 @@ export function Round1IdeaSubmissionFlow({
               </Button>
             )}
           </div>
+
+          {presentationFile?.fileId && (
+            <div className="rounded-xl border border-emerald-300 bg-white p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-emerald-400 bg-emerald-50 text-emerald-700 font-extrabold text-[10px] uppercase">
+                  {presentationFile.fileType || "DECK"}
+                </div>
+                <div className="min-w-0">
+                  <p className="font-bold text-[var(--hackhub-ink)] truncate">
+                    {presentationFile.originalName}
+                  </p>
+                  <p className="text-[11px] text-slate-500 font-mono">
+                    {formatFileSize(presentationFile.sizeBytes)} · v
+                    {(presentationFile as any).documentVersion || currentRoundVersion}
+                    {(presentationFile as any).uploadedByName
+                      ? ` · Uploaded by ${(presentationFile as any).uploadedByName}`
+                      : ""}
+                    {presentationFile.uploadedAt
+                      ? ` · ${new Date(presentationFile.uploadedAt).toLocaleString()}`
+                      : ""}
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() =>
+                    handlePreviewFile(
+                      presentationFile.fileId,
+                      presentationFile.originalName,
+                      presentationFile.mimeType,
+                      presentationFile.extraction?.extractedText,
+                      presentationFile.extraction?.warnings,
+                      {
+                        fileType: presentationFile.fileType,
+                        sizeBytes: presentationFile.sizeBytes,
+                        uploadedAt: presentationFile.uploadedAt,
+                        uploadedByName: (presentationFile as any).uploadedByName,
+                        documentVersion: (presentationFile as any).documentVersion || currentRoundVersion,
+                      }
+                    )
+                  }
+                  className="text-xs font-bold bg-white border-[var(--hackhub-ink)]/30"
+                >
+                  <Eye className="h-3.5 w-3.5 mr-1" /> View Original
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() =>
+                    handleDownloadFile(presentationFile.fileId, presentationFile.originalName)
+                  }
+                  className="text-xs font-bold bg-white border-[var(--hackhub-ink)]/30"
+                >
+                  <Download className="h-3.5 w-3.5 mr-1" /> Download
+                </Button>
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -671,6 +821,57 @@ export function Round1IdeaSubmissionFlow({
             </p>
           </div>
 
+          {presentationFile?.fileId && (
+            <div className="rounded-xl border border-emerald-300 bg-white p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+              <div className="min-w-0">
+                <p className="text-[10px] font-bold uppercase tracking-wider text-emerald-700">
+                  Team Presentation File (v{(presentationFile as any).documentVersion || currentRoundVersion})
+                </p>
+                <p className="font-bold text-[var(--hackhub-ink)] truncate">
+                  {presentationFile.originalName} ({presentationFile.fileType?.toUpperCase()} ·{" "}
+                  {formatFileSize(presentationFile.sizeBytes)})
+                </p>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() =>
+                    handlePreviewFile(
+                      presentationFile.fileId,
+                      presentationFile.originalName,
+                      presentationFile.mimeType,
+                      presentationFile.extraction?.extractedText,
+                      presentationFile.extraction?.warnings,
+                      {
+                        fileType: presentationFile.fileType,
+                        sizeBytes: presentationFile.sizeBytes,
+                        uploadedAt: presentationFile.uploadedAt,
+                        uploadedByName: (presentationFile as any).uploadedByName,
+                        documentVersion: (presentationFile as any).documentVersion || currentRoundVersion,
+                      }
+                    )
+                  }
+                  className="text-xs font-bold bg-white border-[var(--hackhub-ink)]/30"
+                >
+                  <Eye className="h-3.5 w-3.5 mr-1" /> Preview
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() =>
+                    handleDownloadFile(presentationFile.fileId, presentationFile.originalName)
+                  }
+                  className="text-xs font-bold bg-white border-[var(--hackhub-ink)]/30"
+                >
+                  <Download className="h-3.5 w-3.5 mr-1" /> Download
+                </Button>
+              </div>
+            </div>
+          )}
+
           <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
             {canEdit && !isFormReadOnly ? (
               <Button
@@ -744,14 +945,22 @@ export function Round1IdeaSubmissionFlow({
                         {presentationFile.originalName}
                       </p>
                       <p className="text-[11px] text-slate-600 font-mono">
-                        {formatFileSize(presentationFile.sizeBytes)} ·{" "}
+                        {formatFileSize(presentationFile.sizeBytes)} · v
+                        {(presentationFile as any).documentVersion || currentRoundVersion}
+                        {(presentationFile as any).uploadedByName
+                          ? ` · By ${(presentationFile as any).uploadedByName}`
+                          : ""}
+                        {presentationFile.uploadedAt
+                          ? ` · ${new Date(presentationFile.uploadedAt).toLocaleString()}`
+                          : ""}{" "}
+                        ·{" "}
                         {presentationFile.extraction?.status === "completed"
-                          ? `Processed (${presentationFile.extraction.pageCount} slide/pages, ${presentationFile.extraction.charCount} chars)`
+                          ? `AI text extracted (${presentationFile.extraction.pageCount} slide/pages)`
                           : presentationFile.extraction?.status === "unsupported_ocr"
-                          ? "Preserved for judge review (scanned/OCR unavailable)"
+                          ? "Original stored (scanned/OCR unavailable)"
                           : presentationFile.extraction?.status === "partial"
                           ? `Partial extraction (${presentationFile.extraction.pageCount} slide/pages) · Original preserved`
-                          : "Validated & stored securely"}
+                          : "Original stored securely"}
                       </p>
                     </div>
                   </div>
@@ -767,7 +976,15 @@ export function Round1IdeaSubmissionFlow({
                           presentationFile.originalName,
                           presentationFile.mimeType,
                           presentationFile.extraction?.extractedText,
-                          presentationFile.extraction?.warnings
+                          presentationFile.extraction?.warnings,
+                          {
+                            fileType: presentationFile.fileType,
+                            sizeBytes: presentationFile.sizeBytes,
+                            uploadedAt: presentationFile.uploadedAt,
+                            uploadedByName: (presentationFile as any).uploadedByName,
+                            documentVersion:
+                              (presentationFile as any).documentVersion || currentRoundVersion,
+                          }
                         )
                       }
                       className="text-xs font-bold bg-white border-[var(--hackhub-ink)]/30"
@@ -973,8 +1190,32 @@ export function Round1IdeaSubmissionFlow({
                         type="button"
                         size="sm"
                         variant="outline"
+                        onClick={() =>
+                          handlePreviewFile(
+                            doc.fileId,
+                            doc.originalName,
+                            doc.mimeType,
+                            undefined,
+                            undefined,
+                            {
+                              sizeBytes: doc.sizeBytes,
+                              uploadedAt: doc.uploadedAt,
+                              uploadedByName: (doc as any).uploadedByName,
+                            }
+                          )
+                        }
+                        className="h-7 px-2 text-[11px]"
+                        title="Preview supporting document"
+                      >
+                        <Eye className="h-3 w-3" />
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
                         onClick={() => handleDownloadFile(doc.fileId, doc.originalName)}
                         className="h-7 px-2 text-[11px]"
+                        title="Download supporting document"
                       >
                         <Download className="h-3 w-3" />
                       </Button>
@@ -1147,27 +1388,49 @@ export function Round1IdeaSubmissionFlow({
                         {presentationFile.originalName}
                       </p>
                       <p className="text-[11px] text-slate-500 font-mono uppercase">
-                        {presentationFile.fileType} · {formatFileSize(presentationFile.sizeBytes)}
+                        {presentationFile.fileType} · {formatFileSize(presentationFile.sizeBytes)} · v
+                        {(presentationFile as any).documentVersion || currentRoundVersion}
                       </p>
                     </div>
                   </div>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    onClick={() =>
-                      handlePreviewFile(
-                        presentationFile.fileId,
-                        presentationFile.originalName,
-                        presentationFile.mimeType,
-                        presentationFile.extraction?.extractedText,
-                        presentationFile.extraction?.warnings
-                      )
-                    }
-                    className="text-xs font-bold"
-                  >
-                    <Eye className="h-3.5 w-3.5 mr-1" /> Preview
-                  </Button>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() =>
+                        handlePreviewFile(
+                          presentationFile.fileId,
+                          presentationFile.originalName,
+                          presentationFile.mimeType,
+                          presentationFile.extraction?.extractedText,
+                          presentationFile.extraction?.warnings,
+                          {
+                            fileType: presentationFile.fileType,
+                            sizeBytes: presentationFile.sizeBytes,
+                            uploadedAt: presentationFile.uploadedAt,
+                            uploadedByName: (presentationFile as any).uploadedByName,
+                            documentVersion:
+                              (presentationFile as any).documentVersion || currentRoundVersion,
+                          }
+                        )
+                      }
+                      className="text-xs font-bold"
+                    >
+                      <Eye className="h-3.5 w-3.5 mr-1" /> Preview
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() =>
+                        handleDownloadFile(presentationFile.fileId, presentationFile.originalName)
+                      }
+                      className="text-xs font-bold"
+                    >
+                      <Download className="h-3.5 w-3.5 mr-1" /> Download
+                    </Button>
+                  </div>
                 </div>
               ) : (
                 <div className="flex items-center gap-2 text-xs text-rose-700 font-semibold">
@@ -1248,9 +1511,15 @@ export function Round1IdeaSubmissionFlow({
                       <ShieldCheck className="h-3.5 w-3.5 text-blue-600" />
                       Delegated Member —{" "}
                       {isApprovedForCurrentVersion
-                        ? `Approved for Submission (v${currentRoundVersion})`
+                        ? `Approved v${currentRoundVersion} by ${approvedByName}${
+                            approvedAtDisplay ? ` (${new Date(approvedAtDisplay).toLocaleString()})` : ""
+                          }`
+                        : isInvalidatedApproval
+                        ? `Approval Invalidated — ${invalidationReason}`
                         : isAwaitingApproval
-                        ? "Awaiting Team Leader Approval"
+                        ? "Pending Team Leader Approval"
+                        : isRejectedApproval
+                        ? "Rejected — Fresh Approval Needed"
                         : "Requires Team Leader Approval Before Submit"}
                     </>
                   ) : (
@@ -1267,6 +1536,8 @@ export function Round1IdeaSubmissionFlow({
                     ? "success"
                     : isLeader || isApprovedForCurrentVersion
                     ? "success"
+                    : isInvalidatedApproval || isRejectedApproval
+                    ? "danger"
                     : isAwaitingApproval
                     ? "warning"
                     : "muted"
@@ -1279,10 +1550,14 @@ export function Round1IdeaSubmissionFlow({
                   ? "Authorized"
                   : isApprovedForCurrentVersion
                   ? "Approved"
+                  : isInvalidatedApproval
+                  ? "Invalidated"
+                  : isRejectedApproval
+                  ? "Rejected"
                   : isAwaitingApproval
-                  ? "Awaiting Approval"
+                  ? "Pending"
                   : isDelegated
-                  ? "Approval Needed"
+                  ? "Not Requested"
                   : "No Submit Access"}
               </Badge>
             </div>
@@ -1357,7 +1632,11 @@ export function Round1IdeaSubmissionFlow({
                       ) : (
                         <Clock className="h-3.5 w-3.5 mr-1.5" />
                       )}
-                      {isAwaitingApproval ? "Awaiting Team Leader Approval" : "Request Team Leader Approval"}
+                      {isAwaitingApproval
+                        ? "Awaiting Team Leader Approval"
+                        : isInvalidatedApproval || isRejectedApproval
+                        ? "Request Fresh Team Leader Approval"
+                        : "Request Team Leader Approval"}
                     </Button>
                   </>
                 )}
@@ -1380,7 +1659,7 @@ export function Round1IdeaSubmissionFlow({
 
       {/* Confirmation Dialog */}
       <Dialog
-        open={confirmSubmitOpen}
+        open={confirmSubmitOpen && (isLeader || isApprovedForCurrentVersion)}
         onClose={() => setConfirmSubmitOpen(false)}
         title="Confirm Round 1 Idea Submission"
         description="Please review and explicitly confirm your submission before locking this version."
@@ -1399,7 +1678,9 @@ export function Round1IdeaSubmissionFlow({
             <p className="text-[11px] text-amber-800">
               {isLeader
                 ? "Submitting directly as Team Leader."
-                : `Submitting approved version v${currentRoundVersion} on behalf of your team.`}
+                : isApprovedForCurrentVersion
+                ? `Submitting approved version v${currentRoundVersion} (approved by ${approvedByName}) on behalf of your team.`
+                : "Approval is not currently valid for this version. Please request fresh Team Leader approval."}
             </p>
           </div>
           <div className="flex justify-end gap-2">
@@ -1433,10 +1714,39 @@ export function Round1IdeaSubmissionFlow({
           if (previewUrl) URL.revokeObjectURL(previewUrl);
           setPreviewUrl(null);
         }}
-        title={previewMeta?.name || "Presentation Preview"}
-        description="Preview uploaded document or extracted text content."
+        title={previewMeta?.name || "Original Submission Document"}
+        description="View or download the original team submission document."
       >
-        <div className="space-y-3 pt-2 max-h-[70vh] overflow-y-auto">
+        <div className="space-y-3 pt-2 max-h-[75vh] overflow-y-auto">
+          {previewMeta && (
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs">
+              <div className="min-w-0 space-y-0.5">
+                <p className="font-extrabold text-[var(--hackhub-ink)] truncate">
+                  {previewMeta.name}
+                </p>
+                <p className="text-[11px] text-slate-500 font-mono">
+                  {(previewMeta.fileType || previewMeta.mimeType || "DOCUMENT").toUpperCase()}
+                  {previewMeta.sizeBytes ? ` · ${formatFileSize(previewMeta.sizeBytes)}` : ""}
+                  {previewMeta.documentVersion ? ` · v${previewMeta.documentVersion}` : ""}
+                  {previewMeta.uploadedByName ? ` · Uploaded by ${previewMeta.uploadedByName}` : ""}
+                  {previewMeta.uploadedAt
+                    ? ` · ${new Date(previewMeta.uploadedAt).toLocaleString()}`
+                    : ""}
+                </p>
+              </div>
+              {previewMeta.fileId && (
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() => handleDownloadFile(previewMeta.fileId, previewMeta.name)}
+                  className="bg-[#FF6534] hover:bg-[#E55729] text-white font-bold text-xs shrink-0"
+                >
+                  <Download className="h-3.5 w-3.5 mr-1.5" /> Download Original
+                </Button>
+              )}
+            </div>
+          )}
+
           {previewLoading ? (
             <div className="py-10 flex justify-center">
               <Loader2 className="h-6 w-6 animate-spin text-slate-500" />
@@ -1447,13 +1757,43 @@ export function Round1IdeaSubmissionFlow({
               title={previewMeta.name}
               className="w-full h-[55vh] rounded-xl border border-slate-200"
             />
-          ) : previewMeta?.extractedText ? (
-            <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-xs font-mono whitespace-pre-wrap text-slate-800 max-h-[55vh] overflow-y-auto">
-              {previewMeta.extractedText}
+          ) : previewMeta?.mimeType?.startsWith("image/") && previewUrl ? (
+            <div className="rounded-xl border border-slate-200 bg-white p-2 flex justify-center">
+              <img
+                src={previewUrl}
+                alt={previewMeta.name}
+                className="max-h-[55vh] rounded-lg object-contain"
+              />
             </div>
           ) : (
-            <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-900">
-              Inline slide rendering is unavailable for this binary presentation in browser. Use Download to inspect the original file locally.
+            <div className="space-y-3">
+              <div className="rounded-xl border-2 border-blue-200 bg-blue-50/70 p-4 text-xs text-blue-950 space-y-2">
+                <div className="flex items-start gap-2.5">
+                  <Presentation className="h-5 w-5 text-blue-600 shrink-0 mt-0.5" />
+                  <div className="space-y-1">
+                    <p className="font-extrabold">
+                      Original Presentation File Ready for Download
+                    </p>
+                    <p className="leading-relaxed text-blue-900">
+                      Browsers cannot natively render binary{" "}
+                      <strong>.{(previewMeta?.fileType || "ppt/pptx").toLowerCase()}</strong>{" "}
+                      slide decks inline. Use <strong>Download Original</strong> above to view the
+                      authentic uploaded slides, diagrams, and formatting locally.
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              {previewMeta?.extractedText && (
+                <details className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs">
+                  <summary className="cursor-pointer font-bold text-slate-700">
+                    View AI-Extracted Text (Stored Separately for Evaluation Only)
+                  </summary>
+                  <div className="mt-2 pt-2 border-t border-slate-200 font-mono whitespace-pre-wrap text-slate-700 max-h-[35vh] overflow-y-auto">
+                    {previewMeta.extractedText}
+                  </div>
+                </details>
+              )}
             </div>
           )}
         </div>

@@ -54,6 +54,7 @@ const {
 } = require("../utils/submissionFileStorage");
 const { processPresentationDocument } = require("../utils/documentProcessor");
 const {
+  buildSubmissionHashInput,
   computeSubmissionContentHash,
   resolveActorPermission,
   logSubmissionAudit,
@@ -872,16 +873,29 @@ const createOrUpdateDraft = async (hackathonId, studentId, data = {}) => {
     externalReferences: nextExtRefs,
     submissionAttemptCount: prevRound?.submissionAttemptCount || 0,
     status: "draft",
-    approvalStatus: "draft",
+    approvalStatus: prevRound?.approvalStatus || existingSubmission.approvalStatus || "draft",
     qualificationStatus: prevRound ? prevRound.qualificationStatus : "pending",
     version: nextVersion,
     submittedBy: studentId,
     submittedAt: null,
   };
 
-  const newContentHash = computeSubmissionContentHash(updatedRoundEntry);
-  const oldContentHash = prevRound?.contentHash || existingSubmission.contentHash || "";
-  const contentChanged = newContentHash !== oldContentHash;
+  const newContentHash = computeSubmissionContentHash(
+    buildSubmissionHashInput(updatedRoundEntry, existingSubmission)
+  );
+  const oldContentHash = prevRound
+    ? computeSubmissionContentHash(buildSubmissionHashInput(prevRound, existingSubmission))
+    : existingSubmission.contentHash || "";
+  const contentChanged = !prevRound || newContentHash !== oldContentHash;
+
+  if (!contentChanged) {
+    return {
+      action: "unchanged",
+      submission: existingSubmission,
+    };
+  }
+
+  updatedRoundEntry.approvalStatus = "draft";
   updatedRoundEntry.contentHash = newContentHash;
 
   if (existingRoundIdx >= 0) {
@@ -998,6 +1012,12 @@ const uploadPresentationFile = async (hackathonId, studentId, file, options = {}
     file.buffer
   );
 
+  const nextRoundVersionForFile = !submission
+    ? 1
+    : prevEntry
+    ? (prevEntry.version || 1) + 1
+    : (submission.version || 1) + 1;
+
   const fileRecord = {
     fileId,
     originalName: validation.originalName,
@@ -1008,6 +1028,7 @@ const uploadPresentationFile = async (hackathonId, studentId, file, options = {}
     sha256: validation.sha256,
     uploadedBy: studentId,
     uploadedAt: new Date(),
+    documentVersion: nextRoundVersionForFile,
     extraction,
   };
 
@@ -1072,7 +1093,9 @@ const uploadPresentationFile = async (hackathonId, studentId, file, options = {}
     baseEntry.version = nextRoundVersion;
     baseEntry.submittedBy = studentId;
     baseEntry.submittedAt = null;
-    baseEntry.contentHash = computeSubmissionContentHash(baseEntry);
+    baseEntry.contentHash = computeSubmissionContentHash(
+      buildSubmissionHashInput(baseEntry, submission)
+    );
 
     if (existingRoundIdx >= 0) {
       roundSubmissions[existingRoundIdx] = baseEntry;
@@ -1174,13 +1197,15 @@ const removePresentationFile = async (hackathonId, studentId, options = {}) => {
     roundSubmissions[existingRoundIdx].approvalStatus = "draft";
     roundSubmissions[existingRoundIdx].version = (roundSubmissions[existingRoundIdx].version || 1) + 1;
     roundSubmissions[existingRoundIdx].contentHash = computeSubmissionContentHash(
-      roundSubmissions[existingRoundIdx]
+      buildSubmissionHashInput(roundSubmissions[existingRoundIdx], submission)
     );
   }
 
   const nextHash = existingRoundIdx >= 0
     ? roundSubmissions[existingRoundIdx].contentHash
-    : computeSubmissionContentHash({ ...submission.toObject(), presentationFile: null });
+    : computeSubmissionContentHash(
+        buildSubmissionHashInput({ presentationFile: null }, submission, { presentationFile: null })
+      );
 
   const updated = await Submission.findByIdAndUpdate(
     submission._id,
@@ -1344,7 +1369,9 @@ const uploadSupportingDocument = async (hackathonId, studentId, file, options = 
     baseEntry.status = "draft";
     baseEntry.approvalStatus = "draft";
     baseEntry.version = (baseEntry.version || 1) + 1;
-    baseEntry.contentHash = computeSubmissionContentHash(baseEntry);
+    baseEntry.contentHash = computeSubmissionContentHash(
+      buildSubmissionHashInput(baseEntry, submission)
+    );
 
     if (existingRoundIdx >= 0) {
       roundSubmissions[existingRoundIdx] = baseEntry;
@@ -1430,7 +1457,9 @@ const removeSupportingDocument = async (hackathonId, studentId, fileId, options 
   baseEntry.status = "draft";
   baseEntry.approvalStatus = "draft";
   baseEntry.version = (baseEntry.version || 1) + 1;
-  baseEntry.contentHash = computeSubmissionContentHash(baseEntry);
+  baseEntry.contentHash = computeSubmissionContentHash(
+    buildSubmissionHashInput(baseEntry, submission)
+  );
 
   if (existingRoundIdx >= 0) {
     roundSubmissions[existingRoundIdx] = baseEntry;
@@ -1498,7 +1527,7 @@ const getAuthorizedSubmissionFile = async (hackathonId, fileId, user) => {
   }).lean();
 
   if (!submission) {
-    // Also check SubmissionApprovalRequest snapshots / archived versions
+    // Check historical immutable snapshots
     const versionHit = await SubmissionVersion.findOne({
       hackathon: hackathonId,
       $or: [
@@ -1506,12 +1535,25 @@ const getAuthorizedSubmissionFile = async (hackathonId, fileId, user) => {
         { "supportingDocuments.fileId": fileId },
       ],
     }).lean();
-    if (!versionHit) {
-      const err = new Error("Requested submission file not found.");
-      err.statusCode = 404;
-      throw err;
+    if (versionHit) {
+      return await authorizeAndReadFoundFile(hackathonId, versionHit.team, versionHit, fileId, user);
     }
-    return await authorizeAndReadFoundFile(hackathonId, versionHit.team, versionHit, fileId, user);
+
+    // Check approval request snapshots (Team Leader / delegated team member review)
+    const approvalHit = await SubmissionApprovalRequest.findOne({
+      hackathon: hackathonId,
+      $or: [
+        { "snapshot.presentationFile.fileId": fileId },
+        { "snapshot.supportingDocuments.fileId": fileId },
+      ],
+    }).lean();
+    if (approvalHit) {
+      return await authorizeAndReadFoundFile(hackathonId, approvalHit.team, approvalHit, fileId, user);
+    }
+
+    const err = new Error("Requested submission file not found.");
+    err.statusCode = 404;
+    throw err;
   }
 
   return await authorizeAndReadFoundFile(hackathonId, submission.team, submission, fileId, user);
@@ -1522,11 +1564,17 @@ async function authorizeAndReadFoundFile(hackathonId, teamId, doc, fileId, user)
   const role = user?.role || "student";
 
   if (role === "student") {
-    const team = await Team.findById(teamId).select("members leader").lean();
+    const team = await Team.findById(teamId).select("members leader createdBy").lean();
+    const resolveMemberId = (m) => {
+      if (!m) return "";
+      if (typeof m === "object") return String(m._id || m.user || m);
+      return String(m);
+    };
     const isTeamMember =
       team &&
-      ((team.members || []).some((m) => String(m) === userIdStr) ||
-        String(team.leader || "") === userIdStr);
+      ((team.members || []).some((m) => resolveMemberId(m) === userIdStr) ||
+        resolveMemberId(team.leader) === userIdStr ||
+        resolveMemberId(team.createdBy) === userIdStr);
     if (!isTeamMember) {
       const err = new Error("Forbidden: you do not belong to the team that owns this file.");
       err.statusCode = 403;
@@ -1559,6 +1607,13 @@ async function authorizeAndReadFoundFile(hackathonId, teamId, doc, fileId, user)
   } else if (Array.isArray(doc.supportingDocuments)) {
     fileMeta = doc.supportingDocuments.find((d) => d.fileId === fileId) || null;
   }
+  if (!fileMeta && doc.snapshot) {
+    if (doc.snapshot.presentationFile?.fileId === fileId) {
+      fileMeta = doc.snapshot.presentationFile;
+    } else if (Array.isArray(doc.snapshot.supportingDocuments)) {
+      fileMeta = doc.snapshot.supportingDocuments.find((d) => d.fileId === fileId) || null;
+    }
+  }
   if (!fileMeta && Array.isArray(doc.roundSubmissions)) {
     for (const rs of doc.roundSubmissions) {
       if (rs.presentationFile?.fileId === fileId) {
@@ -1587,6 +1642,8 @@ async function authorizeAndReadFoundFile(hackathonId, teamId, doc, fileId, user)
   }
 
   return {
+    fileId: fileMeta.fileId,
+    sha256: fileMeta.sha256 || "",
     buffer,
     originalName: fileMeta.originalName || fileMeta.storedName,
     mimeType: fileMeta.mimeType || "application/octet-stream",
@@ -1760,20 +1817,26 @@ const submitProject = async (hackathonId, studentId, data = {}) => {
       }
     }
 
-    const currentHash = computeSubmissionContentHash({
-      title: resolvedTitle,
-      description: resolvedDescription,
-      presentationFile: activePresFile,
-      supportingDocuments: activeSupportingDocs,
-      externalReferences: activeExtRefs,
-      pitchDeckUrl: data?.pitchDeckUrl ?? prevEntry?.pitchDeckUrl ?? submission.pitchDeckUrl,
-      presentationLink: data?.presentationLink ?? prevEntry?.presentationLink ?? submission.presentationLink,
-      githubLink: data?.githubLink ?? submission.githubLink,
-      demoLink: data?.demoLink ?? submission.demoLink,
-      videoLink: data?.videoLink ?? submission.videoLink,
-      techStack: prevEntry?.techStack || submission.techStack,
-      implementationApproach: prevEntry?.implementationApproach || submission.implementationApproach,
-    });
+    const currentHash = computeSubmissionContentHash(
+      buildSubmissionHashInput(prevEntry, submission, {
+        title: resolvedTitle,
+        description: resolvedDescription,
+        presentationFile: activePresFile,
+        supportingDocuments: activeSupportingDocs,
+        externalReferences: activeExtRefs,
+        pitchDeckUrl: data?.pitchDeckUrl !== undefined ? data.pitchDeckUrl : undefined,
+        presentationLink: data?.presentationLink !== undefined ? data.presentationLink : undefined,
+        githubLink: data?.githubLink !== undefined ? data.githubLink : undefined,
+        demoLink: data?.demoLink !== undefined ? data.demoLink : undefined,
+        videoLink: data?.videoLink !== undefined ? data.videoLink : undefined,
+        ideaDocumentUrl: data?.ideaDocumentUrl !== undefined ? data.ideaDocumentUrl : undefined,
+        architectureDocumentUrl:
+          data?.architectureDocumentUrl !== undefined ? data.architectureDocumentUrl : undefined,
+        implementationApproach:
+          data?.implementationApproach !== undefined ? data.implementationApproach : undefined,
+        techStack: data?.techStack !== undefined ? data.techStack : undefined,
+      })
+    );
 
     // Prevent accidental duplicate submissions and enforce resubmissionPolicy
     const isResubmission = Boolean(prevEntry && prevEntry.submissionAttemptCount > 0);
@@ -1825,16 +1888,15 @@ const submitProject = async (hackathonId, studentId, data = {}) => {
         throw err;
       }
 
-      const currentRoundVersion = prevEntry?.version || submission.version || 1;
-      const approvalDoc = await SubmissionApprovalRequest.findOne({
+      const currentRoundVersion = Number(prevEntry?.version || submission.version || 1);
+      const latestApprovalDoc = await SubmissionApprovalRequest.findOne({
         hackathon: hackathonId,
         team: team._id,
         roundNumber: roundNum,
         requestedBy: studentId,
-        status: "approved",
-      }).sort({ reviewedAt: -1 });
+      }).sort({ createdAt: -1 });
 
-      if (!approvalDoc) {
+      if (!latestApprovalDoc) {
         const err = new Error(
           "Team Leader approval is required before submitting a delegated submission. Please request Team Leader approval first."
         );
@@ -1842,16 +1904,92 @@ const submitProject = async (hackathonId, studentId, data = {}) => {
         throw err;
       }
 
+      if (latestApprovalDoc.status === "invalidated") {
+        const err = new Error(
+          `Approval Status: INVALIDATED. ${
+            latestApprovalDoc.invalidationReason ||
+            "Your approved submission was modified and requires fresh Team Leader approval."
+          }`
+        );
+        err.statusCode = 403;
+        throw err;
+      }
+
+      if (latestApprovalDoc.status === "rejected") {
+        const err = new Error(
+          `Team Leader rejected the approval request${
+            latestApprovalDoc.rejectionReason ? `: ${latestApprovalDoc.rejectionReason}` : "."
+          } Please update your submission and request approval again.`
+        );
+        err.statusCode = 403;
+        throw err;
+      }
+
+      if (latestApprovalDoc.status === "awaiting_approval") {
+        const err = new Error(
+          `Your approval request for v${latestApprovalDoc.submissionVersion} is pending Team Leader review.`
+        );
+        err.statusCode = 403;
+        throw err;
+      }
+
+      if (latestApprovalDoc.status === "revoked") {
+        const err = new Error("Your delegated submission approval has been revoked.");
+        err.statusCode = 403;
+        throw err;
+      }
+
+      if (latestApprovalDoc.status !== "approved") {
+        const err = new Error(
+          "Team Leader approval is required before submitting a delegated submission. Please request Team Leader approval first."
+        );
+        err.statusCode = 403;
+        throw err;
+      }
+
+      const approvalDoc = latestApprovalDoc;
+
+      if (String(approvalDoc.submission) !== String(submission._id)) {
+        const err = new Error("Approval record does not match the active team submission.");
+        err.statusCode = 403;
+        throw err;
+      }
+
       if (
-        approvalDoc.submissionVersion !== currentRoundVersion ||
+        actorPermission.leaderId &&
+        String(approvalDoc.reviewedBy || "") !== String(actorPermission.leaderId)
+      ) {
+        approvalDoc.status = "invalidated";
+        approvalDoc.invalidationReason = "Team Leader changed after approval was granted.";
+        await approvalDoc.save();
+        const err = new Error(
+          "Approval Status: INVALIDATED. Team Leader changed since approval was granted. Please request fresh approval."
+        );
+        err.statusCode = 403;
+        throw err;
+      }
+
+      if (
+        Number(approvalDoc.submissionVersion) !== currentRoundVersion ||
         approvalDoc.contentHash !== currentHash
       ) {
         approvalDoc.status = "invalidated";
         approvalDoc.invalidationReason =
           "Submission content or version changed since Team Leader approval.";
         await approvalDoc.save();
+        try {
+          const subDoc = await Submission.findById(submission._id);
+          if (subDoc) {
+            subDoc.approvalStatus = "invalidated";
+            const rIdx = (subDoc.roundSubmissions || []).findIndex(
+              (rs) => Number(rs.roundNumber) === roundNum
+            );
+            if (rIdx >= 0) subDoc.roundSubmissions[rIdx].approvalStatus = "invalidated";
+            await subDoc.save();
+          }
+        } catch (_) {}
         const err = new Error(
-          "Your approved submission was modified and its approval is no longer valid. Please request fresh Team Leader approval."
+          "Approval Status: INVALIDATED. Your approved submission was modified and requires fresh Team Leader approval."
         );
         err.statusCode = 403;
         throw err;
@@ -2055,6 +2193,9 @@ const submitProject = async (hackathonId, studentId, data = {}) => {
         referenceId,
         fileName: activePresFile?.originalName || "",
         attemptNumber: nextAttemptCount,
+        submittedBy: studentId,
+        approvedBy: approvedById || actorPermission.leaderId || null,
+        approvalRequestId: usedApprovalDoc?._id || null,
       },
     });
 
@@ -2134,9 +2275,29 @@ const getSubmission = async (hackathonId, studentId) => {
     team: team._id,
   })
     .populate("team", "teamName teamNumber members")
-    .populate("submittedBy", "name email");
+    .populate("submittedBy", "name email")
+    .lean();
 
-  return submission;
+  if (!submission) return null;
+
+  const stripPres = (pf) => {
+    if (!pf || !pf.fileId) return null;
+    const { storedName, ...safe } = pf;
+    return safe;
+  };
+  const stripDocs = (docs = []) =>
+    (Array.isArray(docs) ? docs : []).map(({ storedName, ...safe }) => safe);
+
+  return {
+    ...submission,
+    presentationFile: stripPres(submission.presentationFile),
+    supportingDocuments: stripDocs(submission.supportingDocuments),
+    roundSubmissions: (submission.roundSubmissions || []).map((rs) => ({
+      ...rs,
+      presentationFile: stripPres(rs.presentationFile),
+      supportingDocuments: stripDocs(rs.supportingDocuments),
+    })),
+  };
 };
 
 // =============================================

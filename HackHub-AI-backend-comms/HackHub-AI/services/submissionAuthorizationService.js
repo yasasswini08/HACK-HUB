@@ -32,6 +32,54 @@ const idToString = (val) => {
   return String(val);
 };
 
+function buildSubmissionHashInput(roundEntry = null, submission = null, overrides = {}) {
+  const srcA = roundEntry || {};
+  const srcB = submission || {};
+
+  const pickStr = (key) => {
+    if (overrides[key] !== undefined && overrides[key] !== null) return String(overrides[key]);
+    if (srcA[key] !== undefined && srcA[key] !== null && srcA[key] !== "") return String(srcA[key]);
+    if (srcB[key] !== undefined && srcB[key] !== null) return String(srcB[key]);
+    return "";
+  };
+
+  const pickArr = (key) => {
+    if (Array.isArray(overrides[key])) return overrides[key];
+    if (Array.isArray(srcA[key]) && srcA[key].length > 0) return srcA[key];
+    if (Array.isArray(srcB[key])) return srcB[key];
+    return [];
+  };
+
+  const presFile =
+    overrides.presentationFile !== undefined
+      ? overrides.presentationFile
+      : srcA.presentationFile?.fileId
+      ? srcA.presentationFile
+      : srcB.presentationFile || null;
+
+  return {
+    title: pickStr("title"),
+    description:
+      overrides.description !== undefined
+        ? String(overrides.description || "")
+        : srcA.description !== undefined
+        ? String(srcA.description || "")
+        : String(srcB.description || ""),
+    presentationFile: presFile,
+    supportingDocuments: pickArr("supportingDocuments"),
+    externalReferences: pickArr("externalReferences"),
+    pitchDeckUrl: pickStr("pitchDeckUrl"),
+    presentationLink: pickStr("presentationLink"),
+    ideaDocumentUrl: pickStr("ideaDocumentUrl"),
+    architectureDocumentUrl: pickStr("architectureDocumentUrl"),
+    githubLink: pickStr("githubLink"),
+    demoLink: pickStr("demoLink"),
+    videoLink: pickStr("videoLink"),
+    techStack: pickArr("techStack"),
+    implementationApproach: pickStr("implementationApproach"),
+  };
+}
+
 /**
  * Deterministic SHA-256 content digest across project fields + uploaded files.
  * Any mutation invalidates previous version approvals.
@@ -281,6 +329,22 @@ async function invalidateActiveApprovalsOnEdit({
         actionUrl: `/student/hackathons/${hackathonId}/workspace/base`,
       });
     }
+  }
+
+  if (submissionId && invalidatedIds.length > 0) {
+    try {
+      const subDoc = await Submission.findById(submissionId);
+      if (subDoc && subDoc.status !== "submitted") {
+        const rsIdx = (subDoc.roundSubmissions || []).findIndex(
+          (rs) => Number(rs.roundNumber) === Number(roundNumber || 1)
+        );
+        if (rsIdx >= 0 && subDoc.roundSubmissions[rsIdx].status !== "submitted") {
+          subDoc.roundSubmissions[rsIdx].approvalStatus = "invalidated";
+        }
+        subDoc.approvalStatus = "invalidated";
+        await subDoc.save();
+      }
+    } catch (_) {}
   }
 
   return invalidatedIds;
@@ -603,26 +667,20 @@ async function createApprovalRequest({ hackathonId, actorId, roundNumber = 1, ru
   }
 
   const currentVersion = Number(roundEntry?.version || submission.version || 1);
-  const contentHash = computeSubmissionContentHash({
-    title,
-    description: roundEntry?.description ?? submission.description,
-    presentationFile: presFile,
-    supportingDocuments: roundEntry?.supportingDocuments || submission.supportingDocuments || [],
-    externalReferences: roundEntry?.externalReferences || submission.externalReferences || [],
-    pitchDeckUrl: roundEntry?.pitchDeckUrl || submission.pitchDeckUrl,
-    presentationLink: roundEntry?.presentationLink || submission.presentationLink,
-  });
+  const contentHash = computeSubmissionContentHash(
+    buildSubmissionHashInput(roundEntry, submission)
+  );
 
-  // Mark any superseded awaiting_approval request from previous version as invalidated
-  const oldPending = await SubmissionApprovalRequest.find({
+  // Mark any superseded awaiting_approval or approved request from previous version/edits as invalidated
+  const oldPendingOrApproved = await SubmissionApprovalRequest.find({
     hackathon: hackathonId,
     team: team._id,
     roundNumber: Number(roundNumber || 1),
-    status: "awaiting_approval",
+    status: { $in: ["awaiting_approval", "approved"] },
   });
-  for (const oldReq of oldPending) {
+  for (const oldReq of oldPendingOrApproved) {
     oldReq.status = "invalidated";
-    oldReq.invalidationReason = "Superseded by a newer approval request";
+    oldReq.invalidationReason = "Superseded by a newer approval request.";
     await oldReq.save();
   }
 
@@ -685,8 +743,163 @@ async function createApprovalRequest({ hackathonId, actorId, roundNumber = 1, ru
   return approvalReq;
 }
 
+async function computeAuthoritativeApprovalSummary({
+  hackathonId,
+  team,
+  submission,
+  roundNumber = 1,
+  actorId = null,
+  actorPermission = null,
+}) {
+  const numRound = Number(roundNumber || 1);
+  const leaderId = Team.resolveLeaderId
+    ? Team.resolveLeaderId(team)
+    : team?.leader || team?.createdBy || team?.members?.[0];
+  const leaderIdStr = idToString(leaderId);
+  const isLeaderActor = Boolean(
+    actorPermission?.isLeader ?? (actorId && leaderIdStr && idToString(actorId) === leaderIdStr)
+  );
+  const isDelegatedActor = Boolean(!isLeaderActor && actorPermission?.isDelegated);
+
+  const roundEntry = submission
+    ? (submission.roundSubmissions || []).find((rs) => Number(rs.roundNumber) === numRound) ||
+      (Number(submission.roundNumber || 1) === numRound ? submission : null) ||
+      submission
+    : null;
+
+  const currentVersion = Number(roundEntry?.version || submission?.version || 1);
+  const currentContentHash = submission
+    ? computeSubmissionContentHash(buildSubmissionHashInput(roundEntry, submission))
+    : "";
+
+  const baseFilter = {
+    hackathon: hackathonId,
+    team: team._id,
+    roundNumber: numRound,
+  };
+  if (actorId && isDelegatedActor) {
+    baseFilter.requestedBy = actorId;
+  }
+
+  let latestReq = await SubmissionApprovalRequest.findOne(baseFilter)
+    .sort({ createdAt: -1 })
+    .populate("requestedBy", "name email")
+    .populate("reviewedBy", "name email")
+    .lean();
+
+  if (!latestReq && actorId && !isLeaderActor) {
+    latestReq = await SubmissionApprovalRequest.findOne({
+      hackathon: hackathonId,
+      team: team._id,
+      roundNumber: numRound,
+    })
+      .sort({ createdAt: -1 })
+      .populate("requestedBy", "name email")
+      .populate("reviewedBy", "name email")
+      .lean();
+  }
+
+  const requesterName =
+    typeof latestReq?.requestedBy === "object" ? latestReq.requestedBy?.name || "" : "";
+  const reviewerName =
+    typeof latestReq?.reviewedBy === "object"
+      ? latestReq.reviewedBy?.name || ""
+      : actorPermission?.leaderName || "";
+
+  if (!latestReq) {
+    return {
+      status: "not_requested",
+      isApprovedForCurrentVersion: false,
+      currentVersion,
+      currentContentHash,
+      approvedVersion: null,
+      approvedBy: null,
+      approvedAt: null,
+      requestedBy: null,
+      invalidationReason: "",
+      rejectionReason: "",
+      latestRequest: null,
+    };
+  }
+
+  let effectiveStatus = latestReq.status || "not_requested";
+  let invalidationReason = latestReq.invalidationReason || "";
+  let isApprovedForCurrentVersion = false;
+
+  if (
+    roundEntry?.status === "submitted" &&
+    (effectiveStatus === "submitted" ||
+      (effectiveStatus === "approved" && latestReq.contentHash === currentContentHash))
+  ) {
+    effectiveStatus = "submitted";
+  } else if (effectiveStatus === "approved") {
+    const sameSubmission =
+      !submission || idToString(latestReq.submission) === idToString(submission._id);
+    const versionMatches = Number(latestReq.submissionVersion) === currentVersion;
+    const hashMatches = Boolean(currentContentHash && latestReq.contentHash === currentContentHash);
+    const sameLeader = Boolean(
+      !leaderIdStr || idToString(latestReq.reviewedBy) === leaderIdStr
+    );
+    const activeDelegation = isLeaderActor || isDelegatedActor;
+
+    if (sameSubmission && versionMatches && hashMatches && sameLeader && activeDelegation) {
+      isApprovedForCurrentVersion = true;
+    } else {
+      effectiveStatus = "invalidated";
+      if (!activeDelegation) {
+        invalidationReason = "Delegated submission permission is no longer active.";
+      } else if (!sameLeader) {
+        invalidationReason = "Team Leader changed after approval was granted.";
+      } else if (!sameSubmission) {
+        invalidationReason = "Approval does not belong to the active submission draft.";
+      } else {
+        invalidationReason =
+          invalidationReason ||
+          "Submission content or version changed since Team Leader approval.";
+      }
+    }
+  }
+
+  return {
+    status: effectiveStatus,
+    isApprovedForCurrentVersion,
+    currentVersion,
+    currentContentHash,
+    approvedVersion:
+      effectiveStatus === "approved" || effectiveStatus === "submitted"
+        ? Number(latestReq.submissionVersion)
+        : null,
+    approvedBy: latestReq.reviewedBy
+      ? {
+          _id: idToString(latestReq.reviewedBy),
+          name: reviewerName || "Team Leader",
+          email:
+            typeof latestReq.reviewedBy === "object" ? latestReq.reviewedBy.email || "" : "",
+        }
+      : null,
+    approvedAt: latestReq.reviewedAt || null,
+    requestedBy: latestReq.requestedBy
+      ? {
+          _id: idToString(latestReq.requestedBy),
+          name: requesterName || "Member",
+          email:
+            typeof latestReq.requestedBy === "object" ? latestReq.requestedBy.email || "" : "",
+        }
+      : null,
+    invalidationReason,
+    rejectionReason: latestReq.rejectionReason || "",
+    latestRequest: {
+      ...latestReq,
+      status: effectiveStatus === "invalidated" && latestReq.status === "approved" ? "invalidated" : latestReq.status,
+      invalidationReason,
+    },
+  };
+}
+
 async function listApprovalRequests(hackathonId, actorId, roundNumber = 1) {
   const { team, isLeader } = await resolveTeamAndLeader(hackathonId, actorId);
+  const perm = await resolveActorPermission(hackathonId, team, actorId, roundNumber);
+  const submission = await Submission.findOne({ hackathon: hackathonId, team: team._id }).lean();
 
   const requests = await SubmissionApprovalRequest.find({
     hackathon: hackathonId,
@@ -698,8 +911,18 @@ async function listApprovalRequests(hackathonId, actorId, roundNumber = 1) {
     .populate("reviewedBy", "name email")
     .lean();
 
+  const approvalSummary = await computeAuthoritativeApprovalSummary({
+    hackathonId,
+    team,
+    submission,
+    roundNumber,
+    actorId,
+    actorPermission: perm,
+  });
+
   return {
     isLeader,
+    approvalSummary,
     requests: requests.map((r) => ({
       ...r,
       // Keep full details visible for Leader & requester, safe read summary for teammates
@@ -776,17 +999,9 @@ async function reviewApprovalRequest({
       (rs) => rs.roundNumber === reqDoc.roundNumber
     );
     const roundEntry = roundIdx >= 0 ? submission.roundSubmissions[roundIdx] : submission;
-    const latestHash = computeSubmissionContentHash({
-      title: roundEntry?.title || submission.title,
-      description: roundEntry?.description ?? submission.description,
-      presentationFile: roundEntry?.presentationFile?.fileId
-        ? roundEntry.presentationFile
-        : submission.presentationFile,
-      supportingDocuments: roundEntry?.supportingDocuments || submission.supportingDocuments || [],
-      externalReferences: roundEntry?.externalReferences || submission.externalReferences || [],
-      pitchDeckUrl: roundEntry?.pitchDeckUrl || submission.pitchDeckUrl,
-      presentationLink: roundEntry?.presentationLink || submission.presentationLink,
-    });
+    const latestHash = computeSubmissionContentHash(
+      buildSubmissionHashInput(roundEntry, submission)
+    );
 
     if (latestHash !== reqDoc.contentHash) {
       reqDoc.status = "invalidated";
@@ -1073,7 +1288,9 @@ function computeRound1Readiness({
 }
 
 module.exports = {
+  buildSubmissionHashInput,
   computeSubmissionContentHash,
+  computeAuthoritativeApprovalSummary,
   resolveTeamAndLeader,
   resolveRoundForHackathon,
   resolveActorPermission,

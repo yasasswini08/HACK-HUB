@@ -11,6 +11,27 @@ import type {
   SubmissionAuditEntry,
 } from "@/types";
 
+export interface SubmissionApprovalSummary {
+  status:
+    | "not_requested"
+    | "awaiting_approval"
+    | "approved"
+    | "rejected"
+    | "invalidated"
+    | "revoked"
+    | "submitted";
+  isApprovedForCurrentVersion: boolean;
+  currentVersion: number;
+  currentContentHash: string;
+  approvedVersion: number | null;
+  approvedBy?: { _id: string; name: string; email?: string } | null;
+  approvedAt?: string | null;
+  requestedBy?: { _id: string; name: string; email?: string } | null;
+  invalidationReason?: string;
+  rejectionReason?: string;
+  latestRequest?: SubmissionApprovalRequestItem | null;
+}
+
 export interface SubmissionDraftPayload {
   title?: string;
   description?: string;
@@ -177,9 +198,12 @@ export const submissionsApi = {
   // Approval Requests Workflow
   getApprovalRequests: (hackathonId: string, roundNumber = 1) =>
     apiClient
-      .get<{ success: boolean; isLeader: boolean; requests: SubmissionApprovalRequestItem[] }>(
-        `/submissions/${hackathonId}/approvals?roundNumber=${roundNumber}`
-      )
+      .get<{
+        success: boolean;
+        isLeader: boolean;
+        approvalSummary?: SubmissionApprovalSummary;
+        requests: SubmissionApprovalRequestItem[];
+      }>(`/submissions/${hackathonId}/approvals?roundNumber=${roundNumber}`)
       .then((r) => r.data),
 
   requestApproval: (hackathonId: string, roundNumber = 1) =>

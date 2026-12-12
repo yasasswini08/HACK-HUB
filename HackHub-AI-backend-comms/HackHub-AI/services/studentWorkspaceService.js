@@ -29,6 +29,7 @@ const { reconcileRoundWindowState } = require("./reviewRoundService");
 const {
   resolveActorPermission,
   computeRound1Readiness,
+  computeAuthoritativeApprovalSummary,
 } = require("./submissionAuthorizationService");
 const SubmissionDelegation = require("../models/SubmissionDelegation");
 const SubmissionApprovalRequest = require("../models/SubmissionApprovalRequest");
@@ -388,6 +389,7 @@ const getWorkspaceData = async (hackathonId, studentId) => {
 
   await Promise.all(teamQueries);
 
+  let approvalSummary = null;
   if (team) {
     submissionAuthorization = await resolveActorPermission(
       hackathonId,
@@ -395,15 +397,46 @@ const getWorkspaceData = async (hackathonId, studentId) => {
       studentId,
       1
     );
+    approvalSummary = await computeAuthoritativeApprovalSummary({
+      hackathonId,
+      team,
+      submission,
+      roundNumber: 1,
+      actorId: studentId,
+      actorPermission: submissionAuthorization,
+    });
+    if (approvalSummary?.latestRequest) {
+      latestApprovalRequest = approvalSummary.latestRequest;
+    }
   }
 
-  const stripStoredPathFromPres = (pf) => {
+  const teamNameLookup = new Map();
+  if (team) {
+    if (team.leader && typeof team.leader === "object" && team.leader._id) {
+      teamNameLookup.set(String(team.leader._id), team.leader.name || team.leader.email || "Team Leader");
+    }
+    for (const m of team.members || []) {
+      if (m && typeof m === "object" && m._id) {
+        teamNameLookup.set(String(m._id), m.name || m.email || "Team Member");
+      }
+    }
+  }
+
+  const stripStoredPathFromPres = (pf, fallbackVersion = null) => {
     if (!pf || !pf.fileId) return null;
     const { storedName, ...safe } = pf;
-    return safe;
+    const uploaderId = safe.uploadedBy ? String(safe.uploadedBy) : "";
+    return {
+      ...safe,
+      uploadedByName: safe.uploadedByName || (uploaderId ? teamNameLookup.get(uploaderId) : null) || null,
+      documentVersion: safe.documentVersion || fallbackVersion || submission?.version || 1,
+    };
   };
   const stripStoredPathFromDocs = (docs = []) =>
-    (Array.isArray(docs) ? docs : []).map(({ storedName, ...safe }) => safe);
+    (Array.isArray(docs) ? docs : []).map(({ storedName, ...safe }) => ({
+      ...safe,
+      uploadedByName: safe.uploadedByName || (safe.uploadedBy ? teamNameLookup.get(String(safe.uploadedBy)) : null) || null,
+    }));
 
   // 5. Determine assigned Problem Statement
   let assignedProblem = null;
@@ -839,6 +872,7 @@ const getWorkspaceData = async (hackathonId, studentId) => {
         ? {
             ...submissionAuthorization,
             latestApprovalRequest,
+            approvalSummary,
           }
         : null,
       round1Readiness,
@@ -875,7 +909,7 @@ const getWorkspaceData = async (hackathonId, studentId) => {
             roundNumber: submission.roundNumber || 1,
             roundSubmissions: (submission.roundSubmissions || []).map((rs) => ({
               ...rs,
-              presentationFile: stripStoredPathFromPres(rs.presentationFile),
+              presentationFile: stripStoredPathFromPres(rs.presentationFile, rs.version),
               supportingDocuments: stripStoredPathFromDocs(rs.supportingDocuments),
             })),
             submittedAt: submission.submittedAt,

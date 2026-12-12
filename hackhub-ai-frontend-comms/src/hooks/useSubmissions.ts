@@ -31,7 +31,7 @@ export function useSubmitProject(hackathonId: string) {
   return useMutation({
     mutationFn: (data?: { roundNumber?: number; roundId?: string } | void) =>
       submissionsApi.submit(hackathonId, data || undefined),
-    onSuccess: () => invalidateAllSubmissionQueries(qc, hackathonId),
+    onSettled: () => invalidateAllSubmissionQueries(qc, hackathonId),
   });
 }
 

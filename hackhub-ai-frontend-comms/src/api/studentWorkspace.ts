@@ -285,6 +285,7 @@ export interface StudentWorkspaceData {
     canRequestApproval: boolean;
     canApproveRequests: boolean;
     latestApprovalRequest?: import("@/types").SubmissionApprovalRequestItem | null;
+    approvalSummary?: import("./submissions").SubmissionApprovalSummary | null;
   } | null;
   round1Readiness?: {
     completedCount: number;

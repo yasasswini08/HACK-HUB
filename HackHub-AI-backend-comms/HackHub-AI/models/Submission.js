@@ -192,7 +192,7 @@ const submissionSchema = new mongoose.Schema(
         },
         approvalStatus: {
           type: String,
-          enum: ["draft", "awaiting_approval", "approved", "rejected", "submitted", "revoked"],
+          enum: ["draft", "awaiting_approval", "approved", "rejected", "invalidated", "submitted", "revoked"],
           default: "draft",
         },
         presentationFile: {
@@ -490,7 +490,7 @@ const submissionSchema = new mongoose.Schema(
 
     approvalStatus: {
       type: String,
-      enum: ["draft", "awaiting_approval", "approved", "rejected", "submitted", "revoked"],
+      enum: ["draft", "awaiting_approval", "approved", "rejected", "invalidated", "submitted", "revoked"],
       default: "draft",
     },
 

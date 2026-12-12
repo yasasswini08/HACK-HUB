@@ -268,6 +268,11 @@ const downloadSubmissionFile = async (req, res) => {
     res.setHeader("Content-Type", fileData.mimeType || "application/octet-stream");
     res.setHeader("Content-Length", String(fileData.sizeBytes));
     res.setHeader("Content-Disposition", `${mode}; filename*=UTF-8''${safeFilename}`);
+    res.setHeader("Cache-Control", "private, no-store, max-age=0");
+    res.setHeader("Pragma", "no-cache");
+    if (fileData.sha256) {
+      res.setHeader("ETag", `"${fileData.sha256}"`);
+    }
     res.setHeader("X-Content-Type-Options", "nosniff");
     res.setHeader("Content-Security-Policy", "sandbox");
     res.status(200).send(fileData.buffer);

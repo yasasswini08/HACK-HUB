@@ -85,9 +85,10 @@ export function SubmissionAuthorizationPanel({
   const rejectMut = useRejectSubmissionRequest(hackathonId);
   const submitMut = useSubmitProject(hackathonId);
 
+  const approvalSummary = approvalsData?.approvalSummary || auth?.approvalSummary || null;
   const requests = approvalsData?.requests || [];
   const pendingCount = requests.filter((r) => r.status === "awaiting_approval").length;
-  const latestReq = requests[0] || auth?.latestApprovalRequest || null;
+  const latestReq = approvalSummary?.latestRequest || requests[0] || auth?.latestApprovalRequest || null;
 
   const openHistoryModal = async () => {
     if (!team?._id) return;
@@ -177,6 +178,7 @@ export function SubmissionAuthorizationPanel({
       case "awaiting_approval":
         return "warning";
       case "rejected":
+      case "invalidated":
       case "revoked":
         return "danger";
       default:
@@ -187,11 +189,36 @@ export function SubmissionAuthorizationPanel({
   const round1Entry =
     submission?.roundSubmissions?.find((rs) => rs.roundNumber === selectedRoundNumber) ||
     submission;
-  const isApprovedCurrent = Boolean(
-    latestReq &&
-      latestReq.status === "approved" &&
-      latestReq.submissionVersion === (round1Entry?.version || submission?.version || 1)
-  );
+  const effectiveStatus = approvalSummary?.status || latestReq?.status || "not_requested";
+  const isApprovedCurrent = approvalSummary
+    ? Boolean(approvalSummary.isApprovedForCurrentVersion)
+    : Boolean(
+        latestReq &&
+          latestReq.status === "approved" &&
+          latestReq.submissionVersion === (round1Entry?.version || submission?.version || 1)
+      );
+
+  const approvalStatusLabel = (st?: string) => {
+    switch (st) {
+      case "not_requested":
+      case "draft":
+        return "NOT REQUESTED";
+      case "awaiting_approval":
+        return "PENDING";
+      case "approved":
+        return isApprovedCurrent ? "APPROVED" : "INVALIDATED";
+      case "rejected":
+        return "REJECTED";
+      case "invalidated":
+        return "INVALIDATED";
+      case "revoked":
+        return "REVOKED";
+      case "submitted":
+        return "SUBMITTED";
+      default:
+        return (st || "not_requested").replace(/_/g, " ").toUpperCase();
+    }
+  };
 
   return (
     <div className="rounded-2xl border-2.5 border-[var(--hackhub-ink)] bg-white p-5 shadow-[3px_3px_0_var(--hackhub-ink)] space-y-4">
@@ -276,13 +303,45 @@ export function SubmissionAuthorizationPanel({
 
           <div className="flex items-center justify-between">
             <span className="font-bold text-slate-600">Approval Status:</span>
-            <Badge tone={approvalBadgeTone(latestReq?.status || "draft")} className="text-[10px] uppercase">
-              {(latestReq?.status || "draft").replace(/_/g, " ")}
+            <Badge tone={approvalBadgeTone(isApprovedCurrent ? "approved" : effectiveStatus === "approved" ? "invalidated" : effectiveStatus)} className="text-[10px] uppercase">
+              {approvalStatusLabel(effectiveStatus)}
             </Badge>
           </div>
 
+          {isApprovedCurrent && approvalSummary?.approvedVersion && (
+            <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 p-2.5 text-[11px] text-emerald-900 space-y-0.5">
+              <p className="font-bold">
+                Approved Version: v{approvalSummary.approvedVersion}
+              </p>
+              <p>
+                Approved by {approvalSummary.approvedBy?.name || leaderName}
+                {approvalSummary.approvedAt
+                  ? ` on ${new Date(approvalSummary.approvedAt).toLocaleString()}`
+                  : ""}
+              </p>
+            </div>
+          )}
+
+          {(effectiveStatus === "invalidated" || (!isApprovedCurrent && effectiveStatus === "approved")) && (
+            <div className="rounded-lg border border-rose-200 bg-rose-50/70 p-2.5 text-[11px] text-rose-900">
+              <p className="font-bold">Fresh Approval Required</p>
+              <p>
+                {approvalSummary?.invalidationReason ||
+                  latestReq?.invalidationReason ||
+                  "Submission content or version changed after Team Leader approval."}
+              </p>
+            </div>
+          )}
+
+          {effectiveStatus === "rejected" && (approvalSummary?.rejectionReason || latestReq?.rejectionReason) && (
+            <div className="rounded-lg border border-rose-200 bg-rose-50/70 p-2.5 text-[11px] text-rose-900">
+              <p className="font-bold">Rejection Feedback</p>
+              <p>{approvalSummary?.rejectionReason || latestReq?.rejectionReason}</p>
+            </div>
+          )}
+
           <div className="space-y-2">
-            {!isApprovedCurrent && latestReq?.status !== "awaiting_approval" && (
+            {!isApprovedCurrent && effectiveStatus !== "awaiting_approval" && (
               <Button
                 type="button"
                 onClick={() => requestMut.mutateAsync(selectedRoundNumber).then(() => invalidateWorkspace(hackathonId)).catch((e) => toast(e.message, "error"))}
@@ -290,7 +349,7 @@ export function SubmissionAuthorizationPanel({
                 className="w-full bg-[#FF6534] hover:bg-[#E55729] text-white border-2 border-[var(--hackhub-ink)] text-xs font-bold"
               >
                 {requestMut.isPending ? <Loader2 className="h-3.5 w-3.5 animate-spin mr-1.5" /> : <Clock className="h-3.5 w-3.5 mr-1.5" />}
-                Request Approval
+                {effectiveStatus === "invalidated" || effectiveStatus === "rejected" ? "Request Fresh Approval" : "Request Approval"}
               </Button>
             )}
 
@@ -301,7 +360,7 @@ export function SubmissionAuthorizationPanel({
                 disabled={submitMut.isPending}
                 className="w-full bg-emerald-600 hover:bg-emerald-700 text-white border-2 border-[var(--hackhub-ink)] text-xs font-bold"
               >
-                <Send className="h-3.5 w-3.5 mr-1.5" /> Submit Approved Version
+                <Send className="h-3.5 w-3.5 mr-1.5" /> Submit Approved Version (v{approvalSummary?.approvedVersion || round1Entry?.version || submission?.version || 1})
               </Button>
             )}
 
