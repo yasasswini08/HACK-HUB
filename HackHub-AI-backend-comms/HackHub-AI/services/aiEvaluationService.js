@@ -1562,6 +1562,20 @@ const generateAllAIReports = async (hackathonId, judgeId, options = {}) => {
     }
   }
 
+  // Transition round lifecycle to qualification_pending only when all eligible teams finished without pending/failures
+  if (
+    results.total > 0 &&
+    results.failed === 0 &&
+    results.evaluated + results.skipped >= results.total
+  ) {
+    try {
+      const { markRoundEvaluationCompleted } = require("./roundLifecycleService");
+      await markRoundEvaluationCompleted(hackathonId, reviewRound._id, judgeId);
+    } catch (lcErr) {
+      console.warn("[aiEvaluationService] Lifecycle completion sync note:", lcErr.message);
+    }
+  }
+
   return results;
 };
 

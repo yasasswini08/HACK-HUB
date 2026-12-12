@@ -435,6 +435,7 @@ const reviewRoundSchema = new mongoose.Schema(
         "open",
         "closed",
         "evaluating",
+        "qualification_pending",
         "results_published",
         "completed",
         "blocked",
@@ -890,6 +891,11 @@ const reviewRoundSchema = new mongoose.Schema(
     },
 
     evaluationStartedNotifiedAt: {
+      type: Date,
+      default: null,
+    },
+
+    evaluationCompletedNotifiedAt: {
       type: Date,
       default: null,
     },

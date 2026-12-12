@@ -558,19 +558,11 @@ export function RoundsSubmissionsSection({
     return "Activate this round and make it accessible to participants.";
   }, [isRoundActive, isRoundCompleted, activeOtherRound, isPrevRoundCompleted, prevRound, currentRound, isScheduleValid, isDeadlinePassed]);
 
-  const handleSaveSchedule = async () => {
-    if (!currentRound) return;
-    const durationNum = Number(durationValue);
-    if (!Number.isFinite(durationNum) || durationNum <= 0) {
-      return toast("Please provide a valid submission duration greater than zero.", "error");
-    }
-    if (!parsedStart || !parsedEnd) {
-      return toast("Please provide valid start and end dates/times.", "error");
-    }
-    if (parsedEnd.getTime() <= parsedStart.getTime()) {
-      return toast("Round end date/time must be strictly after the start date/time.", "error");
-    }
+  const [scheduleConfirmOpen, setScheduleConfirmOpen] = useState(false);
 
+  const performSaveSchedule = async () => {
+    if (!currentRound) return;
+    if (!parsedStart || !parsedEnd) return;
     const parsedEvalStart = scheduleForm.evaluationStartDate
       ? parseDateTimeByTimezone(scheduleForm.evaluationStartDate, scheduleForm.evaluationStartTime || "00:00", scheduleForm.timezone)
       : null;
@@ -580,16 +572,6 @@ export function RoundsSubmissionsSection({
     const parsedResultsAt = scheduleForm.resultsAnnouncementDate
       ? parseDateTimeByTimezone(scheduleForm.resultsAnnouncementDate, scheduleForm.resultsAnnouncementTime || "18:00", scheduleForm.timezone)
       : null;
-
-    if (parsedEvalStart && parsedEvalStart.getTime() < parsedStart.getTime()) {
-      return toast("Evaluation start time cannot be earlier than submission start time.", "error");
-    }
-    if (parsedEvalStart && parsedEvalEnd && parsedEvalEnd.getTime() <= parsedEvalStart.getTime()) {
-      return toast("Evaluation end time must be after evaluation start time.", "error");
-    }
-    if (parsedResultsAt && parsedEvalStart && parsedResultsAt.getTime() < parsedEvalStart.getTime()) {
-      return toast("Results announcement time cannot be earlier than evaluation start time.", "error");
-    }
 
     try {
       const totalMinutes = Math.round((parsedEnd.getTime() - parsedStart.getTime()) / 60000);
@@ -630,6 +612,7 @@ export function RoundsSubmissionsSection({
           description: scheduleForm.description,
         },
       });
+      setScheduleConfirmOpen(false);
       if (res?.warnings && res.warnings.length > 0) {
         toast(res.warnings[0], "info");
       } else {
@@ -639,6 +622,47 @@ export function RoundsSubmissionsSection({
     } catch (e) {
       toast(e instanceof Error ? e.message : "Failed to save schedule", "error");
     }
+  };
+
+  const handleSaveSchedule = async () => {
+    if (!currentRound) return;
+    const durationNum = Number(durationValue);
+    if (!Number.isFinite(durationNum) || durationNum <= 0) {
+      return toast("Please provide a valid submission duration greater than zero.", "error");
+    }
+    if (!parsedStart || !parsedEnd) {
+      return toast("Please provide valid start and end dates/times.", "error");
+    }
+    if (parsedEnd.getTime() <= parsedStart.getTime()) {
+      return toast("Round end date/time must be strictly after the start date/time.", "error");
+    }
+
+    const parsedEvalStart = scheduleForm.evaluationStartDate
+      ? parseDateTimeByTimezone(scheduleForm.evaluationStartDate, scheduleForm.evaluationStartTime || "00:00", scheduleForm.timezone)
+      : null;
+    const parsedEvalEnd = scheduleForm.evaluationEndDate
+      ? parseDateTimeByTimezone(scheduleForm.evaluationEndDate, scheduleForm.evaluationEndTime || "23:59", scheduleForm.timezone)
+      : null;
+    const parsedResultsAt = scheduleForm.resultsAnnouncementDate
+      ? parseDateTimeByTimezone(scheduleForm.resultsAnnouncementDate, scheduleForm.resultsAnnouncementTime || "18:00", scheduleForm.timezone)
+      : null;
+
+    if (parsedEvalStart && parsedEvalStart.getTime() < parsedStart.getTime()) {
+      return toast("Evaluation start time cannot be earlier than submission start time.", "error");
+    }
+    if (parsedEvalStart && parsedEvalEnd && parsedEvalEnd.getTime() <= parsedEvalStart.getTime()) {
+      return toast("Evaluation end time must be after evaluation start time.", "error");
+    }
+    if (parsedResultsAt && parsedEvalStart && parsedResultsAt.getTime() < parsedEvalStart.getTime()) {
+      return toast("Results announcement time cannot be earlier than evaluation start time.", "error");
+    }
+
+    if (isRoundActive || currentRound.submissionStatus === "open" || currentRound.isPublished) {
+      setScheduleConfirmOpen(true);
+      return;
+    }
+
+    await performSaveSchedule();
   };
 
   const handleStartEvaluation = async (roundId: string, title: string) => {
@@ -2065,6 +2089,33 @@ export function RoundsSubmissionsSection({
               }
             >
               Confirm Transition
+            </Button>
+          </div>
+        </div>
+      </Dialog>
+
+      <Dialog
+        open={scheduleConfirmOpen}
+        onClose={() => setScheduleConfirmOpen(false)}
+        title={`Confirm Schedule Update — Round ${currentRound?.roundNumber}`}
+      >
+        <div className="space-y-4 pt-2 text-xs">
+          <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-amber-900">
+            <p className="font-bold">Round {currentRound?.roundNumber} is already active or published.</p>
+            <p className="mt-1">
+              Updating the schedule will immediately synchronize Organizer Overview, Student Dashboard countdowns, and automated timers, and notify affected teams. All existing submissions and version history remain intact.
+            </p>
+          </div>
+          <div className="flex justify-end gap-2">
+            <Button variant="outline" onClick={() => setScheduleConfirmOpen(false)}>
+              Cancel
+            </Button>
+            <Button
+              loading={updateScheduleMut.isPending}
+              onClick={performSaveSchedule}
+              className="bg-[#FF6534] hover:bg-[#E55729] text-white border-2 border-[var(--hackhub-ink)]"
+            >
+              Confirm Schedule Update
             </Button>
           </div>
         </div>

@@ -195,6 +195,8 @@ module.exports = {
   dispatchRoundStartNotifications,
   dispatchRoundClosedNotifications,
   dispatchEvaluationStartedNotifications,
+  dispatchEvaluationCompletedNotifications,
+  dispatchScheduleUpdatedNotifications,
   dispatchNextRoundAvailableNotifications,
 };
 
@@ -283,6 +285,61 @@ async function dispatchEvaluationStartedNotifications(roundId) {
     return { success: true, count: recipients.length };
   } catch (err) {
     console.warn("[roundNotificationService] dispatchEvaluationStartedNotifications error:", err.message);
+    return { success: false, error: err.message };
+  }
+}
+
+async function dispatchEvaluationCompletedNotifications(roundId) {
+  try {
+    const round = await ReviewRound.findById(roundId);
+    if (!round || round.evaluationCompletedNotifiedAt) return { skipped: true };
+
+    round.evaluationCompletedNotifiedAt = new Date();
+    await round.save();
+
+    const hackathon = await Hackathon.findById(round.hackathon);
+    if (!hackathon) return { skipped: true };
+
+    const organizerId = hackathon.organizer?._id || hackathon.organizer;
+    if (organizerId) {
+      const { notify } = require("./notificationService");
+      await notify({
+        recipient: organizerId,
+        hackathon: hackathon._id,
+        type: "evaluation_completed",
+        title: `Round ${round.roundNumber} Evaluation Completed`,
+        body: `All submissions for "${round.title || `Round ${round.roundNumber}`}" have been evaluated. Generate qualification preview to publish results.`,
+        actionUrl: `/organizer/hackathons/${hackathon._id}/workspace`,
+      });
+    }
+    return { success: true };
+  } catch (err) {
+    console.warn("[roundNotificationService] dispatchEvaluationCompletedNotifications error:", err.message);
+    return { success: false, error: err.message };
+  }
+}
+
+async function dispatchScheduleUpdatedNotifications(roundId, scheduleSummary = "") {
+  try {
+    const round = await ReviewRound.findById(roundId);
+    if (!round) return { skipped: true };
+    const hackathon = await Hackathon.findById(round.hackathon);
+    if (!hackathon) return { skipped: true };
+
+    const recipients = await collectParticipantAndStaffRecipients(hackathon, round.roundNumber);
+    const { notifyMany } = require("./notificationService");
+    if (recipients.length > 0) {
+      await notifyMany(recipients, {
+        hackathon: hackathon._id,
+        type: "schedule_updated",
+        title: `Round ${round.roundNumber} Schedule Updated`,
+        body: scheduleSummary || `Schedule updated for "${round.title || `Round ${round.roundNumber}`}" in "${hackathon.title}".`,
+        actionUrl: `/student/hackathons/${hackathon._id}/workspace`,
+      });
+    }
+    return { success: true, count: recipients.length };
+  } catch (err) {
+    console.warn("[roundNotificationService] dispatchScheduleUpdatedNotifications error:", err.message);
     return { success: false, error: err.message };
   }
 }

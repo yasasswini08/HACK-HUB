@@ -467,8 +467,26 @@ const getWorkspaceData = async (hackathonId, studentId) => {
     await reconcileRoundWindowState(r, hackathon, now, prevRoundForReconcile);
     prevRoundForReconcile = r;
   }
+  const RoundResult = require("../models/RoundResult");
+  const publishedRoundResults = await RoundResult.find({ hackathon: hackathonId, isLatest: true, status: "published" })
+    .select("reviewRound statistics leaderboard")
+    .lean()
+    .catch(() => []);
+  const roundMetaMap = {};
+  for (const rr of publishedRoundResults || []) {
+    if (!rr.reviewRound) continue;
+    const qCount =
+      typeof rr.statistics?.advancedCount === "number"
+        ? rr.statistics.advancedCount
+        : typeof rr.statistics?.advanced === "number"
+          ? rr.statistics.advanced
+          : Array.isArray(rr.leaderboard)
+            ? rr.leaderboard.filter((e) => e.decision === "advance").length
+            : null;
+    roundMetaMap[String(rr.reviewRound)] = { qualifiedCount: qCount };
+  }
   const { buildDynamicHackathonTimeline } = require("./roundLifecycleService");
-  const timeline = buildDynamicHackathonTimeline(hackathon, reviewRounds, now);
+  const timeline = buildDynamicHackathonTimeline(hackathon, reviewRounds, now, roundMetaMap);
 
   const activeRound =
     reviewRounds.find((r) => r.status === "active") ||

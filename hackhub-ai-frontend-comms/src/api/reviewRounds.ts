@@ -7,6 +7,7 @@ export type RoundLifecycleState =
   | "open"
   | "closed"
   | "evaluating"
+  | "qualification_pending"
   | "results_published"
   | "completed"
   | "blocked";
@@ -35,12 +36,15 @@ export interface TimelineRoundNode {
   scheduleState?: string;
   lifecycleState: RoundLifecycleState;
   blockedReason?: string;
+  statusExplanation?: string;
+  qualifiedCount?: number | null;
   isPublished?: boolean;
   startAt?: string | null;
   endAt?: string | null;
   evaluationStartAt?: string | null;
   evaluationEndAt?: string | null;
   resultsAnnouncementAt?: string | null;
+  resultsPublishedAt?: string | null;
   timezone?: string;
   subStages: TimelineSubStage[];
 }

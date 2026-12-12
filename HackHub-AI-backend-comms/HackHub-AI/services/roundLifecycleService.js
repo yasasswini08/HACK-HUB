@@ -21,6 +21,7 @@ const ROUND_LIFECYCLE_STATES = [
   "open",
   "closed",
   "evaluating",
+  "qualification_pending",
   "results_published",
   "completed",
   "blocked",
@@ -30,10 +31,11 @@ const VALID_ROUND_TRANSITIONS = {
   draft: ["draft", "scheduled", "open", "blocked"],
   blocked: ["blocked", "draft", "scheduled", "open"],
   scheduled: ["scheduled", "draft", "open", "closed", "blocked"],
-  open: ["open", "closed", "evaluating", "results_published", "completed"],
-  closed: ["closed", "open", "evaluating", "results_published", "completed"],
-  evaluating: ["evaluating", "closed", "results_published", "completed"],
-  results_published: ["results_published", "completed", "evaluating"],
+  open: ["open", "closed", "evaluating", "qualification_pending", "results_published", "completed"],
+  closed: ["closed", "open", "evaluating", "qualification_pending", "results_published", "completed"],
+  evaluating: ["evaluating", "closed", "qualification_pending", "results_published", "completed"],
+  qualification_pending: ["qualification_pending", "evaluating", "results_published", "completed"],
+  results_published: ["results_published", "completed", "qualification_pending", "evaluating"],
   completed: ["completed"],
 };
 
@@ -87,9 +89,17 @@ function computeRoundLifecycleState(round, prevRound = null, hackathon = null, n
     round.status === "active" ||
     round.lifecycleState === "closed" ||
     round.lifecycleState === "evaluating" ||
+    round.lifecycleState === "qualification_pending" ||
     round.scheduleState === "closed";
 
   const isDeadlineExpired = Boolean(endMs !== null && nowMs > endMs);
+
+  if (
+    round.lifecycleState === "qualification_pending" ||
+    (round.evaluationCompletedAt && hasOpenedOrActive && !round.resultsPublished && !round.isPublished)
+  ) {
+    return { lifecycleState: "qualification_pending", blockedReason: "" };
+  }
 
   if (
     round.lifecycleState === "evaluating" ||
@@ -184,6 +194,40 @@ async function checkRoundCompletionPrerequisites(round, hackathonId, options = {
     reasons,
     hasSubmissions: eligibleSubsCount > 0,
   };
+}
+
+/**
+ * Marks evaluation finished for a round once all eligible submissions have been evaluated,
+ * advancing evaluating -> qualification_pending (never fired just because an eval job began).
+ */
+async function markRoundEvaluationCompleted(hackathonId, roundId, actorId = null) {
+  const round = await ReviewRound.findOne({ _id: roundId, hackathon: hackathonId });
+  if (!round || round.status === "completed" || round.resultsPublished || round.isPublished) {
+    return round;
+  }
+  const now = new Date();
+  round.submissionStatus = "closed";
+  round.scheduleState = "closed";
+  round.evaluationStartedAt = round.evaluationStartedAt || now;
+  round.evaluationCompletedAt = round.evaluationCompletedAt || now;
+  round.lifecycleState = "qualification_pending";
+  round.blockedReason = "";
+  await round.save();
+
+  await AuditLog.create({
+    hackathon: hackathonId,
+    round: round._id,
+    actor: actorId,
+    action: "ROUND_EVALUATION_COMPLETED",
+    details: { roundNumber: round.roundNumber, completedAt: now.toISOString() },
+  }).catch(() => {});
+
+  try {
+    const { dispatchEvaluationCompletedNotifications } = require("./roundNotificationService");
+    await dispatchEvaluationCompletedNotifications(round._id).catch(() => {});
+  } catch (_) {}
+
+  return round;
 }
 
 /**
@@ -352,7 +396,7 @@ async function markRoundResultsPublishedAndComplete(hackathonId, roundId, actorI
  * Builds the canonical dynamic lifecycle timeline across pre-round stages,
  * any number N of configured rounds (with round sub-stages), and final completion.
  */
-function buildDynamicHackathonTimeline(hackathon, reviewRounds = [], now = new Date()) {
+function buildDynamicHackathonTimeline(hackathon, reviewRounds = [], now = new Date(), roundMetadata = {}) {
   const sortedRounds = [...(reviewRounds || [])].sort(
     (a, b) => Number(a.roundNumber || 0) - Number(b.roundNumber || 0)
   );
@@ -429,15 +473,23 @@ function buildDynamicHackathonTimeline(hackathon, reviewRounds = [], now = new D
   let prevRound = null;
   let completedCheckpoints = preStages.filter((s) => s.status === "completed").length;
   let totalCheckpoints = preStages.length;
+  const totalRoundsCount = sortedRounds.length;
 
-  const roundsTimeline = sortedRounds.map((r) => {
+  const roundsTimeline = sortedRounds.map((r, rIdx) => {
     const computed = computeRoundLifecycleState(r, prevRound, hackathon, now);
     const lState = computed.lifecycleState;
+    const meta = roundMetadata[String(r._id)] || {};
+    const qualifiedCount = typeof meta.qualifiedCount === "number" ? meta.qualifiedCount : null;
+    const isFinalRound = rIdx === totalRoundsCount - 1;
+    const nextRoundNum = Number(r.roundNumber || rIdx + 1) + 1;
 
     const isCompleted = lState === "completed";
     const isResultsPublished = isCompleted || lState === "results_published" || Boolean(r.resultsPublished || r.isPublished);
-    const isEvaluating = isResultsPublished || lState === "evaluating";
-    const isClosed = isEvaluating || lState === "closed";
+    const isQualDone = isCompleted || isResultsPublished || Boolean(r.qualificationCompleted);
+    const isQualActive = !isQualDone && lState === "qualification_pending";
+    const isEvalDone = isCompleted || isResultsPublished || isQualDone || isQualActive || Boolean(r.evaluationCompletedAt);
+    const isEvalActive = !isEvalDone && lState === "evaluating";
+    const isClosed = isEvalDone || isEvalActive || lState === "closed";
     const isOpen = isClosed || lState === "open";
     const isBlocked = lState === "blocked";
 
@@ -452,33 +504,70 @@ function buildDynamicHackathonTimeline(hackathon, reviewRounds = [], now = new D
       {
         key: `round_${r.roundNumber}_closed`,
         label: "Submissions Closed",
-        status: isEvaluating ? "completed" : isClosed ? "active" : isBlocked ? "blocked" : "upcoming",
+        status: isEvalActive || isEvalDone ? "completed" : isClosed ? "active" : isBlocked ? "blocked" : "upcoming",
         endAt: r.endAt || r.deadline || null,
       },
       {
         key: `round_${r.roundNumber}_evaluation`,
-        label: r.evaluatorType === "ai" || Number(r.roundNumber) === 1 ? "AI Evaluation" : "Judge Evaluation",
-        status: isResultsPublished ? "completed" : isEvaluating ? "active" : isBlocked ? "blocked" : "upcoming",
+        label: r.evaluatorType === "judge" ? "Judge Evaluation" : "AI Evaluation",
+        status: isEvalDone ? "completed" : isEvalActive ? "active" : isBlocked ? "blocked" : "upcoming",
         startAt: r.evaluationStartAt || null,
         endAt: r.evaluationEndAt || null,
       },
       {
-        key: `round_${r.roundNumber}_results`,
-        label: "Qualification & Results",
-        status: isCompleted ? "completed" : isResultsPublished ? "active" : isBlocked ? "blocked" : "upcoming",
-        scheduledAt: r.resultsAnnouncementAt || null,
-        publishedAt: r.resultsPublishedAt || null,
+        key: `round_${r.roundNumber}_qualification`,
+        label: "Qualification",
+        status: isQualDone ? "completed" : isQualActive ? "active" : isBlocked ? "blocked" : "upcoming",
+        completedAt: r.qualificationCompletedAt || null,
       },
       {
-        key: `round_${r.roundNumber}_completed`,
-        label: "Round Completed",
-        status: isCompleted ? "completed" : isBlocked ? "blocked" : "upcoming",
-        completedAt: r.completedAt || null,
+        key: `round_${r.roundNumber}_results`,
+        label: "Results Published",
+        status: isResultsPublished ? "completed" : isBlocked ? "blocked" : "upcoming",
+        scheduledAt: r.resultsAnnouncementAt || null,
+        publishedAt: r.resultsPublishedAt || null,
       },
     ];
 
     totalCheckpoints += subStages.length;
     completedCheckpoints += subStages.filter((s) => s.status === "completed").length;
+
+    let statusExplanation = "";
+    if (isCompleted) {
+      if (isFinalRound) {
+        statusExplanation = `Round ${r.roundNumber} completed.${
+          qualifiedCount !== null ? ` ${qualifiedCount} finalist team${qualifiedCount === 1 ? "" : "s"} finalized.` : ""
+        }`;
+      } else {
+        statusExplanation = `Round ${r.roundNumber} completed.${
+          qualifiedCount !== null
+            ? ` ${qualifiedCount} team${qualifiedCount === 1 ? "" : "s"} qualified for Round ${nextRoundNum}.`
+            : ""
+        }`;
+      }
+    } else if (isBlocked) {
+      statusExplanation =
+        computed.blockedReason ||
+        (prevRound
+          ? `Blocked until Round ${prevRound.roundNumber} (${prevRound.title || `Round ${prevRound.roundNumber}`}) completes evaluation, qualification, and results publication.`
+          : `Blocked until Round ${Number(r.roundNumber) - 1} completes evaluation, qualification, and results publication.`);
+    } else if (lState === "qualification_pending") {
+      statusExplanation = "Evaluation complete. Run qualification preview and publish results.";
+    } else if (lState === "evaluating") {
+      statusExplanation = "Submission window closed. Evaluation is currently in progress.";
+    } else if (lState === "closed") {
+      statusExplanation = "Submission window closed. Ready to begin evaluation.";
+    } else if (lState === "results_published") {
+      statusExplanation = `Round ${r.roundNumber} results published. Ready to mark round completed.`;
+    } else if (lState === "open") {
+      statusExplanation = `Submissions are currently open for ${r.title || `Round ${r.roundNumber}`}.`;
+    } else if (prevRound) {
+      statusExplanation = `Will open after Round ${prevRound.roundNumber} results and qualification.`;
+    } else if (r.startAt) {
+      statusExplanation = `Scheduled to open at the configured start time.`;
+    } else {
+      statusExplanation = `Configure schedule dates in Manage Lifecycle to schedule this round.`;
+    }
 
     const roundNode = {
       _id: r._id,
@@ -493,12 +582,15 @@ function buildDynamicHackathonTimeline(hackathon, reviewRounds = [], now = new D
       scheduleState: r.scheduleState,
       lifecycleState: lState,
       blockedReason: computed.blockedReason || r.blockedReason || "",
+      statusExplanation,
+      qualifiedCount,
       isPublished: Boolean(r.resultsPublished || r.isPublished),
       startAt: r.startAt || null,
       endAt: r.endAt || r.deadline || null,
       evaluationStartAt: r.evaluationStartAt || null,
       evaluationEndAt: r.evaluationEndAt || null,
       resultsAnnouncementAt: r.resultsAnnouncementAt || null,
+      resultsPublishedAt: r.resultsPublishedAt || null,
       timezone: r.timezone || timezone,
       subStages,
     };
@@ -538,8 +630,9 @@ function buildDynamicHackathonTimeline(hackathon, reviewRounds = [], now = new D
   const progressPct = totalCheckpoints > 0 ? Math.round((completedCheckpoints / totalCheckpoints) * 100) : 0;
 
   const activeRound =
-    roundsTimeline.find((r) => ["open", "closed", "evaluating", "results_published"].includes(r.lifecycleState)) ||
-    null;
+    roundsTimeline.find((r) =>
+      ["open", "closed", "evaluating", "qualification_pending", "results_published"].includes(r.lifecycleState)
+    ) || null;
 
   const nextEligibleRound =
     roundsTimeline.find((r) => ["scheduled", "draft"].includes(r.lifecycleState)) || null;
@@ -566,9 +659,13 @@ function buildDynamicHackathonTimeline(hackathon, reviewRounds = [], now = new D
  */
 async function getHackathonLifecycleTimeline(hackathonId) {
   const { reconcileRoundWindowState } = require("./reviewRoundService");
-  const [hackathon, reviewRounds] = await Promise.all([
+  const [hackathon, reviewRounds, publishedResults] = await Promise.all([
     Hackathon.findById(hackathonId),
     ReviewRound.find({ hackathon: hackathonId }).sort({ roundNumber: 1 }),
+    RoundResult.find({ hackathon: hackathonId, isLatest: true, status: "published" })
+      .select("reviewRound statistics leaderboard")
+      .lean()
+      .catch(() => []),
   ]);
 
   if (!hackathon) {
@@ -584,7 +681,21 @@ async function getHackathonLifecycleTimeline(hackathonId) {
     prevRound = round;
   }
 
-  return buildDynamicHackathonTimeline(hackathon, reviewRounds, now);
+  const roundMetadata = {};
+  for (const rr of publishedResults || []) {
+    if (!rr.reviewRound) continue;
+    const qCount =
+      typeof rr.statistics?.advancedCount === "number"
+        ? rr.statistics.advancedCount
+        : typeof rr.statistics?.advanced === "number"
+          ? rr.statistics.advanced
+          : Array.isArray(rr.leaderboard)
+            ? rr.leaderboard.filter((e) => e.decision === "advance").length
+            : null;
+    roundMetadata[String(rr.reviewRound)] = { qualifiedCount: qCount };
+  }
+
+  return buildDynamicHackathonTimeline(hackathon, reviewRounds, now, roundMetadata);
 }
 
 module.exports = {
@@ -594,6 +705,7 @@ module.exports = {
   computeRoundLifecycleState,
   checkRoundCompletionPrerequisites,
   startRoundEvaluation,
+  markRoundEvaluationCompleted,
   syncHackathonCompletionAfterRound,
   markRoundResultsPublishedAndComplete,
   buildDynamicHackathonTimeline,

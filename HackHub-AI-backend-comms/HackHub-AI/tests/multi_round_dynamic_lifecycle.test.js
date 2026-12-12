@@ -40,6 +40,7 @@ const {
   computeRoundLifecycleState,
   buildDynamicHackathonTimeline,
   startRoundEvaluation,
+  markRoundEvaluationCompleted,
   markRoundResultsPublishedAndComplete,
 } = roundLifecycleService;
 
@@ -175,11 +176,16 @@ async function main() {
       const hack2 = { _id: oid(), title: "Frontend Sprint", lifecycleStage: "evaluation", timezone: "Asia/Kolkata" };
       const r1 = { _id: oid(), roundNumber: 1, title: "Round 1 — Idea Submission", status: "completed", lifecycleState: "completed", resultsPublished: true, isPublished: true };
       const r2 = { _id: oid(), roundNumber: 2, title: "Round 2 — Prototype Evaluation", status: "active", submissionStatus: "open", lifecycleState: "open" };
-      const t2 = buildDynamicHackathonTimeline(hack2, [r1, r2]);
+      const t2 = buildDynamicHackathonTimeline(hack2, [r1, r2], new Date(), { [String(r1._id)]: { qualifiedCount: 12 } });
       assert.strictEqual(t2.totalRounds, 2);
       assert.strictEqual(t2.rounds.length, 2);
       assert.strictEqual(t2.completedRoundsCount, 1);
       assert.strictEqual(t2.activeRound.roundNumber, 2);
+      assert.deepStrictEqual(
+        t2.rounds[0].subStages.map((s) => s.label),
+        ["Submissions Open", "Submissions Closed", "AI Evaluation", "Qualification", "Results Published"]
+      );
+      assert(t2.rounds[0].statusExplanation.includes("12 teams qualified for Round 2"));
       assert(t2.progressPct > 40 && t2.progressPct < 100);
 
       const hack3 = { _id: oid(), title: "Full-Stack Challenge", lifecycleStage: "evaluation", timezone: "Asia/Kolkata" };
@@ -389,9 +395,14 @@ async function main() {
         /publish results before completing/i
       );
 
-      // Start Evaluation manually
+      // Start Evaluation manually -> then complete evaluation -> qualification_pending
       await startRoundEvaluation(hack._id, round1._id, orgId, "manual");
       assert.strictEqual(round1.lifecycleState, "evaluating");
+
+      await markRoundEvaluationCompleted(hack._id, round1._id, orgId);
+      assert.strictEqual(round1.lifecycleState, "qualification_pending");
+      assert(round1.evaluationCompletedAt);
+      assert(round1.evaluationCompletedNotifiedAt);
 
       // Results + qualification publish completes Round 1, unlocks Round 2, keeps Hackathon non-completed!
       const pub1 = await markRoundResultsPublishedAndComplete(hack._id, round1._id, orgId, { markCompleted: true });

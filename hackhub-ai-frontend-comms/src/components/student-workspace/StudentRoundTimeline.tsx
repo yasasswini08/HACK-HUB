@@ -275,6 +275,7 @@ export function StudentRoundProgressCard({
           const isQualified = currentStanding?.status === "qualified";
           const isNotQualified = currentStanding?.status === "not_qualified";
           const lState = (round as any).lifecycleState as string | undefined;
+          const isQualPending = lState === "qualification_pending";
           const isEvaluating = lState === "evaluating";
           const isResultsPublished = lState === "results_published" || Boolean(round.isPublished);
           const isActive = round.status === "active";
@@ -345,6 +346,10 @@ export function StudentRoundProgressCard({
                       <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#D1E9FF] text-[#175CD3] border border-blue-300">
                         Completed
                       </span>
+                    ) : isQualPending ? (
+                      <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#FEF0C7] text-[#B54708] border border-amber-300">
+                        Qualification Pending
+                      </span>
                     ) : isEvaluating ? (
                       <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#FFEAD5] text-[#C2410C] border border-orange-300">
                         Evaluating
@@ -401,6 +406,8 @@ export function StudentRoundProgressCard({
                           ? "Qualified for next round"
                           : isNotQualified
                           ? "Evaluation complete — not qualified"
+                          : isQualPending
+                          ? "Evaluation complete — qualification pending"
                           : isEvaluating
                           ? "Evaluation in progress"
                           : isResultsPublished

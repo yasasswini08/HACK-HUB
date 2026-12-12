@@ -1555,6 +1555,15 @@ const updateRoundSchedule = async (roundId, hackathonId, organizerId, scheduleDa
   await round.save();
   round._scheduleWarnings = warnings;
 
+  // Dispatch schedule-change notifications to affected participants & judges cleanly
+  if (round.status === "active" || round.scheduleState === "scheduled" || warnings.length > 0) {
+    try {
+      const { dispatchScheduleUpdatedNotifications } = require("./roundNotificationService");
+      const summary = `Schedule updated for Round ${round.roundNumber} (${round.title}): ${round.startDate || ""} ${round.startTime || ""} – ${round.endDate || ""} ${round.endTime || ""} (${round.timezone || "Asia/Kolkata"}).`;
+      dispatchScheduleUpdatedNotifications(round._id, summary).catch(() => {});
+    } catch (_) {}
+  }
+
   // Record AuditLog
   try {
     const AuditLog = require("../models/AuditLog");

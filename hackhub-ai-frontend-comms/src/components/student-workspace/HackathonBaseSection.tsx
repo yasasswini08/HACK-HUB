@@ -631,6 +631,7 @@ export function HackathonBaseSection({ data }: HackathonBaseSectionProps) {
             Round {selectedRound.roundNumber}{" "}
             {(() => {
               const ls = (selectedRound as any).lifecycleState;
+              if (ls === "qualification_pending") return "Qualification Pending";
               if (ls === "evaluating") return "Evaluating";
               if (ls === "results_published") return "Results Published";
               if (ls === "blocked") return "Blocked";

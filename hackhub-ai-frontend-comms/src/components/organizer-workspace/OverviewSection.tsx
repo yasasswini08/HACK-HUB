@@ -17,6 +17,9 @@ import {
   MapPin,
   Globe,
   Activity,
+  Lock,
+  Play,
+  Check,
 } from "lucide-react";
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from "@/components/ui/Card";
 import { Badge } from "@/components/ui/Badge";
@@ -416,145 +419,337 @@ export function OverviewSection({ hackathon: h, onNavigate }: OverviewSectionPro
             size="sm"
             variant="outline"
             onClick={() => onNavigate("configuration", "schedule")}
-            className="text-xs font-bold border-2 border-[var(--hackhub-ink)] shadow-[2px_2px_0_var(--hackhub-ink)] shrink-0"
+            className="rounded-full px-4 text-xs font-bold border-2 border-[var(--hackhub-ink)] shadow-[2px_2px_0_var(--hackhub-ink)] shrink-0 bg-white hover:bg-slate-50"
           >
             Manage Lifecycle <ArrowRight className="h-3.5 w-3.5 ml-1" />
           </Button>
         </CardHeader>
-        <CardContent className="pt-4 space-y-4">
-          <div className="flex items-center justify-between text-xs font-bold">
-            <span className="text-[#1F2937]">
-              Overall Completion
-              {timeline ? ` (${timeline.completedRoundsCount}/${timeline.totalRounds} Rounds Completed)` : ""}
-            </span>
-            <span className="font-mono text-[#FF6534]">{lifecycleProgressPct}%</span>
-          </div>
-          <div className="h-3 w-full rounded-full bg-slate-100 border border-slate-200 overflow-hidden">
-            <div
-              className="h-full bg-[#FF6534] rounded-full transition-all duration-500"
-              style={{ width: `${lifecycleProgressPct}%` }}
-            />
+        <CardContent className="pt-4 space-y-5">
+          <div className="space-y-2">
+            <div className="flex items-center justify-between text-xs font-bold">
+              <span className="text-[#1F2937]">
+                Overall Completion
+                {timeline ? ` (${timeline.completedRoundsCount}/${timeline.totalRounds} Rounds Completed)` : ""}
+              </span>
+              <span className="font-mono text-[#FF6534] font-extrabold">{lifecycleProgressPct}%</span>
+            </div>
+            <div className="h-3.5 w-full rounded-full bg-slate-100 border border-[var(--hackhub-ink)]/40 overflow-hidden">
+              <div
+                className="h-full bg-[#FF6534] rounded-full transition-all duration-500"
+                style={{ width: `${lifecycleProgressPct}%` }}
+              />
+            </div>
           </div>
 
           {timeline ? (
-            <div className="space-y-3 pt-1">
-              {/* Setup + Post Completion Milestones */}
-              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
-                {[...timeline.preStages, ...timeline.postStages].map((st) => {
-                  const isCompleted = st.status === "completed";
-                  const isCurrent = st.status === "active";
-                  return (
-                    <div
-                      key={st.key}
-                      className={cn(
-                        "rounded-xl border p-2 text-center text-[11px] font-bold transition-colors",
-                        isCurrent
-                          ? "border-[#FF6534] bg-[#FFF5F2] text-[#FF6534]"
-                          : isCompleted
-                          ? "border-emerald-300 bg-emerald-50 text-emerald-800"
-                          : "border-slate-200 bg-slate-50 text-slate-400"
-                      )}
-                    >
-                      <div className="text-[9px] font-mono uppercase opacity-75">
-                        {isCompleted ? "Done" : isCurrent ? "Active" : "Pending"}
-                      </div>
-                      <div className="truncate mt-0.5">{st.label}</div>
-                    </div>
-                  );
-                })}
-              </div>
-
-              {/* Dynamic Configured Rounds (2, 3, or N rounds from DB) */}
-              {timeline.rounds.length > 0 && (
-                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-                  {timeline.rounds.map((r) => {
-                    const isCompleted = r.lifecycleState === "completed";
-                    const isActiveRound = ["open", "closed", "evaluating", "results_published"].includes(
+            <div className="space-y-5">
+              {/* Top-Level Connected Horizontal Timeline (Setup -> Rounds 1..N -> Completion) */}
+              {(() => {
+                const topNodes = [
+                  ...timeline.preStages.map((st) => ({
+                    key: st.key,
+                    primary: st.label,
+                    secondary: null as string | null,
+                    status: st.status as "completed" | "active" | "upcoming" | "blocked",
+                  })),
+                  ...timeline.rounds.map((r) => {
+                    const isComp = r.lifecycleState === "completed";
+                    const isAct = ["open", "closed", "evaluating", "qualification_pending", "results_published"].includes(
                       r.lifecycleState
                     );
+                    const isBlk = r.lifecycleState === "blocked";
+                    return {
+                      key: `tl_round_${r._id || r.roundNumber}`,
+                      primary: `Round ${r.roundNumber}`,
+                      secondary: r.title,
+                      status: (isComp ? "completed" : isAct ? "active" : isBlk ? "blocked" : "upcoming") as
+                        | "completed"
+                        | "active"
+                        | "upcoming"
+                        | "blocked",
+                    };
+                  }),
+                  ...timeline.postStages.map((st) => ({
+                    key: st.key,
+                    primary: st.label,
+                    secondary: null as string | null,
+                    status: st.status as "completed" | "active" | "upcoming" | "blocked",
+                  })),
+                ];
+
+                return (
+                  <div className="overflow-x-auto pb-1">
+                    <div className="flex items-center min-w-max lg:min-w-0 lg:w-full gap-1">
+                      {topNodes.map((node, idx) => {
+                        const isComp = node.status === "completed";
+                        const isAct = node.status === "active";
+                        const isBlk = node.status === "blocked";
+                        const showConnector = idx < topNodes.length - 1;
+                        return (
+                          <div key={node.key} className="flex items-center flex-1 min-w-fit">
+                            <div
+                              className={cn(
+                                "rounded-full border px-3 py-1.5 flex items-center justify-center gap-1.5 text-[11px] font-bold transition-colors whitespace-nowrap",
+                                isComp
+                                  ? "border-emerald-600 bg-emerald-50/70 text-emerald-900"
+                                  : isAct
+                                  ? "border-[#FF6534] bg-[#FFF5F2] text-[#C2410C]"
+                                  : isBlk
+                                  ? "border-slate-300 bg-slate-100/80 text-slate-400"
+                                  : "border-slate-300 bg-slate-50 text-slate-500"
+                              )}
+                            >
+                              {isComp && <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 shrink-0" />}
+                              {isAct && <span className="h-2 w-2 rounded-full bg-[#FF6534] shrink-0" />}
+                              <div className="text-center leading-tight">
+                                <div>{node.primary}</div>
+                                {node.secondary && (
+                                  <div className="text-[10px] font-semibold opacity-90 max-w-[140px] truncate">
+                                    {node.secondary}
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+                            {showConnector && (
+                              <div
+                                className={cn(
+                                  "h-[2px] flex-1 min-w-[10px] mx-0.5",
+                                  isComp ? "bg-emerald-500" : "bg-slate-300"
+                                )}
+                              />
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })()}
+
+              {/* Individual Dynamic Round Cards (3 per row on desktop, responsive wrap) */}
+              {timeline.rounds.length > 0 && (
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                  {timeline.rounds.map((r) => {
+                    const isCompleted = r.lifecycleState === "completed";
+                    const isActiveRound = [
+                      "open",
+                      "closed",
+                      "evaluating",
+                      "qualification_pending",
+                      "results_published",
+                    ].includes(r.lifecycleState);
+                    const isNextEligible =
+                      !isCompleted &&
+                      !isActiveRound &&
+                      r.lifecycleState !== "blocked" &&
+                      timeline.nextEligibleRound?._id === r._id;
                     const isBlocked = r.lifecycleState === "blocked";
+
                     const stateLabel: Record<string, string> = {
                       draft: "Draft",
-                      scheduled: "Scheduled",
+                      scheduled: "Upcoming",
                       open: "Submissions Open",
                       closed: "Submissions Closed",
-                      evaluating: "Evaluation Active",
+                      evaluating: "Evaluating",
+                      qualification_pending: "Qualification Pending",
                       results_published: "Results Published",
                       completed: "Completed",
                       blocked: "Blocked",
                     };
+
+                    const formatScheduleStamp = (val?: string | null) => {
+                      if (!val) return null;
+                      const d = new Date(val);
+                      if (isNaN(d.getTime())) return null;
+                      return new Intl.DateTimeFormat("en-GB", {
+                        timeZone: r.timezone || timeline.timezone || "Asia/Kolkata",
+                        day: "2-digit",
+                        month: "short",
+                        year: "numeric",
+                        hour: "2-digit",
+                        minute: "2-digit",
+                        hour12: true,
+                      }).format(d);
+                    };
+
+                    const subStartStr = formatScheduleStamp(r.startAt);
+                    const subEndStr = formatScheduleStamp(r.endAt);
+                    const evalStartStr = formatScheduleStamp(r.evaluationStartAt);
+                    const evalEndStr = formatScheduleStamp(r.evaluationEndAt);
+                    const resAnnounceStr = formatScheduleStamp(r.resultsAnnouncementAt || r.resultsPublishedAt);
+
                     return (
                       <div
                         key={r._id || r.roundNumber}
                         className={cn(
-                          "rounded-xl border-2 p-3 space-y-2.5 transition-colors",
+                          "rounded-2xl border-2 p-4 flex flex-col justify-between space-y-4 transition-colors",
                           isCompleted
-                            ? "border-emerald-300 bg-emerald-50/60"
-                            : isActiveRound
-                            ? "border-[#FF6534] bg-[#FFF5F2]/80"
-                            : isBlocked
-                            ? "border-slate-200 bg-slate-50 opacity-85"
-                            : "border-slate-300 bg-white"
+                            ? "border-emerald-600 bg-[#F4FBF7]"
+                            : isActiveRound || isNextEligible
+                            ? "border-[#C2410C] bg-[#FFFAF6]"
+                            : "border-slate-300 bg-slate-50/80"
                         )}
                       >
-                        <div className="flex items-start justify-between gap-2">
-                          <div className="min-w-0">
-                            <span className="text-[10px] font-mono font-bold uppercase text-slate-500">
-                              Round {r.roundNumber}
+                        <div className="space-y-4">
+                          {/* Card Header: Round Identity + Status Pill */}
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <span
+                                className={cn(
+                                  "text-[10px] font-bold uppercase tracking-wider",
+                                  isCompleted ? "text-emerald-700" : isBlocked ? "text-slate-500" : "text-sky-700"
+                                )}
+                              >
+                                ROUND {r.roundNumber}
+                              </span>
+                              <h4 className="text-sm font-extrabold text-[#1F2937] leading-snug break-words">
+                                {r.title}
+                              </h4>
+                            </div>
+
+                            <span
+                              className={cn(
+                                "inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold shrink-0",
+                                isCompleted
+                                  ? "bg-emerald-600 text-white"
+                                  : isBlocked
+                                  ? "border border-slate-300 bg-white text-slate-600"
+                                  : "border border-[#FF6534] bg-white text-[#C2410C]"
+                              )}
+                            >
+                              {isCompleted ? (
+                                <Check className="h-3 w-3 shrink-0" />
+                              ) : isBlocked ? (
+                                <Lock className="h-3 w-3 shrink-0" />
+                              ) : (
+                                <Play className="h-2.5 w-2.5 fill-current shrink-0" />
+                              )}
+                              {stateLabel[r.lifecycleState] || r.lifecycleState}
                             </span>
-                            <div className="text-xs font-extrabold text-[#1F2937] truncate">
-                              {r.title}
+                          </div>
+
+                          {/* Connected 5-Stage Round Progress Stepper with Labels */}
+                          <div className="relative pt-1">
+                            <div className="grid grid-cols-5 gap-1">
+                              {r.subStages.map((sub, sIdx) => {
+                                const prevDone = sIdx > 0 && r.subStages[sIdx - 1].status === "completed";
+                                const isSubDone = sub.status === "completed";
+                                const isSubActive = sub.status === "active";
+                                return (
+                                  <div key={sub.key} className="relative flex flex-col items-center">
+                                    {/* Left connector segment */}
+                                    {sIdx > 0 && (
+                                      <div
+                                        className={cn(
+                                          "absolute top-[10px] right-1/2 w-full h-[2px]",
+                                          prevDone || isSubDone ? "bg-emerald-500" : "bg-slate-300"
+                                        )}
+                                      />
+                                    )}
+                                    {/* Node circle */}
+                                    <div
+                                      className={cn(
+                                        "relative z-10 h-5 w-5 rounded-full flex items-center justify-center border-2",
+                                        isSubDone
+                                          ? "bg-emerald-600 border-emerald-600 text-white"
+                                          : isSubActive
+                                          ? "bg-white border-[#FF6534] ring-2 ring-[#FF6534]/20"
+                                          : "bg-white border-slate-300 text-slate-400"
+                                      )}
+                                    >
+                                      {isSubDone ? (
+                                        <Check className="h-3 w-3 stroke-[3]" />
+                                      ) : isSubActive ? (
+                                        <span className="h-2 w-2 rounded-full bg-[#FF6534]" />
+                                      ) : (
+                                        <span className="h-1.5 w-1.5 rounded-full bg-slate-300" />
+                                      )}
+                                    </div>
+                                    {/* Stage label */}
+                                    <span
+                                      className={cn(
+                                        "mt-1.5 text-[10px] font-bold text-center leading-tight",
+                                        isSubDone || isSubActive ? "text-[#1F2937]" : "text-slate-500"
+                                      )}
+                                    >
+                                      {sub.label}
+                                    </span>
+                                  </div>
+                                );
+                              })}
                             </div>
                           </div>
-                          <span
-                            className={cn(
-                              "px-2 py-0.5 rounded-full text-[10px] font-bold border shrink-0",
-                              isCompleted
-                                ? "bg-[#D1FADF] text-[#027A48] border-emerald-300"
-                                : isActiveRound
-                                ? "bg-[#FFEAD5] text-[#C2410C] border-orange-300"
-                                : isBlocked
-                                ? "bg-slate-200 text-slate-600 border-slate-300"
-                                : "bg-sky-50 text-sky-700 border-sky-200"
-                            )}
-                          >
-                            {stateLabel[r.lifecycleState] || r.lifecycleState}
-                          </span>
+
+                          {/* Configured Round Schedule Rows */}
+                          <div className="space-y-1.5 pt-2 border-t border-slate-200/70 text-[11px] text-slate-700">
+                            <div className="flex items-start gap-2">
+                              <Calendar className="h-3.5 w-3.5 text-slate-500 shrink-0 mt-0.5" />
+                              <div>
+                                <span className="font-bold text-[#1F2937]">Submissions: </span>
+                                {subStartStr || subEndStr ? (
+                                  <span className="text-slate-600">
+                                    {subStartStr || "Not set"}
+                                    {subEndStr ? ` → ${subEndStr}` : ""}
+                                  </span>
+                                ) : (
+                                  <span className="text-slate-400 italic">Not configured</span>
+                                )}
+                              </div>
+                            </div>
+
+                            <div className="flex items-start gap-2">
+                              <Layers className="h-3.5 w-3.5 text-slate-500 shrink-0 mt-0.5" />
+                              <div>
+                                <span className="font-bold text-[#1F2937]">Evaluation: </span>
+                                {evalStartStr || evalEndStr ? (
+                                  <span className="text-slate-600">
+                                    {evalStartStr || "After close"}
+                                    {evalEndStr ? ` → ${evalEndStr}` : ""}
+                                  </span>
+                                ) : (
+                                  <span className="text-slate-400 italic">Not configured</span>
+                                )}
+                              </div>
+                            </div>
+
+                            <div className="flex items-start gap-2">
+                              <Trophy className="h-3.5 w-3.5 text-slate-500 shrink-0 mt-0.5" />
+                              <div>
+                                <span className="font-bold text-[#1F2937]">Results: </span>
+                                {resAnnounceStr ? (
+                                  <span className="text-slate-600">{resAnnounceStr}</span>
+                                ) : (
+                                  <span className="text-slate-400 italic">Not configured</span>
+                                )}
+                              </div>
+                            </div>
+                          </div>
                         </div>
 
-                        <div className="grid grid-cols-5 gap-1">
-                          {r.subStages.map((sub) => (
-                            <div
-                              key={sub.key}
-                              title={`${sub.label} (${sub.status})`}
-                              className={cn(
-                                "h-2 rounded-full",
-                                sub.status === "completed"
-                                  ? "bg-emerald-500"
-                                  : sub.status === "active"
-                                  ? "bg-[#FF6534]"
-                                  : sub.status === "blocked"
-                                  ? "bg-slate-200"
-                                  : "bg-slate-300"
-                              )}
-                            />
-                          ))}
-                        </div>
-
-                        <div className="flex items-center justify-between text-[10px] text-slate-500 font-medium">
-                          <span>
-                            {r.startAt ? formatDate(r.startAt, true) : "Schedule pending"}
-                          </span>
-                          <span>
-                            {r.endAt ? `→ ${formatDate(r.endAt, true)}` : ""}
+                        {/* Contextual Round Status Explanation Banner */}
+                        <div
+                          className={cn(
+                            "rounded-xl px-3 py-2 text-[11px] font-semibold flex items-start gap-2",
+                            isCompleted
+                              ? "bg-emerald-100/80 text-emerald-900"
+                              : isBlocked
+                              ? "bg-slate-200/70 text-slate-700 border border-slate-300"
+                              : "bg-[#FFECD9] text-[#9A3412]"
+                          )}
+                        >
+                          {isCompleted ? (
+                            <CheckCircle2 className="h-3.5 w-3.5 text-emerald-700 shrink-0 mt-0.5" />
+                          ) : isBlocked ? (
+                            <Lock className="h-3.5 w-3.5 text-slate-600 shrink-0 mt-0.5" />
+                          ) : (
+                            <Clock className="h-3.5 w-3.5 text-[#C2410C] shrink-0 mt-0.5" />
+                          )}
+                          <span className="leading-snug">
+                            {r.statusExplanation ||
+                              r.blockedReason ||
+                              `Round ${r.roundNumber} (${r.title}) status: ${stateLabel[r.lifecycleState] || r.lifecycleState}.`}
                           </span>
                         </div>
-
-                        {r.blockedReason && isBlocked && (
-                          <p className="text-[10px] text-slate-500 italic leading-snug">
-                            {r.blockedReason}
-                          </p>
-                        )}
                       </div>
                     );
                   })}
