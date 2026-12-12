@@ -462,9 +462,13 @@ const getWorkspaceData = async (hackathonId, studentId) => {
   const regStatus = computeRegistrationStatus(hackathon, now);
   const stage = hackathon.lifecycleStage || "draft";
 
+  let prevRoundForReconcile = null;
   for (const r of reviewRounds) {
-    await reconcileRoundWindowState(r, hackathon, now);
+    await reconcileRoundWindowState(r, hackathon, now, prevRoundForReconcile);
+    prevRoundForReconcile = r;
   }
+  const { buildDynamicHackathonTimeline } = require("./roundLifecycleService");
+  const timeline = buildDynamicHackathonTimeline(hackathon, reviewRounds, now);
 
   const activeRound =
     reviewRounds.find((r) => r.status === "active") ||
@@ -967,13 +971,21 @@ const getWorkspaceData = async (hackathonId, studentId) => {
           submissionRequirements: r.submissionRequirements,
           status: r.status,
           submissionStatus: r.submissionStatus,
+          scheduleState: r.scheduleState || "draft",
+          lifecycleState: r.lifecycleState || "draft",
+          blockedReason: r.blockedReason || "",
           roundState: availability.roundState,
           manualOpenOverride: Boolean(r.manualOpenOverride),
           autoOpenOnSchedule: Boolean(r.autoOpenOnSchedule),
           isSubmissionOpen: availability.isOpen,
           submissionAvailabilityReason: availability.reason,
           submissionAvailabilityMessage: availability.message,
-          isPublished: r.isPublished || false,
+          isPublished: Boolean(r.resultsPublished || r.isPublished),
+          resultsPublished: Boolean(r.resultsPublished || r.isPublished),
+          resultsPublishedAt: r.resultsPublishedAt ? new Date(r.resultsPublishedAt).toISOString() : null,
+          qualificationCompleted: Boolean(r.qualificationCompleted),
+          evaluationStartedAt: r.evaluationStartedAt ? new Date(r.evaluationStartedAt).toISOString() : null,
+          evaluationCompletedAt: r.evaluationCompletedAt ? new Date(r.evaluationCompletedAt).toISOString() : null,
           deadline: r.deadline || r.endAt || null,
           durationHours: r.durationHours || 48,
           timezone: r.timezone || hackathon.timezone || "Asia/Kolkata",
@@ -983,6 +995,15 @@ const getWorkspaceData = async (hackathonId, studentId) => {
           endTime: r.endTime || "",
           startAt: r.startAt ? new Date(r.startAt).toISOString() : null,
           endAt: r.endAt ? new Date(r.endAt).toISOString() : null,
+          evaluationStartDate: r.evaluationStartDate || "",
+          evaluationStartTime: r.evaluationStartTime || "",
+          evaluationEndDate: r.evaluationEndDate || "",
+          evaluationEndTime: r.evaluationEndTime || "",
+          resultsAnnouncementDate: r.resultsAnnouncementDate || "",
+          resultsAnnouncementTime: r.resultsAnnouncementTime || "",
+          evaluationStartAt: r.evaluationStartAt ? new Date(r.evaluationStartAt).toISOString() : null,
+          evaluationEndAt: r.evaluationEndAt ? new Date(r.evaluationEndAt).toISOString() : null,
+          resultsAnnouncementAt: r.resultsAnnouncementAt ? new Date(r.resultsAnnouncementAt).toISOString() : null,
           evaluationCriteria: (r.evaluationCriteria || []).map((c) => ({
             key: c.key,
             name: c.name,
@@ -993,6 +1014,7 @@ const getWorkspaceData = async (hackathonId, studentId) => {
           })),
         };
       }),
+      timeline,
       results: myResult || { published: false },
       announcements: announcements.map((a) => ({
         _id: a._id,

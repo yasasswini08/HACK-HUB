@@ -46,6 +46,7 @@ import {
   useQualifyRound,
   useUpdateRoundSchedule,
   useUpdateRoundDeliveryMode,
+  useStartRoundEvaluation,
 } from "@/hooks/useReviewRounds";
 import { useHackathonTeams } from "@/hooks/useTeams";
 import { useHackathonSubmissions } from "@/hooks/useSubmissions";
@@ -138,6 +139,7 @@ export function RoundsSubmissionsSection({
   const qualifyMut = useQualifyRound(hackathon._id);
   const updateScheduleMut = useUpdateRoundSchedule(hackathon._id);
   const updateModeMut = useUpdateRoundDeliveryMode(hackathon._id);
+  const startEvalMut = useStartRoundEvaluation(hackathon._id);
 
   const rounds: ReviewRound[] = useMemo(() => {
     if (!roundsData) return [];
@@ -171,6 +173,12 @@ export function RoundsSubmissionsSection({
     startTime: "10:00",
     endDate: "",
     endTime: "10:00",
+    evaluationStartDate: "",
+    evaluationStartTime: "",
+    evaluationEndDate: "",
+    evaluationEndTime: "",
+    resultsAnnouncementDate: "",
+    resultsAnnouncementTime: "",
     durationMinutes: 2880,
     durationHours: 48,
     timezone: (hackathon as any)?.timezone || browserTz || "UTC",
@@ -285,11 +293,24 @@ export function RoundsSubmissionsSection({
       setDurationUnit(unit);
       setDurationError(null);
 
+      const crAny = currentRound as any;
+      const evalStart = parseSafeDate(crAny.evaluationStartAt);
+      const evalEnd = parseSafeDate(crAny.evaluationEndAt);
+      const resAnnounce = parseSafeDate(crAny.resultsAnnouncementAt);
+
       setScheduleForm({
         startDate: startDateStr,
         startTime: startTimeStr,
         endDate: endDateStr,
         endTime: endTimeStr,
+        evaluationStartDate: crAny.evaluationStartDate || (evalStart ? formatDateByTimezone(evalStart, roundTz) : ""),
+        evaluationStartTime: crAny.evaluationStartTime || (evalStart ? formatTimeByTimezone(evalStart, roundTz) : ""),
+        evaluationEndDate: crAny.evaluationEndDate || (evalEnd ? formatDateByTimezone(evalEnd, roundTz) : ""),
+        evaluationEndTime: crAny.evaluationEndTime || (evalEnd ? formatTimeByTimezone(evalEnd, roundTz) : ""),
+        resultsAnnouncementDate:
+          crAny.resultsAnnouncementDate || (resAnnounce ? formatDateByTimezone(resAnnounce, roundTz) : ""),
+        resultsAnnouncementTime:
+          crAny.resultsAnnouncementTime || (resAnnounce ? formatTimeByTimezone(resAnnounce, roundTz) : ""),
         durationMinutes: totalMinutes,
         durationHours: Number((totalMinutes / 60).toFixed(2)),
         timezone: roundTz,
@@ -303,6 +324,15 @@ export function RoundsSubmissionsSection({
     setScheduleForm((prev) => {
       const start = parseDateTimeByTimezone(prev.startDate, prev.startTime, prev.timezone);
       const end = parseDateTimeByTimezone(prev.endDate, prev.endTime, prev.timezone);
+      const evalS = prev.evaluationStartDate
+        ? parseDateTimeByTimezone(prev.evaluationStartDate, prev.evaluationStartTime || "00:00", prev.timezone)
+        : null;
+      const evalE = prev.evaluationEndDate
+        ? parseDateTimeByTimezone(prev.evaluationEndDate, prev.evaluationEndTime || "23:59", prev.timezone)
+        : null;
+      const resA = prev.resultsAnnouncementDate
+        ? parseDateTimeByTimezone(prev.resultsAnnouncementDate, prev.resultsAnnouncementTime || "18:00", prev.timezone)
+        : null;
       if (start && end) {
         return {
           ...prev,
@@ -311,6 +341,24 @@ export function RoundsSubmissionsSection({
           startTime: formatTimeByTimezone(start, newTz),
           endDate: formatDateByTimezone(end, newTz),
           endTime: formatTimeByTimezone(end, newTz),
+          ...(evalS
+            ? {
+                evaluationStartDate: formatDateByTimezone(evalS, newTz),
+                evaluationStartTime: formatTimeByTimezone(evalS, newTz),
+              }
+            : {}),
+          ...(evalE
+            ? {
+                evaluationEndDate: formatDateByTimezone(evalE, newTz),
+                evaluationEndTime: formatTimeByTimezone(evalE, newTz),
+              }
+            : {}),
+          ...(resA
+            ? {
+                resultsAnnouncementDate: formatDateByTimezone(resA, newTz),
+                resultsAnnouncementTime: formatTimeByTimezone(resA, newTz),
+              }
+            : {}),
         };
       }
       return { ...prev, timezone: newTz };
@@ -523,9 +571,29 @@ export function RoundsSubmissionsSection({
       return toast("Round end date/time must be strictly after the start date/time.", "error");
     }
 
+    const parsedEvalStart = scheduleForm.evaluationStartDate
+      ? parseDateTimeByTimezone(scheduleForm.evaluationStartDate, scheduleForm.evaluationStartTime || "00:00", scheduleForm.timezone)
+      : null;
+    const parsedEvalEnd = scheduleForm.evaluationEndDate
+      ? parseDateTimeByTimezone(scheduleForm.evaluationEndDate, scheduleForm.evaluationEndTime || "23:59", scheduleForm.timezone)
+      : null;
+    const parsedResultsAt = scheduleForm.resultsAnnouncementDate
+      ? parseDateTimeByTimezone(scheduleForm.resultsAnnouncementDate, scheduleForm.resultsAnnouncementTime || "18:00", scheduleForm.timezone)
+      : null;
+
+    if (parsedEvalStart && parsedEvalStart.getTime() < parsedStart.getTime()) {
+      return toast("Evaluation start time cannot be earlier than submission start time.", "error");
+    }
+    if (parsedEvalStart && parsedEvalEnd && parsedEvalEnd.getTime() <= parsedEvalStart.getTime()) {
+      return toast("Evaluation end time must be after evaluation start time.", "error");
+    }
+    if (parsedResultsAt && parsedEvalStart && parsedResultsAt.getTime() < parsedEvalStart.getTime()) {
+      return toast("Results announcement time cannot be earlier than evaluation start time.", "error");
+    }
+
     try {
       const totalMinutes = Math.round((parsedEnd.getTime() - parsedStart.getTime()) / 60000);
-      await updateScheduleMut.mutateAsync({
+      const res = await updateScheduleMut.mutateAsync({
         roundId: currentRound._id,
         data: {
           startAt: parsedStart.toISOString(),
@@ -534,6 +602,27 @@ export function RoundsSubmissionsSection({
           startTime: scheduleForm.startTime,
           endDate: scheduleForm.endDate,
           endTime: scheduleForm.endTime,
+          ...(parsedEvalStart
+            ? {
+                evaluationStartAt: parsedEvalStart.toISOString(),
+                evaluationStartDate: scheduleForm.evaluationStartDate,
+                evaluationStartTime: scheduleForm.evaluationStartTime || "00:00",
+              }
+            : { evaluationStartAt: "" }),
+          ...(parsedEvalEnd
+            ? {
+                evaluationEndAt: parsedEvalEnd.toISOString(),
+                evaluationEndDate: scheduleForm.evaluationEndDate,
+                evaluationEndTime: scheduleForm.evaluationEndTime || "23:59",
+              }
+            : { evaluationEndAt: "" }),
+          ...(parsedResultsAt
+            ? {
+                resultsAnnouncementAt: parsedResultsAt.toISOString(),
+                resultsAnnouncementDate: scheduleForm.resultsAnnouncementDate,
+                resultsAnnouncementTime: scheduleForm.resultsAnnouncementTime || "18:00",
+              }
+            : { resultsAnnouncementAt: "" }),
           durationMinutes: totalMinutes,
           durationHours: Number((totalMinutes / 60).toFixed(4)),
           timezone: scheduleForm.timezone,
@@ -541,10 +630,24 @@ export function RoundsSubmissionsSection({
           description: scheduleForm.description,
         },
       });
-      toast(`Schedule saved for Round ${currentRound.roundNumber}!`, "success");
+      if (res?.warnings && res.warnings.length > 0) {
+        toast(res.warnings[0], "info");
+      } else {
+        toast(`Schedule saved for Round ${currentRound.roundNumber}!`, "success");
+      }
       await refetchRounds();
     } catch (e) {
       toast(e instanceof Error ? e.message : "Failed to save schedule", "error");
+    }
+  };
+
+  const handleStartEvaluation = async (roundId: string, title: string) => {
+    try {
+      await startEvalMut.mutateAsync(roundId);
+      toast(`Evaluation started for "${title}".`, "success");
+      await refetchRounds();
+    } catch (e) {
+      toast(e instanceof Error ? e.message : "Failed to start evaluation", "error");
     }
   };
 
@@ -1023,10 +1126,20 @@ export function RoundsSubmissionsSection({
               <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
                 <span className="text-[10px] font-bold uppercase text-slate-500">Round Status</span>
                 <p className="font-bold text-[#1F2937] capitalize mt-0.5">
-                  {isRoundActive ? "Active" : isRoundCompleted ? "Completed" : "Upcoming"}
+                  {((currentRound as any).lifecycleState || (isRoundActive ? "active" : isRoundCompleted ? "completed" : "upcoming")).replace(/_/g, " ")}
                 </p>
               </div>
             </div>
+
+            {(currentRound as any).lifecycleState === "blocked" && (currentRound as any).blockedReason && (
+              <div className="rounded-xl border-2 border-amber-300 bg-amber-50 p-3.5 text-xs text-amber-900 flex items-start gap-2.5">
+                <Lock className="h-4 w-4 text-amber-700 shrink-0 mt-0.5" />
+                <div>
+                  <p className="font-bold">Round Blocked by Prerequisite</p>
+                  <p className="mt-0.5">{(currentRound as any).blockedReason}</p>
+                </div>
+              </div>
+            )}
 
             {currentRound.roundMode === "offline" && (
               <div className="rounded-xl border-2 border-blue-300 bg-blue-50/70 p-4 text-xs text-blue-900 flex items-start gap-3">
@@ -1068,6 +1181,18 @@ export function RoundsSubmissionsSection({
                     >
                       Reset to Upcoming
                     </Button>
+                    {(currentRound as any).lifecycleState !== "evaluating" &&
+                      (currentRound as any).lifecycleState !== "results_published" && (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          loading={startEvalMut.isPending}
+                          onClick={() => handleStartEvaluation(currentRound._id, currentRound.title)}
+                          className="text-xs font-bold text-[#FF6534] border-[#FF6534] bg-[#FFF5F2] hover:bg-[#FFEAD5]"
+                        >
+                          <Bot className="h-3.5 w-3.5 mr-1" /> Start Evaluation
+                        </Button>
+                      )}
                     <Button
                       type="button"
                       loading={completeMut.isPending}
@@ -1127,9 +1252,18 @@ export function RoundsSubmissionsSection({
               </div>
             </CardHeader>
             <CardContent className="pt-4 space-y-5">
+              {(isRoundActive || currentRound.isPublished) && (
+                <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900 flex items-start gap-2.5">
+                  <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0 mt-0.5" />
+                  <div>
+                    <span className="font-bold">Active / Published Schedule Notice:</span> Updating these dates notifies the lifecycle schedule without affecting or invalidating any existing team submissions.
+                  </div>
+                </div>
+              )}
+
               <div className="grid grid-cols-2 md:grid-cols-4 gap-3.5">
                 <div>
-                  <Label className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Start Date</Label>
+                  <Label className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Submission Start Date</Label>
                   <Input
                     type="date"
                     value={scheduleForm.startDate}
@@ -1138,7 +1272,7 @@ export function RoundsSubmissionsSection({
                   />
                 </div>
                 <div>
-                  <Label className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Start Time</Label>
+                  <Label className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Submission Start Time</Label>
                   <Input
                     type="time"
                     value={scheduleForm.startTime}
@@ -1147,7 +1281,7 @@ export function RoundsSubmissionsSection({
                   />
                 </div>
                 <div>
-                  <Label className="text-[10px] font-bold uppercase tracking-wider text-slate-500">End Date (Deadline)</Label>
+                  <Label className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Deadline Date</Label>
                   <Input
                     type="date"
                     value={scheduleForm.endDate}
@@ -1156,11 +1290,69 @@ export function RoundsSubmissionsSection({
                   />
                 </div>
                 <div>
-                  <Label className="text-[10px] font-bold uppercase tracking-wider text-slate-500">End Time</Label>
+                  <Label className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Deadline Time</Label>
                   <Input
                     type="time"
                     value={scheduleForm.endTime}
                     onChange={(e) => handleEndDateOrTimeChange(scheduleForm.endDate, e.target.value)}
+                    className="text-xs mt-1"
+                  />
+                </div>
+              </div>
+
+              {/* Evaluation & Results Schedule Windows */}
+              <div className="grid grid-cols-2 md:grid-cols-6 gap-3.5 pt-2 border-t border-slate-100">
+                <div>
+                  <Label className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Eval Start Date</Label>
+                  <Input
+                    type="date"
+                    value={scheduleForm.evaluationStartDate}
+                    onChange={(e) => setScheduleForm((p) => ({ ...p, evaluationStartDate: e.target.value }))}
+                    className="text-xs mt-1"
+                  />
+                </div>
+                <div>
+                  <Label className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Eval Start Time</Label>
+                  <Input
+                    type="time"
+                    value={scheduleForm.evaluationStartTime}
+                    onChange={(e) => setScheduleForm((p) => ({ ...p, evaluationStartTime: e.target.value }))}
+                    className="text-xs mt-1"
+                  />
+                </div>
+                <div>
+                  <Label className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Eval End Date</Label>
+                  <Input
+                    type="date"
+                    value={scheduleForm.evaluationEndDate}
+                    onChange={(e) => setScheduleForm((p) => ({ ...p, evaluationEndDate: e.target.value }))}
+                    className="text-xs mt-1"
+                  />
+                </div>
+                <div>
+                  <Label className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Eval End Time</Label>
+                  <Input
+                    type="time"
+                    value={scheduleForm.evaluationEndTime}
+                    onChange={(e) => setScheduleForm((p) => ({ ...p, evaluationEndTime: e.target.value }))}
+                    className="text-xs mt-1"
+                  />
+                </div>
+                <div>
+                  <Label className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Results Date</Label>
+                  <Input
+                    type="date"
+                    value={scheduleForm.resultsAnnouncementDate}
+                    onChange={(e) => setScheduleForm((p) => ({ ...p, resultsAnnouncementDate: e.target.value }))}
+                    className="text-xs mt-1"
+                  />
+                </div>
+                <div>
+                  <Label className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Results Time</Label>
+                  <Input
+                    type="time"
+                    value={scheduleForm.resultsAnnouncementTime}
+                    onChange={(e) => setScheduleForm((p) => ({ ...p, resultsAnnouncementTime: e.target.value }))}
                     className="text-xs mt-1"
                   />
                 </div>
@@ -1272,11 +1464,15 @@ export function RoundsSubmissionsSection({
                     <th className="py-2.5 px-4">Round</th>
                     <th className="py-2.5 px-4">Starts</th>
                     <th className="py-2.5 px-4">Deadline</th>
-                    <th className="py-2.5 px-4">Status</th>
+                    <th className="py-2.5 px-4">Evaluation</th>
+                    <th className="py-2.5 px-4">Results</th>
+                    <th className="py-2.5 px-4">Lifecycle</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {rounds.map((r) => (
+                  {rounds.map((r) => {
+                    const rAny = r as any;
+                    return (
                     <tr key={r._id} className="hover:bg-slate-50/70">
                       <td className="py-2.5 px-4 font-bold text-[#1F2937]">
                         Round {r.roundNumber}: {r.title}
@@ -1287,11 +1483,18 @@ export function RoundsSubmissionsSection({
                       <td className="py-2.5 px-4 font-mono text-slate-600">
                         {r.endAt || r.deadline ? formatDate(r.endAt || r.deadline!, true) : "Not set"}
                       </td>
+                      <td className="py-2.5 px-4 font-mono text-slate-600">
+                        {rAny.evaluationStartAt ? formatDate(rAny.evaluationStartAt, true) : "Auto / TBD"}
+                      </td>
+                      <td className="py-2.5 px-4 font-mono text-slate-600">
+                        {rAny.resultsAnnouncementAt ? formatDate(rAny.resultsAnnouncementAt, true) : r.isPublished ? "Published" : "TBD"}
+                      </td>
                       <td className="py-2.5 px-4">
-                        <StatusBadge status={r.status} />
+                        <StatusBadge status={rAny.lifecycleState || r.status} />
                       </td>
                     </tr>
-                  ))}
+                    );
+                  })}
                 </tbody>
               </table>
             </div>

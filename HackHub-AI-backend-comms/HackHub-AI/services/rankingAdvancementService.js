@@ -477,17 +477,12 @@ async function finalizeRoundQualification(hackathonId, roundId, organizerId, con
     { upsert: true, new: true }
   );
 
-  // Close submissions & mark round as completed
-  round.submissionStatus = "closed";
-  round.status = "completed";
-  round.completedAt = now;
-  await round.save();
-
-  // If this was currentReviewRound, clear it so next round can be activated
-  if (hackathon.currentReviewRound && hackathon.currentReviewRound.toString() === round._id.toString()) {
-    hackathon.currentReviewRound = null;
-    await hackathon.save();
-  }
+  // Close submissions & mark round as evaluated/published/completed via canonical lifecycle service
+  const { markRoundResultsPublishedAndComplete } = require("./roundLifecycleService");
+  await markRoundResultsPublishedAndComplete(hackathonId, roundId, organizerId, {
+    now,
+    markCompleted: true,
+  });
 
   // Create audit log
   await AuditLog.create({
@@ -528,11 +523,13 @@ async function publishRoundResults(hackathonId, roundId, organizerId) {
     throw err;
   }
 
-  // Mark round completed and published
-  round.status = "completed";
-  round.isPublished = true;
-  round.completedAt = new Date();
-  await round.save();
+  // Mark round completed, published, and unlock next round / finalize hackathon if final round
+  const { markRoundResultsPublishedAndComplete } = require("./roundLifecycleService");
+  const syncRes = await markRoundResultsPublishedAndComplete(hackathonId, roundId, organizerId, {
+    now: new Date(),
+    markCompleted: true,
+  });
+  const updatedRound = syncRes?.round || round;
 
   // Mark latest RoundResult as published
   await RoundResult.updateMany(
@@ -548,7 +545,7 @@ async function publishRoundResults(hackathonId, roundId, organizerId) {
     details: { roundNumber: round.roundNumber, title: round.title },
   });
 
-  return { success: true, message: "Round results published successfully.", round };
+  return { success: true, message: "Round results published successfully.", round: updatedRound };
 }
 
 module.exports = {

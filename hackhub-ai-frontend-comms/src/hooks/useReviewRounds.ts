@@ -39,6 +39,7 @@ export function useActivateReviewRound(hackathonId: string) {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["reviewRounds", hackathonId] });
       qc.invalidateQueries({ queryKey: ["reviewRounds", "current", hackathonId] });
+      qc.invalidateQueries({ queryKey: ["lifecycleTimeline", hackathonId] });
       qc.invalidateQueries({ queryKey: hackathonKeys.detail(hackathonId) });
       qc.invalidateQueries({ queryKey: ["hackathons", hackathonId, "timer"] });
       qc.invalidateQueries({ queryKey: ["hackathons"] });
@@ -70,6 +71,7 @@ export function useCompleteReviewRound(hackathonId: string) {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["reviewRounds", hackathonId] });
       qc.invalidateQueries({ queryKey: ["reviewRounds", "current", hackathonId] });
+      qc.invalidateQueries({ queryKey: ["lifecycleTimeline", hackathonId] });
       qc.invalidateQueries({ queryKey: hackathonKeys.detail(hackathonId) });
       qc.invalidateQueries({ queryKey: ["student-workspace", hackathonId] });
       qc.invalidateQueries({ queryKey: ["hackathons", hackathonId, "lifecycle-history"] });
@@ -85,6 +87,7 @@ export function useUpdateRoundSubmissionStatus(hackathonId: string) {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["reviewRounds", hackathonId] });
       qc.invalidateQueries({ queryKey: ["reviewRounds", "current", hackathonId] });
+      qc.invalidateQueries({ queryKey: ["lifecycleTimeline", hackathonId] });
       qc.invalidateQueries({ queryKey: hackathonKeys.detail(hackathonId) });
       qc.invalidateQueries({ queryKey: ["hackathons", hackathonId, "timer"] });
       qc.invalidateQueries({ queryKey: ["student-workspace", hackathonId] });
@@ -185,6 +188,15 @@ export function useUpdateRoundSchedule(hackathonId: string) {
         startTime?: string;
         endDate?: string;
         endTime?: string;
+        evaluationStartAt?: string;
+        evaluationStartDate?: string;
+        evaluationStartTime?: string;
+        evaluationEndAt?: string;
+        evaluationEndDate?: string;
+        evaluationEndTime?: string;
+        resultsAnnouncementAt?: string;
+        resultsAnnouncementDate?: string;
+        resultsAnnouncementTime?: string;
         durationHours?: number;
         durationMinutes?: number;
         timezone?: string;
@@ -205,11 +217,36 @@ export function useUpdateRoundSchedule(hackathonId: string) {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["reviewRounds", hackathonId] });
       qc.invalidateQueries({ queryKey: ["reviewRounds", "current", hackathonId] });
+      qc.invalidateQueries({ queryKey: ["lifecycleTimeline", hackathonId] });
       qc.invalidateQueries({ queryKey: hackathonKeys.detail(hackathonId) });
       qc.invalidateQueries({ queryKey: ["hackathons", hackathonId, "timer"] });
       qc.invalidateQueries({ queryKey: ["student-workspace", hackathonId] });
       qc.invalidateQueries({ queryKey: ["hackathons", hackathonId, "lifecycle-history"] });
       qc.invalidateQueries({ queryKey: ["lifecycleStages", hackathonId] });
+    },
+  });
+}
+
+export function useLifecycleTimeline(hackathonId: string | undefined) {
+  return useQuery({
+    queryKey: ["lifecycleTimeline", hackathonId],
+    queryFn: () => reviewRoundsApi.getTimeline(hackathonId as string),
+    enabled: !!hackathonId,
+    staleTime: 3_000,
+    refetchInterval: 10_000,
+    refetchOnWindowFocus: true,
+  });
+}
+
+export function useStartRoundEvaluation(hackathonId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (roundId: string) => reviewRoundsApi.startEvaluation(hackathonId, roundId),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["reviewRounds", hackathonId] });
+      qc.invalidateQueries({ queryKey: ["lifecycleTimeline", hackathonId] });
+      qc.invalidateQueries({ queryKey: hackathonKeys.detail(hackathonId) });
+      qc.invalidateQueries({ queryKey: ["student-workspace", hackathonId] });
     },
   });
 }

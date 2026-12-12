@@ -629,11 +629,16 @@ export function HackathonBaseSection({ data }: HackathonBaseSectionProps) {
           <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-[#D1FADF] text-[#027A48] border border-emerald-300">
             <span className="h-2 w-2 rounded-full bg-[#12B76A]" />
             Round {selectedRound.roundNumber}{" "}
-            {selectedRound.status === "active"
-              ? "Active"
-              : selectedRound.status === "completed"
-              ? "Completed"
-              : "Upcoming"}
+            {(() => {
+              const ls = (selectedRound as any).lifecycleState;
+              if (ls === "evaluating") return "Evaluating";
+              if (ls === "results_published") return "Results Published";
+              if (ls === "blocked") return "Blocked";
+              if (ls === "completed" || selectedRound.status === "completed") return "Completed";
+              if (selectedRound.status === "active") return "Active";
+              if (ls === "scheduled") return "Scheduled";
+              return "Upcoming";
+            })()}
           </div>
 
           <div

@@ -325,8 +325,8 @@ const runGates = async (hackathonId, studentId, options = {}) => {
     if (!availability.isOpen) {
       if (availability.reason === "DEADLINE_PASSED" && targetRound?._id) {
         try {
-          const { autoCompleteExpiredRound } = require("./roundTimerService");
-          autoCompleteExpiredRound(targetRound._id).catch(() => {});
+          const { autoCloseExpiredSubmissionWindow } = require("./roundTimerService");
+          autoCloseExpiredSubmissionWindow(targetRound._id).catch(() => {});
         } catch (_) {}
       }
       const err = new Error(availability.message);

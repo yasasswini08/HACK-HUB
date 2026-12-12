@@ -70,10 +70,12 @@ async function dispatchRoundStartNotifications(roundId) {
 
     const recipientMap = new Map(); // email -> { user, role, name, email }
 
-    // 1. Eligible Students: Confirmed Teams & Confirmed Registrations
+    // 1. Eligible Students: Active/Finalized Teams & Registered Participants
     const [teams, registrations] = await Promise.all([
-      Team.find({ hackathon: hackathon._id, status: "active" }).populate("members", "name email role"),
-      Registration.find({ hackathon: hackathon._id, status: "confirmed" }).populate("user", "name email role"),
+      Team.find({ hackathon: hackathon._id, status: { $in: ["active", "finalized"] } }).populate("members", "name email role"),
+      Registration.find({ hackathon: hackathon._id, status: { $in: ["registered", "confirmed"] } })
+        .populate("student", "name email role")
+        .populate("user", "name email role"),
     ]);
 
     teams.forEach((team) => {
@@ -91,13 +93,14 @@ async function dispatchRoundStartNotifications(roundId) {
     });
 
     registrations.forEach((reg) => {
-      if (reg.user && reg.user.email) {
-        const key = reg.user.email.toLowerCase();
+      const regUser = reg.student || reg.user;
+      if (regUser && regUser.email) {
+        const key = regUser.email.toLowerCase();
         if (!recipientMap.has(key)) {
           recipientMap.set(key, {
-            userId: reg.user._id,
-            name: reg.user.name,
-            email: reg.user.email,
+            userId: regUser._id,
+            name: regUser.name,
+            email: regUser.email,
             role: "student",
           });
         }
@@ -190,4 +193,125 @@ async function dispatchRoundStartNotifications(roundId) {
 
 module.exports = {
   dispatchRoundStartNotifications,
+  dispatchRoundClosedNotifications,
+  dispatchEvaluationStartedNotifications,
+  dispatchNextRoundAvailableNotifications,
 };
+
+async function collectParticipantAndStaffRecipients(hackathon, roundNumber = 1) {
+  const [teams, registrations] = await Promise.all([
+    Team.find({
+      hackathon: hackathon._id,
+      status: { $ne: "eliminated" },
+      ...(Number(roundNumber) > 1 ? { currentQualifiedRound: { $gte: Number(roundNumber) } } : {}),
+    }).populate("members", "name email role"),
+    Number(roundNumber) === 1
+      ? Registration.find({ hackathon: hackathon._id, status: { $in: ["registered", "confirmed"] } })
+          .populate("student", "name email role")
+          .populate("user", "name email role")
+      : Promise.resolve([]),
+  ]);
+
+  const userIds = new Set();
+  for (const team of teams) {
+    for (const m of team.members || []) {
+      const uid = m?._id || m?.user?._id || m?.user || m;
+      if (uid) userIds.add(String(uid));
+    }
+  }
+  for (const reg of registrations) {
+    const regUser = reg.student || reg.user;
+    if (regUser?._id) userIds.add(String(regUser._id));
+  }
+  if (hackathon.organizer?._id || hackathon.organizer) {
+    userIds.add(String(hackathon.organizer._id || hackathon.organizer));
+  }
+  return Array.from(userIds);
+}
+
+async function dispatchRoundClosedNotifications(roundId) {
+  try {
+    const round = await ReviewRound.findById(roundId);
+    if (!round || round.roundClosedNotifiedAt) return { skipped: true };
+
+    round.roundClosedNotifiedAt = new Date();
+    await round.save();
+
+    const hackathon = await Hackathon.findById(round.hackathon);
+    if (!hackathon) return { skipped: true };
+
+    const recipients = await collectParticipantAndStaffRecipients(hackathon, round.roundNumber);
+    const { notifyMany } = require("./notificationService");
+    if (recipients.length > 0) {
+      await notifyMany(recipients, {
+        hackathon: hackathon._id,
+        type: "round_closed",
+        title: `Round ${round.roundNumber} Submissions Closed`,
+        body: `Submissions for "${round.title || `Round ${round.roundNumber}`}" have closed. Evaluation and qualification are next.`,
+        actionUrl: `/student/hackathons/${hackathon._id}/workspace`,
+      });
+    }
+    return { success: true, count: recipients.length };
+  } catch (err) {
+    console.warn("[roundNotificationService] dispatchRoundClosedNotifications error:", err.message);
+    return { success: false, error: err.message };
+  }
+}
+
+async function dispatchEvaluationStartedNotifications(roundId) {
+  try {
+    const round = await ReviewRound.findById(roundId);
+    if (!round || round.evaluationStartedNotifiedAt) return { skipped: true };
+
+    round.evaluationStartedNotifiedAt = new Date();
+    await round.save();
+
+    const hackathon = await Hackathon.findById(round.hackathon);
+    if (!hackathon) return { skipped: true };
+
+    const recipients = await collectParticipantAndStaffRecipients(hackathon, round.roundNumber);
+    const { notifyMany } = require("./notificationService");
+    if (recipients.length > 0) {
+      await notifyMany(recipients, {
+        hackathon: hackathon._id,
+        type: "evaluation_started",
+        title: `Round ${round.roundNumber} Evaluation In Progress`,
+        body: `Evaluation has started for "${round.title || `Round ${round.roundNumber}`}" of "${hackathon.title}".`,
+        actionUrl: `/student/hackathons/${hackathon._id}/workspace`,
+      });
+    }
+    return { success: true, count: recipients.length };
+  } catch (err) {
+    console.warn("[roundNotificationService] dispatchEvaluationStartedNotifications error:", err.message);
+    return { success: false, error: err.message };
+  }
+}
+
+async function dispatchNextRoundAvailableNotifications(hackathonId, roundId) {
+  try {
+    const round = await ReviewRound.findOne({ _id: roundId, hackathon: hackathonId });
+    if (!round || round.nextRoundAvailableNotifiedAt) return { skipped: true };
+
+    round.nextRoundAvailableNotifiedAt = new Date();
+    await round.save();
+
+    const hackathon = await Hackathon.findById(hackathonId);
+    if (!hackathon) return { skipped: true };
+
+    const recipients = await collectParticipantAndStaffRecipients(hackathon, round.roundNumber);
+    const { notifyMany } = require("./notificationService");
+    if (recipients.length > 0) {
+      await notifyMany(recipients, {
+        hackathon: hackathon._id,
+        type: "round_unlocked",
+        title: `Round ${round.roundNumber} Unlocked: ${round.title || `Round ${round.roundNumber}`}`,
+        body: `Qualified teams can now proceed to Round ${round.roundNumber} of "${hackathon.title}".`,
+        actionUrl: `/student/hackathons/${hackathon._id}/workspace`,
+      });
+    }
+    return { success: true, count: recipients.length };
+  } catch (err) {
+    console.warn("[roundNotificationService] dispatchNextRoundAvailableNotifications error:", err.message);
+    return { success: false, error: err.message };
+  }
+}

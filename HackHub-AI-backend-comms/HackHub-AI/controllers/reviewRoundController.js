@@ -285,6 +285,20 @@ const updateRoundSubmissionStatus = async (req, res) => {
       });
     }
 
+    // Sequential prerequisite guard: Round N > 1 cannot open until Round N-1 finishes
+    if (status === "open" && Number(round.roundNumber || 1) > 1) {
+      const prevRound = await ReviewRound.findOne({
+        hackathon: hackathonId,
+        roundNumber: Number(round.roundNumber) - 1,
+      });
+      if (prevRound && prevRound.status !== "completed" && prevRound.lifecycleState !== "completed") {
+        return res.status(400).json({
+          success: false,
+          message: `Cannot open Round ${round.roundNumber} until Round ${round.roundNumber - 1} ("${prevRound.title}") completes evaluation, qualification, and results publication.`,
+        });
+      }
+    }
+
     // When opening, if the round is not yet active, activate it unless another round is actively running
     if (status === "open" && round.status !== "active") {
       if (hackathon.currentReviewRound && hackathon.currentReviewRound.toString() !== round._id.toString()) {
@@ -338,6 +352,8 @@ const updateRoundSubmissionStatus = async (req, res) => {
       round.manualClosedOverride = false;
       round.autoOpenOnSchedule = false;
       round.scheduleState = "open";
+      round.lifecycleState = "open";
+      round.blockedReason = "";
 
       // Update round submission status
       round.submissionStatus = "open";
@@ -362,16 +378,25 @@ const updateRoundSubmissionStatus = async (req, res) => {
         } catch (_) {}
       }
     } else {
-      // status === "closed"
+      // status === "closed" (closes submissions ONLY; round stays active for evaluation/qualification)
       round.submissionStatus = "closed";
       round.manualClosedOverride = true;
       round.manualOpenOverride = false;
       round.autoOpenOnSchedule = false;
       round.scheduleState = "closed";
+      if (!["evaluating", "results_published", "completed"].includes(round.lifecycleState)) {
+        round.lifecycleState = "closed";
+      }
+      round.blockedReason = "";
       await round.save();
 
       hackathon.submissionStatus = "closed";
       await hackathon.save();
+
+      try {
+        const { dispatchRoundClosedNotifications } = require("../services/roundNotificationService");
+        dispatchRoundClosedNotifications(round._id).catch(() => {});
+      } catch (_) {}
     }
 
     // Record AuditLog
@@ -610,10 +635,53 @@ const updateRoundSchedule = async (req, res) => {
       req.user._id,
       req.body
     );
+    const warnings = round?._scheduleWarnings || [];
     res.status(200).json({
       success: true,
-      message: "Round schedule updated successfully",
+      message: warnings.length > 0
+        ? `Round schedule updated with notice: ${warnings[0]}`
+        : "Round schedule updated successfully",
+      warnings,
       round,
+    });
+  } catch (error) {
+    res.status(error.statusCode || 500).json({
+      success: false,
+      message: error.message,
+    });
+  }
+};
+
+const startRoundEvaluation = async (req, res) => {
+  try {
+    const { hackathonId, roundId } = req.params;
+    const { startRoundEvaluation: transitionEvaluation } = require("../services/roundLifecycleService");
+    const round = await transitionEvaluation(hackathonId, roundId, req.user._id, "manual");
+    try {
+      const { dispatchEvaluationStartedNotifications } = require("../services/roundNotificationService");
+      dispatchEvaluationStartedNotifications(round._id).catch(() => {});
+    } catch (_) {}
+    res.status(200).json({
+      success: true,
+      message: `Evaluation started for Round ${round.roundNumber} (${round.title}).`,
+      round,
+    });
+  } catch (error) {
+    res.status(error.statusCode || 500).json({
+      success: false,
+      message: error.message,
+    });
+  }
+};
+
+const getHackathonLifecycleTimeline = async (req, res) => {
+  try {
+    const { hackathonId } = req.params;
+    const { getHackathonLifecycleTimeline: buildTimeline } = require("../services/roundLifecycleService");
+    const timeline = await buildTimeline(hackathonId);
+    res.status(200).json({
+      success: true,
+      timeline,
     });
   } catch (error) {
     res.status(error.statusCode || 500).json({
@@ -802,6 +870,8 @@ module.exports = {
   recordAdvancementDecision,
   finalizeQualification,
   updateRoundSchedule,
+  startRoundEvaluation,
+  getHackathonLifecycleTimeline,
   publishRoundResults,
   analyzeProblemCriteria,
   approveRoundCriteria,

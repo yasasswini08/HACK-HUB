@@ -46,6 +46,8 @@ const {
   recordAdvancementDecision,
   finalizeQualification,
   updateRoundSchedule,
+  startRoundEvaluation,
+  getHackathonLifecycleTimeline,
   publishRoundResults,
   analyzeProblemCriteria,
   approveRoundCriteria,
@@ -101,6 +103,12 @@ router.get(
   "/:hackathonId/current",
   protect,
   getCurrentReviewRound
+);
+
+router.get(
+  "/:hackathonId/timeline",
+  protect,
+  getHackathonLifecycleTimeline
 );
 
 
@@ -237,6 +245,20 @@ router.put(
   protect,
   authorize("organizer"),
   updateRoundSchedule
+);
+
+router.patch(
+  "/:hackathonId/:roundId/start-evaluation",
+  protect,
+  authorize("organizer"),
+  startRoundEvaluation
+);
+
+router.post(
+  "/:hackathonId/:roundId/start-evaluation",
+  protect,
+  authorize("organizer"),
+  startRoundEvaluation
 );
 
 // =============================================

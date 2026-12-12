@@ -427,6 +427,26 @@ const reviewRoundSchema = new mongoose.Schema(
       default: "draft",
     },
 
+    lifecycleState: {
+      type: String,
+      enum: [
+        "draft",
+        "scheduled",
+        "open",
+        "closed",
+        "evaluating",
+        "results_published",
+        "completed",
+        "blocked",
+      ],
+      default: "draft",
+    },
+
+    blockedReason: {
+      type: String,
+      default: "",
+    },
+
     autoOpenOnSchedule: {
       type: Boolean,
       default: false,
@@ -507,6 +527,81 @@ const reviewRoundSchema = new mongoose.Schema(
     endTime: {
       type: String,
       default: "",
+    },
+
+    evaluationStartAt: {
+      type: Date,
+      default: null,
+    },
+
+    evaluationEndAt: {
+      type: Date,
+      default: null,
+    },
+
+    resultsAnnouncementAt: {
+      type: Date,
+      default: null,
+    },
+
+    evaluationStartDate: {
+      type: String,
+      default: "",
+    },
+
+    evaluationStartTime: {
+      type: String,
+      default: "",
+    },
+
+    evaluationEndDate: {
+      type: String,
+      default: "",
+    },
+
+    evaluationEndTime: {
+      type: String,
+      default: "",
+    },
+
+    resultsAnnouncementDate: {
+      type: String,
+      default: "",
+    },
+
+    resultsAnnouncementTime: {
+      type: String,
+      default: "",
+    },
+
+    evaluationStartedAt: {
+      type: Date,
+      default: null,
+    },
+
+    evaluationCompletedAt: {
+      type: Date,
+      default: null,
+    },
+
+    qualificationCompleted: {
+      type: Boolean,
+      default: false,
+    },
+
+    qualificationCompletedAt: {
+      type: Date,
+      default: null,
+    },
+
+    resultsPublished: {
+      type: Boolean,
+      default: false,
+    },
+
+    resultsPublishedAt: {
+      type: Date,
+      default: null,
     },
 
     submissionRequirements: {
@@ -785,6 +880,26 @@ const reviewRoundSchema = new mongoose.Schema(
     },
 
     deadlineReminderLastDeadline: {
+      type: Date,
+      default: null,
+    },
+
+    roundClosedNotifiedAt: {
+      type: Date,
+      default: null,
+    },
+
+    evaluationStartedNotifiedAt: {
+      type: Date,
+      default: null,
+    },
+
+    resultsPublishedNotifiedAt: {
+      type: Date,
+      default: null,
+    },
+
+    nextRoundAvailableNotifiedAt: {
       type: Date,
       default: null,
     },

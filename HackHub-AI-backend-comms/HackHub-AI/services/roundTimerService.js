@@ -119,7 +119,7 @@ const getRoundTimerInfo = (round) => {
 const autoOpenScheduledRound = async (roundId) => {
   try {
     const round = await ReviewRound.findById(roundId);
-    if (!round || round.status === "completed") {
+    if (!round || round.status === "completed" || round.lifecycleState === "completed") {
       return false;
     }
     if (!round.autoOpenOnSchedule || round.manualClosedOverride) {
@@ -133,13 +133,39 @@ const autoOpenScheduledRound = async (roundId) => {
       return false;
     }
 
+    // Prerequisite check: Round N > 1 cannot open until Round N-1 finishes completely
+    if (Number(round.roundNumber || 1) > 1) {
+      const prevRound = await ReviewRound.findOne({
+        hackathon: round.hackathon,
+        roundNumber: Number(round.roundNumber) - 1,
+      });
+      if (!prevRound || (prevRound.status !== "completed" && prevRound.lifecycleState !== "completed")) {
+        const blockedMsg = prevRound
+          ? `Blocked until Round ${prevRound.roundNumber} (${prevRound.title || `Round ${prevRound.roundNumber}`}) completes evaluation, qualification, and results publication.`
+          : `Blocked until Round ${Number(round.roundNumber) - 1} completes.`;
+        if (round.lifecycleState !== "blocked" || round.blockedReason !== blockedMsg) {
+          round.lifecycleState = "blocked";
+          round.blockedReason = blockedMsg;
+          await round.save();
+        }
+        return false;
+      }
+    }
+
     if (round.status === "active" && round.submissionStatus === "open") {
+      if (round.lifecycleState !== "open") {
+        round.lifecycleState = "open";
+        round.blockedReason = "";
+        await round.save();
+      }
       return false;
     }
 
     round.status = "active";
     round.submissionStatus = "open";
     round.scheduleState = "open";
+    round.lifecycleState = "open";
+    round.blockedReason = "";
     round.activatedAt = round.activatedAt || now;
     await round.save();
 
@@ -149,6 +175,11 @@ const autoOpenScheduledRound = async (roundId) => {
       status: "ongoing",
       lifecycleStage: "evaluation",
     });
+
+    try {
+      const { dispatchRoundStartNotifications } = require("./roundNotificationService");
+      dispatchRoundStartNotifications(round._id).catch(() => {});
+    } catch (_) {}
 
     console.log(
       `[RoundTimer] Auto-opened scheduled round ${roundId} (startAt ${new Date(round.startAt).toISOString()})`
@@ -160,7 +191,11 @@ const autoOpenScheduledRound = async (roundId) => {
   }
 };
 
-const autoCompleteExpiredRound = async (roundId) => {
+/**
+ * Closes expired submission window at/after deadline WITHOUT prematurely marking
+ * the entire round completed. Evaluation, qualification, and results must complete first.
+ */
+const autoCloseExpiredSubmissionWindow = async (roundId) => {
   try {
     const round = await ReviewRound.findById(roundId);
     if (!round) {
@@ -174,55 +209,93 @@ const autoCompleteExpiredRound = async (roundId) => {
     }
 
     const latest = await ReviewRound.findById(roundId);
-    if (!latest || latest.status !== "active") {
+    if (!latest || latest.status === "completed") {
       if (latest?.status === "completed") clearRoundTimer(roundId);
       return false;
     }
 
-    if (!isRoundExpired(latest)) {
+    const now = new Date();
+    const nowMs = now.getTime();
+    const evalStartMs = latest.evaluationStartAt ? new Date(latest.evaluationStartAt).getTime() : null;
+
+    // If submissions already closed, only check whether scheduled evaluationStartAt should begin
+    if (latest.submissionStatus === "closed") {
+      if (latest.lifecycleState === "closed" && evalStartMs !== null && nowMs >= evalStartMs) {
+        latest.lifecycleState = "evaluating";
+        latest.evaluationStartedAt = latest.evaluationStartedAt || now;
+        await latest.save();
+        try {
+          const { dispatchEvaluationStartedNotifications } = require("./roundNotificationService");
+          dispatchEvaluationStartedNotifications(latest._id).catch(() => {});
+        } catch (_) {}
+      }
       return false;
     }
 
-    // Auto-complete the round and close submissions
-    latest.status = "completed";
+    if (latest.status !== "active" || !isRoundExpired(latest)) {
+      return false;
+    }
+
+    const shouldStartEvalNow = evalStartMs !== null && nowMs >= evalStartMs;
+
+    // Close submission window ONLY — preserve active round lifecycle for evaluation/qualification/results
+    latest.status = "active";
     latest.submissionStatus = "closed";
     latest.scheduleState = "closed";
-    latest.completedAt = new Date();
+    latest.lifecycleState = shouldStartEvalNow ? "evaluating" : "closed";
+    latest.blockedReason = "";
+    if (shouldStartEvalNow) {
+      latest.evaluationStartedAt = latest.evaluationStartedAt || now;
+    }
     await latest.save();
 
-    // Clear hackathon.currentReviewRound and close global submissionStatus
+    // Sync global submissionStatus closed while preserving currentReviewRound during evaluation
     await Hackathon.findByIdAndUpdate(latest.hackathon, {
-      currentReviewRound: null,
       submissionStatus: "closed",
     });
 
     console.log(
-      `[RoundTimer] Auto-completed round ${roundId} ` +
-      `(deadline was ${(latest.endAt || latest.deadline).toISOString()})`
+      `[RoundTimer] Closed expired submission window for round ${roundId} (lifecycleState=${latest.lifecycleState}, deadline=${(latest.endAt || latest.deadline).toISOString()})`
     );
 
-    // If preliminary round (or round 1), trigger automatic preliminary evaluation pipeline
-    if (latest.roundType === "preliminary" || latest.roundNumber === 1) {
+    try {
+      const { dispatchRoundClosedNotifications, dispatchEvaluationStartedNotifications } = require("./roundNotificationService");
+      dispatchRoundClosedNotifications(latest._id).catch(() => {});
+      if (shouldStartEvalNow) {
+        dispatchEvaluationStartedNotifications(latest._id).catch(() => {});
+      }
+    } catch (_) {}
+
+    // Trigger automatic AI evaluation if configured for AI/preliminary Round 1
+    if (latest.roundType === "preliminary" || latest.roundNumber === 1 || latest.evaluatorType === "ai") {
       try {
+        latest.lifecycleState = "evaluating";
+        latest.evaluationStartedAt = latest.evaluationStartedAt || now;
+        await latest.save();
+
         const aiEvaluationService = require("./aiEvaluationService");
+        const actorUserId = latest.createdBy || (await Hackathon.findById(latest.hackathon))?.organizer;
         console.log(
-          `[RoundTimer] Triggering automatic Preliminary Round AI evaluation for hackathon ${latest.hackathon}`
+          `[RoundTimer] Triggering automatic Round ${latest.roundNumber} AI evaluation for hackathon ${latest.hackathon}`
         );
-        aiEvaluationService.generateAllAIReports(latest.hackathon, latest.createdBy).catch((evalErr) => {
+        aiEvaluationService.generateAllAIReports(latest.hackathon, actorUserId).catch((evalErr) => {
           console.warn("[RoundTimer] Auto-evaluation background task note:", evalErr.message);
         });
       } catch (triggerErr) {
-        console.warn("[RoundTimer] Could not auto-trigger preliminary evaluation:", triggerErr.message);
+        console.warn("[RoundTimer] Could not auto-trigger evaluation:", triggerErr.message);
       }
     }
 
     clearRoundTimer(roundId);
     return true;
   } catch (err) {
-    console.error(`[RoundTimer] Error auto-completing round ${roundId}:`, err.message);
+    console.error(`[RoundTimer] Error closing expired submission window for round ${roundId}:`, err.message);
     return false;
   }
 };
+
+// Backward-compatible alias
+const autoCompleteExpiredRound = autoCloseExpiredSubmissionWindow;
 
 
 // =============================================
@@ -297,13 +370,62 @@ const restoreActiveTimers = async () => {
 };
 
 
+let globalLifecycleInterval = null;
+
+/**
+ * Runs a single sweep across all non-completed rounds in the database so that
+ * scheduled openings, submission closings, and scheduled evaluation starts
+ * execute server-side even when no organizer has the dashboard open.
+ */
+const runGlobalLifecycleSweep = async () => {
+  try {
+    const candidateRounds = await ReviewRound.find({
+      status: { $ne: "completed" },
+      lifecycleState: { $ne: "completed" },
+    }).sort({ hackathon: 1, roundNumber: 1 });
+
+    for (const round of candidateRounds) {
+      if (round.autoOpenOnSchedule && !round.manualClosedOverride) {
+        await autoOpenScheduledRound(round._id);
+      }
+      if (isRoundExpired(round) || (round.submissionStatus === "closed" && round.evaluationStartAt)) {
+        await autoCloseExpiredSubmissionWindow(round._id);
+      }
+    }
+    return { scanned: candidateRounds.length };
+  } catch (err) {
+    console.error("[RoundTimer] Global lifecycle sweep error:", err.message);
+    return { scanned: 0, error: err.message };
+  }
+};
+
+const startGlobalLifecycleScheduler = (intervalMs = 30000) => {
+  if (globalLifecycleInterval) clearInterval(globalLifecycleInterval);
+  globalLifecycleInterval = setInterval(() => {
+    runGlobalLifecycleSweep().catch(() => {});
+  }, intervalMs);
+  console.log(`[RoundTimer] Started global multi-round lifecycle scheduler (interval: ${intervalMs}ms)`);
+  return globalLifecycleInterval;
+};
+
+const stopGlobalLifecycleScheduler = () => {
+  if (globalLifecycleInterval) {
+    clearInterval(globalLifecycleInterval);
+    globalLifecycleInterval = null;
+  }
+};
+
 module.exports = {
   getTimeRemaining,
   isRoundExpired,
   getRoundTimerInfo,
   autoOpenScheduledRound,
+  autoCloseExpiredSubmissionWindow,
   autoCompleteExpiredRound,
   startTimerCheck,
   clearRoundTimer,
   restoreActiveTimers,
+  runGlobalLifecycleSweep,
+  startGlobalLifecycleScheduler,
+  stopGlobalLifecycleScheduler,
 };

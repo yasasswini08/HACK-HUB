@@ -53,14 +53,17 @@ export function getRoundStatusInfoHelper(
   } else if (isTeamEliminated) {
     isLocked = true;
     lockReason = "Team has been eliminated from the hackathon.";
+  } else if ((round as any).lifecycleState === "blocked") {
+    isLocked = true;
+    lockReason =
+      (round as any).blockedReason ||
+      `Round ${roundNum} is blocked until Round ${roundNum - 1} completes evaluation, qualification, and results publication.`;
   } else if (roundNum > currentQualifiedRound) {
     isLocked = true;
     if (prevStanding && prevStanding.status === "not_qualified") {
       lockReason = `Your team did not qualify in Round ${roundNum - 1}.`;
-    } else if (roundNum === 2) {
-      lockReason = "Awaiting qualification from Round 1";
-    } else if (roundNum === 3) {
-      lockReason = "Complete Round 2 to unlock";
+    } else if (prevRound && prevRound.status !== "completed" && (prevRound as any).lifecycleState !== "completed") {
+      lockReason = `Waiting for Round ${roundNum - 1} evaluation & qualification results.`;
     } else {
       lockReason = `Qualify in Round ${roundNum - 1} to unlock this round.`;
     }
@@ -68,8 +71,8 @@ export function getRoundStatusInfoHelper(
     isLocked = false;
     lockReason =
       roundNum === 1
-        ? "Round 1 is upcoming. Waiting for organizer to activate this round."
-        : "Waiting for organizer to activate this round.";
+        ? "Round 1 is scheduled. Waiting for opening time or organizer activation."
+        : "Waiting for organizer or scheduled start to open this round.";
   }
 
   return {
@@ -271,8 +274,11 @@ export function StudentRoundProgressCard({
           const isSubmitted = roundSub && roundSub.status !== "draft";
           const isQualified = currentStanding?.status === "qualified";
           const isNotQualified = currentStanding?.status === "not_qualified";
+          const lState = (round as any).lifecycleState as string | undefined;
+          const isEvaluating = lState === "evaluating";
+          const isResultsPublished = lState === "results_published" || Boolean(round.isPublished);
           const isActive = round.status === "active";
-          const isCompleted = round.status === "completed";
+          const isCompleted = round.status === "completed" || lState === "completed";
           const isLast = idx === rounds.length - 1;
 
           const nowMs = Date.now();
@@ -333,19 +339,23 @@ export function StudentRoundProgressCard({
                   <div>
                     {isLocked ? (
                       <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-600 border border-slate-300">
-                        <Lock className="h-2.5 w-2.5" /> Locked
-                      </span>
-                    ) : isActive ? (
-                      <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#D1FADF] text-[#027A48] border border-emerald-300">
-                        Active
+                        <Lock className="h-2.5 w-2.5" /> {lState === "blocked" ? "Blocked" : "Locked"}
                       </span>
                     ) : isCompleted ? (
                       <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#D1E9FF] text-[#175CD3] border border-blue-300">
                         Completed
                       </span>
+                    ) : isEvaluating ? (
+                      <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#FFEAD5] text-[#C2410C] border border-orange-300">
+                        Evaluating
+                      </span>
+                    ) : isActive ? (
+                      <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#D1FADF] text-[#027A48] border border-emerald-300">
+                        {isSubOpen ? "Open" : "Active"}
+                      </span>
                     ) : (
                       <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#FFEAD5] text-[#B54708] border border-amber-300">
-                        Upcoming
+                        {lState === "scheduled" ? "Scheduled" : "Upcoming"}
                       </span>
                     )}
                   </div>
@@ -379,8 +389,10 @@ export function StudentRoundProgressCard({
                     </div>
 
                     <div className="flex items-center gap-1.5">
-                      {isQualified || isNotQualified ? (
+                      {isQualified || isNotQualified || isCompleted ? (
                         <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
+                      ) : isEvaluating ? (
+                        <Clock className="h-3.5 w-3.5 text-[#FF6534] shrink-0" />
                       ) : (
                         <Circle className="h-3.5 w-3.5 text-slate-400 shrink-0" />
                       )}
@@ -389,6 +401,10 @@ export function StudentRoundProgressCard({
                           ? "Qualified for next round"
                           : isNotQualified
                           ? "Evaluation complete — not qualified"
+                          : isEvaluating
+                          ? "Evaluation in progress"
+                          : isResultsPublished
+                          ? "Results published"
                           : "Awaiting evaluation"}
                       </span>
                     </div>

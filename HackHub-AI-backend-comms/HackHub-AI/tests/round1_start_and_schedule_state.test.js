@@ -279,10 +279,11 @@ async function main() {
       assert.strictEqual(hack.submissionStatus, "open");
       assert.strictEqual(evaluateSubmissionAvailability(round, hack, atOpen).isOpen, true);
 
-      // After deadline -> closes & blocks direct submissions!
+      // After deadline -> closes submission window & blocks direct submissions (stays active for evaluation, NOT completed!)
       const afterEnd = new Date("2026-12-12T06:35:00.000Z");
       await reconcileRoundWindowState(round, hack, afterEnd);
-      assert.strictEqual(round.status, "completed");
+      assert.strictEqual(round.status, "active");
+      assert.strictEqual(round.lifecycleState, "closed");
       assert.strictEqual(round.submissionStatus, "closed");
       assert.strictEqual(evaluateSubmissionAvailability(round, hack, afterEnd).isOpen, false);
     });

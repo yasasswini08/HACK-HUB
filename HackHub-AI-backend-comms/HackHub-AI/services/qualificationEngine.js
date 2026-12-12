@@ -1029,6 +1029,17 @@ const finalizeQualification = async (hackathonId, roundId, organizerId, options 
     $set: { reviewStatus: "published" },
   });
 
+  // Synchronize authoritative round lifecycle state (results_published -> completed, unlock Round N+1 or complete hackathon)
+  try {
+    const { markRoundResultsPublishedAndComplete } = require("./roundLifecycleService");
+    await markRoundResultsPublishedAndComplete(hackathonId, roundId, organizerId, {
+      now: new Date(),
+      markCompleted: true,
+    });
+  } catch (lcErr) {
+    console.warn(`[qualificationEngine] Round lifecycle sync note: ${lcErr.message}`);
+  }
+
   await logAudit(hackathonId, roundId, organizerId, "RESULTS_PUBLISHED", {
     roundResultId: publishedResult._id,
     version: nextVersion,

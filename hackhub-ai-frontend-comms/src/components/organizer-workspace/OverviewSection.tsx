@@ -27,7 +27,7 @@ import { useHackathonRegistrations } from "@/hooks/useRegistrations";
 import { usePendingPayments } from "@/hooks/useRegistrationWizard";
 import { useHackathonTeams } from "@/hooks/useTeams";
 import { useHackathonSubmissions } from "@/hooks/useSubmissions";
-import { useReviewRounds } from "@/hooks/useReviewRounds";
+import { useReviewRounds, useLifecycleTimeline } from "@/hooks/useReviewRounds";
 import { useLifecycleHistory } from "@/hooks/useHackathons";
 import { useJudgeAccounts } from "@/hooks/useJudgeAccounts";
 import { useOrganizerGithubChangeRequests } from "@/hooks/useGithubChangeRequests";
@@ -71,6 +71,8 @@ export function OverviewSection({ hackathon: h, onNavigate }: OverviewSectionPro
   const { data: teamsData } = useHackathonTeams(h._id);
   const { data: submissionsData } = useHackathonSubmissions(h._id);
   const { data: roundsData } = useReviewRounds(h._id);
+  const { data: timelineData } = useLifecycleTimeline(h._id);
+  const timeline = timelineData?.timeline;
   const { data: historyData } = useLifecycleHistory(h._id);
   const { data: judgeAccountsData } = useJudgeAccounts(h._id);
   const { data: githubReqData } = useOrganizerGithubChangeRequests({ status: "pending" });
@@ -104,7 +106,10 @@ export function OverviewSection({ hackathon: h, onNavigate }: OverviewSectionPro
 
   const currentStage: LifecycleStage = h.lifecycleStage || "draft";
   const stageIndex = Math.max(0, STAGE_SEQUENCE.indexOf(currentStage));
-  const lifecycleProgressPct = Math.round(((stageIndex + 1) / STAGE_SEQUENCE.length) * 100);
+  const lifecycleProgressPct =
+    typeof timeline?.progressPct === "number"
+      ? timeline.progressPct
+      : Math.round(((stageIndex + 1) / STAGE_SEQUENCE.length) * 100);
 
   const organizerObj = typeof h.organizer === "object" && h.organizer ? h.organizer : null;
 
@@ -416,9 +421,12 @@ export function OverviewSection({ hackathon: h, onNavigate }: OverviewSectionPro
             Manage Lifecycle <ArrowRight className="h-3.5 w-3.5 ml-1" />
           </Button>
         </CardHeader>
-        <CardContent className="pt-4 space-y-3">
+        <CardContent className="pt-4 space-y-4">
           <div className="flex items-center justify-between text-xs font-bold">
-            <span className="text-[#1F2937]">Overall Completion</span>
+            <span className="text-[#1F2937]">
+              Overall Completion
+              {timeline ? ` (${timeline.completedRoundsCount}/${timeline.totalRounds} Rounds Completed)` : ""}
+            </span>
             <span className="font-mono text-[#FF6534]">{lifecycleProgressPct}%</span>
           </div>
           <div className="h-3 w-full rounded-full bg-slate-100 border border-slate-200 overflow-hidden">
@@ -427,28 +435,156 @@ export function OverviewSection({ hackathon: h, onNavigate }: OverviewSectionPro
               style={{ width: `${lifecycleProgressPct}%` }}
             />
           </div>
-          <div className="grid grid-cols-3 sm:grid-cols-5 lg:grid-cols-9 gap-2 pt-2">
-            {STAGE_SEQUENCE.map((st, idx) => {
-              const isCompleted = idx < stageIndex;
-              const isCurrent = idx === stageIndex;
-              return (
-                <div
-                  key={st}
-                  className={cn(
-                    "rounded-xl border p-2 text-center text-[11px] font-bold transition-colors",
-                    isCurrent
-                      ? "border-[#FF6534] bg-[#FFF5F2] text-[#FF6534]"
-                      : isCompleted
-                      ? "border-emerald-300 bg-emerald-50 text-emerald-800"
-                      : "border-slate-200 bg-slate-50 text-slate-400"
-                  )}
-                >
-                  <div className="text-[10px] font-mono opacity-75">Step {idx + 1}</div>
-                  <div className="truncate mt-0.5">{LIFECYCLE_LABELS[st].split(" ")[0]}</div>
+
+          {timeline ? (
+            <div className="space-y-3 pt-1">
+              {/* Setup + Post Completion Milestones */}
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
+                {[...timeline.preStages, ...timeline.postStages].map((st) => {
+                  const isCompleted = st.status === "completed";
+                  const isCurrent = st.status === "active";
+                  return (
+                    <div
+                      key={st.key}
+                      className={cn(
+                        "rounded-xl border p-2 text-center text-[11px] font-bold transition-colors",
+                        isCurrent
+                          ? "border-[#FF6534] bg-[#FFF5F2] text-[#FF6534]"
+                          : isCompleted
+                          ? "border-emerald-300 bg-emerald-50 text-emerald-800"
+                          : "border-slate-200 bg-slate-50 text-slate-400"
+                      )}
+                    >
+                      <div className="text-[9px] font-mono uppercase opacity-75">
+                        {isCompleted ? "Done" : isCurrent ? "Active" : "Pending"}
+                      </div>
+                      <div className="truncate mt-0.5">{st.label}</div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Dynamic Configured Rounds (2, 3, or N rounds from DB) */}
+              {timeline.rounds.length > 0 && (
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                  {timeline.rounds.map((r) => {
+                    const isCompleted = r.lifecycleState === "completed";
+                    const isActiveRound = ["open", "closed", "evaluating", "results_published"].includes(
+                      r.lifecycleState
+                    );
+                    const isBlocked = r.lifecycleState === "blocked";
+                    const stateLabel: Record<string, string> = {
+                      draft: "Draft",
+                      scheduled: "Scheduled",
+                      open: "Submissions Open",
+                      closed: "Submissions Closed",
+                      evaluating: "Evaluation Active",
+                      results_published: "Results Published",
+                      completed: "Completed",
+                      blocked: "Blocked",
+                    };
+                    return (
+                      <div
+                        key={r._id || r.roundNumber}
+                        className={cn(
+                          "rounded-xl border-2 p-3 space-y-2.5 transition-colors",
+                          isCompleted
+                            ? "border-emerald-300 bg-emerald-50/60"
+                            : isActiveRound
+                            ? "border-[#FF6534] bg-[#FFF5F2]/80"
+                            : isBlocked
+                            ? "border-slate-200 bg-slate-50 opacity-85"
+                            : "border-slate-300 bg-white"
+                        )}
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <span className="text-[10px] font-mono font-bold uppercase text-slate-500">
+                              Round {r.roundNumber}
+                            </span>
+                            <div className="text-xs font-extrabold text-[#1F2937] truncate">
+                              {r.title}
+                            </div>
+                          </div>
+                          <span
+                            className={cn(
+                              "px-2 py-0.5 rounded-full text-[10px] font-bold border shrink-0",
+                              isCompleted
+                                ? "bg-[#D1FADF] text-[#027A48] border-emerald-300"
+                                : isActiveRound
+                                ? "bg-[#FFEAD5] text-[#C2410C] border-orange-300"
+                                : isBlocked
+                                ? "bg-slate-200 text-slate-600 border-slate-300"
+                                : "bg-sky-50 text-sky-700 border-sky-200"
+                            )}
+                          >
+                            {stateLabel[r.lifecycleState] || r.lifecycleState}
+                          </span>
+                        </div>
+
+                        <div className="grid grid-cols-5 gap-1">
+                          {r.subStages.map((sub) => (
+                            <div
+                              key={sub.key}
+                              title={`${sub.label} (${sub.status})`}
+                              className={cn(
+                                "h-2 rounded-full",
+                                sub.status === "completed"
+                                  ? "bg-emerald-500"
+                                  : sub.status === "active"
+                                  ? "bg-[#FF6534]"
+                                  : sub.status === "blocked"
+                                  ? "bg-slate-200"
+                                  : "bg-slate-300"
+                              )}
+                            />
+                          ))}
+                        </div>
+
+                        <div className="flex items-center justify-between text-[10px] text-slate-500 font-medium">
+                          <span>
+                            {r.startAt ? formatDate(r.startAt, true) : "Schedule pending"}
+                          </span>
+                          <span>
+                            {r.endAt ? `→ ${formatDate(r.endAt, true)}` : ""}
+                          </span>
+                        </div>
+
+                        {r.blockedReason && isBlocked && (
+                          <p className="text-[10px] text-slate-500 italic leading-snug">
+                            {r.blockedReason}
+                          </p>
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
-              );
-            })}
-          </div>
+              )}
+            </div>
+          ) : (
+            <div className="grid grid-cols-3 sm:grid-cols-5 lg:grid-cols-9 gap-2 pt-2">
+              {STAGE_SEQUENCE.map((st, idx) => {
+                const isCompleted = idx < stageIndex;
+                const isCurrent = idx === stageIndex;
+                return (
+                  <div
+                    key={st}
+                    className={cn(
+                      "rounded-xl border p-2 text-center text-[11px] font-bold transition-colors",
+                      isCurrent
+                        ? "border-[#FF6534] bg-[#FFF5F2] text-[#FF6534]"
+                        : isCompleted
+                        ? "border-emerald-300 bg-emerald-50 text-emerald-800"
+                        : "border-slate-200 bg-slate-50 text-slate-400"
+                    )}
+                  >
+                    <div className="text-[10px] font-mono opacity-75">Step {idx + 1}</div>
+                    <div className="truncate mt-0.5">{LIFECYCLE_LABELS[st].split(" ")[0]}</div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </CardContent>
       </Card>
 

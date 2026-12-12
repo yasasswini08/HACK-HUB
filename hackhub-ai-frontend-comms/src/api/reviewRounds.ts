@@ -1,6 +1,80 @@
 import apiClient from "./client";
 import type { EvaluationCriterion, ReviewRound } from "@/types";
 
+export type RoundLifecycleState =
+  | "draft"
+  | "scheduled"
+  | "open"
+  | "closed"
+  | "evaluating"
+  | "results_published"
+  | "completed"
+  | "blocked";
+
+export interface TimelineSubStage {
+  key: string;
+  label: string;
+  status: "completed" | "active" | "upcoming" | "blocked";
+  startAt?: string | null;
+  endAt?: string | null;
+  scheduledAt?: string | null;
+  publishedAt?: string | null;
+  completedAt?: string | null;
+}
+
+export interface TimelineRoundNode {
+  _id: string;
+  roundNumber: number;
+  title: string;
+  roundType?: string;
+  evaluatorType?: string;
+  submissionType?: string;
+  roundMode?: "online" | "offline";
+  status: string;
+  submissionStatus: "open" | "closed";
+  scheduleState?: string;
+  lifecycleState: RoundLifecycleState;
+  blockedReason?: string;
+  isPublished?: boolean;
+  startAt?: string | null;
+  endAt?: string | null;
+  evaluationStartAt?: string | null;
+  evaluationEndAt?: string | null;
+  resultsAnnouncementAt?: string | null;
+  timezone?: string;
+  subStages: TimelineSubStage[];
+}
+
+export interface DynamicLifecycleTimeline {
+  serverTime: string;
+  timezone: string;
+  totalRounds: number;
+  completedRoundsCount: number;
+  progressPct: number;
+  allRoundsCompleted: boolean;
+  hackathonCompleted: boolean;
+  activeRound: TimelineRoundNode | null;
+  nextEligibleRound: TimelineRoundNode | null;
+  preStages: Array<{
+    key: string;
+    label: string;
+    category: string;
+    status: "completed" | "active" | "upcoming";
+    startAt?: string | null;
+    endAt?: string | null;
+    timestamp?: string | null;
+    timezone?: string;
+  }>;
+  rounds: TimelineRoundNode[];
+  postStages: Array<{
+    key: string;
+    label: string;
+    category: string;
+    status: "completed" | "active" | "upcoming";
+    timezone?: string;
+  }>;
+}
+
 export interface CreateReviewRoundPayload {
   title: string;
   roundType: ReviewRound["roundType"];
@@ -208,6 +282,15 @@ export const reviewRoundsApi = {
       startTime?: string;
       endDate?: string;
       endTime?: string;
+      evaluationStartAt?: string;
+      evaluationStartDate?: string;
+      evaluationStartTime?: string;
+      evaluationEndAt?: string;
+      evaluationEndDate?: string;
+      evaluationEndTime?: string;
+      resultsAnnouncementAt?: string;
+      resultsAnnouncementDate?: string;
+      resultsAnnouncementTime?: string;
       durationHours?: number;
       durationMinutes?: number;
       timezone?: string;
@@ -226,9 +309,23 @@ export const reviewRoundsApi = {
     }
   ) =>
     apiClient
-      .patch<{ success: boolean; message: string; round: ReviewRound }>(
+      .patch<{ success: boolean; message: string; warnings?: string[]; round: ReviewRound }>(
         `/review-rounds/${hackathonId}/${roundId}/schedule`,
         data
+      )
+      .then((r) => r.data),
+
+  getTimeline: (hackathonId: string) =>
+    apiClient
+      .get<{ success: boolean; timeline: DynamicLifecycleTimeline }>(
+        `/review-rounds/${hackathonId}/timeline`
+      )
+      .then((r) => r.data),
+
+  startEvaluation: (hackathonId: string, roundId: string) =>
+    apiClient
+      .patch<{ success: boolean; message: string; round: ReviewRound }>(
+        `/review-rounds/${hackathonId}/${roundId}/start-evaluation`
       )
       .then((r) => r.data),
 

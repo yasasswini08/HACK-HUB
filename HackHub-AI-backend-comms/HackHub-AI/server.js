@@ -496,10 +496,11 @@ app.listen(PORT, async () => {
   console.log(`🚀 Server is running on http://localhost:${PORT}`);
   validateEnvironment();
 
-  // Restore active round timers that may have been lost on restart
+  // Restore active round timers that may have been lost on restart & start global lifecycle scheduler
   try {
-    const { restoreActiveTimers } = require("./services/roundTimerService");
+    const { restoreActiveTimers, startGlobalLifecycleScheduler } = require("./services/roundTimerService");
     await restoreActiveTimers();
+    startGlobalLifecycleScheduler(30000);
   } catch (err) {
     console.warn("⚠️  Round timer restoration skipped:", err.message);
   }

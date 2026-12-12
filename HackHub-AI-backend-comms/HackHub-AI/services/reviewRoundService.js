@@ -372,10 +372,7 @@ const canActivateNextRound = async (hackathon, reviewRound) => {
 //
 // Returns: { canComplete: true } on success
 // Throws:  Error with .statusCode on failure
-const canCompleteRound = (hackathon, reviewRound) => {
-  // Rule 1: Round must be currently active
-  // "pending" rounds haven't started yet.
-  // "completed" rounds are already done.
+const canCompleteRound = async (hackathon, reviewRound, options = {}) => {
   if (reviewRound.status !== "active") {
     const err = new Error(
       `Cannot complete a round with status "${reviewRound.status}". ` +
@@ -385,7 +382,14 @@ const canCompleteRound = (hackathon, reviewRound) => {
     throw err;
   }
 
-  // All rules passed
+  const { checkRoundCompletionPrerequisites } = require("./roundLifecycleService");
+  const check = await checkRoundCompletionPrerequisites(reviewRound, hackathon._id, options);
+  if (!check.allowed) {
+    const err = new Error(check.reasons.join(" "));
+    err.statusCode = 400;
+    throw err;
+  }
+
   return { canComplete: true };
 };
 
@@ -586,28 +590,66 @@ const createReviewRound = async (hackathonId, organizerId, data) => {
 // Side effects (in transaction):
 //   ReviewRound: status → "active", activatedAt = now
 //   Hackathon: currentReviewRound = round._id
-const reconcileRoundWindowState = async (round, hackathon, now = new Date()) => {
-  if (!round || round.status === "completed") return round;
+const reconcileRoundWindowState = async (round, hackathon, now = new Date(), prevRound = null) => {
+  if (!round) return round;
+  if (round.status === "completed") {
+    if (round.lifecycleState !== "completed" || round.blockedReason) {
+      round.lifecycleState = "completed";
+      round.blockedReason = "";
+      if (typeof round.save === "function") {
+        try { await round.save(); } catch (_) {}
+      }
+    }
+    return round;
+  }
+
   const nowDate = now instanceof Date ? now : new Date(now);
   const nowMs = nowDate.getTime();
   const startMs = round.startAt ? new Date(round.startAt).getTime() : null;
   const endMs = round.endAt || round.deadline ? new Date(round.endAt || round.deadline).getTime() : null;
+  const evalStartMs = round.evaluationStartAt ? new Date(round.evaluationStartAt).getTime() : null;
 
   let roundDirty = false;
   let hackathonDirty = false;
 
-  // 1. Auto-open scheduled rounds once opening time has arrived (unless manually closed)
+  // Check prerequisite round completion for Round N > 1
+  let resolvedPrev = prevRound;
+  if (!resolvedPrev && Number(round.roundNumber || 1) > 1 && round.hackathon && typeof ReviewRound.findOne === "function") {
+    try {
+      resolvedPrev = await ReviewRound.findOne({
+        hackathon: round.hackathon,
+        roundNumber: Number(round.roundNumber) - 1,
+      });
+    } catch (_) {}
+  }
+
+  const prevIncomplete = Boolean(
+    Number(round.roundNumber || 1) > 1 &&
+      resolvedPrev &&
+      resolvedPrev.status !== "completed" &&
+      resolvedPrev.lifecycleState !== "completed"
+  );
+
+  // 1. Auto-open scheduled rounds once opening time has arrived (only if prior round finished & not manually closed)
   if (
+    !prevIncomplete &&
     round.autoOpenOnSchedule &&
     !round.manualClosedOverride &&
     startMs !== null &&
     nowMs >= startMs &&
     (!endMs || nowMs <= endMs)
   ) {
-    if (round.status !== "active" || round.submissionStatus !== "open" || round.scheduleState !== "open") {
+    if (
+      round.status !== "active" ||
+      round.submissionStatus !== "open" ||
+      round.scheduleState !== "open" ||
+      round.lifecycleState !== "open"
+    ) {
       round.status = "active";
       round.submissionStatus = "open";
       round.scheduleState = "open";
+      round.lifecycleState = "open";
+      round.blockedReason = "";
       round.activatedAt = round.activatedAt || nowDate;
       roundDirty = true;
     }
@@ -631,23 +673,41 @@ const reconcileRoundWindowState = async (round, hackathon, now = new Date()) => 
     }
   }
 
-  // 2. Auto-close expired active windows at/after deadline
+  // 2. Auto-close expired submission window at/after deadline WITHOUT prematurely completing the round
   if (
     round.status === "active" &&
     endMs !== null &&
     nowMs > endMs &&
     (round.submissionStatus === "open" || round.scheduleState !== "closed")
   ) {
-    round.status = "completed";
+    round.status = "active";
     round.submissionStatus = "closed";
     round.scheduleState = "closed";
-    round.completedAt = round.completedAt || nowDate;
+    round.lifecycleState = evalStartMs !== null && nowMs >= evalStartMs ? "evaluating" : "closed";
+    if (round.lifecycleState === "evaluating" && !round.evaluationStartedAt) {
+      round.evaluationStartedAt = nowDate;
+    }
     roundDirty = true;
     if (hackathon && String(hackathon.currentReviewRound || "") === String(round._id || "")) {
       hackathon.submissionStatus = "closed";
       hackathonDirty = true;
     }
   }
+
+  // 3. Synchronize authoritative lifecycleState & blockedReason without overriding active work
+  try {
+    const { computeRoundLifecycleState } = require("./roundLifecycleService");
+    const computed = computeRoundLifecycleState(round, resolvedPrev, hackathon, nowDate);
+    if (computed.lifecycleState === "evaluating" && !round.evaluationStartedAt) {
+      round.evaluationStartedAt = nowDate;
+      roundDirty = true;
+    }
+    if (round.lifecycleState !== computed.lifecycleState || (round.blockedReason || "") !== (computed.blockedReason || "")) {
+      round.lifecycleState = computed.lifecycleState;
+      round.blockedReason = computed.blockedReason || "";
+      roundDirty = true;
+    }
+  } catch (_) {}
 
   if (roundDirty && typeof round.save === "function") {
     try { await round.save(); } catch (_) {}
@@ -689,6 +749,8 @@ const activateReviewRound = async (roundId, hackathonId, organizerId, options = 
       status: "active",
       submissionStatus: "open",
       scheduleState: "open",
+      lifecycleState: "open",
+      blockedReason: "",
       manualOpenOverride: options.keepScheduledStart ? false : true,
       manualClosedOverride: false,
       autoOpenOnSchedule: Boolean(options.keepScheduledStart && existingStartMs && existingStartMs > now.getTime()),
@@ -799,50 +861,31 @@ const activateReviewRound = async (roundId, hackathonId, organizerId, options = 
 // next round. The Judge explicitly activates the
 // next round when they are ready — maintaining full
 // control over the evaluation pace.
-const completeReviewRound = async (roundId, hackathonId, organizerId) => {
-  // ──────────────────────────────────────────
-  // GUARD 1: Hackathon exists + Organizer owns it
-  // ──────────────────────────────────────────
-  // Store the hackathon document so we can pass it
-  // to canCompleteRound() — future rules may need
-  // cross-document checks (e.g., AIReport counts).
+const completeReviewRound = async (roundId, hackathonId, organizerId, options = {}) => {
   const hackathon = await verifyOrganizerOwnership(hackathonId, organizerId);
-
-  // ──────────────────────────────────────────
-  // GUARD 2: Round exists + belongs to hackathon
-  // ──────────────────────────────────────────
   const round = await verifyRoundBelongsToHackathon(roundId, hackathonId);
 
-  // ──────────────────────────────────────────
-  // GUARD 3: All completion pre-conditions
-  // ──────────────────────────────────────────
-  // Delegated to canCompleteRound() which currently
-  // checks: round.status === "active".
-  // Future rules (all AI reports generated, all judge
-  // decisions submitted) are added there only.
-  canCompleteRound(hackathon, round);
+  await canCompleteRound(hackathon, round, options);
 
-  // ──────────────────────────────────────────
-  // Transactional update: Round + Hackathon
-  // ──────────────────────────────────────────
   const completedRound = await runInTransaction(async (session) => {
     const now = new Date();
     const updateOpts = session ? { new: true, session } : { new: true };
 
-    // Mark the round as completed and close submissions
     const updatedRound = await ReviewRound.findByIdAndUpdate(
       roundId,
       {
         $set: {
           status: "completed",
           submissionStatus: "closed",
+          scheduleState: "closed",
+          lifecycleState: "completed",
+          blockedReason: "",
           completedAt: now,
         },
       },
       updateOpts
     );
 
-    // Clear the active round pointer on the hackathon and close submissionStatus
     const hackOpts = session ? { session } : {};
     try {
       await Hackathon.findByIdAndUpdate(
@@ -852,11 +895,11 @@ const completeReviewRound = async (roundId, hackathonId, organizerId) => {
       );
     } catch (hackErr) {
       if (!session) {
-        // Rollback round status if hackathon update fails
         await ReviewRound.findByIdAndUpdate(roundId, {
           $set: {
             status: round.status || "active",
             submissionStatus: round.submissionStatus || "open",
+            lifecycleState: round.lifecycleState || "evaluating",
             completedAt: round.completedAt || null,
           },
         });
@@ -866,6 +909,17 @@ const completeReviewRound = async (roundId, hackathonId, organizerId) => {
 
     return updatedRound;
   });
+
+  try {
+    const { syncHackathonCompletionAfterRound } = require("./roundLifecycleService");
+    const syncInfo = await syncHackathonCompletionAfterRound(hackathonId, completedRound, organizerId);
+    if (syncInfo?.nextRound) {
+      const { dispatchNextRoundAvailableNotifications } = require("./roundNotificationService");
+      dispatchNextRoundAvailableNotifications(hackathonId, syncInfo.nextRound._id).catch(() => {});
+    }
+  } catch (syncErr) {
+    console.warn("[reviewRoundService] Hackathon completion sync note:", syncErr.message);
+  }
 
   return completedRound;
 };
@@ -954,6 +1008,8 @@ const ensureHackathonRounds = async (hackathonId, userId = null, options = {}) =
           status: "upcoming",
           submissionStatus: "closed",
           scheduleState: roundStart.getTime() > now.getTime() ? "scheduled" : "draft",
+          lifecycleState: Number(r.roundNumber) > 1 ? "blocked" : roundStart.getTime() > now.getTime() ? "scheduled" : "draft",
+          blockedReason: Number(r.roundNumber) > 1 ? `Blocked until Round ${Number(r.roundNumber) - 1} completes evaluation, qualification, and results publication.` : "",
           autoOpenOnSchedule: false,
           isPublished: false,
           createdBy: creatorId,
@@ -1010,8 +1066,10 @@ const getReviewRounds = async (hackathonId, userId) => {
   }
 
   const now = new Date();
+  let prevRound = null;
   for (const r of rounds) {
-    await reconcileRoundWindowState(r, hackathon, now);
+    await reconcileRoundWindowState(r, hackathon, now, prevRound);
+    prevRound = r;
   }
 
   return rounds;
@@ -1087,6 +1145,15 @@ const updateRoundSchedule = async (roundId, hackathonId, organizerId, scheduleDa
     startTime,
     endDate,
     endTime,
+    evaluationStartAt,
+    evaluationStartDate,
+    evaluationStartTime,
+    evaluationEndAt,
+    evaluationEndDate,
+    evaluationEndTime,
+    resultsAnnouncementAt,
+    resultsAnnouncementDate,
+    resultsAnnouncementTime,
     durationMinutes,
     durationHours,
     timezone,
@@ -1330,6 +1397,94 @@ const updateRoundSchedule = async (roundId, hackathonId, organizerId, scheduleDa
     }
   }
 
+  // Parse optional Evaluation & Results schedule windows in hackathon timezone -> UTC
+  const parseScheduleWindow = (isoVal, dateStr, timeStr, fallbackTime = "00:00", existingDate = null) => {
+    if (dateStr === "" && timeStr === "" && isoVal === null) return null;
+    if (dateStr) {
+      return parseZonedDateTime(dateStr, timeStr || fallbackTime, effectiveTimezone);
+    }
+    if (isoVal !== undefined && isoVal !== null && isoVal !== "") {
+      return new Date(isoVal);
+    }
+    return existingDate ? new Date(existingDate) : undefined;
+  };
+
+  const nextEvalStart = parseScheduleWindow(
+    evaluationStartAt,
+    evaluationStartDate,
+    evaluationStartTime,
+    "00:00",
+    round.evaluationStartAt
+  );
+  const nextEvalEnd = parseScheduleWindow(
+    evaluationEndAt,
+    evaluationEndDate,
+    evaluationEndTime,
+    "23:59",
+    round.evaluationEndAt
+  );
+  const nextResultsAt = parseScheduleWindow(
+    resultsAnnouncementAt,
+    resultsAnnouncementDate,
+    resultsAnnouncementTime,
+    "18:00",
+    round.resultsAnnouncementAt
+  );
+
+  if (nextEvalStart !== undefined) {
+    if (nextEvalStart && isNaN(nextEvalStart.getTime())) {
+      const err = new Error("Invalid evaluation start date/time format.");
+      err.statusCode = 400;
+      throw err;
+    }
+    round.evaluationStartAt = nextEvalStart;
+    round.evaluationStartDate = nextEvalStart ? formatDateInTimezone(nextEvalStart, effectiveTimezone) : "";
+    round.evaluationStartTime = nextEvalStart ? formatTimeInTimezone(nextEvalStart, effectiveTimezone) : "";
+  }
+  if (nextEvalEnd !== undefined) {
+    if (nextEvalEnd && isNaN(nextEvalEnd.getTime())) {
+      const err = new Error("Invalid evaluation end date/time format.");
+      err.statusCode = 400;
+      throw err;
+    }
+    round.evaluationEndAt = nextEvalEnd;
+    round.evaluationEndDate = nextEvalEnd ? formatDateInTimezone(nextEvalEnd, effectiveTimezone) : "";
+    round.evaluationEndTime = nextEvalEnd ? formatTimeInTimezone(nextEvalEnd, effectiveTimezone) : "";
+  }
+  if (nextResultsAt !== undefined) {
+    if (nextResultsAt && isNaN(nextResultsAt.getTime())) {
+      const err = new Error("Invalid results announcement date/time format.");
+      err.statusCode = 400;
+      throw err;
+    }
+    round.resultsAnnouncementAt = nextResultsAt;
+    round.resultsAnnouncementDate = nextResultsAt ? formatDateInTimezone(nextResultsAt, effectiveTimezone) : "";
+    round.resultsAnnouncementTime = nextResultsAt ? formatTimeInTimezone(nextResultsAt, effectiveTimezone) : "";
+  }
+
+  // Validate chronological sequence across submission -> evaluation -> results
+  if (round.evaluationStartAt && round.evaluationEndAt) {
+    if (new Date(round.evaluationEndAt).getTime() <= new Date(round.evaluationStartAt).getTime()) {
+      const err = new Error("Evaluation end time must be after evaluation start time.");
+      err.statusCode = 400;
+      throw err;
+    }
+  }
+  if (round.evaluationStartAt && round.startAt) {
+    if (new Date(round.evaluationStartAt).getTime() < new Date(round.startAt).getTime()) {
+      const err = new Error("Evaluation start time cannot be earlier than submission start time.");
+      err.statusCode = 400;
+      throw err;
+    }
+  }
+  if (round.resultsAnnouncementAt && round.evaluationStartAt) {
+    if (new Date(round.resultsAnnouncementAt).getTime() < new Date(round.evaluationStartAt).getTime()) {
+      const err = new Error("Results announcement time cannot be earlier than evaluation start time.");
+      err.statusCode = 400;
+      throw err;
+    }
+  }
+
   if (timezone) {
     round.timezone = timezone;
     if (hackathon && round.roundNumber === 1 && hackathon.timezone !== timezone) {
@@ -1344,8 +1499,28 @@ const updateRoundSchedule = async (roundId, hackathonId, organizerId, scheduleDa
     round.description = description;
   }
 
-  // Synchronize explicit scheduled / open state based on saved window
+  // Warnings when modifying an active or published round (existing submissions are NEVER silently invalidated)
+  const warnings = [];
+  if (round.status === "active" || round.submissionStatus === "open") {
+    warnings.push(
+      `Round ${round.roundNumber} is currently active. Updated schedule dates take effect immediately; all existing team submissions remain preserved.`
+    );
+  }
+  if (round.isPublished || round.resultsPublished) {
+    warnings.push(
+      `Round ${round.roundNumber} results were already published; schedule metadata was updated in audit history.`
+    );
+  }
+
+  // Synchronize explicit scheduled / open / blocked state based on saved window
   const now = new Date();
+  let prevRoundForState = null;
+  if (Number(round.roundNumber || 1) > 1 && typeof ReviewRound.findOne === "function") {
+    try {
+      prevRoundForState = await ReviewRound.findOne({ hackathon: hackathonId, roundNumber: Number(round.roundNumber) - 1 });
+    } catch (_) {}
+  }
+
   if (round.status !== "completed" && round.startAt) {
     const startMs = new Date(round.startAt).getTime();
     const endMs = round.endAt || round.deadline ? new Date(round.endAt || round.deadline).getTime() : null;
@@ -1361,6 +1536,13 @@ const updateRoundSchedule = async (roundId, hackathonId, organizerId, scheduleDa
     }
   }
 
+  try {
+    const { computeRoundLifecycleState } = require("./roundLifecycleService");
+    const computed = computeRoundLifecycleState(round, prevRoundForState, hackathon, now);
+    round.lifecycleState = computed.lifecycleState;
+    round.blockedReason = computed.blockedReason || "";
+  } catch (_) {}
+
   // Ensure activatedAt is set if round is active
   if (round.status === "active" && !round.activatedAt) {
     round.activatedAt = new Date();
@@ -1371,6 +1553,7 @@ const updateRoundSchedule = async (roundId, hackathonId, organizerId, scheduleDa
   }
 
   await round.save();
+  round._scheduleWarnings = warnings;
 
   // Record AuditLog
   try {
@@ -1385,10 +1568,14 @@ const updateRoundSchedule = async (roundId, hackathonId, organizerId, scheduleDa
         title: round.title,
         startAt: round.startAt,
         endAt: round.endAt,
+        evaluationStartAt: round.evaluationStartAt,
+        evaluationEndAt: round.evaluationEndAt,
+        resultsAnnouncementAt: round.resultsAnnouncementAt,
         durationHours: round.durationHours,
         submissionType: round.submissionType,
         evaluatorType: round.evaluatorType,
         roundMode: round.roundMode,
+        warnings,
       },
     });
   } catch (auditErr) {

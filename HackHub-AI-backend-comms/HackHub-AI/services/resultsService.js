@@ -1352,16 +1352,13 @@ const publishRoundResults = async (hackathonId, roundId, organizerId) => {
     });
   }
 
-  reviewRound.isPublished = true;
-  reviewRound.status = "completed";
-  reviewRound.completedAt = now;
-  await reviewRound.save();
+  const { markRoundResultsPublishedAndComplete } = require("./roundLifecycleService");
+  await markRoundResultsPublishedAndComplete(hackathonId, reviewRound._id, organizerId, {
+    now,
+    markCompleted: true,
+  });
 
   const hackathon = await Hackathon.findById(hackathonId);
-  if (hackathon.currentReviewRound && hackathon.currentReviewRound.toString() === reviewRound._id.toString()) {
-    hackathon.currentReviewRound = null;
-    await hackathon.save();
-  }
 
   await AuditLog.create({
     hackathon: hackathonId,
