@@ -142,8 +142,11 @@ export function JudgeHackathonWorkspace() {
   }, [roundRole, activeSection]);
 
   // Query round-scoped independent scores + fallback judgments for currently selected round
-  const { data: myRoundScoresData } = useMyRoundEvaluationScores(id, selectedRound?._id);
-  const { data: judgmentsData } = useJudgmentsForRound(
+  const { data: myRoundScoresData, refetch: refetchMyRoundScores } = useMyRoundEvaluationScores(
+    id,
+    selectedRound?._id
+  );
+  const { data: judgmentsData, refetch: refetchJudgments } = useJudgmentsForRound(
     id,
     selectedRound?._id,
     selectedRoundNumber
@@ -463,6 +466,9 @@ export function JudgeHackathonWorkspace() {
           onClose={() => setScreeningTeam(null)}
           onSuccess={() => {
             refetchJudgments();
+            if (selectedRound?._id) {
+              refetchMyRoundScores();
+            }
           }}
         />
       )}

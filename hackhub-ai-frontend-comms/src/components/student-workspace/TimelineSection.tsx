@@ -181,6 +181,30 @@ export function TimelineSection({ data, onNavigateSection }: TimelineSectionProp
                     </div>
                   )}
 
+                  {stage.subStages && stage.subStages.length > 0 && (
+                    <div className="mt-3 grid grid-cols-2 sm:grid-cols-4 gap-2">
+                      {stage.subStages.map((sub) => (
+                        <div
+                          key={sub.key}
+                          className={`rounded-lg border px-2.5 py-2 text-[11px] ${
+                            sub.status === "completed"
+                              ? "border-emerald-300 bg-emerald-50/60 text-emerald-900"
+                              : sub.status === "active"
+                              ? "border-[var(--hackhub-orange)] bg-orange-50/70 text-[#9A3412]"
+                              : sub.status === "blocked"
+                              ? "border-slate-300 bg-slate-100 text-slate-500"
+                              : "border-slate-200 bg-white text-slate-600"
+                          }`}
+                        >
+                          <div className="font-bold leading-tight">{sub.label}</div>
+                          <div className="text-[10px] font-semibold opacity-80 mt-0.5">
+                            {sub.stateLabel || sub.status}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
                   {/* Dates & Deadlines */}
                   <div className="mt-3 flex flex-wrap items-center gap-4 text-xs text-[--color-muted] pt-3 border-t border-[--color-border]">
                     {sStart && (

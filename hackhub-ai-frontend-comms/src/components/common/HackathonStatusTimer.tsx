@@ -116,6 +116,22 @@ export function HackathonStatusTimer({
           };
         }
 
+        if (activeRound.isPublished || (activeRound as any).resultsPublished || (activeRound as any).lifecycleState === "results_published") {
+          return {
+            label: `Round ${activeRound.roundNumber} Results Published`,
+            tone: "green",
+            icon: Trophy,
+          };
+        }
+
+        if ((activeRound as any).lifecycleState === "qualification_pending") {
+          return {
+            label: `Round ${activeRound.roundNumber} Results Review`,
+            tone: "purple",
+            icon: Trophy,
+          };
+        }
+
         const roundStartMs = activeRound.startAt ? new Date(activeRound.startAt).getTime() : null;
         const roundEndMs = activeRound.deadline || activeRound.endAt ? new Date(activeRound.deadline || activeRound.endAt!).getTime() : null;
         const isManuallyOpened = Boolean((activeRound as any).manualOpenOverride);
@@ -180,7 +196,7 @@ export function HackathonStatusTimer({
         };
       }
       return {
-        label: "Evaluation Active",
+        label: "Round Active",
         tone: "amber",
         icon: Clock,
       };

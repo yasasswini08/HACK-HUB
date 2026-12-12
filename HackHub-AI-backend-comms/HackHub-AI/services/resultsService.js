@@ -591,6 +591,19 @@ const publishResults = async (hackathonId, organizerId) => {
     return newResult;
   });
 
+  // Synchronize round resultsPublicationStatus & completion state
+  try {
+    const totalRoundsCount = await ReviewRound.countDocuments({ hackathon: hackathonId });
+    const isFinalRound = Number(reviewRound.roundNumber || 1) >= Math.max(1, totalRoundsCount);
+    const { markRoundResultsPublishedAndComplete } = require("./roundLifecycleService");
+    await markRoundResultsPublishedAndComplete(hackathonId, reviewRound._id, organizerId, {
+      now: new Date(),
+      markCompleted: isFinalRound,
+    });
+  } catch (lcErr) {
+    console.warn(`[resultsService] Publish results lifecycle sync note: ${lcErr.message}`);
+  }
+
   return await RoundResult.findById(publishedResult._id)
     .populate("reviewRound", "title roundNumber")
     .populate("publishedBy", "name email");
@@ -1352,10 +1365,14 @@ const publishRoundResults = async (hackathonId, roundId, organizerId) => {
     });
   }
 
+  const totalRoundsCount = await ReviewRound.countDocuments({ hackathon: hackathonId }).catch(() => 0);
+  const isFinalRound =
+    totalRoundsCount > 0 && Number(reviewRound.roundNumber || 1) >= Number(totalRoundsCount);
+
   const { markRoundResultsPublishedAndComplete } = require("./roundLifecycleService");
   await markRoundResultsPublishedAndComplete(hackathonId, reviewRound._id, organizerId, {
     now,
-    markCompleted: true,
+    markCompleted: isFinalRound,
   });
 
   const hackathon = await Hackathon.findById(hackathonId);

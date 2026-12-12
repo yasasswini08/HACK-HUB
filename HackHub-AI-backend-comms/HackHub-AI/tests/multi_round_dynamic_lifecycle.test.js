@@ -21,6 +21,10 @@ const Submission = require("../models/Submission");
 const Team = require("../models/Team");
 const Registration = require("../models/Registration");
 const RoundResult = require("../models/RoundResult");
+const AIReport = require("../models/AIReport");
+const EvaluationScore = require("../models/EvaluationScore");
+const Judgment = require("../models/Judgment");
+const QualificationRule = require("../models/QualificationRule");
 const Notification = require("../models/Notification");
 const AuditLog = require("../models/AuditLog");
 const LifecycleEvent = require("../models/LifecycleEvent");
@@ -41,9 +45,12 @@ const {
   buildDynamicHackathonTimeline,
   startRoundEvaluation,
   markRoundEvaluationCompleted,
+  markRoundQualificationCompleted,
   markRoundResultsPublishedAndComplete,
   unlockNextRound,
 } = roundLifecycleService;
+const rankingAdvancementService = require("../services/rankingAdvancementService");
+const lifecycleService = require("../services/lifecycleService");
 
 const oid = () => new mongoose.Types.ObjectId();
 
@@ -52,6 +59,7 @@ const wrapQuery = (fn) => {
     populate() { return q; },
     select() { return q; },
     sort() { return q; },
+    limit() { return q; },
     lean() { return Promise.resolve(fn()); },
     then(res, rej) { return Promise.resolve(fn()).then(res, rej); },
     catch(rej) { return Promise.resolve(fn()).catch(rej); },
@@ -83,6 +91,10 @@ async function main() {
   const teamStore = new Map();
   const regStore = new Map();
   const resultStore = new Map();
+  const aiReportStore = new Map();
+  const evalScoreStore = new Map();
+  const judgmentStore = new Map();
+  const ruleStore = new Map();
   const notifList = [];
   const auditList = [];
   const lcEvents = [];
@@ -103,8 +115,12 @@ async function main() {
     [Team, teamStore],
     [Registration, regStore],
     [RoundResult, resultStore],
+    [AIReport, aiReportStore],
+    [EvaluationScore, evalScoreStore],
+    [Judgment, judgmentStore],
+    [QualificationRule, ruleStore],
   ]) {
-    for (const p of ["findById", "findOne", "find", "findByIdAndUpdate", "countDocuments"]) {
+    for (const p of ["findById", "findOne", "find", "findByIdAndUpdate", "findOneAndUpdate", "updateMany", "countDocuments"]) {
       backups.push([M, p, M[p]]);
     }
     const matches = (d, filter = {}) => {
@@ -140,6 +156,32 @@ async function main() {
       Object.assign(d, upd.$set || upd);
       return d;
     });
+    M.findOneAndUpdate = (filter = {}, upd = {}, opts = {}) => wrapQuery(() => {
+      let d = null;
+      for (const item of map.values()) {
+        if (matches(item, filter)) {
+          d = item;
+          break;
+        }
+      }
+      if (!d && opts.upsert) {
+        d = { _id: oid(), ...filter };
+        map.set(String(d._id), d);
+      }
+      if (!d) return null;
+      Object.assign(d, upd.$set || upd);
+      return d;
+    });
+    M.updateMany = async (filter = {}, upd = {}) => {
+      let modifiedCount = 0;
+      for (const d of map.values()) {
+        if (matches(d, filter)) {
+          Object.assign(d, upd.$set || upd);
+          modifiedCount += 1;
+        }
+      }
+      return { modifiedCount };
+    };
     M.countDocuments = (filter = {}) => Promise.resolve(Array.from(map.values()).filter((d) => matches(d, filter)).length);
   }
 
@@ -182,10 +224,17 @@ async function main() {
       assert.strictEqual(t2.rounds.length, 2);
       assert.strictEqual(t2.completedRoundsCount, 1);
       assert.strictEqual(t2.activeRound.roundNumber, 2);
+      assert.strictEqual(t2.workflowSummary.totalStages, 15, "2-round hackathon must compute 6 + 4*2 + 1 = 15 workflow stages");
       assert.deepStrictEqual(
         t2.rounds[0].subStages.map((s) => s.label),
-        ["Submissions Open", "Submissions Closed", "AI Evaluation", "Qualification", "Results Published"]
+        ["Submissions Closed", "AI Evaluation", "Qualification", "Results Publication"]
       );
+      assert.deepStrictEqual(
+        t2.rounds[1].subStages.map((s) => s.label),
+        ["Final Submissions", "Independent Jury Evaluation", "Final Results Preparation", "Final Results Publication"]
+      );
+      assert.strictEqual(t2.rounds[0].resultsPublicationStatus, "completed");
+      assert.strictEqual(t2.hackathonCompleted, false, "Hackathon Completed must NOT be true before final round results publication");
       assert(t2.rounds[0].statusExplanation.includes("12 teams qualified for Round 2"));
       assert(t2.progressPct > 40 && t2.progressPct < 100);
 
@@ -195,6 +244,7 @@ async function main() {
       const r3_3 = { _id: oid(), roundNumber: 3, title: "Round 3 — Full-stack Final Demo", status: "upcoming", submissionStatus: "closed" };
       const t3 = buildDynamicHackathonTimeline(hack3, [r3_1, r3_2, r3_3]);
       assert.strictEqual(t3.totalRounds, 3);
+      assert.strictEqual(t3.workflowSummary.totalStages, 19, "3-round hackathon must compute 6 + 4*3 + 1 = 19 workflow stages");
       assert.strictEqual(t3.rounds[1].lifecycleState, "blocked");
       assert.strictEqual(t3.rounds[2].lifecycleState, "blocked");
     });
@@ -513,16 +563,17 @@ async function main() {
         ]
       );
       assert(tl.preStages.every((s) => s.status === "completed"));
-      assert.strictEqual(tl.totalStagesCount, 6 + 4 + 1); // 6 preStages + 4 rounds + 1 Hackathon Completed
+      assert.strictEqual(tl.workflowSummary.totalStages, 6 + 4 * 4 + 1); // 6 preStages + 4 subStages*4 rounds + 1 Hackathon Completed
       assert.strictEqual(tl.totalRounds, 4);
       assert.strictEqual(tl.postStages.length, 1);
       assert.strictEqual(tl.postStages[0].label, "Hackathon Completed");
 
       // Verify distinct evaluation methods per round (never hardcoding AI Evaluation for human/jury rounds!)
       assert.strictEqual(tl.rounds[0].evaluationMethod, "AI Evaluation");
-      assert.strictEqual(tl.rounds[0].subStages[2].label, "AI Evaluation");
+      assert.strictEqual(tl.rounds[0].subStages[1].label, "AI Evaluation");
       assert.strictEqual(tl.rounds[1].evaluationMethod, "Judge Evaluation");
-      assert.strictEqual(tl.rounds[1].subStages[2].label, "Judge Evaluation");
+      assert.strictEqual(tl.rounds[1].subStages[1].label, "Judge Evaluation");
+      assert.strictEqual(tl.rounds[1].subStages[3].label, "Results Publication");
       assert.strictEqual(tl.rounds[1].submissionsMetrics.submittedCount, 6);
       assert.strictEqual(tl.rounds[1].submissionsMetrics.totalEligible, 10);
       assert(tl.rounds[1].availableActions.includes("close_submissions"));
@@ -531,6 +582,7 @@ async function main() {
       assert.strictEqual(tl.rounds[2].evaluationMethod, "AI + Judge Evaluation");
       assert.strictEqual(tl.rounds[2].lifecycleState, "blocked");
       assert.strictEqual(tl.rounds[3].evaluationMethod, "Independent Jury Evaluation");
+      assert.strictEqual(tl.rounds[3].subStages[3].label, "Final Results Publication");
       assert.strictEqual(tl.rounds[3].isFinalRound, true);
     });
 
@@ -586,17 +638,56 @@ async function main() {
         /publish results before completing/i
       );
 
-      // Publish Round 1 results without completing -> lifecycleState === "results_published"
+      // Qualification preparation MUST NOT falsely infer Published
+      await markRoundQualificationCompleted(hack._id, r1._id, orgId);
+      assert.strictEqual(r1.resultsPublicationStatus, "awaiting_approval");
+      assert.strictEqual(r1.resultsPublished, false);
+      const midTl = buildDynamicHackathonTimeline(hack, [r1, r2]);
+      assert.strictEqual(midTl.rounds[0].resultsPublicationStatus, "awaiting_approval");
+      assert.strictEqual(midTl.rounds[0].resultsPublicationLabel, "Awaiting Organizer Approval");
+      assert.strictEqual(midTl.rounds[0].isPublished, false);
+
+      // Publish Round 1 results without completing -> lifecycleState === "results_published", resultsPublicationStatus === "published"
       await markRoundResultsPublishedAndComplete(hack._id, r1._id, orgId, { markCompleted: false });
       assert.strictEqual(r1.lifecycleState, "results_published");
+      assert.strictEqual(r1.resultsPublicationStatus, "published");
+      assert.strictEqual(String(r1.resultsPublishedBy), String(orgId));
+      const pubTl = buildDynamicHackathonTimeline(hack, [r1, r2]);
+      assert.strictEqual(pubTl.rounds[0].nextRoundStatus, "eligible_to_unlock");
+
+      // Prematurely marking hackathon completed while Final Round (r2) has no published results MUST be blocked
+      hack.lifecycleStage = "results";
+      await assert.rejects(
+        () => lifecycleService.transitionLifecycle(hack._id, orgId, "completed", "Premature finish"),
+        /Final round results must be published/i
+      );
 
       // Now unlockNextRound completes r1 cleanly & unlocks r2 -> scheduled
       const res = await unlockNextRound(hack._id, r1._id, orgId);
       assert.strictEqual(res.currentRound.lifecycleState, "completed");
+      assert.strictEqual(res.currentRound.resultsPublicationStatus, "completed");
       assert.strictEqual(res.nextRound.lifecycleState, "scheduled");
       assert.strictEqual(res.nextRound.blockedReason, "");
       assert(auditList.some((a) => a.action === "NEXT_ROUND_UNLOCKED"));
       assert(lcEvents.some((e) => e.eventType === "round_unlocked"));
+
+      // Verify rankingAdvancementService.finalizeRoundQualification stays awaiting_approval without inferring published
+      r2.status = "active";
+      r2.submissionStatus = "closed";
+      r2.lifecycleState = "evaluating";
+      r2.resultsPublished = false;
+      r2.isPublished = false;
+      await r2.save();
+      await rankingAdvancementService.finalizeRoundQualification(hack._id, r2._id, orgId, { ruleType: "top_n", topN: 5 });
+      assert.strictEqual(r2.resultsPublished, false, "finalizeRoundQualification must NOT mark resultsPublished=true");
+      assert.strictEqual(r2.resultsPublicationStatus, "awaiting_approval");
+      assert.strictEqual(buildDynamicHackathonTimeline(hack, [r1, r2]).hackathonCompleted, false);
+
+      // Explicitly publish Final Round results -> transitions Hackathon Completed cleanly
+      await rankingAdvancementService.publishRoundResults(hack._id, r2._id, orgId);
+      assert.strictEqual(r2.resultsPublished, true);
+      assert.strictEqual(r2.resultsPublicationStatus, "completed");
+      assert.strictEqual(buildDynamicHackathonTimeline(hack, [r1, r2]).hackathonCompleted, true);
     });
   } finally {
     for (const d of roundStore.values()) {

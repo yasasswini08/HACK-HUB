@@ -169,8 +169,16 @@ const GUARDS = {
   round_1: async (h) => GUARDS.evaluation(h),
   round_2: async (h) => GUARDS.evaluation(h),
   round_3: async (h) => GUARDS.evaluation(h),
-  completed: (h) => {
-    // Terminal completion
+  completed: async (h) => {
+    const ReviewRound = require("../models/ReviewRound");
+    const rounds = await ReviewRound.find({ hackathon: h._id }).sort({ roundNumber: 1 });
+    const finalRound = rounds && rounds.length > 0 ? rounds[rounds.length - 1] : null;
+    if (finalRound && !(finalRound.resultsPublished || finalRound.isPublished)) {
+      throw fail(
+        "Final round results must be published before marking the hackathon completed.",
+        400
+      );
+    }
   },
 };
 

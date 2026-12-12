@@ -477,12 +477,9 @@ async function finalizeRoundQualification(hackathonId, roundId, organizerId, con
     { upsert: true, new: true }
   );
 
-  // Close submissions & mark round as evaluated/published/completed via canonical lifecycle service
-  const { markRoundResultsPublishedAndComplete } = require("./roundLifecycleService");
-  await markRoundResultsPublishedAndComplete(hackathonId, roundId, organizerId, {
-    now,
-    markCompleted: true,
-  });
+  // Close submissions & prepare qualification status WITHOUT inferring results published prematurely
+  const { markRoundQualificationCompleted } = require("./roundLifecycleService");
+  await markRoundQualificationCompleted(hackathonId, roundId, organizerId);
 
   // Create audit log
   await AuditLog.create({
@@ -523,11 +520,13 @@ async function publishRoundResults(hackathonId, roundId, organizerId) {
     throw err;
   }
 
-  // Mark round completed, published, and unlock next round / finalize hackathon if final round
+  // Mark round results published (and complete if final round; otherwise make next round eligible to unlock)
+  const totalRoundsCount = await ReviewRound.countDocuments({ hackathon: hackathonId }).catch(() => 0);
+  const isFinalRound = totalRoundsCount > 0 && Number(round.roundNumber || 1) >= Number(totalRoundsCount);
   const { markRoundResultsPublishedAndComplete } = require("./roundLifecycleService");
   const syncRes = await markRoundResultsPublishedAndComplete(hackathonId, roundId, organizerId, {
     now: new Date(),
-    markCompleted: true,
+    markCompleted: isFinalRound,
   });
   const updatedRound = syncRes?.round || round;
 

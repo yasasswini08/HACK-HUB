@@ -1,5 +1,5 @@
 import { HackathonJourney } from "./HackathonJourney";
-import { LifecycleStage, SubmissionStatus } from "@/types";
+import { LifecycleStage, ReviewRound, SubmissionStatus } from "@/types";
 
 interface StudentProgressJourneyProps {
   lifecycleStage: LifecycleStage;
@@ -8,6 +8,7 @@ interface StudentProgressJourneyProps {
   hasSubmission: boolean;
   submissionStatus?: SubmissionStatus;
   hasResult: boolean;
+  reviewRounds?: ReviewRound[];
 }
 
 const STAGE_ORDER: LifecycleStage[] = [
@@ -19,45 +20,86 @@ const isAtLeast = (current: LifecycleStage, target: LifecycleStage) => stageInde
 
 export function StudentProgressJourney({
   lifecycleStage,
-  hasTeam,
   hasProblem,
-  hasSubmission,
   submissionStatus,
-  hasResult
+  hasResult,
+  reviewRounds = [],
 }: StudentProgressJourneyProps) {
-  
-  const steps = [
-    {
-      label: "Registered",
-      completed: true,
-      active: false
-    },
-    {
-      label: "Hackathon Started",
-      completed: isAtLeast(lifecycleStage, "hackathon_active"),
-      active: false
-    },
-    {
-      label: "Problem Allocated",
-      completed: hasProblem,
-      active: false
-    },
-    {
-      label: "Submitted",
-      completed: submissionStatus === "submitted",
-      active: submissionStatus === "draft"
-    },
-    {
-      label: "Evaluation",
-      completed: isAtLeast(lifecycleStage, "results"),
-      active: lifecycleStage === "evaluation"
-    },
-    {
-      label: "Results",
-      completed: hasResult,
-      active: false
-    }
-  ];
+  const sortedRounds = [...reviewRounds].sort((a, b) => a.roundNumber - b.roundNumber);
+
+  const steps =
+    sortedRounds.length > 0
+      ? [
+          {
+            label: "Registered",
+            completed: true,
+            active: false,
+          },
+          {
+            label: "Hackathon Started",
+            completed: isAtLeast(lifecycleStage, "hackathon_active"),
+            active: lifecycleStage === "hackathon_active",
+          },
+          {
+            label: "Problem Allocated",
+            completed: hasProblem || isAtLeast(lifecycleStage, "evaluation"),
+            active: lifecycleStage === "problem_allocation",
+          },
+          ...sortedRounds.flatMap((r) => {
+            const isRoundDone = r.status === "completed" || (r as any).lifecycleState === "completed";
+            const isRoundPub = Boolean(r.isPublished || (r as any).resultsPublished);
+            const isRoundActive = !isRoundDone && (r.status === "active" || r.submissionStatus === "open");
+            return [
+              {
+                label: `R${r.roundNumber}: ${r.title}`,
+                completed: isRoundDone || isRoundPub,
+                active: isRoundActive && !isRoundPub,
+              },
+              {
+                label: `R${r.roundNumber} Results`,
+                completed: isRoundPub || isRoundDone,
+                active: (r as any).lifecycleState === "qualification_pending",
+              },
+            ];
+          }),
+          {
+            label: "Completed",
+            completed: lifecycleStage === "completed",
+            active: false,
+          },
+        ]
+      : [
+          {
+            label: "Registered",
+            completed: true,
+            active: false,
+          },
+          {
+            label: "Hackathon Started",
+            completed: isAtLeast(lifecycleStage, "hackathon_active"),
+            active: lifecycleStage === "hackathon_active",
+          },
+          {
+            label: "Problem Allocated",
+            completed: hasProblem,
+            active: lifecycleStage === "problem_allocation",
+          },
+          {
+            label: "Submitted",
+            completed: submissionStatus === "submitted",
+            active: submissionStatus === "draft",
+          },
+          {
+            label: "Round Progression",
+            completed: isAtLeast(lifecycleStage, "results"),
+            active: lifecycleStage === "evaluation",
+          },
+          {
+            label: "Round Results",
+            completed: hasResult,
+            active: false,
+          },
+        ];
 
   return <HackathonJourney steps={steps} />;
 }

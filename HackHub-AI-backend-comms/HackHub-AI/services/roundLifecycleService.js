@@ -28,6 +28,22 @@ const ROUND_LIFECYCLE_STATES = [
   "blocked",
 ];
 
+const RESULTS_PUBLICATION_STATES = [
+  "not_ready",
+  "preparing",
+  "awaiting_approval",
+  "published",
+  "completed",
+];
+
+const RESULTS_PUBLICATION_LABELS = {
+  not_ready: "Not Ready",
+  preparing: "Preparing",
+  awaiting_approval: "Awaiting Organizer Approval",
+  published: "Published",
+  completed: "Completed",
+};
+
 const VALID_ROUND_TRANSITIONS = {
   draft: ["draft", "scheduled", "open", "blocked"],
   blocked: ["blocked", "draft", "scheduled", "open"],
@@ -212,6 +228,7 @@ async function markRoundEvaluationCompleted(hackathonId, roundId, actorId = null
   round.evaluationStartedAt = round.evaluationStartedAt || now;
   round.evaluationCompletedAt = round.evaluationCompletedAt || now;
   round.lifecycleState = "qualification_pending";
+  round.resultsPublicationStatus = "awaiting_approval";
   round.blockedReason = "";
   await round.save();
 
@@ -227,6 +244,39 @@ async function markRoundEvaluationCompleted(hackathonId, roundId, actorId = null
     const { dispatchEvaluationCompletedNotifications } = require("./roundNotificationService");
     await dispatchEvaluationCompletedNotifications(round._id).catch(() => {});
   } catch (_) {}
+
+  return round;
+}
+
+/**
+ * Records that qualification calculations/decisions are prepared for a round
+ * WITHOUT falsely marking results published or unlocking subsequent rounds.
+ */
+async function markRoundQualificationCompleted(hackathonId, roundId, actorId = null) {
+  const round = await ReviewRound.findOne({ _id: roundId, hackathon: hackathonId });
+  if (!round) return null;
+  if (round.status === "completed" || round.resultsPublished || round.isPublished) {
+    return round;
+  }
+  const now = new Date();
+  round.submissionStatus = "closed";
+  round.scheduleState = "closed";
+  round.evaluationStartedAt = round.evaluationStartedAt || now;
+  round.evaluationCompletedAt = round.evaluationCompletedAt || now;
+  round.qualificationCompleted = true;
+  round.qualificationCompletedAt = round.qualificationCompletedAt || now;
+  round.lifecycleState = "qualification_pending";
+  round.resultsPublicationStatus = "awaiting_approval";
+  round.blockedReason = "";
+  await round.save();
+
+  await AuditLog.create({
+    hackathon: hackathonId,
+    round: round._id,
+    actor: actorId,
+    action: "ROUND_QUALIFICATION_PREPARED",
+    details: { roundNumber: round.roundNumber, preparedAt: now.toISOString() },
+  }).catch(() => {});
 
   return round;
 }
@@ -267,6 +317,9 @@ async function startRoundEvaluation(hackathonId, roundId, actorId = null, source
   round.scheduleState = "closed";
   round.manualClosedOverride = source === "manual" ? true : round.manualClosedOverride;
   round.lifecycleState = "evaluating";
+  if (!round.resultsPublished && !round.isPublished && !["awaiting_approval", "published", "completed"].includes(round.resultsPublicationStatus)) {
+    round.resultsPublicationStatus = "preparing";
+  }
   round.blockedReason = "";
   round.evaluationStartedAt = round.evaluationStartedAt || now;
   await round.save();
@@ -311,9 +364,10 @@ async function syncHackathonCompletionAfterRound(hackathonId, completedRound, ac
   ]);
   if (!hackathon || !allRounds || allRounds.length === 0) return { hackathon, allRoundsCompleted: false, nextRound: null };
 
-  const allCompleted = allRounds.every(
-    (r) => r.status === "completed" || r.lifecycleState === "completed"
-  );
+  const finalRound = allRounds[allRounds.length - 1] || null;
+  const finalResultsPublished = Boolean(finalRound && (finalRound.resultsPublished || finalRound.isPublished));
+  const allCompleted =
+    allRounds.every((r) => r.status === "completed" || r.lifecycleState === "completed") && finalResultsPublished;
 
   const nextRound = allRounds.find(
     (r) => Number(r.roundNumber) > Number(completedRound?.roundNumber || 0) && r.status !== "completed"
@@ -370,6 +424,7 @@ async function markRoundResultsPublishedAndComplete(hackathonId, roundId, actorI
   round.scheduleState = "closed";
   round.isPublished = true;
   round.resultsPublished = true;
+  round.resultsPublishedBy = actorId || round.resultsPublishedBy || null;
   round.resultsPublishedAt = round.resultsPublishedAt || now;
   round.qualificationCompleted = true;
   round.qualificationCompletedAt = round.qualificationCompletedAt || now;
@@ -378,9 +433,11 @@ async function markRoundResultsPublishedAndComplete(hackathonId, roundId, actorI
 
   if (options.markCompleted === false) {
     round.lifecycleState = "results_published";
+    round.resultsPublicationStatus = "published";
   } else {
     round.lifecycleState = "completed";
     round.status = "completed";
+    round.resultsPublicationStatus = "completed";
     round.completedAt = round.completedAt || now;
   }
 
@@ -543,9 +600,12 @@ function buildDynamicHackathonTimeline(hackathon, reviewRounds = [], now = new D
     },
   ];
 
-  // Dynamic Rounds + Sub-stages + Authoritative Per-Round Telemetry
+  // Dynamic Rounds + Sub-stages (4 distinct stages per round) + Authoritative Per-Round Telemetry
   let prevRound = null;
   let completedCheckpoints = preStages.filter((s) => s.status === "completed").length;
+  let activeCheckpoints = preStages.filter((s) => s.status === "active").length;
+  let upcomingCheckpoints = preStages.filter((s) => s.status === "upcoming").length;
+  let blockedCheckpoints = preStages.filter((s) => s.status === "blocked").length;
   let totalCheckpoints = preStages.length;
   const totalRoundsCount = sortedRounds.length;
 
@@ -599,9 +659,9 @@ function buildDynamicHackathonTimeline(hackathon, reviewRounds = [], now = new D
           ? Math.max(0, totalEligible - qualifiedCount)
           : null;
 
+    const hasPublishedRecord = Boolean(r.resultsPublished || r.isPublished || meta.hasPublishedResult || lState === "results_published");
     const isCompleted = lState === "completed";
-    const isResultsPublished =
-      isCompleted || lState === "results_published" || Boolean(r.resultsPublished || r.isPublished);
+    const isResultsPublished = (isCompleted && hasPublishedRecord) || lState === "results_published" || hasPublishedRecord;
     const isQualDone = isCompleted || isResultsPublished || Boolean(r.qualificationCompleted);
     const isQualActive = !isQualDone && lState === "qualification_pending";
     const isEvalDone =
@@ -611,53 +671,86 @@ function buildDynamicHackathonTimeline(hackathon, reviewRounds = [], now = new D
     const isOpen = isClosed || lState === "open";
     const isBlocked = lState === "blocked";
 
+    // Authoritative 5-state Results Publication resolution (NEVER inferred Published without DB record!)
+    let resultsPubKey = "not_ready";
+    if (isCompleted && hasPublishedRecord) {
+      resultsPubKey = "completed";
+    } else if (hasPublishedRecord || lState === "results_published") {
+      resultsPubKey = r.resultsPublicationStatus === "completed" ? "completed" : "published";
+    } else if (
+      r.resultsPublicationStatus === "awaiting_approval" ||
+      isQualDone ||
+      isQualActive
+    ) {
+      resultsPubKey = "awaiting_approval";
+    } else if (
+      r.resultsPublicationStatus === "preparing" ||
+      isEvalActive ||
+      Boolean(meta.previewAvailable)
+    ) {
+      resultsPubKey = "preparing";
+    } else if (
+      r.resultsPublicationStatus &&
+      ["not_ready", "preparing", "awaiting_approval"].includes(r.resultsPublicationStatus)
+    ) {
+      resultsPubKey = r.resultsPublicationStatus;
+    }
+
+    const resultsPubLabel = RESULTS_PUBLICATION_LABELS[resultsPubKey] || "Not Ready";
+
     const subStages = [
       {
-        key: `round_${r.roundNumber}_open`,
-        label: isFinalRound ? "Final Submissions Open" : "Submissions Open",
+        key: `round_${r.roundNumber}_submissions`,
+        label: isFinalRound
+          ? isClosed
+            ? "Final Submissions Closed"
+            : "Final Submissions"
+          : isClosed
+            ? "Submissions Closed"
+            : "Submissions Open",
+        stateLabel: isClosed ? "Closed" : isOpen ? "Open" : isBlocked ? "Blocked" : r.startAt ? "Scheduled" : "Upcoming",
         status: isClosed ? "completed" : isOpen ? "active" : isBlocked ? "blocked" : "upcoming",
         startAt: r.startAt || null,
         endAt: r.endAt || r.deadline || null,
       },
       {
-        key: `round_${r.roundNumber}_closed`,
-        label: isFinalRound ? "Final Submissions Closed" : "Submissions Closed",
-        status: isEvalActive || isEvalDone ? "completed" : isClosed ? "active" : isBlocked ? "blocked" : "upcoming",
-        endAt: r.endAt || r.deadline || null,
-      },
-      {
         key: `round_${r.roundNumber}_evaluation`,
         label: evaluationMethod,
+        stateLabel: isEvalDone ? "Completed" : isEvalActive ? "In Progress" : isBlocked ? "Blocked" : isClosed ? "Ready" : "Upcoming",
         status: isEvalDone ? "completed" : isEvalActive ? "active" : isBlocked ? "blocked" : "upcoming",
         startAt: r.evaluationStartAt || null,
         endAt: r.evaluationEndAt || null,
       },
       {
         key: `round_${r.roundNumber}_qualification`,
-        label: isFinalRound ? "Score Consolidation" : "Qualification",
+        label: isFinalRound ? "Final Results Preparation" : "Qualification",
+        stateLabel: isQualDone ? "Finalized" : isQualActive ? "Pending Review" : isBlocked ? "Blocked" : "Upcoming",
         status: isQualDone ? "completed" : isQualActive ? "active" : isBlocked ? "blocked" : "upcoming",
         completedAt: r.qualificationCompletedAt || null,
       },
       {
-        key: `round_${r.roundNumber}_results`,
-        label: isFinalRound ? "Final Results" : "Results Published",
-        status: isResultsPublished ? "completed" : isBlocked ? "blocked" : "upcoming",
+        key: `round_${r.roundNumber}_results_publication`,
+        label: isFinalRound ? "Final Results Publication" : "Results Publication",
+        stateLabel: resultsPubLabel,
+        resultsPublicationStatus: resultsPubKey,
+        status: isResultsPublished
+          ? "completed"
+          : isQualDone || isQualActive || resultsPubKey === "awaiting_approval" || resultsPubKey === "preparing"
+            ? "active"
+            : isBlocked
+              ? "blocked"
+              : "upcoming",
         scheduledAt: r.resultsAnnouncementAt || null,
-        publishedAt: r.resultsPublishedAt || null,
+        publishedAt: meta.resultsPublishedAt || r.resultsPublishedAt || null,
+        publishedBy: meta.resultsPublishedBy || r.resultsPublishedBy || null,
       },
     ];
 
-    // Keep Round 1 non-final label assertions clean for tests & UI consistency
-    if (Number(r.roundNumber) === 1 && !isFinalRound) {
-      subStages[0].label = "Submissions Open";
-      subStages[1].label = "Submissions Closed";
-      subStages[2].label = "AI Evaluation";
-      subStages[3].label = "Qualification";
-      subStages[4].label = "Results Published";
-    }
-
     totalCheckpoints += subStages.length;
     completedCheckpoints += subStages.filter((s) => s.status === "completed").length;
+    activeCheckpoints += subStages.filter((s) => s.status === "active").length;
+    upcomingCheckpoints += subStages.filter((s) => s.status === "upcoming").length;
+    blockedCheckpoints += subStages.filter((s) => s.status === "blocked").length;
 
     let evaluationStatusLabel = "Not Started";
     if (isEvalDone) evaluationStatusLabel = exceptionCount > 0 ? "Exception Review Required" : "Completed";
@@ -671,19 +764,11 @@ function buildDynamicHackathonTimeline(hackathon, reviewRounds = [], now = new D
     else if (isQualActive) qualificationStatusLabel = "Ready for Preview";
     else if (isEvalActive || isClosed) qualificationStatusLabel = "Awaiting Evaluation";
 
-    const resultsStatus = isCompleted
-      ? "completed"
-      : isResultsPublished
-        ? "published"
-        : isQualDone || isQualActive
-          ? "awaiting_approval"
-          : isEvalActive
-            ? "preparing"
-            : "not_available";
+    const resultsStatus = resultsPubKey;
 
     let nextRoundStatus = "locked";
     if (isFinalRound) {
-      nextRoundStatus = isCompleted ? "completed" : "final_round";
+      nextRoundStatus = isCompleted && isResultsPublished ? "completed" : "final_round";
     } else if (nextRoundObj && (nextRoundObj.status === "active" || nextRoundObj.submissionStatus === "open")) {
       nextRoundStatus = "active";
     } else if (isCompleted) {
@@ -717,7 +802,7 @@ function buildDynamicHackathonTimeline(hackathon, reviewRounds = [], now = new D
       if (!isFinalRound && (isEvalDone || lState === "qualification_pending")) {
         availableActions.push("manage_qualification");
       }
-      if ((isQualDone || isQualActive) && !isResultsPublished) {
+      if ((isQualDone || isQualActive || isEvalDone) && !isResultsPublished) {
         availableActions.push("publish_results");
       }
       if (!isFinalRound && isResultsPublished && !isCompleted) {
@@ -749,8 +834,8 @@ function buildDynamicHackathonTimeline(hackathon, reviewRounds = [], now = new D
           : `Blocked until Round ${Number(r.roundNumber) - 1} completes evaluation, qualification, and results publication.`);
     } else if (lState === "qualification_pending") {
       statusExplanation = isFinalRound
-        ? `${evaluationMethod} complete. Consolidate final jury scores and publish final results.`
-        : `${evaluationMethod} complete. Run qualification preview and publish results.`;
+        ? `${evaluationMethod} complete. Consolidate final jury scores, obtain organizer approval, and publish final results.`
+        : `${evaluationMethod} complete. Review qualification preview and explicitly publish results.`;
     } else if (lState === "evaluating") {
       statusExplanation = `Submission window closed. ${evaluationMethod} is currently in progress.`;
     } else if (lState === "closed") {
@@ -760,12 +845,12 @@ function buildDynamicHackathonTimeline(hackathon, reviewRounds = [], now = new D
           : `Submission window closed. Ready for ${evaluationMethod}.`;
     } else if (lState === "results_published") {
       statusExplanation = isFinalRound
-        ? `Final results published. Mark round completed to finalize the hackathon.`
-        : `Round ${r.roundNumber} results published. Unlock Round ${nextRoundNum} or mark round completed.`;
+        ? `Final results published. Mark round completed to conclude the hackathon.`
+        : `Round ${r.roundNumber} results published. Eligible to unlock Round ${nextRoundNum}.`;
     } else if (lState === "open") {
       statusExplanation = `Submissions are currently open for ${r.title || `Round ${r.roundNumber}`}.`;
     } else if (prevRound) {
-      statusExplanation = `Will open after Round ${prevRound.roundNumber} results and qualification.`;
+      statusExplanation = `Will open after Round ${prevRound.roundNumber} qualification and results publication.`;
     } else if (r.startAt) {
       statusExplanation = "Scheduled to open at the configured start time.";
     } else {
@@ -791,13 +876,16 @@ function buildDynamicHackathonTimeline(hackathon, reviewRounds = [], now = new D
       statusExplanation,
       qualifiedCount,
       isFinalRound,
-      isPublished: Boolean(r.resultsPublished || r.isPublished),
+      isPublished: isResultsPublished,
+      resultsPublicationStatus: resultsPubKey,
+      resultsPublicationLabel: resultsPubLabel,
+      resultsPublishedBy: meta.resultsPublishedBy || r.resultsPublishedBy || null,
       startAt: r.startAt || null,
       endAt: r.endAt || r.deadline || null,
       evaluationStartAt: r.evaluationStartAt || null,
       evaluationEndAt: r.evaluationEndAt || null,
       resultsAnnouncementAt: r.resultsAnnouncementAt || null,
-      resultsPublishedAt: r.resultsPublishedAt || null,
+      resultsPublishedAt: meta.resultsPublishedAt || r.resultsPublishedAt || null,
       timezone: r.timezone || timezone,
       submissionsMetrics: {
         totalEligible,
@@ -834,9 +922,13 @@ function buildDynamicHackathonTimeline(hackathon, reviewRounds = [], now = new D
     return roundNode;
   });
 
+  const finalRoundNode = roundsTimeline[roundsTimeline.length - 1] || null;
   const allRoundsCompleted =
     roundsTimeline.length > 0 && roundsTimeline.every((r) => r.lifecycleState === "completed");
-  const hackathonCompleted = stage === "completed" || hackathon?.status === "completed" || allRoundsCompleted;
+  const hackathonCompleted =
+    roundsTimeline.length > 0
+      ? allRoundsCompleted && Boolean(finalRoundNode?.isPublished)
+      : stage === "completed" || hackathon?.status === "completed";
 
   const postStages = [
     {
@@ -844,23 +936,28 @@ function buildDynamicHackathonTimeline(hackathon, reviewRounds = [], now = new D
       label: "Hackathon Completed",
       category: "completion",
       status: hackathonCompleted ? "completed" : "upcoming",
-      stateLabel: hackathonCompleted ? "Completed" : "Upcoming",
-      description: "Final rankings, results, and all configured rounds concluded.",
-      timestamp: hackathon?.completedAt || null,
+      stateLabel: hackathonCompleted
+        ? "Completed"
+        : finalRoundNode?.resultsPublicationStatus === "published"
+          ? "Final Results Published"
+          : "Upcoming",
+      description: "Final submissions evaluated, scores consolidated, final results published, and hackathon concluded.",
+      timestamp: hackathonCompleted ? hackathon?.completedAt || finalRoundNode?.resultsPublishedAt || null : null,
       timezone,
     },
   ];
 
   totalCheckpoints += postStages.length;
   completedCheckpoints += postStages.filter((s) => s.status === "completed").length;
+  activeCheckpoints += postStages.filter((s) => s.status === "active").length;
+  upcomingCheckpoints += postStages.filter((s) => s.status === "upcoming").length;
 
   const progressPct = totalCheckpoints > 0 ? Math.round((completedCheckpoints / totalCheckpoints) * 100) : 0;
 
   const completedPreStagesCount = preStages.filter((s) => s.status === "completed").length;
   const completedRoundsCount = roundsTimeline.filter((r) => r.lifecycleState === "completed").length;
-  const totalStagesCount = preStages.length + roundsTimeline.length + postStages.length;
-  const completedStagesCount =
-    completedPreStagesCount + completedRoundsCount + postStages.filter((s) => s.status === "completed").length;
+  const totalStagesCount = totalCheckpoints;
+  const completedStagesCount = completedCheckpoints;
 
   const activeRound =
     roundsTimeline.find((r) =>
@@ -900,6 +997,17 @@ function buildDynamicHackathonTimeline(hackathon, reviewRounds = [], now = new D
     completedPreStagesCount,
     totalStagesCount,
     completedStagesCount,
+    workflowSummary: {
+      totalStages: totalCheckpoints,
+      completedStages: completedCheckpoints,
+      activeStages: activeCheckpoints,
+      upcomingStages: upcomingCheckpoints,
+      blockedStages: blockedCheckpoints,
+      preRoundCount: preStages.length,
+      roundStageCount: roundsTimeline.reduce((acc, r) => acc + r.subStages.length, 0),
+      perRoundStageCount: 4,
+      completionCount: postStages.length,
+    },
     currentStageName: currentLinear?.label || "Hackathon Created",
     nextStageName: nextLinear?.label || (hackathonCompleted ? "Concluded" : "Hackathon Completed"),
     progressPct,
@@ -950,9 +1058,14 @@ async function unlockNextRound(hackathonId, currentRoundId, actorId = null, opti
   }
 
   // Ensure current round is completed
-  if (currentRound.status !== "completed" || currentRound.lifecycleState !== "completed") {
+  if (
+    currentRound.status !== "completed" ||
+    currentRound.lifecycleState !== "completed" ||
+    currentRound.resultsPublicationStatus !== "completed"
+  ) {
     currentRound.status = "completed";
     currentRound.lifecycleState = "completed";
+    currentRound.resultsPublicationStatus = "completed";
     currentRound.submissionStatus = "closed";
     currentRound.completedAt = currentRound.completedAt || new Date();
     await currentRound.save();
@@ -1037,15 +1150,18 @@ async function getHackathonLifecycleTimeline(hackathonId) {
   let EvaluationException = null;
   let EvaluationBatch = null;
   let Judgment = null;
+  let QualificationPreview = null;
   try { EvaluationScore = require("../models/EvaluationScore"); } catch (_) {}
   try { EvaluationException = require("../models/EvaluationException"); } catch (_) {}
   try { EvaluationBatch = require("../models/EvaluationBatch"); } catch (_) {}
   try { Judgment = require("../models/Judgment"); } catch (_) {}
+  try { QualificationPreview = require("../models/QualificationPreview"); } catch (_) {}
 
   const [
     hackathon,
     reviewRounds,
     publishedResults,
+    qualPreviews,
     teams,
     submissions,
     aiReports,
@@ -1057,9 +1173,16 @@ async function getHackathonLifecycleTimeline(hackathonId) {
     Hackathon.findById(hackathonId),
     ReviewRound.find({ hackathon: hackathonId }).sort({ roundNumber: 1 }),
     RoundResult.find({ hackathon: hackathonId, isLatest: true, status: "published" })
-      .select("reviewRound statistics leaderboard")
+      .select("reviewRound statistics leaderboard publishedBy publishedAt")
+      .populate("publishedBy", "name email")
       .lean()
       .catch(() => []),
+    QualificationPreview
+      ? QualificationPreview.find({ hackathon: hackathonId })
+          .select("reviewRound isStale reviewStatus")
+          .lean()
+          .catch(() => [])
+      : Promise.resolve([]),
     Team.find({ hackathon: hackathonId, status: { $nin: ["deleted"] } })
       .select("status isFinalized currentQualifiedRound")
       .lean()
@@ -1153,6 +1276,7 @@ async function getHackathonLifecycleTimeline(hackathonId) {
     const failedReportsCount = rReports.filter((rep) => rep.status === "failed").length;
     const openExCount = (evalExceptions || []).filter((ex) => !ex.reviewRound || String(ex.reviewRound) === rid).length;
     const latestBatch = (evalBatches || []).find((b) => String(b.reviewRound) === rid) || null;
+    const hasPreview = (qualPreviews || []).some((qp) => String(qp.reviewRound) === rid && !qp.isStale);
 
     roundMetadata[rid] = {
       totalEligible: eligibleForRound,
@@ -1161,6 +1285,7 @@ async function getHackathonLifecycleTimeline(hackathonId) {
       failedCount: failedReportsCount,
       exceptionCount: openExCount,
       batchStatus: latestBatch?.status || null,
+      previewAvailable: hasPreview,
     };
   }
 
@@ -1183,6 +1308,9 @@ async function getHackathonLifecycleTimeline(hackathonId) {
           : null;
     roundMetadata[rid] = {
       ...(roundMetadata[rid] || {}),
+      hasPublishedResult: true,
+      resultsPublishedAt: rr.publishedAt || null,
+      resultsPublishedBy: rr.publishedBy || null,
       qualifiedCount: qCount,
       notQualifiedCount: nqCount,
     };
@@ -1193,12 +1321,15 @@ async function getHackathonLifecycleTimeline(hackathonId) {
 
 module.exports = {
   ROUND_LIFECYCLE_STATES,
+  RESULTS_PUBLICATION_STATES,
+  RESULTS_PUBLICATION_LABELS,
   VALID_ROUND_TRANSITIONS,
   isValidRoundTransition,
   computeRoundLifecycleState,
   checkRoundCompletionPrerequisites,
   startRoundEvaluation,
   markRoundEvaluationCompleted,
+  markRoundQualificationCompleted,
   syncHackathonCompletionAfterRound,
   markRoundResultsPublishedAndComplete,
   unlockNextRound,

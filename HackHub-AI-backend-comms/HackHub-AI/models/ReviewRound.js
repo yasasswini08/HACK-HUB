@@ -600,6 +600,18 @@ const reviewRoundSchema = new mongoose.Schema(
       default: false,
     },
 
+    resultsPublicationStatus: {
+      type: String,
+      enum: ["not_ready", "preparing", "awaiting_approval", "published", "completed"],
+      default: "not_ready",
+    },
+
+    resultsPublishedBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      default: null,
+    },
+
     resultsPublishedAt: {
       type: Date,
       default: null,

@@ -273,7 +273,19 @@ export function ScreeningCenterTab({ hackathonId, toast }: ScreeningCenterTabPro
     setAutoAssigning(true);
     try {
       const res = await reviewRoundsApi.autoAssignJudges(hackathonId, activeRound._id, 1);
-      toast(`Balanced judge assignment created: ${res.assignments.length} assignments`, "success");
+      if (!res || res.success === false) {
+        throw new Error(res?.message || "Judge assignment failed");
+      }
+      const assignmentCount =
+        res.assignments?.length ?? res.totalAssignments ?? res.proposals?.length ?? 0;
+      if (assignmentCount === 0) {
+        toast(res.message || "No new judge assignments were created.", "info");
+      } else {
+        toast(
+          res.message || `Balanced judge assignment created: ${assignmentCount} assignments`,
+          "success"
+        );
+      }
       await fetchCalibration();
     } catch (err) {
       toast(err instanceof Error ? err.message : "Judge assignment failed", "error");

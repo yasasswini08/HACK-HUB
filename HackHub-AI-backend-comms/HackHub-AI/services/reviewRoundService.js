@@ -310,18 +310,26 @@ const canActivateNextRound = async (hackathon, reviewRound) => {
     throw err;
   }
 
-  // Rule 3: Sequential check: if roundNumber > 1, preceding round must be completed
+  // Rule 3: Sequential check: if roundNumber > 1, preceding round must have published results and qualification finalized
   if (reviewRound.roundNumber > 1) {
     const prevRound = await ReviewRound.findOne({
       hackathon: hackathon._id,
       roundNumber: reviewRound.roundNumber - 1,
     });
     if (prevRound && prevRound.status !== "completed") {
-      const err = new Error(
-        `Cannot activate Round ${reviewRound.roundNumber} until Round ${reviewRound.roundNumber - 1} ("${prevRound.title}") is completed and qualification finalized.`
-      );
-      err.statusCode = 400;
-      throw err;
+      if ((prevRound.resultsPublished || prevRound.isPublished) && prevRound.lifecycleState === "results_published") {
+        prevRound.status = "completed";
+        prevRound.lifecycleState = "completed";
+        prevRound.resultsPublicationStatus = "completed";
+        prevRound.completedAt = prevRound.completedAt || new Date();
+        await prevRound.save();
+      } else {
+        const err = new Error(
+          `Cannot activate Round ${reviewRound.roundNumber} until Round ${reviewRound.roundNumber - 1} ("${prevRound.title}") publishes results and finalizes qualification.`
+        );
+        err.statusCode = 400;
+        throw err;
+      }
     }
   }
 
@@ -879,6 +887,7 @@ const completeReviewRound = async (roundId, hackathonId, organizerId, options = 
           submissionStatus: "closed",
           scheduleState: "closed",
           lifecycleState: "completed",
+          ...(round.resultsPublished || round.isPublished ? { resultsPublicationStatus: "completed" } : {}),
           blockedReason: "",
           completedAt: now,
         },

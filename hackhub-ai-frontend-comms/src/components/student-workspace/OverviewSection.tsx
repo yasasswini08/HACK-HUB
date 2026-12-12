@@ -264,6 +264,11 @@ export function OverviewSection({ data, onNavigateSection }: OverviewSectionProp
                 <span className="mt-1 text-[10px] font-semibold uppercase text-[--color-muted]">
                   {stage.stateLabel ? stage.stateLabel.replace(/_/g, " ") : stage.status}
                 </span>
+                {stage.resultsPublicationLabel && (
+                  <span className="mt-1 rounded-full bg-white/90 border border-slate-200 px-2 py-0.5 text-[9.5px] font-bold text-slate-700">
+                    Results: {stage.resultsPublicationLabel}
+                  </span>
+                )}
               </div>
             );
           })}

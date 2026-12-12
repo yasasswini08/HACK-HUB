@@ -1,23 +1,10 @@
-import { motion } from "framer-motion";
 import {
   FileText, UserPlus, UserX, Users, Puzzle, Rocket,
-  ClipboardCheck, Trophy, Flag, CheckCircle2, Circle, ArrowRight, Lock, Layers
+  CheckCircle2, ArrowRight, Lock, Layers, Trophy, Flag
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useMotion } from "@/components/motion/MotionConfig";
 import type { DynamicLifecycleTimeline } from "@/api/reviewRounds";
-
-const STAGES = [
-  { key: "draft", label: "Draft", icon: FileText, description: "Hackathon created, configuring details" },
-  { key: "registration_open", label: "Registration Open", icon: UserPlus, description: "Students can register" },
-  { key: "registration_closed", label: "Registration Closed", icon: UserX, description: "Registration window ended" },
-  { key: "team_finalization", label: "Team Finalization", icon: Users, description: "Forming and finalizing teams" },
-  { key: "hackathon_active", label: "Hackathon Active", icon: Rocket, description: "Teams are building" },
-  { key: "problem_allocation", label: "Problem Allocation", icon: Puzzle, description: "Assigning problems to teams" },
-  { key: "evaluation", label: "Evaluation", icon: ClipboardCheck, description: "Judging submissions" },
-  { key: "results", label: "Results", icon: Trophy, description: "Publishing outcomes" },
-  { key: "completed", label: "Completed", icon: Flag, description: "Hackathon concluded" },
-] as const;
 
 interface LifecycleJourneyProps {
   currentStage: string;
@@ -27,64 +14,95 @@ interface LifecycleJourneyProps {
   className?: string;
 }
 
-export function LifecycleJourney({ currentStage, timeline, onTransition, className }: LifecycleJourneyProps) {
+export function LifecycleJourney({ timeline, onTransition, className }: LifecycleJourneyProps) {
   const { reducedMotion } = useMotion();
-  const currentIndex = STAGES.findIndex((s) => s.key === currentStage);
 
-  const dynamicItems = timeline
-    ? [
-        ...timeline.preStages.map((st, idx) => ({
-          key: st.key,
-          label: st.label,
-          description: st.description || "",
-          status: st.status,
-          badgeText: st.stateLabel || st.status,
-          icon: [FileText, UserPlus, UserX, Users, Rocket, Puzzle][idx] || FileText,
-          transitionKey: st.key,
-        })),
-        ...timeline.rounds.map((r) => {
-          const isComp = r.lifecycleState === "completed";
-          const isAct = ["open", "closed", "evaluating", "qualification_pending", "results_published"].includes(
-            r.lifecycleState
-          );
-          const isBlk = r.lifecycleState === "blocked";
-          return {
-            key: `round_${r.roundNumber}`,
-            label: `Round ${r.roundNumber} — ${r.title}`,
-            description: `${r.evaluationMethod || "Evaluation"} · ${r.statusExplanation || ""}`,
-            status: (isComp ? "completed" : isAct ? "active" : isBlk ? "blocked" : "upcoming") as
-              | "completed"
-              | "active"
-              | "upcoming"
-              | "blocked",
-            badgeText: r.lifecycleState.replace(/_/g, " "),
-            icon: Layers,
-            transitionKey: "evaluation",
-          };
-        }),
-        ...timeline.postStages.map((ps) => ({
-          key: ps.key,
-          label: ps.label,
-          description: ps.description || "All configured hackathon rounds concluded.",
-          status: ps.status,
-          badgeText: ps.stateLabel || ps.status,
-          icon: Flag,
-          transitionKey: "completed",
-        })),
-      ]
-    : STAGES.map((stage, index) => ({
-        key: stage.key,
-        label: stage.label,
-        description: stage.description,
-        status: (index < currentIndex ? "completed" : index === currentIndex ? "active" : "upcoming") as
-          | "completed"
-          | "active"
-          | "upcoming"
-          | "blocked",
-        badgeText: index === currentIndex ? "Current" : index < currentIndex ? "Completed" : "Upcoming",
-        icon: stage.icon,
-        transitionKey: stage.key,
-      }));
+  if (!timeline) {
+    return (
+      <div className={cn("space-y-3 py-2", className)}>
+        {[1, 2, 3].map((i) => (
+          <div key={i} className="h-14 rounded-xl bg-slate-100 animate-pulse border border-slate-200" />
+        ))}
+      </div>
+    );
+  }
+
+  const preIcons = [FileText, UserPlus, UserX, Users, Rocket, Puzzle];
+
+  type JourneyNode = {
+    key: string;
+    label: string;
+    description: string;
+    status: "completed" | "active" | "upcoming" | "blocked";
+    badgeText: string;
+    icon: typeof FileText;
+    transitionKey: string;
+    subStages?: Array<{
+      key: string;
+      label: string;
+      stateLabel?: string;
+      status: "completed" | "active" | "upcoming" | "blocked";
+    }>;
+  };
+
+  const dynamicItems: JourneyNode[] = [
+    ...timeline.preStages.map((st, idx) => ({
+      key: st.key,
+      label: st.label,
+      description: st.description || "",
+      status: st.status,
+      badgeText: st.stateLabel || st.status,
+      icon: preIcons[idx] || FileText,
+      transitionKey: st.key,
+    })),
+    ...timeline.rounds.flatMap((r) => {
+      const isComp = r.lifecycleState === "completed";
+      const isAct = ["open", "closed", "evaluating", "qualification_pending", "results_published"].includes(
+        r.lifecycleState
+      );
+      const isBlk = r.lifecycleState === "blocked";
+      return [
+        {
+          key: `round_${r.roundNumber}`,
+          label: `Round ${r.roundNumber} — ${r.title}`,
+          description: `${r.evaluationMethod || "Evaluation"} · ${r.statusExplanation || ""}`,
+          status: (isComp ? "completed" : isAct ? "active" : isBlk ? "blocked" : "upcoming") as JourneyNode["status"],
+          badgeText: r.lifecycleState.replace(/_/g, " "),
+          icon: Layers,
+          transitionKey: "evaluation",
+          subStages: r.subStages,
+        },
+        {
+          key: `round_${r.roundNumber}_results_stage`,
+          label: r.isFinalRound
+            ? `Round ${r.roundNumber} — Final Results Publication`
+            : `Round ${r.roundNumber} — Results Publication`,
+          description: `State: ${r.resultsPublicationLabel || "Not Ready"}${
+            r.resultsPublishedAt ? ` · Published ${new Date(r.resultsPublishedAt).toLocaleString()}` : ""
+          }`,
+          status: (r.resultsPublicationStatus === "completed" || r.resultsPublicationStatus === "published"
+            ? "completed"
+            : r.resultsPublicationStatus === "awaiting_approval" || r.resultsPublicationStatus === "preparing"
+              ? "active"
+              : isBlk
+                ? "blocked"
+                : "upcoming") as JourneyNode["status"],
+          badgeText: r.resultsPublicationLabel || "Not Ready",
+          icon: Trophy,
+          transitionKey: "results",
+        },
+      ];
+    }),
+    ...timeline.postStages.map((ps) => ({
+      key: ps.key,
+      label: ps.label,
+      description: ps.description || "Final submissions, evaluation, score consolidation, and final results published.",
+      status: ps.status,
+      badgeText: ps.stateLabel || ps.status,
+      icon: Flag,
+      transitionKey: "completed",
+    })),
+  ];
 
   return (
     <div className={cn("relative", className)}>
@@ -98,7 +116,6 @@ export function LifecycleJourney({ currentStage, timeline, onTransition, classNa
 
           return (
             <div key={stage.key} className="relative flex gap-4">
-              {/* Vertical connector line — 3px dark ink */}
               {!isLast && (
                 <div className="absolute left-[19px] top-10 bottom-0 w-[3px]">
                   <div
@@ -112,7 +129,6 @@ export function LifecycleJourney({ currentStage, timeline, onTransition, classNa
                 </div>
               )}
 
-              {/* Node */}
               <div className="relative z-10 flex h-10 w-10 shrink-0 items-center justify-center">
                 {isCompleted ? (
                   <div className="flex h-10 w-10 items-center justify-center rounded-full bg-[var(--hackhub-green)] border-3 border-[var(--hackhub-ink)] text-[var(--hackhub-ink)]">
@@ -138,7 +154,6 @@ export function LifecycleJourney({ currentStage, timeline, onTransition, classNa
                 )}
               </div>
 
-              {/* Content */}
               <div className={cn("flex-1 pb-6", isLast && "pb-0")}>
                 <div className="flex flex-wrap items-center gap-2 pt-2">
                   <h3
@@ -176,7 +191,29 @@ export function LifecycleJourney({ currentStage, timeline, onTransition, classNa
                   {stage.description}
                 </p>
 
-                {/* Transition CTA for organizers */}
+                {stage.subStages && stage.subStages.length > 0 && (
+                  <div className="mt-2.5 flex flex-wrap gap-1.5">
+                    {stage.subStages.map((sub) => (
+                      <span
+                        key={sub.key}
+                        className={cn(
+                          "inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-[10px] font-bold",
+                          sub.status === "completed"
+                            ? "border-emerald-300 bg-emerald-50 text-emerald-800"
+                            : sub.status === "active"
+                            ? "border-[#FF6534] bg-[#FFF5F2] text-[#C2410C]"
+                            : sub.status === "blocked"
+                            ? "border-slate-300 bg-slate-100 text-slate-500"
+                            : "border-slate-200 bg-slate-50 text-slate-500"
+                        )}
+                      >
+                        {sub.label}
+                        {sub.stateLabel ? ` (${sub.stateLabel})` : ""}
+                      </span>
+                    ))}
+                  </div>
+                )}
+
                 {isCurrent && onTransition && index < dynamicItems.length - 1 && (
                   <button
                     onClick={() => onTransition(dynamicItems[index + 1].transitionKey)}

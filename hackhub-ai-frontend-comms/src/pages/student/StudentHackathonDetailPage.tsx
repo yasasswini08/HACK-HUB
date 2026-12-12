@@ -317,6 +317,7 @@ export function StudentHackathonDetailPage() {
           hasSubmission={!!submission}
           submissionStatus={submission?.status}
           hasResult={!!myResultData?.entry}
+          reviewRounds={reviewRounds}
         />
       </div>
 

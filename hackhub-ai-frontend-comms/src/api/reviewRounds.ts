@@ -12,14 +12,24 @@ export type RoundLifecycleState =
   | "completed"
   | "blocked";
 
+export type ResultsPublicationStatus =
+  | "not_ready"
+  | "preparing"
+  | "awaiting_approval"
+  | "published"
+  | "completed";
+
 export interface TimelineSubStage {
   key: string;
   label: string;
+  stateLabel?: string;
+  resultsPublicationStatus?: ResultsPublicationStatus;
   status: "completed" | "active" | "upcoming" | "blocked";
   startAt?: string | null;
   endAt?: string | null;
   scheduledAt?: string | null;
   publishedAt?: string | null;
+  publishedBy?: string | { _id?: string; name?: string; email?: string } | null;
   completedAt?: string | null;
 }
 
@@ -43,6 +53,9 @@ export interface TimelineRoundNode {
   qualifiedCount?: number | null;
   isFinalRound?: boolean;
   isPublished?: boolean;
+  resultsPublicationStatus?: ResultsPublicationStatus;
+  resultsPublicationLabel?: string;
+  resultsPublishedBy?: string | { _id?: string; name?: string; email?: string } | null;
   startAt?: string | null;
   endAt?: string | null;
   evaluationStartAt?: string | null;
@@ -90,6 +103,17 @@ export interface DynamicLifecycleTimeline {
   completedPreStagesCount?: number;
   totalStagesCount?: number;
   completedStagesCount?: number;
+  workflowSummary?: {
+    totalStages: number;
+    completedStages: number;
+    activeStages: number;
+    upcomingStages: number;
+    blockedStages: number;
+    preRoundCount: number;
+    roundStageCount: number;
+    perRoundStageCount: number;
+    completionCount: number;
+  };
   currentStageName?: string;
   nextStageName?: string;
   progressPct: number;

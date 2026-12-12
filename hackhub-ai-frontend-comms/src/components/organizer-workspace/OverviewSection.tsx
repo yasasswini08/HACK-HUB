@@ -50,29 +50,15 @@ interface OverviewSectionProps {
   onNavigate: (section: OrganizerWorkspaceSection, tab?: string) => void;
 }
 
-const LIFECYCLE_LABELS: Record<LifecycleStage, string> = {
-  draft: "Created / Draft",
+const PRE_ROUND_STAGE_LABELS: Record<string, string> = {
+  draft: "Hackathon Created",
   registration_open: "Registration Open",
   registration_closed: "Registration Closed",
-  team_finalization: "Team Finalization",
-  hackathon_active: "Hackathon Active",
+  team_finalization: "Team Formation & Finalisation",
+  hackathon_active: "Hackathon Start",
   problem_allocation: "Problem Allocation",
-  evaluation: "Evaluation",
-  results: "Results",
-  completed: "Completed",
+  completed: "Hackathon Completed",
 };
-
-const STAGE_SEQUENCE: LifecycleStage[] = [
-  "draft",
-  "registration_open",
-  "registration_closed",
-  "team_finalization",
-  "hackathon_active",
-  "problem_allocation",
-  "evaluation",
-  "results",
-  "completed",
-];
 
 export function OverviewSection({ hackathon: h, onNavigate }: OverviewSectionProps) {
   const { data: registrationsData } = useHackathonRegistrations(h._id);
@@ -117,11 +103,19 @@ export function OverviewSection({ hackathon: h, onNavigate }: OverviewSectionPro
     null;
 
   const currentStage: LifecycleStage = h.lifecycleStage || "draft";
-  const stageIndex = Math.max(0, STAGE_SEQUENCE.indexOf(currentStage));
+  const wf = timeline?.workflowSummary;
+  const totalWorkflowStages =
+    wf?.totalStages ?? timeline?.totalStagesCount ?? 6 + sortedRounds.length * 4 + 1;
+  const completedWorkflowStages = wf?.completedStages ?? timeline?.completedStagesCount ?? 0;
   const lifecycleProgressPct =
     typeof timeline?.progressPct === "number"
       ? timeline.progressPct
-      : Math.round(((stageIndex + 1) / STAGE_SEQUENCE.length) * 100);
+      : totalWorkflowStages > 0
+      ? Math.round((completedWorkflowStages / totalWorkflowStages) * 100)
+      : 0;
+  const resolvedCurrentStageLabel =
+    timeline?.currentStageName ||
+    (activeRound ? `Round ${activeRound.roundNumber} — ${activeRound.title}` : PRE_ROUND_STAGE_LABELS[currentStage] || "Hackathon In Progress");
 
   const organizerObj = typeof h.organizer === "object" && h.organizer ? h.organizer : null;
 
@@ -226,11 +220,25 @@ export function OverviewSection({ hackathon: h, onNavigate }: OverviewSectionPro
     });
   }
 
-  if (activeRound && currentStage === "evaluation" && activeRound.submissionStatus === "closed" && !activeRound.isPublished) {
+  const roundPendingResults = timeline?.rounds?.find(
+    (r) => r.resultsPublicationStatus === "awaiting_approval" || (r.lifecycleState === "qualification_pending" && !r.isPublished)
+  );
+  if (roundPendingResults) {
+    pendingActions.push({
+      id: "round-results",
+      title: `Round ${roundPendingResults.roundNumber} (${roundPendingResults.title}) results awaiting publication`,
+      description: "Review qualification preview and publish round results to notify teams.",
+      tone: "sky",
+      section: "results-finalists",
+      tab: "qualification",
+      ctaLabel: "Review & Publish",
+      icon: Trophy,
+    });
+  } else if (activeRound && activeRound.submissionStatus === "closed" && !activeRound.isPublished) {
     pendingActions.push({
       id: "round-results",
       title: `Round ${activeRound.roundNumber} ready for review & results`,
-      description: "Review AI reports, human judge scores, and publish round outcomes.",
+      description: "Review evaluation reports, finalize qualification, and publish round results.",
       tone: "sky",
       section: "results-finalists",
       tab: "results",
@@ -302,8 +310,8 @@ export function OverviewSection({ hackathon: h, onNavigate }: OverviewSectionPro
               </span>
               <StatusBadge status={h.status} />
               <StatusBadge status={h.registrationStatus} />
-              <Badge tone="primary" className="capitalize">
-                Stage: {LIFECYCLE_LABELS[currentStage] || currentStage.replace(/_/g, " ")}
+              <Badge tone="primary">
+                Stage: {resolvedCurrentStageLabel}
               </Badge>
             </div>
             <h2 className="text-2xl font-bold text-[#1F2937] font-[var(--font-display)]">
@@ -398,12 +406,12 @@ export function OverviewSection({ hackathon: h, onNavigate }: OverviewSectionPro
             <div>
               <p className="text-[11px] font-bold uppercase tracking-wider text-[#64748B]">Lifecycle Stage</p>
               <p className="text-base font-bold text-[#1F2937] mt-1 truncate">
-                {timeline?.currentStageName || LIFECYCLE_LABELS[currentStage] || currentStage}
+                {resolvedCurrentStageLabel}
               </p>
               <p className="text-[11px] text-[#0284C7] font-semibold mt-0.5">
-                {timeline?.totalStagesCount
-                  ? `${timeline.completedStagesCount ?? 0} of ${timeline.totalStagesCount} stages (${lifecycleProgressPct}%)`
-                  : `Step ${stageIndex + 1} of ${STAGE_SEQUENCE.length} (${lifecycleProgressPct}%)`}
+                {timeline
+                  ? `${completedWorkflowStages} of ${totalWorkflowStages} stages (${lifecycleProgressPct}%)`
+                  : "Loading lifecycle..."}
               </p>
             </div>
             <div className="h-10 w-10 rounded-xl bg-[#E0F2FE] border border-[#0284C7]/30 flex items-center justify-center text-[#0284C7] shrink-0">
@@ -439,10 +447,10 @@ export function OverviewSection({ hackathon: h, onNavigate }: OverviewSectionPro
           <div className="space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-bold">
               <span className="text-[#1F2937]">
-                Overall Progress:
+                Overall Completion ({timeline?.completedRoundsCount ?? 0}/{timeline?.totalRounds ?? sortedRounds.length} Rounds Completed):
                 {timeline
-                  ? ` ${timeline.completedStagesCount ?? 0} of ${timeline.totalStagesCount ?? timeline.preStages.length + timeline.rounds.length + timeline.postStages.length} stages completed (${timeline.completedPreStagesCount ?? 0}/${timeline.totalPreStagesCount ?? timeline.preStages.length} Pre-Round · ${timeline.completedRoundsCount}/${timeline.totalRounds} Rounds)`
-                  : ` Step ${stageIndex + 1} of ${STAGE_SEQUENCE.length}`}
+                  ? ` ${completedWorkflowStages} of ${totalWorkflowStages} stages completed (${timeline.completedPreStagesCount ?? 0}/${timeline.totalPreStagesCount ?? timeline.preStages.length} Pre-Round · ${wf?.activeStages ?? 0} Active · ${wf?.upcomingStages ?? 0} Upcoming · ${wf?.blockedStages ?? 0} Blocked)`
+                  : " Loading lifecycle stages..."}
               </span>
               <span className="font-mono text-[#FF6534] font-extrabold">{lifecycleProgressPct}%</span>
             </div>
@@ -467,7 +475,7 @@ export function OverviewSection({ hackathon: h, onNavigate }: OverviewSectionPro
 
           {timeline ? (
             <div className="space-y-5">
-              {/* Top-Level Connected Horizontal Timeline (6 Pre-Round Stages -> Rounds 1..N -> Hackathon Completed) */}
+              {/* Top-Level Connected Horizontal Timeline (6 Pre-Round Stages -> Round + Independent Results Publication per Round -> Hackathon Completed) */}
               {(() => {
                 const formatShortStamp = (val?: string | null) => {
                   if (!val) return null;
@@ -487,22 +495,41 @@ export function OverviewSection({ hackathon: h, onNavigate }: OverviewSectionPro
                     secondary: st.stateLabel || formatShortStamp(st.endAt || st.startAt || st.timestamp),
                     status: st.status as "completed" | "active" | "upcoming" | "blocked",
                   })),
-                  ...timeline.rounds.map((r) => {
+                  ...timeline.rounds.flatMap((r) => {
                     const isComp = r.lifecycleState === "completed";
                     const isAct = ["open", "closed", "evaluating", "qualification_pending", "results_published"].includes(
                       r.lifecycleState
                     );
                     const isBlk = r.lifecycleState === "blocked";
-                    return {
-                      key: `tl_round_${r._id || r.roundNumber}`,
-                      primary: `Round ${r.roundNumber}`,
-                      secondary: r.title,
-                      status: (isComp ? "completed" : isAct ? "active" : isBlk ? "blocked" : "upcoming") as
-                        | "completed"
-                        | "active"
-                        | "upcoming"
-                        | "blocked",
-                    };
+                    const pubStat = r.resultsPublicationStatus || "not_ready";
+                    const pubNodeStatus: "completed" | "active" | "upcoming" | "blocked" =
+                      pubStat === "completed" || pubStat === "published"
+                        ? "completed"
+                        : pubStat === "awaiting_approval" || pubStat === "preparing"
+                        ? "active"
+                        : isBlk
+                        ? "blocked"
+                        : "upcoming";
+                    return [
+                      {
+                        key: `tl_round_${r._id || r.roundNumber}`,
+                        primary: `Round ${r.roundNumber} · ${r.title}`,
+                        secondary: r.evaluationMethod || r.lifecycleState.replace(/_/g, " "),
+                        status: (isComp ? "completed" : isAct ? "active" : isBlk ? "blocked" : "upcoming") as
+                          | "completed"
+                          | "active"
+                          | "upcoming"
+                          | "blocked",
+                      },
+                      {
+                        key: `tl_round_${r._id || r.roundNumber}_results`,
+                        primary: r.isFinalRound
+                          ? `R${r.roundNumber} Final Results`
+                          : `R${r.roundNumber} Results Publication`,
+                        secondary: r.resultsPublicationLabel || "Not Ready",
+                        status: pubNodeStatus,
+                      },
+                    ];
                   }),
                   ...timeline.postStages.map((st) => ({
                     key: st.key,
@@ -694,9 +721,9 @@ export function OverviewSection({ hackathon: h, onNavigate }: OverviewSectionPro
                             </span>
                           </div>
 
-                          {/* Connected 5-Stage Round Progress Stepper */}
+                          {/* Connected 4-Stage Round Progress Stepper */}
                           <div className="relative pt-1">
-                            <div className="grid grid-cols-5 gap-1">
+                            <div className="grid grid-cols-4 gap-1.5">
                               {r.subStages.map((sub, sIdx) => {
                                 const prevDone = sIdx > 0 && r.subStages[sIdx - 1].status === "completed";
                                 const isSubDone = sub.status === "completed";
@@ -737,13 +764,18 @@ export function OverviewSection({ hackathon: h, onNavigate }: OverviewSectionPro
                                     >
                                       {sub.label}
                                     </span>
+                                    {sub.stateLabel && (
+                                      <span className="text-[8.5px] font-semibold text-slate-500 text-center leading-tight mt-0.5">
+                                        {sub.stateLabel}
+                                      </span>
+                                    )}
                                   </div>
                                 );
                               })}
                             </div>
                           </div>
 
-                          {/* Submission, Evaluation, Qualification & Next-Round Telemetry */}
+                          {/* Submission, Evaluation, Qualification, Results Publication & Next-Round Telemetry */}
                           {(subMetrics || evalMetrics || qualMetrics) && (
                             <div className="grid grid-cols-2 gap-2 text-[11px] bg-white/80 rounded-xl border border-slate-200/80 p-2.5">
                               <div>
@@ -756,7 +788,7 @@ export function OverviewSection({ hackathon: h, onNavigate }: OverviewSectionPro
                               </div>
                               <div>
                                 <span className="text-[10px] font-bold uppercase text-slate-400 block">
-                                  Evaluation Progress
+                                  Evaluation ({evalMetrics?.method || r.evaluationMethod || "Review"})
                                 </span>
                                 <span className="font-bold text-[#1F2937]">
                                   {evalMetrics?.statusLabel || "Not Started"} ({evalMetrics?.evaluatedCount ?? 0} done
@@ -765,7 +797,7 @@ export function OverviewSection({ hackathon: h, onNavigate }: OverviewSectionPro
                               </div>
                               <div>
                                 <span className="text-[10px] font-bold uppercase text-slate-400 block">
-                                  {r.isFinalRound ? "Final Results" : "Qualification"}
+                                  {r.isFinalRound ? "Final Results Prep" : "Qualification"}
                                 </span>
                                 <span className="font-bold text-[#1F2937]">
                                   {qualMetrics?.qualifiedCount !== null && qualMetrics?.qualifiedCount !== undefined
@@ -775,7 +807,24 @@ export function OverviewSection({ hackathon: h, onNavigate }: OverviewSectionPro
                               </div>
                               <div>
                                 <span className="text-[10px] font-bold uppercase text-slate-400 block">
-                                  Next Round
+                                  Results Publication
+                                </span>
+                                <span
+                                  className={cn(
+                                    "font-bold",
+                                    r.resultsPublicationStatus === "published" || r.resultsPublicationStatus === "completed"
+                                      ? "text-emerald-700"
+                                      : r.resultsPublicationStatus === "awaiting_approval"
+                                      ? "text-[#C2410C]"
+                                      : "text-[#1F2937]"
+                                  )}
+                                >
+                                  {r.resultsPublicationLabel || "Not Ready"}
+                                </span>
+                              </div>
+                              <div className="col-span-2 pt-1 border-t border-slate-100 flex items-center justify-between">
+                                <span className="text-[10px] font-bold uppercase text-slate-400">
+                                  Next Round Status
                                 </span>
                                 <span className="font-bold text-[#0284C7]">
                                   {nextUnlockLabel[r.nextRoundStatus || "locked"] || "Locked"}
@@ -919,7 +968,7 @@ export function OverviewSection({ hackathon: h, onNavigate }: OverviewSectionPro
                                 <Button
                                   size="sm"
                                   variant="outline"
-                                  onClick={() => onNavigate("results-finalists", "qualification")}
+                                  onClick={() => onNavigate("results-finalists", r.isFinalRound ? "results" : "qualification")}
                                   className="h-7 px-2.5 text-[11px] font-bold bg-white border-[#0284C7]/40 text-[#0284C7]"
                                 >
                                   {allowed.includes("publish_results") ? "Publish Results" : "Manage Qualification"}
@@ -962,27 +1011,12 @@ export function OverviewSection({ hackathon: h, onNavigate }: OverviewSectionPro
               )}
             </div>
           ) : (
-            <div className="grid grid-cols-3 sm:grid-cols-5 lg:grid-cols-9 gap-2 pt-2">
-              {STAGE_SEQUENCE.map((st, idx) => {
-                const isCompleted = idx < stageIndex;
-                const isCurrent = idx === stageIndex;
-                return (
-                  <div
-                    key={st}
-                    className={cn(
-                      "rounded-xl border p-2 text-center text-[11px] font-bold transition-colors",
-                      isCurrent
-                        ? "border-[#FF6534] bg-[#FFF5F2] text-[#FF6534]"
-                        : isCompleted
-                        ? "border-emerald-300 bg-emerald-50 text-emerald-800"
-                        : "border-slate-200 bg-slate-50 text-slate-400"
-                    )}
-                  >
-                    <div className="text-[10px] font-mono opacity-75">Step {idx + 1}</div>
-                    <div className="truncate mt-0.5">{LIFECYCLE_LABELS[st].split(" ")[0]}</div>
-                  </div>
-                );
-              })}
+            <div className="space-y-3 pt-2">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                {[1, 2, 3, 4].map((i) => (
+                  <div key={i} className="h-16 rounded-xl bg-slate-100 animate-pulse border border-slate-200" />
+                ))}
+              </div>
             </div>
           )}
         </CardContent>

@@ -792,6 +792,15 @@ const generateQualificationPreview = async (hackathonId, roundId, organizerId, o
     reviewStatus: "pending_review",
   });
 
+  // Move round resultsPublicationStatus -> "preparing" if not yet awaiting approval or published
+  try {
+    const roundDoc = await ReviewRound.findById(roundId);
+    if (roundDoc && !roundDoc.resultsPublished && !roundDoc.isPublished && (!roundDoc.resultsPublicationStatus || roundDoc.resultsPublicationStatus === "not_ready")) {
+      roundDoc.resultsPublicationStatus = "preparing";
+      await roundDoc.save();
+    }
+  } catch (_) {}
+
   await logAudit(hackathonId, roundId, organizerId, "QUALIFICATION_PREVIEW_GENERATED", {
     previewId: previewDoc._id,
     policyVersion: previewDoc.policyVersion,
@@ -1029,12 +1038,15 @@ const finalizeQualification = async (hackathonId, roundId, organizerId, options 
     $set: { reviewStatus: "published" },
   });
 
-  // Synchronize authoritative round lifecycle state (results_published -> completed, unlock Round N+1 or complete hackathon)
+  // Synchronize authoritative round lifecycle state (final round completes hackathon; non-final round enters published & eligible to unlock next)
   try {
+    const totalRoundsCount = await ReviewRound.countDocuments({ hackathon: hackathonId }).catch(() => 0);
+    const isFinalRound =
+      totalRoundsCount > 0 && Number(reviewRound.roundNumber || 1) >= Number(totalRoundsCount);
     const { markRoundResultsPublishedAndComplete } = require("./roundLifecycleService");
     await markRoundResultsPublishedAndComplete(hackathonId, roundId, organizerId, {
       now: new Date(),
-      markCompleted: true,
+      markCompleted: isFinalRound,
     });
   } catch (lcErr) {
     console.warn(`[qualificationEngine] Round lifecycle sync note: ${lcErr.message}`);

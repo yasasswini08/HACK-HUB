@@ -69,6 +69,17 @@ export interface WorkspaceLifecycleStage {
   startAt?: string | null;
   endAt?: string | null;
   deadline?: string | null;
+  resultsPublicationStatus?: string;
+  resultsPublicationLabel?: string;
+  resultsPublishedAt?: string | null;
+  subStages?: Array<{
+    key: string;
+    label: string;
+    stateLabel?: string;
+    resultsPublicationStatus?: string;
+    status: "completed" | "active" | "upcoming" | "blocked";
+    publishedAt?: string | null;
+  }>;
   action?: string;
   actionSection?: string;
 }

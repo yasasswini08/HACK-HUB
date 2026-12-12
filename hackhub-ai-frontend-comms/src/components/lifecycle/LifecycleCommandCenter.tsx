@@ -491,53 +491,25 @@ export function LifecycleCommandCenter({
     }
   }
 
-  // Stage: Results
-  const resultsStatus =
-    currentBackendStage === "completed"
-      ? "completed"
-      : currentBackendStage === "results"
-      ? "current"
-      : "upcoming";
-
-  stagesList.push({
-    id: "results",
-    stageNumber: nextStageNumber,
-    name: "Results",
-    cardTitle: `${nextStageNumber}. Results`,
-    description: "Winners announcement and certificates",
-    longDescription: "Final evaluation scores are aggregated, leaderboards are verified, and official winner rankings are published.",
-    icon: Trophy,
-    startDate: h.hackathonEnd,
-    endDate: h.hackathonEnd,
-    dateDisplay: formatDateTime(h.hackathonEnd, false),
-    durationDisplay: "Final",
-    status: resultsStatus,
-    statusBadgeText: resultsStatus === "completed" ? "Completed" : resultsStatus === "current" ? "Current" : "Upcoming",
-    targetKey: "results",
-    eligibleTeamsPolicy: "All evaluated teams / Finalists",
-    prerequisites: "All review rounds evaluated; leaderboard verified",
-    autoTransitionText: "Manual organizer publication",
-  });
-
-  // Stage: Completed (Terminal Stage)
+  // Stage: Completed (Terminal Stage — strictly follows Final Round Results Publication)
   const completedStatus = currentBackendStage === "completed" ? "current" : "upcoming";
   stagesList.push({
     id: "completed",
-    stageNumber: nextStageNumber + 1,
-    name: "Completed",
-    cardTitle: `${nextStageNumber + 1}. Completed`,
-    description: "Hackathon fully concluded",
-    longDescription: "The hackathon is officially closed. Final rankings, winners, and certificates are published.",
+    stageNumber: nextStageNumber,
+    name: "Hackathon Completed",
+    cardTitle: `${nextStageNumber}. Hackathon Completed`,
+    description: "Final round results published & hackathon concluded",
+    longDescription: "All configured rounds, evaluations, qualifications, and round results publications are concluded.",
     icon: Flag,
     startDate: h.hackathonEnd,
     endDate: h.hackathonEnd,
     dateDisplay: formatDateTime(h.hackathonEnd, false),
     durationDisplay: "Concluded",
     status: completedStatus,
-    statusBadgeText: completedStatus === "current" ? "Current" : "Upcoming",
+    statusBadgeText: completedStatus === "current" ? "Completed" : "Upcoming",
     targetKey: "completed",
     eligibleTeamsPolicy: "All participating teams",
-    prerequisites: "Results published and hackathon archived",
+    prerequisites: "Final round results published and round completed",
     autoTransitionText: "Terminal stage",
   });
 
