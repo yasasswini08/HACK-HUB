@@ -140,4 +140,114 @@ export const evaluationCenterApi = {
         `/evaluation-center/${hackathonId}/models/${modelVersionId}/rollback`
       )
       .then((r) => r.data),
+
+  getReadiness: (hackathonId: string, roundId?: string) =>
+    apiClient
+      .get<{
+        success: boolean;
+        round: { _id: string; roundNumber: number; title: string; status: string; submissionStatus: string; evaluationMethod?: string } | null;
+        readiness: {
+          totalRegisteredTeams: number;
+          totalSubmissions: number;
+          validSubmissions: number;
+          invalidSubmissions: number;
+          pendingSubmissions: number;
+          missingPresentations: number;
+          extractionFailures: number;
+          eligibleForEvaluation: number;
+          submissionClosed: boolean;
+          rubricReady: boolean;
+          criteriaCount: number;
+          totalWeight: number;
+          configuredAgents: number;
+          qualificationRule: { ruleType?: string; topN?: number; cutoffScore?: number; topPercentage?: number };
+          isBatchRunning: boolean;
+          runningBatchId?: string | null;
+          canStart: boolean;
+        };
+        latestBatch: {
+          _id: string;
+          status: string;
+          eligibleTeamCount: number;
+          queuedCount: number;
+          processingCount: number;
+          completedCount: number;
+          failedCount: number;
+          exceptionCount: number;
+          startedAt?: string;
+          completedAt?: string;
+        } | null;
+        submissions: Array<{
+          teamId: string;
+          teamName: string;
+          teamNumber?: string;
+          submissionId?: string | null;
+          version?: number | null;
+          projectTitle?: string;
+          submittedAt?: string | null;
+          fileName?: string | null;
+          fileType?: string | null;
+          fileSize?: number;
+          extractionStatus: string;
+          hasSubmitted: boolean;
+          isValid: boolean;
+          validationReasons: string[];
+          aiStatus: string;
+          aiScore?: number | null;
+        }>;
+      }>(`/evaluation-center/${hackathonId}/readiness`, { params: roundId ? { roundId } : undefined })
+      .then((r) => r.data),
+
+  startBatch: (
+    hackathonId: string,
+    payload?: { roundId?: string; allowEarlyEvaluation?: boolean; forceRegenerate?: boolean }
+  ) =>
+    apiClient
+      .post<{
+        success: boolean;
+        message: string;
+        batch: {
+          _id: string;
+          status: string;
+          eligibleTeamCount: number;
+          queuedCount: number;
+          processingCount: number;
+          completedCount: number;
+          failedCount: number;
+          exceptionCount: number;
+          startedAt?: string;
+        };
+      }>(`/evaluation-center/${hackathonId}/batches/start`, payload || {})
+      .then((r) => r.data),
+
+  getLatestBatch: (hackathonId: string, roundId?: string) =>
+    apiClient
+      .get<{
+        success: boolean;
+        batch: {
+          _id: string;
+          status: string;
+          eligibleTeamCount: number;
+          queuedCount: number;
+          processingCount: number;
+          completedCount: number;
+          failedCount: number;
+          exceptionCount: number;
+          startedAt?: string;
+          completedAt?: string;
+        } | null;
+        jobs: Array<{
+          _id: string;
+          team: { _id: string; name: string; teamNumber?: string } | string;
+          status: string;
+          currentStage?: string;
+          confidenceScore?: number;
+          retryCount?: number;
+          errorMessage?: string;
+          completedAt?: string;
+        }>;
+        completionPercentage: number;
+        exceptionsCount: number;
+      }>(`/evaluation-center/${hackathonId}/batches/latest`, { params: roundId ? { roundId } : undefined })
+      .then((r) => r.data),
 };

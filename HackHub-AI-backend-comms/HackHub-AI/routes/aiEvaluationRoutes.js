@@ -210,7 +210,7 @@ router.post(
 router.post(
   "/:hackathonId/generate-all",
   protect,
-  authorize("judge", "organizer", "admin"),
+  authorize("organizer", "admin"),
   generateAllAIReports
 );
 

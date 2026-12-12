@@ -217,10 +217,63 @@ const rollbackModelVersion = async (req, res, next) => {
   }
 };
 
+const getEvaluationReadiness = async (req, res, next) => {
+  try {
+    const { hackathonId } = req.params;
+    const { roundId } = req.query;
+    const data = await evaluationCenterService.getEvaluationReadiness(
+      hackathonId,
+      roundId || null,
+      req.user
+    );
+    res.status(200).json({ success: true, ...data });
+  } catch (err) {
+    next(err);
+  }
+};
+
+const startAIEvaluationBatch = async (req, res, next) => {
+  try {
+    const { hackathonId } = req.params;
+    const { roundId, allowEarlyEvaluation, forceRegenerate } = req.body || {};
+    const batch = await evaluationCenterService.startAIEvaluationBatch(
+      hackathonId,
+      roundId || null,
+      req.user,
+      { allowEarlyEvaluation, forceRegenerate }
+    );
+    res.status(202).json({
+      success: true,
+      message: `AI evaluation batch started for ${batch.eligibleTeamCount} team submission(s).`,
+      batch,
+    });
+  } catch (err) {
+    next(err);
+  }
+};
+
+const getLatestEvaluationBatch = async (req, res, next) => {
+  try {
+    const { hackathonId } = req.params;
+    const { roundId } = req.query;
+    const data = await evaluationCenterService.getLatestEvaluationBatch(
+      hackathonId,
+      roundId || null,
+      req.user
+    );
+    res.status(200).json({ success: true, ...data });
+  } catch (err) {
+    next(err);
+  }
+};
+
 module.exports = {
   getRubricTemplates,
   configureRound1Rubric,
   getEvaluationOverview,
+  getEvaluationReadiness,
+  startAIEvaluationBatch,
+  getLatestEvaluationBatch,
   retryTeamEvaluation,
   listExceptions,
   reviewException,

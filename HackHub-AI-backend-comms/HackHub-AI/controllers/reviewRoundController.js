@@ -525,14 +525,35 @@ const getRoundTimer = async (req, res) => {
 const autoAssignJudges = async (req, res) => {
   try {
     const { hackathonId, roundId } = req.params;
-    const { judgesPerTeam } = req.body;
+    const { judgesPerTeam, preview, enforceCOI, roleMode, judgeIds } = req.body || {};
     const result = await judgeAssignmentService.autoAssignJudgesBalanced(
       hackathonId,
       roundId,
       req.user._id,
-      judgesPerTeam || 1
+      { judgesPerTeam, preview, enforceCOI, roleMode, judgeIds }
     );
     res.status(200).json(result);
+  } catch (error) {
+    res.status(error.statusCode || 500).json({ success: false, message: error.message });
+  }
+};
+
+const getRoundAllocations = async (req, res) => {
+  try {
+    const { hackathonId, roundId } = req.params;
+    const allocations = await judgeAssignmentService.getRoundAllocations(hackathonId, roundId);
+    res.status(200).json({ success: true, allocations });
+  } catch (error) {
+    res.status(error.statusCode || 500).json({ success: false, message: error.message });
+  }
+};
+
+const getMyRoleContext = async (req, res) => {
+  try {
+    const { hackathonId } = req.params;
+    const { resolveUserWorkspaceContext } = require("../services/roundRoleService");
+    const roleContext = await resolveUserWorkspaceContext(hackathonId, req.user);
+    res.status(200).json({ success: true, roleContext });
   } catch (error) {
     res.status(error.statusCode || 500).json({ success: false, message: error.message });
   }
@@ -864,6 +885,8 @@ module.exports = {
   stopRound,
   getRoundTimer,
   autoAssignJudges,
+  getRoundAllocations,
+  getMyRoleContext,
   getJudgeCalibration,
   getRoundRankings,
   explainWhyNotFinalist,

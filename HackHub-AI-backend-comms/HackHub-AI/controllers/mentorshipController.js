@@ -15,6 +15,22 @@ const getOrganizerOverview = async (req, res, next) => {
   }
 };
 
+const smartAllocate = async (req, res, next) => {
+  try {
+    const { hackathonId } = req.params;
+    const result = await mentorshipService.smartAllocateMentors(hackathonId, req.user, req.body || {});
+    res.status(200).json({
+      success: true,
+      message: result.previewOnly
+        ? `Preview generated for ${result.proposals.length} team(s).`
+        : `Assigned ${result.assignedCount} team(s) to mentors.`,
+      ...result,
+    });
+  } catch (err) {
+    next(err);
+  }
+};
+
 const assignMentor = async (req, res, next) => {
   try {
     const { hackathonId } = req.params;
@@ -138,6 +154,7 @@ const updateFollowUpAction = async (req, res, next) => {
 module.exports = {
   getOrganizerOverview,
   assignMentor,
+  smartAllocate,
   updateMentorSettings,
   removeMentorAssignment,
   getMentorWorkspace,

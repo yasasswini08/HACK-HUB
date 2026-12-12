@@ -190,12 +190,102 @@ export const reviewRoundsApi = {
       )
       .then((r) => r.data),
 
-  autoAssignJudges: (hackathonId: string, roundId: string, judgesPerTeam = 1) =>
+  autoAssignJudges: (
+    hackathonId: string,
+    roundId: string,
+    payload:
+      | number
+      | {
+          judgesPerTeam?: number;
+          preview?: boolean;
+          enforceCOI?: boolean;
+          roleMode?: "judge" | "jury" | "evaluator";
+          judgeIds?: string[];
+        } = 1
+  ) => {
+    const body = typeof payload === "number" ? { judgesPerTeam: payload } : payload;
+    return apiClient
+      .post<{
+        success: boolean;
+        message?: string;
+        previewOnly?: boolean;
+        roleMode?: "mentor" | "judge" | "jury";
+        roleLabel?: string;
+        preferredEvaluatorsPerTeam?: number;
+        teamsCount?: number;
+        judgesCount?: number;
+        totalAssignments?: number;
+        assignments?: import("@/types").JudgeAssignmentItem[];
+        proposals?: Array<{
+          teamId: string;
+          teamName: string;
+          judgeId: string;
+          judgeName: string;
+          judgeEmail?: string;
+          roleMode: string;
+          roleLabel: string;
+          score?: number;
+        }>;
+        conflictSkips?: Array<{ teamId: string; judgeId: string; reason: string }>;
+        summary?: any;
+      }>(`/review-rounds/${hackathonId}/${roundId}/auto-assign-judges`, body)
+      .then((r) => r.data);
+  },
+
+  getMyRoleContext: (hackathonId: string) =>
     apiClient
-      .post<{ success: boolean; message: string; assignments: import("@/types").JudgeAssignmentItem[]; summary: any }>(
-        `/review-rounds/${hackathonId}/${roundId}/auto-assign-judges`,
-        { judgesPerTeam }
-      )
+      .get<{
+        success: boolean;
+        roleContext: {
+          hackathonId: string;
+          userId: string;
+          globalRole: string;
+          totalRounds: number;
+          activeRoundId?: string | null;
+          activeRoundNumber?: number | null;
+          hasMentorRole: boolean;
+          hasJudgeOrJuryRole: boolean;
+          mentorTeamIds: string[];
+          rounds: Array<{
+            roundId: string;
+            roundNumber: number;
+            title: string;
+            status: string;
+            lifecycleState: string;
+            roundPolicy: {
+              workspaceRole: "mentor" | "judge" | "jury";
+              roleLabel: string;
+              evaluationAuthority: string;
+              preferredEvaluatorsPerTeam: number;
+              isRound1MentorOnly: boolean;
+              isFinalJury: boolean;
+            };
+            effectiveRole: "mentor" | "judge" | "jury" | "none";
+            assignedTeamIds: string[];
+            conflictTeamIds: string[];
+            canMentor: boolean;
+            canScore: boolean;
+            canTriggerAI: boolean;
+          }>;
+        };
+      }>(`/review-rounds/${hackathonId}/my-role-context`)
+      .then((r) => r.data),
+
+  getRoundAllocations: (hackathonId: string, roundId: string) =>
+    apiClient
+      .get<{
+        success: boolean;
+        allocations: Array<{
+          _id: string;
+          team: { _id: string; name: string; teamNumber?: string; registrationStatus?: string } | string;
+          judge: { _id: string; name: string; email?: string } | string;
+          roleMode: string;
+          roleLabel?: string;
+          roundNumber?: number;
+          status: string;
+          assignedAt?: string;
+        }>;
+      }>(`/review-rounds/${hackathonId}/${roundId}/allocations`)
       .then((r) => r.data),
 
   getCalibration: (hackathonId: string, roundId: string) =>

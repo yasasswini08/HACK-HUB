@@ -117,12 +117,50 @@ export function useApproveCriteria(hackathonId: string) {
 export function useAutoAssignJudges(hackathonId: string) {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: ({ roundId, judgesPerTeam = 1 }: { roundId: string; judgesPerTeam?: number }) =>
-      reviewRoundsApi.autoAssignJudges(hackathonId, roundId, judgesPerTeam),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["reviewRounds", hackathonId] });
-      qc.invalidateQueries({ queryKey: hackathonKeys.detail(hackathonId) });
+    mutationFn: ({
+      roundId,
+      judgesPerTeam = 1,
+      preview = false,
+      enforceCOI = true,
+      roleMode,
+      judgeIds,
+    }: {
+      roundId: string;
+      judgesPerTeam?: number;
+      preview?: boolean;
+      enforceCOI?: boolean;
+      roleMode?: "judge" | "jury" | "evaluator";
+      judgeIds?: string[];
+    }) =>
+      reviewRoundsApi.autoAssignJudges(hackathonId, roundId, {
+        judgesPerTeam,
+        preview,
+        enforceCOI,
+        roleMode,
+        judgeIds,
+      }),
+    onSuccess: (_data, variables) => {
+      if (!variables?.preview) {
+        qc.invalidateQueries({ queryKey: ["reviewRounds", hackathonId] });
+        qc.invalidateQueries({ queryKey: hackathonKeys.detail(hackathonId) });
+      }
     },
+  });
+}
+
+export function useMyRoleContext(hackathonId: string | undefined) {
+  return useQuery({
+    queryKey: ["reviewRounds", hackathonId, "my-role-context"],
+    queryFn: () => reviewRoundsApi.getMyRoleContext(hackathonId as string),
+    enabled: !!hackathonId,
+  });
+}
+
+export function useRoundAllocations(hackathonId: string | undefined, roundId: string | undefined) {
+  return useQuery({
+    queryKey: ["reviewRounds", hackathonId, roundId, "allocations"],
+    queryFn: () => reviewRoundsApi.getRoundAllocations(hackathonId as string, roundId as string),
+    enabled: !!hackathonId && !!roundId,
   });
 }
 

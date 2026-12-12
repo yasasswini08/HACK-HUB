@@ -33,6 +33,16 @@ const getMyScore = async (req, res, next) => {
   }
 };
 
+const getMyRoundScores = async (req, res, next) => {
+  try {
+    const { hackathonId, roundId } = req.params;
+    const evaluations = await evaluationScoreService.getMyRoundScores(hackathonId, roundId, req.user._id);
+    res.status(200).json({ success: true, count: evaluations.length, evaluations });
+  } catch (error) {
+    next(error);
+  }
+};
+
 // @desc  Organizer/judge views the multi-judge aggregate for one team
 // @route GET /api/evaluation-scores/:hackathonId/:roundId/:teamId/aggregate
 // @access Private — Organizer or assigned Judge
@@ -59,4 +69,4 @@ const getRoundAggregates = async (req, res, next) => {
   }
 };
 
-module.exports = { submitScore, getMyScore, getTeamAggregate, getRoundAggregates };
+module.exports = { submitScore, getMyScore, getMyRoundScores, getTeamAggregate, getRoundAggregates };

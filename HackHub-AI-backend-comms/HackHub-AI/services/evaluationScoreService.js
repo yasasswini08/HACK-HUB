@@ -20,6 +20,9 @@
 const ReviewRound = require("../models/ReviewRound");
 const Team = require("../models/Team");
 const EvaluationScore = require("../models/EvaluationScore");
+const JudgeAssignment = require("../models/JudgeAssignment");
+const AuditLog = require("../models/AuditLog");
+const { assertUserCanEvaluateRoundAndTeam } = require("./roundRoleService");
 
 const fail = (message, statusCode = 400) => {
   const err = new Error(message);
@@ -28,32 +31,29 @@ const fail = (message, statusCode = 400) => {
 };
 
 // ---------------------------------------------
-// assertJudgeCanScore - the round must be active,
-// within its scheduled window (if configured), and this
-// judge must be assigned to it (either explicitly via
-// round.assignedJudges, or implicitly if that array is
-// empty - meaning "any hackathon-assigned judge").
+// assertJudgeCanScore - round must be active (not completed/draft),
+// evaluation window not expired, and user must satisfy round-role & COI checks.
 // ---------------------------------------------
-const assertJudgeCanScore = (round, judgeId, now = new Date()) => {
-  const isAssigned =
-    round.assignedJudges.length === 0 || round.assignedJudges.some((j) => j.toString() === judgeId.toString());
-  if (!isAssigned) {
-    throw fail("You are not assigned to evaluate this round.", 403);
+const assertJudgeCanScore = async (round, judgeId, teamId = null, now = new Date()) => {
+  if (round.status === "completed") {
+    throw fail("This round has already been completed and evaluations are locked.", 400);
   }
-
   if (round.status !== "active") {
     throw fail(`This round is "${round.status}" - evaluation is only open while a round is active.`, 400);
   }
 
-  if (round.startAt && now < new Date(round.startAt)) {
-    throw fail(
-      `Evaluation for this round hasn't started yet. It opens at ${new Date(round.startAt).toLocaleString()}.`,
-      400
-    );
+  // Note: Judges evaluate AFTER submission window opens (or closes into evaluating).
+  // Enforce evaluationEndAt when configured rather than blocking once student submission deadline passes.
+  if (round.evaluationEndAt && now > new Date(round.evaluationEndAt)) {
+    throw fail("The evaluation window for this round has ended.", 400);
   }
-  if (round.deadline && now > new Date(round.deadline)) {
-    throw fail("The evaluation deadline for this round has passed.", 400);
-  }
+
+  await assertUserCanEvaluateRoundAndTeam({
+    hackathonId: round.hackathon,
+    round,
+    teamId,
+    userOrId: { _id: judgeId, role: "judge" },
+  });
 };
 
 // ---------------------------------------------
@@ -65,8 +65,8 @@ const assertJudgeCanScore = (round, judgeId, now = new Date()) => {
 // or one exceeding its configured maximum.
 // ---------------------------------------------
 const validateAgainstRoundConfig = (round, criterionScores, testCaseResults) => {
-  const criteriaById = new Map(round.evaluationCriteria.map((c) => [c._id.toString(), c]));
-  const testCasesById = new Map(round.testCases.map((t) => [t._id.toString(), t]));
+  const criteriaById = new Map((round.evaluationCriteria || []).map((c) => [c._id.toString(), c]));
+  const testCasesById = new Map((round.testCases || []).map((t) => [t._id.toString(), t]));
 
   for (const cs of criterionScores || []) {
     const criterion = criteriaById.get(String(cs.criterionId));
@@ -108,12 +108,22 @@ const submitScore = async (hackathonId, roundId, teamId, judgeId, payload) => {
 
   const { criterionScores = [], testCaseResults = [], overallComment = "", status = "draft" } = payload;
 
+  // Enforce round-role, Round 1 mentor lockout, COI, and team assignment EVEN ON DRAFTS!
+  await assertUserCanEvaluateRoundAndTeam({
+    hackathonId,
+    round,
+    teamId,
+    userOrId: { _id: judgeId, role: "judge" },
+  });
+
+  // Prevent editing after final submission unless reopened by admin/organizer
+  const existingScore = await EvaluationScore.findOne({ reviewRound: roundId, team: teamId, judge: judgeId }).lean();
+  if (existingScore && existingScore.status === "submitted") {
+    throw fail("Evaluation already finalized and locked. You cannot overwrite a finalized evaluation.", 403);
+  }
+
   if (status === "submitted") {
-    // Draft saves can be partial - only a final submit
-    // needs to be complete and pass the timing/assignment
-    // gate. This lets a judge save partial progress any
-    // time without being blocked by the round's window.
-    assertJudgeCanScore(round, judgeId);
+    await assertJudgeCanScore(round, judgeId, teamId);
     validateAgainstRoundConfig(round, criterionScores, testCaseResults);
   }
 
@@ -135,15 +145,53 @@ const submitScore = async (hackathonId, roundId, teamId, judgeId, payload) => {
     { new: true, upsert: true, runValidators: true, setDefaultsOnInsert: true }
   );
 
+  // Sync assignment status cleanly without touching any other evaluator's assignment
+  await JudgeAssignment.findOneAndUpdate(
+    { round: roundId, team: teamId, judge: judgeId },
+    {
+      $set: {
+        assignmentStatus: status === "submitted" ? "completed" : "in_progress",
+        completedAt: status === "submitted" ? new Date() : null,
+      },
+    }
+  ).catch(() => {});
+
+  if (status === "submitted") {
+    await AuditLog.create({
+      hackathon: hackathonId,
+      round: roundId,
+      actor: judgeId,
+      action: "EVALUATION_SCORE_SUBMITTED",
+      details: { teamId, totalScore: evaluation.totalScore },
+    }).catch(() => {});
+  }
+
   return evaluation;
 };
 
 // ---------------------------------------------
 // getJudgeScore - a judge's own (possibly draft) score
-// for one team, so the frontend can resume editing.
+// for one team, strictly isolated from other judges/jury members.
 // ---------------------------------------------
 const getJudgeScore = async (roundId, teamId, judgeId) => {
+  const round = await ReviewRound.findById(roundId);
+  if (!round) throw fail("Review round not found.", 404);
+  await assertUserCanEvaluateRoundAndTeam({
+    hackathonId: round.hackathon,
+    round,
+    teamId,
+    userOrId: { _id: judgeId, role: "judge" },
+  });
   return EvaluationScore.findOne({ reviewRound: roundId, team: teamId, judge: judgeId });
+};
+
+// ---------------------------------------------
+// getMyRoundScores - returns all drafts/submitted scores created ONLY by calling judge/jury.
+// ---------------------------------------------
+const getMyRoundScores = async (hackathonId, roundId, judgeId) => {
+  return EvaluationScore.find({ hackathon: hackathonId, reviewRound: roundId, judge: judgeId })
+    .populate("team", "teamName teamNumber currentQualifiedRound")
+    .lean();
 };
 
 // ---------------------------------------------
@@ -194,13 +242,27 @@ const getRoundAggregates = async (hackathonId, roundId) => {
     throw fail("Review round not found for this hackathon", 404);
   }
 
-  const teams = await Team.find({ hackathon: hackathonId, status: "active" });
+  const roundNum = Number(round.roundNumber || 2);
+  const teams = await Team.find({
+    hackathon: hackathonId,
+    status: { $nin: ["eliminated", "disqualified", "deleted"] },
+    currentQualifiedRound: { $gte: roundNum },
+  });
   const aggregates = await Promise.all(teams.map((t) => getTeamAggregate(roundId, t._id)));
 
-  return teams.map((t, i) => ({
-    team: { _id: t._id, teamName: t.teamName, teamNumber: t.teamNumber },
-    ...aggregates[i],
-  }));
+  return teams
+    .map((t, i) => ({
+      team: { _id: t._id, teamName: t.teamName, teamNumber: t.teamNumber },
+      ...aggregates[i],
+    }))
+    .sort((a, b) => (b.averageScore ?? -1) - (a.averageScore ?? -1));
 };
 
-module.exports = { submitScore, getJudgeScore, getTeamAggregate, getRoundAggregates, assertJudgeCanScore };
+module.exports = {
+  submitScore,
+  getJudgeScore,
+  getMyRoundScores,
+  getTeamAggregate,
+  getRoundAggregates,
+  assertJudgeCanScore,
+};

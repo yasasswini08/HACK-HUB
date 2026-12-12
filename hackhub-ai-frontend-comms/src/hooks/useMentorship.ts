@@ -131,3 +131,21 @@ export function useUpdateFollowUpActionProgress() {
     onSuccess: () => qc.invalidateQueries({ queryKey: ["mentorship"] }),
   });
 }
+
+export function useSmartAllocateMentors(hackathonId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (payload?: {
+      preview?: boolean;
+      regenerate?: boolean;
+      roundId?: string;
+      defaultCapacity?: number;
+      mentorIds?: string[];
+    }) => mentorshipApi.smartAllocate(hackathonId, payload),
+    onSuccess: (_data, variables) => {
+      if (!variables?.preview) {
+        qc.invalidateQueries({ queryKey: ["mentorship"] });
+      }
+    },
+  });
+}

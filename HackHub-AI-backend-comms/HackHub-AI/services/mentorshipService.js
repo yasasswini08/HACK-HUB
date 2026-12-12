@@ -91,9 +91,12 @@ const getTeamMemberUserIds = (team) => {
   const ids = [];
   if (team?.leader) ids.push(team.leader._id || team.leader);
   for (const m of team?.members || []) {
-    if (m.user) ids.push(m.user._id || m.user);
+    if (!m) continue;
+    if (typeof m === "object" && m.user) ids.push(m.user._id || m.user);
+    else if (typeof m === "object" && m._id) ids.push(m._id);
+    else ids.push(m);
   }
-  return ids;
+  return [...new Set(ids.filter(Boolean).map(String))];
 };
 
 // =============================================
@@ -388,25 +391,19 @@ const getMentorWorkspace = async (hackathonId, user, roundId = null) => {
   const assignments = await JudgeAssignment.find(assignmentFilter)
     .populate({
       path: "team",
-      select: "teamName teamNumber leader members problemStatement",
+      select: "teamName teamNumber leader members problemStatement assignedProblem",
       populate: [
         { path: "leader", select: "name email" },
-        { path: "members.user", select: "name email" },
+        { path: "members", select: "name email preferredDomain skills" },
       ],
     })
     .lean();
 
   const teamIds = assignments.map((a) => a.team?._id).filter(Boolean);
 
-  const [submissions, reports, sessions, queries, feedbacks] = await Promise.all([
+  // Security isolation: mentor sees ONLY their assigned teams' submissions (never confidential unreleased scores from other teams)
+  const [submissions, sessions, queries, feedbacks] = await Promise.all([
     Submission.find({ hackathon: hackathonId, team: { $in: teamIds } }).lean(),
-    AIReport.find({
-      hackathon: hackathonId,
-      team: { $in: teamIds },
-      ...(round ? { reviewRound: round._id } : {}),
-    })
-      .select("team totalScore overallConfidence recommendation criterionScores executiveSummary improvementSuggestions status generatedAt")
-      .lean(),
     MentorshipSession.find({
       hackathon: hackathonId,
       ...(user.role !== "admin" ? { mentor: uid } : {}),
@@ -432,14 +429,12 @@ const getMentorWorkspace = async (hackathonId, user, roundId = null) => {
   ]);
 
   const subByTeam = new Map(submissions.map((s) => [String(s.team), s]));
-  const repByTeam = new Map(reports.map((r) => [String(r.team), r]));
 
   const assignedTeams = assignments
     .filter((a) => a.team)
     .map((a) => {
       const tid = String(a.team._id);
       const sub = subByTeam.get(tid) || null;
-      const rep = repByTeam.get(tid) || null;
       const openQueries = queries.filter((q) => String(q.team?._id || q.team) === tid && q.status === "open").length;
       const teamFeedbacks = feedbacks.filter((f) => String(f.team?._id || f.team) === tid);
       return {
@@ -456,7 +451,7 @@ const getMentorWorkspace = async (hackathonId, user, roundId = null) => {
               presentationFile: sub.presentationFile || null,
             }
           : null,
-        aiReport: rep,
+        aiReport: null,
         openQueries,
         feedbackCount: teamFeedbacks.length,
         latestFeedbackAt: teamFeedbacks[0]?.createdAt || null,
@@ -645,7 +640,7 @@ const verifyStudentTeam = async (hackathonId, userId) => {
   const team = await Team.findOne({
     hackathon: hackathonId,
     status: { $ne: "deleted" },
-    $or: [{ leader: userId }, { "members.user": userId }],
+    $or: [{ leader: userId }, { members: userId }, { "members._id": userId }, { "members.user": userId }],
   });
   if (!team) {
     const err = new Error("You are not a member of any team in this hackathon.");
@@ -778,9 +773,169 @@ const updateFollowUpActionProgress = async (feedbackId, actionId, user, { addres
   return fb;
 };
 
+/**
+ * Smart Random Mentor Allocation for Round 1 (preview or persist).
+ * Balances active teams across available Round 1 mentors by capacity & domain fit
+ * while preserving existing confirmed mentor assignments unless regenerate=true.
+ */
+const smartAllocateMentors = async (hackathonId, user, options = {}) => {
+  const hackathon = await verifyOrganizerAccess(hackathonId, user);
+  const round = await resolveRound1(hackathonId, options.roundId || null);
+  if (!round) {
+    const err = new Error("Round 1 not found for this hackathon.");
+    err.statusCode = 404;
+    throw err;
+  }
+
+  const preview = Boolean(options.preview);
+  const regenerate = Boolean(options.regenerate);
+
+  const User = require("../models/User");
+  const mentorIds = Array.isArray(options.mentorIds) && options.mentorIds.length > 0
+    ? options.mentorIds.map((j) => String(j?._id || j))
+    : (hackathon.assignedJudges || []).map((j) => String(j?._id || j));
+
+  if (mentorIds.length === 0) {
+    const err = new Error("No mentors/judges are added to this hackathon yet. Add mentors in Judges Management first.");
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const [teams, mentorUsers, existingAssignments] = await Promise.all([
+    Team.find({ hackathon: hackathonId, status: { $nin: ["deleted", "eliminated"] } })
+      .populate("assignedProblem", "title domain")
+      .select("teamName teamNumber assignedProblem problemStatement")
+      .lean(),
+    User.find({ _id: { $in: mentorIds } }).select("name email expertise").lean(),
+    JudgeAssignment.find({ hackathon: hackathonId, round: round._id, roleMode: "mentor" }).lean(),
+  ]);
+
+  if (teams.length === 0) {
+    const err = new Error("No active teams available for mentor allocation.");
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const loadByMentor = new Map();
+  const existingTeamIds = new Set();
+  for (const m of mentorUsers) {
+    loadByMentor.set(String(m._id), {
+      mentorId: String(m._id),
+      name: m.name,
+      email: m.email,
+      expertise: m.expertise || [],
+      capacity: Number(options.defaultCapacity || 8),
+      assignedCount: 0,
+      availabilityStatus: "available",
+    });
+  }
+
+  for (const a of existingAssignments) {
+    const mid = String(a.judge);
+    const meta = loadByMentor.get(mid);
+    if (meta) {
+      if (a.capacity) meta.capacity = a.capacity;
+      if (a.availabilityStatus) meta.availabilityStatus = a.availabilityStatus;
+      if (Array.isArray(a.expertise) && a.expertise.length > 0) meta.expertise = a.expertise;
+      if (!regenerate) {
+        meta.assignedCount += 1;
+        existingTeamIds.add(String(a.team));
+      }
+    }
+  }
+
+  const availableMentors = Array.from(loadByMentor.values()).filter(
+    (m) => m.availabilityStatus !== "unavailable"
+  );
+  if (availableMentors.length === 0) {
+    const err = new Error("All selected mentors are marked unavailable.");
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const targetTeams = regenerate
+    ? teams
+    : teams.filter((t) => !existingTeamIds.has(String(t._id)));
+
+  // Shuffle deterministically or randomize within load buckets for Smart Random Allocation
+  const shuffledTeams = [...targetTeams].sort(() => Math.random() - 0.5);
+  const proposals = [];
+  const skippedTeams = [];
+
+  for (const team of shuffledTeams) {
+    const teamDomain = String(team.assignedProblem?.domain || "").toLowerCase();
+    const candidates = availableMentors
+      .filter((m) => m.assignedCount < m.capacity)
+      .sort((a, b) => {
+        const aFit = teamDomain && (a.expertise || []).some((e) => teamDomain.includes(String(e).toLowerCase())) ? 0 : 1;
+        const bFit = teamDomain && (b.expertise || []).some((e) => teamDomain.includes(String(e).toLowerCase())) ? 0 : 1;
+        if (a.assignedCount !== b.assignedCount) return a.assignedCount - b.assignedCount;
+        return aFit - bFit;
+      });
+
+    if (candidates.length === 0) {
+      skippedTeams.push({ teamId: String(team._id), teamName: team.teamName, reason: "All mentors at capacity" });
+      continue;
+    }
+
+    const picked = candidates[0];
+    picked.assignedCount += 1;
+    proposals.push({
+      teamId: String(team._id),
+      teamName: team.teamName,
+      teamNumber: team.teamNumber,
+      mentorId: picked.mentorId,
+      mentorName: picked.name,
+      mentorEmail: picked.email,
+      roleMode: "mentor",
+    });
+  }
+
+  if (preview) {
+    return {
+      previewOnly: true,
+      roundId: String(round._id),
+      preservedCount: regenerate ? 0 : existingTeamIds.size,
+      proposals,
+      skippedTeams,
+      mentorDistribution: availableMentors,
+    };
+  }
+
+  if (regenerate) {
+    await JudgeAssignment.deleteMany({ hackathon: hackathonId, round: round._id, roleMode: "mentor" });
+  }
+
+  const created = [];
+  for (const prop of proposals) {
+    const doc = await assignMentorToTeam(hackathonId, user, {
+      mentorId: prop.mentorId,
+      teamId: prop.teamId,
+      roundId: round._id,
+    });
+    created.push(doc);
+  }
+
+  await logAudit(hackathonId, round._id, user._id, "MENTOR_SMART_ALLOCATED", {
+    assignedCount: created.length,
+    preservedCount: regenerate ? 0 : existingTeamIds.size,
+    regenerate,
+  });
+
+  return {
+    previewOnly: false,
+    roundId: String(round._id),
+    preservedCount: regenerate ? 0 : existingTeamIds.size,
+    assignedCount: created.length,
+    proposals,
+    skippedTeams,
+  };
+};
+
 module.exports = {
   getOrganizerMentorshipOverview,
   assignMentorToTeam,
+  smartAllocateMentors,
   updateMentorSettings,
   removeMentorAssignment,
   getMentorWorkspace,

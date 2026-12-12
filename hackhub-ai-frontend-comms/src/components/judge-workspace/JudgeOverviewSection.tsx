@@ -23,6 +23,7 @@ import type { JudgeWorkspaceSection } from "./JudgeWorkspaceSidebar";
 interface JudgeOverviewSectionProps {
   hackathon: Hackathon;
   activeRound?: ReviewRound | null;
+  roundRole?: "mentor" | "judge" | "jury";
   counts?: {
     assignedTeams: number;
     finalizedJudgments: number;
@@ -36,6 +37,7 @@ interface JudgeOverviewSectionProps {
 export function JudgeOverviewSection({
   hackathon,
   activeRound,
+  roundRole = "judge",
   counts,
   onNavigateSection,
 }: JudgeOverviewSectionProps) {
@@ -79,26 +81,55 @@ export function JudgeOverviewSection({
 
         {/* Quick action strip */}
         <div className="mt-6 flex flex-wrap items-center gap-3 pt-4 border-t-2 border-[var(--hackhub-ink)]/10">
-          <Button
-            className="gap-2 font-bold bg-[var(--hackhub-ink)] hover:bg-[var(--hackhub-ink)]/90 text-white shadow-[0_3px_0_var(--hackhub-ink)]"
-            onClick={() => onNavigateSection("submissions")}
-          >
-            <Users className="h-4 w-4" /> Review Assigned Submissions
-          </Button>
-          <Button
-            variant="outline"
-            className="gap-2 font-bold border-2 border-[var(--hackhub-ink)] shadow-[0_2px_0_var(--hackhub-ink)]"
-            onClick={() => onNavigateSection("ai-evaluation")}
-          >
-            <Sparkles className="h-4 w-4 text-purple-600" /> AI Evaluation Agent
-          </Button>
-          <Button
-            variant="outline"
-            className="gap-2 font-bold border-2 border-[var(--hackhub-ink)] shadow-[0_2px_0_var(--hackhub-ink)]"
-            onClick={() => onNavigateSection("scoring")}
-          >
-            <Gavel className="h-4 w-4 text-[var(--hackhub-orange)]" /> Enter Judgment Scores
-          </Button>
+          {roundRole === "mentor" ? (
+            <>
+              <Button
+                className="gap-2 font-bold bg-[#0284C7] hover:bg-[#0369A1] text-white shadow-[0_3px_0_var(--hackhub-ink)]"
+                onClick={() => onNavigateSection("mentor-teams")}
+              >
+                <Users className="h-4 w-4" /> View Mentored Teams
+              </Button>
+              <Button
+                variant="outline"
+                className="gap-2 font-bold border-2 border-[var(--hackhub-ink)] shadow-[0_2px_0_var(--hackhub-ink)]"
+                onClick={() => onNavigateSection("mentor-queries")}
+              >
+                Answer Team Queries
+              </Button>
+              <Button
+                variant="outline"
+                className="gap-2 font-bold border-2 border-[var(--hackhub-ink)] shadow-[0_2px_0_var(--hackhub-ink)]"
+                onClick={() => onNavigateSection("mentor-feedback")}
+              >
+                Record Guidance &amp; Feedback
+              </Button>
+            </>
+          ) : (
+            <>
+              <Button
+                className="gap-2 font-bold bg-[var(--hackhub-ink)] hover:bg-[var(--hackhub-ink)]/90 text-white shadow-[0_3px_0_var(--hackhub-ink)]"
+                onClick={() => onNavigateSection("submissions")}
+              >
+                <Users className="h-4 w-4" />
+                {roundRole === "jury" ? "Review Assigned Finalists" : "Review Assigned Submissions"}
+              </Button>
+              <Button
+                variant="outline"
+                className="gap-2 font-bold border-2 border-[var(--hackhub-ink)] shadow-[0_2px_0_var(--hackhub-ink)]"
+                onClick={() => onNavigateSection("scoring")}
+              >
+                <Gavel className="h-4 w-4 text-[var(--hackhub-orange)]" />
+                {roundRole === "jury" ? "Submit Final Jury Scores" : "Enter Evaluation Scores"}
+              </Button>
+              <Button
+                variant="outline"
+                className="gap-2 font-bold border-2 border-[var(--hackhub-ink)] shadow-[0_2px_0_var(--hackhub-ink)]"
+                onClick={() => onNavigateSection("rounds")}
+              >
+                <Layers className="h-4 w-4 text-purple-600" /> View Evaluation Criteria
+              </Button>
+            </>
+          )}
         </div>
       </div>
 

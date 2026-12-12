@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import {
   Users,
   Calendar,
@@ -30,9 +30,11 @@ import { useToast } from "@/hooks/useToast";
 export function JudgeMentorshipSection({
   hackathonId,
   roundId,
+  externalTab,
 }: {
   hackathonId: string;
   roundId?: string;
+  externalTab?: "teams" | "sessions" | "queries" | "feedback" | "history";
 }) {
   const { toast } = useToast();
   const { data, isLoading, refetch } = useMentorWorkspace(hackathonId, roundId);
@@ -41,7 +43,15 @@ export function JudgeMentorshipSection({
   const replyQueryMut = useReplyToMentorQuery();
   const recordFeedbackMut = useRecordMentorFeedback(hackathonId);
 
-  const [tab, setTab] = useState<"teams" | "sessions" | "queries" | "feedback">("teams");
+  const [tab, setTab] = useState<"teams" | "sessions" | "queries" | "feedback" | "history">(
+    externalTab || "teams"
+  );
+
+  useEffect(() => {
+    if (externalTab) {
+      setTab(externalTab);
+    }
+  }, [externalTab]);
   const [selectedTeamId, setSelectedTeamId] = useState<string>("");
 
   // Session form
@@ -179,10 +189,11 @@ export function JudgeMentorshipSection({
 
         <div className="mt-4 pt-3 border-t border-[#0284C7]/20 flex flex-wrap gap-2">
           {[
-            { id: "teams", label: "Assigned Teams & AI Summaries", icon: Users },
+            { id: "teams", label: "Assigned Teams & Project Summaries", icon: Users },
             { id: "sessions", label: `Sessions (${sessions.length})`, icon: Calendar },
             { id: "queries", label: `Ask a Mentor Inbox (${queries.filter((q) => q.status === "open").length})`, icon: MessageSquare },
             { id: "feedback", label: `Feedback & Progress (${feedbacks.length})`, icon: Sparkles },
+            { id: "history", label: "Mentorship History", icon: CheckCircle2 },
           ].map((t) => {
             const Icon = t.icon;
             const active = tab === t.id;
@@ -534,6 +545,53 @@ export function JudgeMentorshipSection({
                     );
                   })}
                   {feedbacks.length === 0 && <p className="text-slate-500">No feedback logged yet.</p>}
+                </div>
+              </Card>
+            </div>
+          )}
+
+          {tab === "history" && (
+            <div className="space-y-4 text-xs">
+              <Card className="p-5 space-y-3">
+                <h3 className="text-base font-bold text-[#1F2937]">
+                  Completed Mentorship History &amp; Answered Queries
+                </h3>
+                <p className="text-slate-500">
+                  Historical log of non-scoring guidance sessions, Q&amp;A replies, and team action progress.
+                </p>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-1">
+                  <div className="space-y-2">
+                    <p className="font-bold text-[#1F2937] uppercase text-[11px]">Past Sessions</p>
+                    {sessions.filter((s) => s.status === "completed").length === 0 ? (
+                      <p className="text-slate-500">No completed sessions recorded yet.</p>
+                    ) : (
+                      sessions
+                        .filter((s) => s.status === "completed")
+                        .map((s) => (
+                          <div key={s._id} className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-1">
+                            <p className="font-bold text-[#1F2937]">{s.title}</p>
+                            <p className="text-[11px] text-slate-500">{formatDate(s.scheduledAt)}</p>
+                            {s.summaryNotes && <p className="text-slate-700">{s.summaryNotes}</p>}
+                          </div>
+                        ))
+                    )}
+                  </div>
+                  <div className="space-y-2">
+                    <p className="font-bold text-[#1F2937] uppercase text-[11px]">Answered Team Queries</p>
+                    {queries.filter((q) => q.status !== "open").length === 0 ? (
+                      <p className="text-slate-500">No answered queries yet.</p>
+                    ) : (
+                      queries
+                        .filter((q) => q.status !== "open")
+                        .map((q) => (
+                          <div key={q._id} className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-1">
+                            <p className="font-bold text-[#1F2937]">{q.subject}</p>
+                            <p className="text-slate-600">Q: {q.question}</p>
+                            <p className="text-emerald-700 font-medium">Reply: {q.response}</p>
+                          </div>
+                        ))
+                    )}
+                  </div>
                 </div>
               </Card>
             </div>

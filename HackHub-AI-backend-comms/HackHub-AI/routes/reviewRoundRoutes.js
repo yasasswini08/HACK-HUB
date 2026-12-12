@@ -40,6 +40,8 @@ const {
   stopRound,
   getRoundTimer,
   autoAssignJudges,
+  getRoundAllocations,
+  getMyRoleContext,
   getJudgeCalibration,
   getRoundRankings,
   explainWhyNotFinalist,
@@ -109,6 +111,20 @@ router.get(
   "/:hackathonId/timeline",
   protect,
   getHackathonLifecycleTimeline
+);
+
+router.get(
+  "/:hackathonId/my-role-context",
+  protect,
+  authorize("judge", "organizer", "admin"),
+  getMyRoleContext
+);
+
+router.get(
+  "/:hackathonId/:roundId/allocations",
+  protect,
+  authorize("organizer", "admin"),
+  getRoundAllocations
 );
 
 

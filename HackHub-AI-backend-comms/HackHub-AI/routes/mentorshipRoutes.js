@@ -9,6 +9,7 @@ const { authorize } = require("../middleware/roleMiddleware");
 const {
   getOrganizerOverview,
   assignMentor,
+  smartAllocate,
   updateMentorSettings,
   removeMentorAssignment,
   getMentorWorkspace,
@@ -24,6 +25,7 @@ const {
 // Organizer routes
 router.get("/:hackathonId/organizer/overview", protect, authorize("organizer", "admin"), getOrganizerOverview);
 router.post("/:hackathonId/organizer/assign", protect, authorize("organizer", "admin"), assignMentor);
+router.post("/:hackathonId/organizer/smart-allocate", protect, authorize("organizer", "admin"), smartAllocate);
 router.patch("/:hackathonId/organizer/mentors/:mentorId", protect, authorize("organizer", "admin"), updateMentorSettings);
 router.delete("/:hackathonId/organizer/assignments/:assignmentId", protect, authorize("organizer", "admin"), removeMentorAssignment);
 

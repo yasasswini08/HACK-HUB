@@ -464,7 +464,7 @@ async function main() {
       await new Promise((r) => setTimeout(r, 20));
       assert.strictEqual(round1.submissionStatus, "closed");
       assert.strictEqual(round1.status, "active");
-      assert.strictEqual(round1.lifecycleState, "evaluating");
+      assert.strictEqual(round1.lifecycleState, "closed");
       assert(round1.roundClosedNotifiedAt, "roundClosedNotifiedAt idempotency timestamp must be set");
 
       const afterFirstSweep = notifList.length;

@@ -302,15 +302,14 @@ const createDraftJudgment = async (hackathonId, data, judgeId) => {
 
   const reviewRound = await verifyActiveReviewRound(hackathon, { roundId, roundNumber });
 
-  // Verify round-specific judge assignment if configured
-  if (reviewRound.assignedJudges && reviewRound.assignedJudges.length > 0) {
-    const isAssigned = reviewRound.assignedJudges.some((j) => j.toString() === judgeId.toString());
-    if (!isAssigned) {
-      const err = new Error("You are not assigned to evaluate this specific round.");
-      err.statusCode = 403;
-      throw err;
-    }
-  }
+  // Enforce Round 1 Mentor lockout, COI, and per-round team assignment
+  const { assertUserCanEvaluateRoundAndTeam } = require("./roundRoleService");
+  await assertUserCanEvaluateRoundAndTeam({
+    hackathonId,
+    round: reviewRound,
+    teamId,
+    userOrId: { _id: judgeId, role: "judge" },
+  });
 
   // ──────────────────────────────────────────
   // GUARD 3: Team exists + eligible submission + qualification
@@ -426,6 +425,15 @@ const updateDraftJudgment = async (
     throw err;
   }
 
+  const targetRound = await ReviewRound.findById(judgment.reviewRound);
+  const { assertUserCanEvaluateRoundAndTeam } = require("./roundRoleService");
+  await assertUserCanEvaluateRoundAndTeam({
+    hackathonId,
+    round: targetRound,
+    teamId: judgment.team,
+    userOrId: { _id: judgeId, role: "judge" },
+  });
+
   // ──────────────────────────────────────────
   // GUARD 3: Must be draft to edit
   // ──────────────────────────────────────────
@@ -498,6 +506,15 @@ const finalizeJudgment = async (hackathonId, judgmentId, judgeId) => {
     err.statusCode = 404;
     throw err;
   }
+
+  const targetRound = await ReviewRound.findById(judgment.reviewRound);
+  const { assertUserCanEvaluateRoundAndTeam } = require("./roundRoleService");
+  await assertUserCanEvaluateRoundAndTeam({
+    hackathonId,
+    round: targetRound,
+    teamId: judgment.team,
+    userOrId: { _id: judgeId, role: "judge" },
+  });
 
   // ──────────────────────────────────────────
   // GUARD 3: Must be draft to finalize

@@ -6,8 +6,10 @@ import { ErrorState } from "@/components/ui/ErrorState";
 import { Button } from "@/components/ui/Button";
 import { useAuth } from "@/hooks/useAuth";
 import { useHackathon } from "@/hooks/useHackathons";
-import { useReviewRounds } from "@/hooks/useReviewRounds";
+import { useReviewRounds, useMyRoleContext } from "@/hooks/useReviewRounds";
 import { useJudgmentsForRound } from "@/hooks/useJudgments";
+import { useMyRoundEvaluationScores } from "@/hooks/useEvaluationScores";
+import { useMentorWorkspace } from "@/hooks/useMentorship";
 import { useHackathonTeams } from "@/hooks/useTeams";
 import { useLeaderboard } from "@/hooks/useAIReports";
 import { useOpenThread } from "@/hooks/useConversations";
@@ -21,7 +23,6 @@ import {
 import { JudgeOverviewSection } from "@/components/judge-workspace/JudgeOverviewSection";
 import { JudgeMentorshipSection } from "@/components/judge-workspace/JudgeMentorshipSection";
 import { JudgeSubmissionsSection } from "@/components/judge-workspace/JudgeSubmissionsSection";
-import { JudgeAIEvaluationSection } from "@/components/judge-workspace/JudgeAIEvaluationSection";
 import { JudgeScoringSection } from "@/components/judge-workspace/JudgeScoringSection";
 import { JudgeResultsSection } from "@/components/judge-workspace/JudgeResultsSection";
 import { JudgeProblemsSection } from "@/components/judge-workspace/JudgeProblemsSection";
@@ -38,6 +39,11 @@ export function JudgeHackathonWorkspace() {
   const validSections: JudgeWorkspaceSection[] = [
     "overview",
     "mentorship",
+    "mentor-teams",
+    "mentor-queries",
+    "mentor-sessions",
+    "mentor-feedback",
+    "mentor-history",
     "submissions",
     "ai-evaluation",
     "scoring",
@@ -49,7 +55,7 @@ export function JudgeHackathonWorkspace() {
   const initialSection: JudgeWorkspaceSection =
     section && validSections.includes(section as JudgeWorkspaceSection)
       ? (section as JudgeWorkspaceSection)
-      : "scoring";
+      : "overview";
 
   const [activeSection, setActiveSection] = useState<JudgeWorkspaceSection>(initialSection);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -76,12 +82,15 @@ export function JudgeHackathonWorkspace() {
   // Queries
   const { data: hackathonData, isLoading, isError, error, refetch } = useHackathon(id);
   const { data: roundsData } = useReviewRounds(id);
+  const { data: roleContextData } = useMyRoleContext(id);
   const { data: teamsData } = useHackathonTeams(id);
   const { data: leaderboardData } = useLeaderboard(id);
+  const { data: mentorWorkspaceData } = useMentorWorkspace(id);
   const { organizerJudge: messageOrgMut } = useOpenThread();
 
   // Find round objects
   const reviewRounds = roundsData?.reviewRounds || [];
+  const roleContext = roleContextData?.roleContext;
   const activeRound =
     reviewRounds.find((r) => r.status === "active") ||
     reviewRounds[0] ||
@@ -97,8 +106,44 @@ export function JudgeHackathonWorkspace() {
   const selectedRound =
     reviewRounds.find((r) => r.roundNumber === selectedRoundNumber) || null;
 
-  // Query round-scoped judgments for the currently selected round
-  const { data: judgmentsData, refetch: refetchJudgments } = useJudgmentsForRound(
+  const roundRoleEntry =
+    roleContext?.rounds?.find((rc) => rc.roundNumber === selectedRoundNumber) || null;
+
+  const roundRole: "mentor" | "judge" | "jury" =
+    roundRoleEntry?.effectiveRole === "mentor" ||
+    roundRoleEntry?.roundPolicy?.isRound1MentorOnly ||
+    selectedRoundNumber === 1
+      ? "mentor"
+      : roundRoleEntry?.effectiveRole === "jury" || roundRoleEntry?.roundPolicy?.isFinalJury
+      ? "jury"
+      : "judge";
+
+  const assignedTeamIds = roundRoleEntry?.assignedTeamIds;
+  const conflictTeamIds = roundRoleEntry?.conflictTeamIds || roleContext?.mentorTeamIds || [];
+  const isStrictAssigned =
+    roundRole === "mentor" ||
+    (Array.isArray(assignedTeamIds) && assignedTeamIds.length > 0);
+
+  // Guard Round 1 mentors away from scoring/ai-evaluation/results into mentorship
+  useEffect(() => {
+    if (
+      roundRole === "mentor" &&
+      (activeSection === "scoring" ||
+        activeSection === "ai-evaluation" ||
+        activeSection === "results" ||
+        activeSection === "submissions")
+    ) {
+      setActiveSection("mentor-teams");
+    } else if (roundRole !== "mentor" && activeSection.startsWith("mentor")) {
+      setActiveSection("overview");
+    } else if (activeSection === "ai-evaluation") {
+      setActiveSection("overview");
+    }
+  }, [roundRole, activeSection]);
+
+  // Query round-scoped independent scores + fallback judgments for currently selected round
+  const { data: myRoundScoresData } = useMyRoundEvaluationScores(id, selectedRound?._id);
+  const { data: judgmentsData } = useJudgmentsForRound(
     id,
     selectedRound?._id,
     selectedRoundNumber
@@ -189,17 +234,33 @@ export function JudgeHackathonWorkspace() {
     );
   }
 
-  // Filter eligible teams for this selected round
+  // Filter eligible teams for this selected round respecting assignments & COI
   const allAssignedTeams = teamsData?.teams || [];
   const eligibleTeams = allAssignedTeams.filter((t) => {
     if (t.status === "eliminated") return false;
-    return (t.currentQualifiedRound || 1) >= selectedRoundNumber;
+    if ((t.currentQualifiedRound || 1) < selectedRoundNumber) return false;
+    if (conflictTeamIds.includes(t._id)) return false;
+    if (isStrictAssigned && Array.isArray(assignedTeamIds)) {
+      return assignedTeamIds.includes(t._id);
+    }
+    return true;
   });
 
+  const mentorTeamsCount = mentorWorkspaceData?.assignedTeams?.length ?? eligibleTeams.length;
+  const openQueriesCount =
+    (mentorWorkspaceData?.queries || []).filter((q) => q.status === "open").length || 0;
+
   const totalAssignedTeams = allAssignedTeams.length;
-  const eligibleCount = eligibleTeams.length;
-  const finalizedJudgments = (judgmentsData?.judgments || []).filter((j) => j.status === "finalized").length;
-  const draftJudgments = (judgmentsData?.judgments || []).filter((j) => j.status === "draft").length;
+  const eligibleCount = roundRole === "mentor" ? mentorTeamsCount : eligibleTeams.length;
+  const myRoundScores = myRoundScoresData?.evaluations || [];
+  const finalizedJudgments =
+    selectedRoundNumber > 1
+      ? myRoundScores.filter((s) => s.status === "submitted").length
+      : (judgmentsData?.judgments || []).filter((j) => j.status === "finalized").length;
+  const draftJudgments =
+    selectedRoundNumber > 1
+      ? myRoundScores.filter((s) => s.status === "draft").length
+      : (judgmentsData?.judgments || []).filter((j) => j.status === "draft").length;
   const pendingJudgments = Math.max(0, eligibleCount - finalizedJudgments);
   const aiReportsCount = leaderboardData?.rankings?.length ?? 0;
 
@@ -212,46 +273,16 @@ export function JudgeHackathonWorkspace() {
     aiReportsCount,
   };
 
-  // Canonical 3 Hackathon Rounds Configuration
+  // Dynamic Rounds Configuration from Database (2, 3, or N rounds)
   const r1Obj = reviewRounds.find((r) => r.roundNumber === 1);
-  const r2Obj = reviewRounds.find((r) => r.roundNumber === 2);
-  const r3Obj = reviewRounds.find((r) => r.roundNumber === 3);
-
-  const roundNavigationOptions = [
-    {
-      roundNumber: 1,
-      badgeText: "R1",
-      title: "Round 1 — Idea Evaluation",
-      shortTitle: "Round 1 — Idea",
-      description: r1Obj?.description || "Initial concept, problem statement, solution novelty, and innovation review.",
-      status: r1Obj?.status || "active",
-      statusLabel: r1Obj?.status === "active" ? "Active" : r1Obj?.status === "completed" ? "Completed" : "Open",
-      roundObj: r1Obj,
-    },
-    {
-      roundNumber: 2,
-      badgeText: "R2",
-      title: "Round 2 — Model Development Evaluation",
-      shortTitle: "Round 2 — Model",
-      description: r2Obj?.description || "Technical implementation, model/prototype architecture, and code evaluation.",
-      status: r2Obj?.status || "locked",
-      statusLabel: r2Obj?.status === "active" ? "Active" : r2Obj?.status === "completed" ? "Completed" : "Locked / Upcoming",
-      roundObj: r2Obj,
-    },
-    {
-      roundNumber: 3,
-      badgeText: "R3",
-      title: "Round 3 — Final Integration & Demo Evaluation",
-      shortTitle: "Round 3 — Demo",
-      description: r3Obj?.description || "Full-stack integration, live deployment, presentation, and final demo evaluation.",
-      status: r3Obj?.status || "locked",
-      statusLabel: r3Obj?.status === "active" ? "Active" : r3Obj?.status === "completed" ? "Completed" : "Locked / Upcoming",
-      roundObj: r3Obj,
-    },
-  ];
-
-  const currentRoundOption =
-    roundNavigationOptions.find((r) => r.roundNumber === selectedRoundNumber) || roundNavigationOptions[0];
+  const roundNavigationOptions = reviewRounds.map((r) => ({
+    roundNumber: r.roundNumber,
+    badgeText: `R${r.roundNumber}`,
+    title: `Round ${r.roundNumber} — ${r.title}`,
+    shortTitle: `R${r.roundNumber} — ${r.title}`,
+    status: r.status,
+    roundObj: r,
+  }));
 
   return (
     <div className="min-h-screen flex flex-col bg-[#fbf9f5]">
@@ -259,6 +290,7 @@ export function JudgeHackathonWorkspace() {
       <JudgeWorkspaceNavbar
         hackathon={hackathon}
         activeRound={selectedRound || activeRound}
+        roundRole={roundRole}
         onOpenMobileMenu={() => setMobileMenuOpen(true)}
         onMessageOrganizer={handleMessageOrganizer}
         isMessagingOrganizer={messageOrgMut.isPending}
@@ -271,6 +303,8 @@ export function JudgeHackathonWorkspace() {
           activeSection={activeSection}
           onSelectSection={handleSelectSection}
           hackathon={hackathon}
+          roundRole={roundRole}
+          openQueriesCount={openQueriesCount}
           counts={counts}
           mobileOpen={mobileMenuOpen}
           onCloseMobile={() => setMobileMenuOpen(false)}
@@ -278,20 +312,72 @@ export function JudgeHackathonWorkspace() {
 
         {/* Dynamic Workspace Content */}
         <main className="flex-1 overflow-y-auto p-3.5 sm:p-5 lg:p-6 bg-[#fbf9f5]">
-          <div className="mx-auto max-w-7xl">
+          <div className="mx-auto max-w-7xl space-y-4">
+            {/* Dynamic Round Role Switcher */}
+            {roundNavigationOptions.length > 1 && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border-2 border-[var(--hackhub-ink)]/15 bg-white px-4 py-2.5 shadow-2xs">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 mr-1">
+                    Active Round Context:
+                  </span>
+                  {roundNavigationOptions.map((opt) => {
+                    const active = opt.roundNumber === selectedRoundNumber;
+                    return (
+                      <button
+                        key={opt.roundNumber}
+                        type="button"
+                        onClick={() => setSelectedRoundNumber(opt.roundNumber)}
+                        className={`px-3 py-1 rounded-lg text-xs font-bold border transition-all ${
+                          active
+                            ? "bg-[#FF6534] text-white border-[var(--hackhub-ink)] shadow-2xs"
+                            : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100"
+                        }`}
+                      >
+                        {opt.title}
+                      </button>
+                    );
+                  })}
+                </div>
+                <span className="text-[11px] font-bold text-[#0284C7]">
+                  {roundRole === "mentor"
+                    ? "Mode: Round 1 Mentor (Non-Scoring)"
+                    : roundRole === "jury"
+                    ? "Mode: Independent Final Jury"
+                    : "Mode: Round Evaluator (Judge)"}
+                </span>
+              </div>
+            )}
+
             {activeSection === "overview" && (
               <JudgeOverviewSection
                 hackathon={hackathon}
                 activeRound={selectedRound || activeRound}
+                roundRole={roundRole}
                 counts={counts}
                 onNavigateSection={handleSelectSection}
               />
             )}
 
-            {activeSection === "mentorship" && (
+            {(activeSection === "mentorship" ||
+              activeSection === "mentor-teams" ||
+              activeSection === "mentor-queries" ||
+              activeSection === "mentor-sessions" ||
+              activeSection === "mentor-feedback" ||
+              activeSection === "mentor-history") && (
               <JudgeMentorshipSection
                 hackathonId={hackathon._id}
                 roundId={r1Obj?._id}
+                externalTab={
+                  activeSection === "mentor-queries"
+                    ? "queries"
+                    : activeSection === "mentor-sessions"
+                    ? "sessions"
+                    : activeSection === "mentor-feedback"
+                    ? "feedback"
+                    : activeSection === "mentor-history"
+                    ? "history"
+                    : "teams"
+                }
               />
             )}
 
@@ -300,6 +386,10 @@ export function JudgeHackathonWorkspace() {
                 hackathonId={hackathon._id}
                 selectedRoundNumber={selectedRoundNumber}
                 selectedRound={selectedRound}
+                assignedTeamIds={assignedTeamIds}
+                conflictTeamIds={conflictTeamIds}
+                roundRole={roundRole}
+                isStrictAssigned={isStrictAssigned}
                 onSelectTeamForScoring={(team) => {
                   setSelectedTeamId(team._id);
                   setScoringInitialTab("submission");
@@ -312,21 +402,10 @@ export function JudgeHackathonWorkspace() {
                 }}
                 onSelectTeamForAI={(team) => {
                   setSelectedTeamId(team._id);
-                  handleSelectSection("ai-evaluation");
-                }}
-                onOpenScreeningModal={(team) => setScreeningTeam(team)}
-              />
-            )}
-
-            {activeSection === "ai-evaluation" && (
-              <JudgeAIEvaluationSection
-                hackathonId={hackathon._id}
-                selectedTeamId={selectedTeamId}
-                onSelectTeam={(tId) => setSelectedTeamId(tId)}
-                onProceedToScoring={(team) => {
-                  setSelectedTeamId(team._id);
+                  setScoringInitialTab("ai");
                   handleSelectSection("scoring");
                 }}
+                onOpenScreeningModal={(team) => setScreeningTeam(team)}
               />
             )}
 
@@ -339,10 +418,14 @@ export function JudgeHackathonWorkspace() {
                 selectedTeamId={selectedTeamId}
                 onSelectTeam={(tId) => setSelectedTeamId(tId)}
                 initialTab={scoringInitialTab}
+                assignedTeamIds={assignedTeamIds}
+                conflictTeamIds={conflictTeamIds}
+                roundRole={roundRole}
+                isStrictAssigned={isStrictAssigned}
               />
             )}
 
-            {activeSection === "results" && (
+            {activeSection === "results" && roundRole !== "jury" && (
               <JudgeResultsSection
                 hackathonId={hackathon._id}
                 onNavigateToScoring={(team) => {
@@ -361,6 +444,7 @@ export function JudgeHackathonWorkspace() {
                 hackathonId={hackathon._id}
                 maxRounds={hackathon.numberOfRounds}
                 createdRounds={hackathon.reviewRoundsCreated}
+                readOnly={true}
               />
             )}
           </div>

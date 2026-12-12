@@ -48,6 +48,7 @@ interface JudgeAIEvaluationSectionProps {
   selectedTeamId?: string | null;
   onSelectTeam: (teamId: string) => void;
   onProceedToScoring: (team: any) => void;
+  allowTrigger?: boolean;
 }
 
 type EvalTab = "overview" | "problem" | "code" | "ui" | "originality" | "sandbox" | "findings";
@@ -57,6 +58,7 @@ export function JudgeAIEvaluationSection({
   selectedTeamId,
   onSelectTeam,
   onProceedToScoring,
+  allowTrigger = false,
 }: JudgeAIEvaluationSectionProps) {
   const { toast } = useToast();
   const { data: teamsData, isLoading: teamsLoading } = useHackathonTeams(hackathonId);
@@ -173,17 +175,19 @@ export function JudgeAIEvaluationSection({
           </p>
         </div>
 
-        {/* Batch action */}
-        <Button
-          size="sm"
-          variant="outline"
-          className="font-bold border-2 border-[var(--hackhub-ink)] shadow-[0_2px_0_var(--hackhub-ink)] hover:bg-purple-50 shrink-0"
-          onClick={handleBatchGenerate}
-          loading={batchMut.isPending}
-        >
-          <Sparkles className="h-3.5 w-3.5 text-purple-600 mr-1.5" />
-          Batch Evaluate All Teams
-        </Button>
+        {/* Batch action (Organizer only) */}
+        {allowTrigger && (
+          <Button
+            size="sm"
+            variant="outline"
+            className="font-bold border-2 border-[var(--hackhub-ink)] shadow-[0_2px_0_var(--hackhub-ink)] hover:bg-purple-50 shrink-0"
+            onClick={handleBatchGenerate}
+            loading={batchMut.isPending}
+          >
+            <Sparkles className="h-3.5 w-3.5 text-purple-600 mr-1.5" />
+            Batch Evaluate All Teams
+          </Button>
+        )}
       </div>
 
       {/* Main Split */}
@@ -243,14 +247,16 @@ export function JudgeAIEvaluationSection({
                   </h3>
                 </div>
                 <div className="flex items-center gap-2">
-                  {report ? (
-                    <Button size="sm" variant="outline" className="gap-1.5 font-bold border-2 border-[var(--hackhub-ink)] shadow-[0_2px_0_var(--hackhub-ink)] hover:bg-slate-50" onClick={handleRegenerate} loading={regenMut.isPending}>
-                      <RefreshCw className="h-3.5 w-3.5" /> Re-run Agents
-                    </Button>
-                  ) : (
-                    <Button size="sm" className="gap-1.5 font-bold bg-purple-600 hover:bg-purple-700 text-white shadow-[0_3px_0_var(--hackhub-ink)]" onClick={handleGenerate} loading={generateMut.isPending}>
-                      <Sparkles className="h-3.5 w-3.5" /> Run AI Verification
-                    </Button>
+                  {allowTrigger && (
+                    report ? (
+                      <Button size="sm" variant="outline" className="gap-1.5 font-bold border-2 border-[var(--hackhub-ink)] shadow-[0_2px_0_var(--hackhub-ink)] hover:bg-slate-50" onClick={handleRegenerate} loading={regenMut.isPending}>
+                        <RefreshCw className="h-3.5 w-3.5" /> Re-run Agents
+                      </Button>
+                    ) : (
+                      <Button size="sm" className="gap-1.5 font-bold bg-purple-600 hover:bg-purple-700 text-white shadow-[0_3px_0_var(--hackhub-ink)]" onClick={handleGenerate} loading={generateMut.isPending}>
+                        <Sparkles className="h-3.5 w-3.5" /> Run AI Verification
+                      </Button>
+                    )
                   )}
                   <Button size="sm" className="gap-1.5 font-bold bg-[var(--hackhub-ink)] hover:bg-[var(--hackhub-ink)]/90 text-white shadow-[0_3px_0_var(--hackhub-ink)]" onClick={() => onProceedToScoring(activeTeam)}>
                     Proceed to Scoring <ArrowRight className="h-3.5 w-3.5" />
@@ -430,7 +436,9 @@ export function JudgeAIEvaluationSection({
                   <Sparkles className="h-8 w-8 text-purple-400 mx-auto" />
                   <h4 className="text-base font-bold text-[var(--hackhub-ink)]">No AI Evaluation Generated Yet</h4>
                   <p className="text-xs text-[var(--hackhub-ink)]/60 max-w-sm mx-auto">
-                    Click "Run AI Verification" above to analyze this team's repository with three specialized agents.
+                    {allowTrigger
+                      ? 'Click "Run AI Verification" above to analyze this team\'s repository with three specialized agents.'
+                      : "AI verification is initiated exclusively by the Organizer. Once run, results appear here as read-only advisory evidence."}
                   </p>
                 </div>
               )}

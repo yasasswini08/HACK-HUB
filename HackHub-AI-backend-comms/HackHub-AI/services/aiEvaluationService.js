@@ -1163,6 +1163,12 @@ const generateAIReport = async (hackathonId, teamId, judgeId, options = {}) => {
   // ──────────────────────────────────────────
   const reviewRound = await verifyActiveReviewRound(hackathon, options);
 
+  // Role-separation guard: Round 1 AI evaluation is controlled exclusively by Organizer/Admin
+  if (Number(reviewRound.roundNumber || 1) === 1 || reviewRound.roundType === "preliminary") {
+    const { assertOrganizerCanControlAI } = require("./roundRoleService");
+    await assertOrganizerCanControlAI(hackathonId, reviewRound, judgeId);
+  }
+
   // ──────────────────────────────────────────
   // GUARD 3: Team must exist in this hackathon
   // ──────────────────────────────────────────
@@ -1507,6 +1513,12 @@ const generateAllAIReports = async (hackathonId, judgeId, options = {}) => {
   // GUARD 2: Active round (or explicit round option)
   const reviewRound = await verifyActiveReviewRound(hackathon, options);
 
+  // Role-separation guard: Round 1 AI evaluation is controlled exclusively by Organizer/Admin
+  if (Number(reviewRound.roundNumber || 1) === 1 || reviewRound.roundType === "preliminary") {
+    const { assertOrganizerCanControlAI } = require("./roundRoleService");
+    await assertOrganizerCanControlAI(hackathonId, reviewRound, judgeId);
+  }
+
   // ── Find all teams in this hackathon ───────
   const teams = await Team.find({
     hackathon: hackathonId,
@@ -1649,6 +1661,12 @@ const regenerateAIReport = async (hackathonId, teamId, judgeId, options = {}) =>
 
   // GUARD 2: Active round (with round options support)
   const reviewRound = await verifyActiveReviewRound(hackathon, options);
+
+  // Role-separation guard: Round 1 AI regeneration is controlled exclusively by Organizer/Admin
+  if (Number(reviewRound.roundNumber || 1) === 1 || reviewRound.roundType === "preliminary") {
+    const { assertOrganizerCanControlAI } = require("./roundRoleService");
+    await assertOrganizerCanControlAI(hackathonId, reviewRound, judgeId);
+  }
 
   // GUARD 3: Team exists
   const team = await Team.findOne({ _id: teamId, hackathon: hackathonId });

@@ -14,6 +14,7 @@ import type { Hackathon, ReviewRound } from "@/types";
 interface JudgeWorkspaceNavbarProps {
   hackathon: Hackathon;
   activeRound?: ReviewRound | null;
+  roundRole?: "mentor" | "judge" | "jury";
   onOpenMobileMenu: () => void;
   onMessageOrganizer: () => void;
   isMessagingOrganizer?: boolean;
@@ -22,6 +23,7 @@ interface JudgeWorkspaceNavbarProps {
 export function JudgeWorkspaceNavbar({
   hackathon,
   activeRound,
+  roundRole = "judge",
   onOpenMobileMenu,
   onMessageOrganizer,
   isMessagingOrganizer = false,
@@ -59,10 +61,22 @@ export function JudgeWorkspaceNavbar({
 
           <div className="flex items-center gap-2 min-w-0 flex-wrap">
             <span className="text-[11px] font-black uppercase tracking-wider text-slate-900 shrink-0">
-              PROBLEM
+              {hackathon.title}
             </span>
-            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-purple-100 text-purple-800 border border-purple-200 shrink-0">
-              Judge Workspace
+            <span
+              className={`px-2 py-0.5 rounded-full text-[10px] font-bold border shrink-0 ${
+                roundRole === "mentor"
+                  ? "bg-sky-100 text-sky-800 border-sky-200"
+                  : roundRole === "jury"
+                  ? "bg-orange-100 text-orange-800 border-orange-200"
+                  : "bg-purple-100 text-purple-800 border-purple-200"
+              }`}
+            >
+              {roundRole === "mentor"
+                ? "Mentor Workspace"
+                : roundRole === "jury"
+                ? "Independent Jury"
+                : "Judge Workspace"}
             </span>
             <span className="text-xs text-slate-400 font-medium truncate hidden md:inline">
               › Round {activeRound?.roundNumber || 1} ({activeRound?.title || "Idea Submission"})

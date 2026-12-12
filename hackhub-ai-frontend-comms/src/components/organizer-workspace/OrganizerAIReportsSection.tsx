@@ -37,6 +37,7 @@ export function OrganizerAIReportsSection({
       <JudgeAIEvaluationSection
         hackathonId={hackathon._id}
         selectedTeamId={selectedTeamId}
+        allowTrigger={true}
         onSelectTeam={(tId) => setSelectedTeamId(tId)}
         onProceedToScoring={() => {
           if (onNavigateToResults) onNavigateToResults();

@@ -48,7 +48,9 @@ import {
   useUpdateRoundSchedule,
   useApproveCriteria,
   useAutoAssignJudges,
+  useRoundAllocations,
 } from "@/hooks/useReviewRounds";
+import { useRoundScoreAggregates } from "@/hooks/useEvaluationScores";
 import { useJudgmentsForRound } from "@/hooks/useJudgments";
 import { useLeaderboard } from "@/hooks/useAIReports";
 import { useOpenThread } from "@/hooks/useConversations";
@@ -124,14 +126,14 @@ export function EvaluationSection({
     icon: typeof Gavel;
     badge?: number;
   }> = [
-    { id: "judges", label: "A. Judges Management", icon: Gavel, badge: judgesCount },
-    { id: "rubrics", label: "B. Evaluation Rubrics", icon: Sliders },
+    { id: "judges", label: "Judges & Round Allocation", icon: Gavel, badge: judgesCount },
+    { id: "eval-center", label: "AI Evaluation Center", icon: ShieldAlert },
+    { id: "ai-evaluation", label: "AI Reports", icon: Sparkles, badge: aiCount },
+    { id: "rubrics", label: "Evaluation Criteria", icon: Sliders },
     { id: "round1-rubric", label: "Round 1 Rubric Engine", icon: Cpu },
-    { id: "ai-evaluation", label: "C. AI Evaluation", icon: Sparkles, badge: aiCount },
-    { id: "eval-center", label: "Evaluation Center & Exceptions", icon: ShieldAlert },
-    { id: "datasets-models", label: "Datasets & Calibration", icon: Database },
     { id: "mentorship", label: "Round 1 Mentorship", icon: Users },
-    { id: "reports", label: "D. Evaluation Reports", icon: BarChart3 },
+    { id: "reports", label: "Score Consolidation", icon: BarChart3 },
+    { id: "datasets-models", label: "Advanced AI Settings", icon: Database },
   ];
 
   return (
@@ -193,7 +195,13 @@ export function EvaluationSection({
         </div>
       </div>
 
-      {activeTab === "judges" && <JudgesManagementPanel hackathon={hackathon} toast={toast} />}
+      {activeTab === "judges" && (
+        <JudgesManagementPanel
+          hackathon={hackathon}
+          toast={toast}
+          onGoToMentorship={() => setActiveTab("mentorship")}
+        />
+      )}
       {activeTab === "rubrics" && <EvaluationRubricsPanel hackathon={hackathon} toast={toast} />}
       {activeTab === "round1-rubric" && <Round1RubricEnginePanel hackathon={hackathon} toast={toast} />}
       {activeTab === "ai-evaluation" && (
@@ -202,7 +210,13 @@ export function EvaluationSection({
           onNavigateToResults={() => onNavigate?.("results-finalists", "results")}
         />
       )}
-      {activeTab === "eval-center" && <EvaluationCenterAndExceptionsPanel hackathon={hackathon} toast={toast} />}
+      {activeTab === "eval-center" && (
+        <EvaluationCenterAndExceptionsPanel
+          hackathon={hackathon}
+          toast={toast}
+          onNavigateToQualification={() => onNavigate?.("results-finalists", "results")}
+        />
+      )}
       {activeTab === "datasets-models" && <DatasetAndBenchmarkPanel hackathon={hackathon} toast={toast} />}
       {activeTab === "mentorship" && <OrganizerMentorshipPanel hackathon={hackathon} toast={toast} />}
       {activeTab === "reports" && <EvaluationReportsPanel hackathon={hackathon} toast={toast} />}
@@ -216,9 +230,11 @@ export function EvaluationSection({
 function JudgesManagementPanel({
   hackathon,
   toast,
+  onGoToMentorship,
 }: {
   hackathon: Hackathon;
   toast: (msg: string, tone?: "success" | "error" | "info") => void;
+  onGoToMentorship?: () => void;
 }) {
   const navigate = useNavigate();
 
@@ -249,13 +265,70 @@ function JudgesManagementPanel({
 
   const [assignRoundId, setAssignRoundId] = useState("");
   const [judgesPerTeam, setJudgesPerTeam] = useState(1);
+  const [enforceCOI, setEnforceCOI] = useState(true);
+  const [allocationPreview, setAllocationPreview] = useState<{
+    proposals: Array<{ teamId: string; teamName: string; judgeId: string; judgeName: string; roleLabel: string }>;
+    conflictSkips: Array<{ teamId: string; judgeId: string; reason: string }>;
+    roleLabel?: string;
+  } | null>(null);
+
+  const { data: allocationsData, refetch: refetchAllocations } = useRoundAllocations(
+    hackathon._id,
+    assignRoundId || undefined
+  );
+  const existingAllocations = allocationsData?.allocations || [];
+
+  const maxRoundNumber = useMemo(
+    () => rounds.reduce((acc, r) => Math.max(acc, Number(r.roundNumber || 1)), 1),
+    [rounds]
+  );
+
+  const selectedAssignRound = useMemo(
+    () => rounds.find((r) => r._id === assignRoundId) || null,
+    [rounds, assignRoundId]
+  );
+
+  const assignRoundPolicy = useMemo(() => {
+    if (!selectedAssignRound) return { roleMode: "judge" as const, label: "Round Judge", isRound1Mentor: false, defaultCount: 1 };
+    const rNum = Number(selectedAssignRound.roundNumber || 1);
+    if (rNum === 1 || (selectedAssignRound as any).evaluationMethod === "ai_only") {
+      return {
+        roleMode: "mentor" as const,
+        label: "AI Sole Evaluator · Mentors Only",
+        isRound1Mentor: true,
+        defaultCount: 1,
+      };
+    }
+    if (rNum === maxRoundNumber && maxRoundNumber >= 2) {
+      return {
+        roleMode: "jury" as const,
+        label: "Independent Jury Panel (3 Evaluators/Finalist Preferred)",
+        isRound1Mentor: false,
+        defaultCount: 3,
+      };
+    }
+    return {
+      roleMode: "judge" as const,
+      label: "Round Judge (Human Rubric Evaluator)",
+      isRound1Mentor: false,
+      defaultCount: 1,
+    };
+  }, [selectedAssignRound, maxRoundNumber]);
 
   useEffect(() => {
     if (rounds.length > 0 && !assignRoundId) {
-      const active = rounds.find((r) => r.status === "active") || rounds[0];
-      setAssignRoundId(active._id);
+      const preferred =
+        rounds.find((r) => Number(r.roundNumber || 1) > 1 && r.status === "active") ||
+        rounds.find((r) => Number(r.roundNumber || 1) > 1) ||
+        rounds[0];
+      setAssignRoundId(preferred._id);
     }
   }, [rounds, assignRoundId]);
+
+  useEffect(() => {
+    setJudgesPerTeam(assignRoundPolicy.defaultCount);
+    setAllocationPreview(null);
+  }, [assignRoundId, assignRoundPolicy.defaultCount]);
 
   const judges = useMemo(() => judgeData?.judges || [], [judgeData]);
   const filteredJudges = useMemo(() => {
@@ -360,11 +433,31 @@ function JudgesManagementPanel({
     }
   };
 
-  const handleAutoAssign = async () => {
+  const handleAutoAssign = async (preview = false) => {
     if (!assignRoundId) return toast("Select a round first", "error");
     try {
-      const res = await autoAssignMut.mutateAsync({ roundId: assignRoundId, judgesPerTeam });
-      toast(res.message || "Judges balanced and assigned to teams for round!", "success");
+      const res = await autoAssignMut.mutateAsync({
+        roundId: assignRoundId,
+        judgesPerTeam,
+        preview,
+        enforceCOI,
+        roleMode: assignRoundPolicy.roleMode === "jury" ? "jury" : "judge",
+      });
+      if (preview) {
+        setAllocationPreview({
+          proposals: res.proposals || [],
+          conflictSkips: res.conflictSkips || [],
+          roleLabel: res.roleLabel,
+        });
+        toast(
+          `Preview generated: ${res.proposals?.length || 0} assignment(s), ${res.conflictSkips?.length || 0} COI conflict(s) guarded.`,
+          "info"
+        );
+      } else {
+        setAllocationPreview(null);
+        refetchAllocations();
+        toast(res.message || "Evaluators balanced and assigned to teams for round!", "success");
+      }
     } catch (err) {
       toast(err instanceof Error ? err.message : "Failed to auto-assign judges", "error");
     }
@@ -451,53 +544,169 @@ function JudgesManagementPanel({
         </CardContent>
       </Card>
 
-      {/* Judge Allocation (Auto-Assign Balanced Workload per Round) */}
+      {/* Round Judge & Independent Jury Allocation */}
       {rounds.length > 0 && (
         <Card className="border-2 border-[var(--hackhub-ink)] shadow-[0_4px_0_var(--hackhub-ink)] bg-white rounded-2xl">
           <CardHeader className="pb-3 border-b border-slate-100">
-            <CardTitle className="text-base font-bold text-[#0F172A] flex items-center gap-2">
-              <Wand2 className="h-4 w-4 text-[#0284C7]" />
-              Round Judge Allocation
-            </CardTitle>
-            <CardDescription className="text-xs text-[#64748B]">
-              Automatically distribute participating teams across active judges for balanced evaluation workload.
-            </CardDescription>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <CardTitle className="text-base font-bold text-[#0F172A] flex items-center gap-2">
+                  <Wand2 className="h-4 w-4 text-[#0284C7]" />
+                  Round Judge &amp; Independent Jury Allocation
+                </CardTitle>
+                <CardDescription className="text-xs text-[#64748B]">
+                  Assign Judges to intermediate rounds and Independent Jury (3 per finalist preferred) to Final rounds with COI protection against Round 1 mentors.
+                </CardDescription>
+              </div>
+              <Badge tone={assignRoundPolicy.isRound1Mentor ? "warning" : "info"}>
+                {assignRoundPolicy.label}
+              </Badge>
+            </div>
           </CardHeader>
-          <CardContent className="pt-4 flex flex-wrap items-end gap-3">
-            <div>
-              <Label className="text-xs font-bold">Target Round</Label>
-              <select
-                value={assignRoundId}
-                onChange={(e) => setAssignRoundId(e.target.value)}
-                className="mt-1 block rounded-xl border-2 border-[var(--hackhub-ink)]/30 bg-white px-3 py-2 text-xs font-bold"
-              >
-                {rounds.map((r) => (
-                  <option key={r._id} value={r._id}>
-                    Round {r.roundNumber}: {r.title}
-                  </option>
-                ))}
-              </select>
+          <CardContent className="pt-4 space-y-4">
+            <div className="flex flex-wrap items-end gap-3">
+              <div>
+                <Label className="text-xs font-bold">Target Round</Label>
+                <select
+                  value={assignRoundId}
+                  onChange={(e) => setAssignRoundId(e.target.value)}
+                  className="mt-1 block rounded-xl border-2 border-[var(--hackhub-ink)]/30 bg-white px-3 py-2 text-xs font-bold"
+                >
+                  {rounds.map((r) => (
+                    <option key={r._id} value={r._id}>
+                      Round {r.roundNumber}: {r.title}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {!assignRoundPolicy.isRound1Mentor && (
+                <>
+                  <div>
+                    <Label className="text-xs font-bold">
+                      {assignRoundPolicy.roleMode === "jury" ? "Jury Members per Finalist" : "Judges per Team"}
+                    </Label>
+                    <Input
+                      type="number"
+                      min={1}
+                      max={10}
+                      value={judgesPerTeam}
+                      onChange={(e) => setJudgesPerTeam(Math.max(1, Number(e.target.value) || 1))}
+                      className="mt-1 w-28 text-xs"
+                    />
+                  </div>
+                  <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 pb-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={enforceCOI}
+                      onChange={(e) => setEnforceCOI(e.target.checked)}
+                      className="h-4 w-4 accent-[#0284C7]"
+                    />
+                    Block Round 1 Mentors (COI)
+                  </label>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => handleAutoAssign(true)}
+                    loading={autoAssignMut.isPending}
+                    disabled={judges.length === 0}
+                    className="text-xs font-bold border-2 border-[var(--hackhub-ink)]/40"
+                  >
+                    Preview Balanced Allocation
+                  </Button>
+                  <Button
+                    type="button"
+                    onClick={() => handleAutoAssign(false)}
+                    loading={autoAssignMut.isPending}
+                    disabled={judges.length === 0}
+                    className="bg-[#0284C7] hover:bg-[#075985] text-white font-bold text-xs border-2 border-[var(--hackhub-ink)]"
+                  >
+                    <Wand2 className="h-3.5 w-3.5 mr-1" />
+                    {assignRoundPolicy.roleMode === "jury" ? "Auto-Assign Jury Panel" : "Auto-Assign Judges"}
+                  </Button>
+                </>
+              )}
             </div>
-            <div>
-              <Label className="text-xs font-bold">Judges per Team</Label>
-              <Input
-                type="number"
-                min={1}
-                max={10}
-                value={judgesPerTeam}
-                onChange={(e) => setJudgesPerTeam(Math.max(1, Number(e.target.value) || 1))}
-                className="mt-1 w-28 text-xs"
-              />
-            </div>
-            <Button
-              type="button"
-              onClick={handleAutoAssign}
-              loading={autoAssignMut.isPending}
-              disabled={judges.length === 0}
-              className="bg-[#0284C7] hover:bg-[#075985] text-white font-bold text-xs border-2 border-[var(--hackhub-ink)]"
-            >
-              <Wand2 className="h-3.5 w-3.5 mr-1" /> Auto-Assign Judges
-            </Button>
+
+            {assignRoundPolicy.isRound1Mentor && (
+              <div className="rounded-xl border-2 border-amber-300 bg-amber-50 p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
+                <div className="space-y-0.5">
+                  <p className="font-bold text-amber-900">
+                    Judges are not assigned as evaluators for Round 1 (Idea Submission).
+                  </p>
+                  <p className="text-amber-800">
+                    Routine Round 1 evaluation is performed strictly by AI. Assign team guidance mentors under Round 1 Mentorship instead.
+                  </p>
+                </div>
+                {onGoToMentorship && (
+                  <Button
+                    size="sm"
+                    onClick={onGoToMentorship}
+                    className="bg-[#FF6534] hover:bg-[#ea5222] text-white font-bold"
+                  >
+                    Open Round 1 Mentorship
+                  </Button>
+                )}
+              </div>
+            )}
+
+            {allocationPreview && !assignRoundPolicy.isRound1Mentor && (
+              <div className="rounded-xl border-2 border-[#0284C7]/30 bg-[#F0F9FF] p-3.5 space-y-2 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-bold text-[#0F172A]">
+                    Allocation Preview ({allocationPreview.proposals.length} pairing(s)
+                    {allocationPreview.conflictSkips.length > 0
+                      ? ` · ${allocationPreview.conflictSkips.length} COI skip(s)`
+                      : ""})
+                  </span>
+                  <div className="flex gap-2">
+                    <Button size="sm" variant="ghost" onClick={() => setAllocationPreview(null)}>
+                      Dismiss
+                    </Button>
+                    <Button
+                      size="sm"
+                      onClick={() => handleAutoAssign(false)}
+                      loading={autoAssignMut.isPending}
+                      className="bg-[#0284C7] text-white font-bold"
+                    >
+                      Confirm &amp; Apply
+                    </Button>
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2 max-h-44 overflow-y-auto">
+                  {allocationPreview.proposals.map((p, idx) => (
+                    <div key={idx} className="rounded-lg border border-[#0284C7]/20 bg-white px-2.5 py-1.5 flex items-center justify-between">
+                      <span className="font-bold text-[#1F2937] truncate pr-2">{p.teamName}</span>
+                      <span className="text-[11px] font-semibold text-[#0284C7] shrink-0">
+                        {p.judgeName} ({p.roleLabel})
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {!assignRoundPolicy.isRound1Mentor && existingAllocations.length > 0 && (
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-2 text-xs">
+                <p className="font-bold text-[#1F2937]">
+                  Persisted Round {selectedAssignRound?.roundNumber} Allocations ({existingAllocations.length})
+                </p>
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2 max-h-44 overflow-y-auto">
+                  {existingAllocations.map((alloc) => {
+                    const tName = typeof alloc.team === "object" ? alloc.team.name : String(alloc.team);
+                    const jName = typeof alloc.judge === "object" ? alloc.judge.name : String(alloc.judge);
+                    return (
+                      <div key={alloc._id} className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 flex items-center justify-between">
+                        <span className="font-bold text-[#1F2937] truncate pr-2">{tName}</span>
+                        <Badge tone={alloc.roleMode === "jury" ? "info" : "success"}>
+                          {jName} · {alloc.roleLabel || alloc.roleMode}
+                        </Badge>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </CardContent>
         </Card>
       )}
@@ -1184,6 +1393,11 @@ function EvaluationReportsPanel({
     hackathon._id,
     selectedRoundId || undefined
   );
+  const { data: scoreAggData, isLoading: scoreAggLoading } = useRoundScoreAggregates(
+    hackathon._id,
+    selectedRoundId || undefined
+  );
+  const consolidatedTeams = scoreAggData?.aggregates || [];
 
   const [calibrationLoading, setCalibrationLoading] = useState(false);
   const [calibrationReports, setCalibrationReports] = useState<any[] | null>(null);
@@ -1275,6 +1489,84 @@ function EvaluationReportsPanel({
           )}
         </Card>
       )}
+
+      {/* Multi-Evaluator Consolidated Rubric Scores (Round 2 Judges / Final Jury) */}
+      <Card className="border-2 border-[var(--hackhub-ink)] bg-white shadow-[3px_3px_0_var(--hackhub-ink)] rounded-2xl overflow-hidden">
+        <CardHeader className="border-b border-slate-100 pb-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <CardTitle className="text-base font-bold text-[#1F2937]">
+                Consolidated Multi-Evaluator Scores (Judges &amp; Independent Jury)
+              </CardTitle>
+              <CardDescription className="text-xs text-[#64748B]">
+                Aggregated per-team scores calculated strictly from finalized evaluator rubric submissions (`EvaluationScore`).
+              </CardDescription>
+            </div>
+            <Badge tone="info">{consolidatedTeams.length} Team(s)</Badge>
+          </div>
+        </CardHeader>
+        <CardContent className="p-0">
+          {scoreAggLoading ? (
+            <div className="p-6">
+              <Spinner label="Aggregating evaluator scores..." />
+            </div>
+          ) : consolidatedTeams.length === 0 ? (
+            <div className="p-6 text-center text-xs text-[#64748B]">
+              No individual judge or jury rubric scores recorded for this round yet.
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-50 border-b border-slate-200 text-[11px] font-bold uppercase text-slate-600">
+                  <tr>
+                    <th className="py-2.5 px-4">Team</th>
+                    <th className="py-2.5 px-4">Evaluators Completed</th>
+                    <th className="py-2.5 px-4">Consolidated Avg</th>
+                    <th className="py-2.5 px-4">Spread / Calibration</th>
+                    <th className="py-2.5 px-4">Individual Jury/Judge Breakdown</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {consolidatedTeams.map((agg) => (
+                    <tr key={agg.team?._id || Math.random()} className="hover:bg-slate-50/70">
+                      <td className="py-2.5 px-4 font-bold text-[#1F2937]">
+                        {agg.team?.teamName || "Team"} {agg.team?.teamNumber ? `#${agg.team.teamNumber}` : ""}
+                      </td>
+                      <td className="py-2.5 px-4">
+                        <Badge tone={agg.judgeCount > 0 ? "success" : "warning"}>
+                          {agg.judgeCount} submitted
+                        </Badge>
+                      </td>
+                      <td className="py-2.5 px-4 font-mono font-extrabold text-[#0284C7]">
+                        {agg.averageScore !== null ? `${agg.averageScore}/100` : "—"}
+                      </td>
+                      <td className="py-2.5 px-4">
+                        {agg.highVariance ? (
+                          <Badge tone="danger">StdDev: {agg.variance ?? 0} pts</Badge>
+                        ) : (
+                          <Badge tone="success">Aligned (σ {agg.variance ?? 0})</Badge>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-4">
+                        <div className="flex flex-wrap gap-1">
+                          {(agg.perJudge || []).map((pj, idx) => (
+                            <span
+                              key={pj.judge?._id || idx}
+                              className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold border bg-emerald-50 text-emerald-700 border-emerald-200"
+                            >
+                              {pj.judge?.name || "Evaluator"}: {pj.totalScore}
+                            </span>
+                          ))}
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </CardContent>
+      </Card>
 
       {/* Judge Evaluations Table */}
       <Card className="border-2 border-[var(--hackhub-ink)] bg-white shadow-[3px_3px_0_var(--hackhub-ink)] rounded-2xl overflow-hidden">

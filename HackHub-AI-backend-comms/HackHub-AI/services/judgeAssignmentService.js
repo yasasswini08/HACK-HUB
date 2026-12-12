@@ -12,24 +12,49 @@ const ReviewRound = require("../models/ReviewRound");
 const Hackathon = require("../models/Hackathon");
 const EvaluationScore = require("../models/EvaluationScore");
 const AuditLog = require("../models/AuditLog");
+const { resolveRoundRoleType } = require("./roundRoleService");
 
 /**
- * Automatically creates balanced assignments of teams across judges.
- * Supports configurable judgesPerTeam (default: 1).
+ * Automatically creates balanced, COI-safe assignments of eligible teams across judges/jury.
+ * Supports `{ judgesPerTeam, preview, enforceCOI, roleMode }`:
+ *   - Round 1: blocked (AI evaluates; use Round 1 Mentor allocation instead).
+ *   - Round 2: defaults roleMode="judge", judgesPerTeam=1 (or configured).
+ *   - Final Round: defaults roleMode="jury", prefers 3 independent evaluators per finalist when available.
  */
-async function autoAssignJudgesBalanced(hackathonId, roundId, organizerId, judgesPerTeam = 1) {
+async function autoAssignJudgesBalanced(hackathonId, roundId, organizerId, options = 1) {
+  let opts = {};
   if (typeof organizerId === "number") {
-    judgesPerTeam = organizerId;
+    opts = { judgesPerTeam: organizerId };
     organizerId = null;
+  } else if (typeof options === "number") {
+    opts = { judgesPerTeam: options };
+  } else if (options && typeof options === "object") {
+    opts = options;
   }
-  const round = await ReviewRound.findOne({ _id: roundId, hackathon: hackathonId });
+
+  const allRounds = await ReviewRound.find({ hackathon: hackathonId }).sort({ roundNumber: 1 });
+  const round = allRounds.find((r) => String(r._id) === String(roundId));
   if (!round) {
     const err = new Error("Round not found");
     err.statusCode = 404;
     throw err;
   }
 
-  const hackathon = await Hackathon.findById(hackathonId).populate("assignedJudges", "_id name email");
+  const policy = resolveRoundRoleType(round, allRounds);
+  if (policy.isRound1MentorOnly) {
+    const err = new Error(
+      "Round 1 uses AI evaluation exclusively and mentors for non-scoring guidance. Use Round 1 Mentorship allocation instead of judge scoring allocation."
+    );
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const roleMode = opts.roleMode || (policy.isFinalJury ? "jury" : "judge");
+  const requestedPerTeam = Number(opts.judgesPerTeam || policy.preferredEvaluatorsPerTeam || 1);
+  const preview = Boolean(opts.preview);
+  const enforceCOI = opts.enforceCOI !== false;
+
+  const hackathon = await Hackathon.findById(hackathonId).populate("assignedJudges", "_id name email expertise");
   if (!organizerId && hackathon) {
     organizerId = hackathon.organizer;
   }
@@ -39,40 +64,147 @@ async function autoAssignJudgesBalanced(hackathonId, roundId, organizerId, judge
     throw err;
   }
 
-  // Active teams in this hackathon
-  const teams = await Team.find({ hackathon: hackathonId, status: { $ne: "eliminated" } }).select("_id teamName teamNumber");
+  // Only eligible active teams qualified for this roundNumber
+  const roundNum = Number(round.roundNumber || 2);
+  const teams = await Team.find({
+    hackathon: hackathonId,
+    status: { $nin: ["eliminated", "disqualified", "deleted"] },
+    currentQualifiedRound: { $gte: roundNum },
+  }).select("_id teamName teamNumber currentQualifiedRound");
+
   if (teams.length === 0) {
-    const err = new Error("No eligible teams found to assign.");
+    const err = new Error(`No qualified active teams found eligible for Round ${roundNum}.`);
     err.statusCode = 400;
     throw err;
   }
 
-  const judges = hackathon.assignedJudges;
+  // Conflict-of-interest lookup: judges who mentored a team in Round 1 cannot judge that team later
+  const coiByJudge = new Map();
+  if (enforceCOI) {
+    const mentorDocs = await JudgeAssignment.find({
+      hackathon: hackathonId,
+      roleMode: "mentor",
+    }).select("judge team conflictOfInterestTeams").lean();
+
+    for (const md of mentorDocs) {
+      const jid = String(md.judge?._id || md.judge);
+      if (!coiByJudge.has(jid)) coiByJudge.set(jid, new Set());
+      if (md.team) coiByJudge.get(jid).add(String(md.team?._id || md.team));
+      for (const ct of md.conflictOfInterestTeams || []) {
+        coiByJudge.get(jid).add(String(ct?._id || ct));
+      }
+    }
+  }
+
+  const judges = Array.isArray(opts.judgeIds) && opts.judgeIds.length > 0
+    ? hackathon.assignedJudges.filter((j) => opts.judgeIds.map(String).includes(String(j._id)))
+    : hackathon.assignedJudges;
+
   const numJudges = judges.length;
-  const assignmentsToCreate = [];
+  if (numJudges === 0) {
+    const err = new Error("No eligible evaluators selected.");
+    err.statusCode = 400;
+    throw err;
+  }
 
-  // Remove existing pending/uncompleted assignments for this round to prevent duplicates
-  await JudgeAssignment.deleteMany({ round: roundId, assignmentStatus: "assigned" });
+  const workloadCount = new Map(judges.map((j) => [String(j._id), 0]));
+  const proposals = [];
+  const conflictSkips = [];
 
-  // Round-robin balanced distribution
-  let judgePointer = 0;
   for (const team of teams) {
-    for (let j = 0; j < Math.min(judgesPerTeam, numJudges); j++) {
-      const assignedJudge = judges[(judgePointer + j) % numJudges];
-      assignmentsToCreate.push({
+    const tid = String(team._id);
+    const eligibleForTeam = judges
+      .filter((j) => !enforceCOI || !coiByJudge.get(String(j._id))?.has(tid))
+      .sort((a, b) => (workloadCount.get(String(a._id)) || 0) - (workloadCount.get(String(b._id)) || 0));
+
+    if (eligibleForTeam.length < requestedPerTeam && enforceCOI) {
+      const blockedJudges = judges
+        .filter((j) => coiByJudge.get(String(j._id))?.has(tid))
+        .map((j) => j.name || String(j._id));
+      if (blockedJudges.length > 0) {
+        conflictSkips.push({
+          teamId: tid,
+          teamName: team.teamName,
+          excludedMentors: blockedJudges,
+          assignedCount: eligibleForTeam.length,
+        });
+      }
+    }
+
+    const pickCount = Math.min(requestedPerTeam, eligibleForTeam.length);
+    for (let k = 0; k < pickCount; k++) {
+      const chosen = eligibleForTeam[k];
+      const jid = String(chosen._id);
+      workloadCount.set(jid, (workloadCount.get(jid) || 0) + 1);
+      proposals.push({
         hackathon: hackathonId,
         round: roundId,
-        judge: assignedJudge._id,
+        judge: chosen._id,
+        judgeId: chosen._id,
+        judgeName: chosen.name,
+        judgeEmail: chosen.email,
         team: team._id,
+        teamId: team._id,
+        teamName: team.teamName,
+        teamNumber: team.teamNumber,
         assignmentStatus: "assigned",
+        roleMode,
+        roleLabel: policy.isFinalJury ? "Independent Jury" : "Round Evaluator",
         assignedBy: organizerId,
         assignedAt: new Date(),
       });
     }
-    judgePointer = (judgePointer + judgesPerTeam) % numJudges;
   }
 
-  const created = await JudgeAssignment.insertMany(assignmentsToCreate);
+  if (preview) {
+    return {
+      success: true,
+      previewOnly: true,
+      roleMode,
+      roleLabel: policy.roleLabel,
+      preferredEvaluatorsPerTeam: requestedPerTeam,
+      teamsCount: teams.length,
+      judgesCount: numJudges,
+      totalAssignments: proposals.length,
+      proposals,
+      conflictSkips,
+    };
+  }
+
+  // Remove existing unstarted assignments for this round to prevent duplicates
+  await JudgeAssignment.deleteMany({
+    round: roundId,
+    assignmentStatus: "assigned",
+    roleMode: { $in: ["evaluator", "judge", "jury"] },
+  });
+
+  const docsToInsert = proposals.map(({ judgeName, judgeEmail, teamName, teamNumber, teamId, judgeId, ...doc }) => doc);
+  const created = docsToInsert.length > 0 ? await JudgeAssignment.insertMany(docsToInsert) : [];
+
+  // Notify assigned evaluators/jury
+  try {
+    const Notification = require("../models/Notification");
+    const uniqueJudges = [...new Set(proposals.map((p) => String(p.judge)))];
+    if (uniqueJudges.length > 0) {
+      await Notification.insertMany(
+        uniqueJudges.map((jid) => {
+          const teamCountForJudge = proposals.filter((p) => String(p.judge) === jid).length;
+          return {
+            recipient: jid,
+            hackathon: hackathonId,
+            type: "judge_assigned",
+            title: policy.isFinalJury
+              ? `Final Jury Assignment: ${round.title}`
+              : `Round ${round.roundNumber} Judging Assignment`,
+            body: `You have been assigned ${teamCountForJudge} team(s) as ${policy.roleLabel} for "${round.title}".`,
+            actionUrl: `/judge/hackathons/${hackathonId}`,
+          };
+        })
+      );
+    }
+  } catch (nErr) {
+    console.warn(`[judgeAssignmentService] Assignment notification note: ${nErr.message}`);
+  }
 
   await AuditLog.create({
     hackathon: hackathonId,
@@ -80,20 +212,38 @@ async function autoAssignJudgesBalanced(hackathonId, roundId, organizerId, judge
     actor: organizerId,
     action: "JUDGE_ASSIGNED",
     details: {
+      roleMode,
       totalAssignments: created.length,
       teamsCount: teams.length,
       judgesCount: numJudges,
-      judgesPerTeam,
+      judgesPerTeam: requestedPerTeam,
+      conflictSkipsCount: conflictSkips.length,
     },
-  });
+  }).catch(() => {});
 
   return {
     success: true,
+    previewOnly: false,
+    roleMode,
+    roleLabel: policy.roleLabel,
     totalAssignments: created.length,
     teamsAssigned: teams.length,
     judgesCount: numJudges,
+    conflictSkips,
     assignments: created,
   };
+}
+
+/**
+ * Lists persisted round-specific evaluator/jury/mentor allocations for organizer oversight.
+ */
+async function getRoundAllocations(hackathonId, roundId) {
+  const assignments = await JudgeAssignment.find({ hackathon: hackathonId, round: roundId })
+    .populate("judge", "name email expertise")
+    .populate("team", "teamName teamNumber currentQualifiedRound")
+    .sort({ createdAt: -1 })
+    .lean();
+  return assignments;
 }
 
 /**
@@ -162,6 +312,7 @@ async function detectJudgeCalibrationVariance(hackathonId, roundId, varianceThre
 module.exports = {
   autoAssignJudgesBalanced,
   autoAssignJudges: autoAssignJudgesBalanced,
+  getRoundAllocations,
   detectJudgeCalibrationVariance,
   getJudgeCalibration: detectJudgeCalibrationVariance,
 };

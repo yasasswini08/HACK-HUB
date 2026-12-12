@@ -14,6 +14,9 @@ const Team = require("../models/Team");
 const Submission = require("../models/Submission");
 const AIReport = require("../models/AIReport");
 const EvaluationException = require("../models/EvaluationException");
+const EvaluationBatch = require("../models/EvaluationBatch");
+const EvaluationJob = require("../models/EvaluationJob");
+const QualificationRule = require("../models/QualificationRule");
 const BenchmarkSample = require("../models/BenchmarkSample");
 const BenchmarkRun = require("../models/BenchmarkRun");
 const ModelVersion = require("../models/ModelVersion");
@@ -1108,6 +1111,388 @@ const rollbackModelVersion = async (modelVersionId, hackathonId, user) => {
   return { rolledBackFrom: current, restoredModel: prev };
 };
 
+/**
+ * Returns comprehensive Evaluation Readiness (submission validation breakdown,
+ * rubric readiness, agents config, qualification policy, and active batch guard)
+ * for the Organizer AI Evaluation Center.
+ */
+const getEvaluationReadiness = async (hackathonId, roundId, user) => {
+  const hackathon = await verifyOrganizerAccess(hackathonId, user);
+  const round = await resolveRoundForHackathon(hackathonId, roundId);
+  if (!round) {
+    return { round: null, readiness: null, submissions: [] };
+  }
+
+  const [teams, submissions, reports, qualRule, runningBatch, latestBatch] = await Promise.all([
+    Team.find({ hackathon: hackathonId, status: { $nin: ["deleted", "eliminated"] } })
+      .select("teamName teamNumber members")
+      .lean(),
+    Submission.find({ hackathon: hackathonId }).lean(),
+    AIReport.find({ hackathon: hackathonId, reviewRound: round._id })
+      .select("team status totalScore overallConfidence exceptionFlags generatedAt")
+      .lean(),
+    QualificationRule.findOne({ reviewRound: round._id }).lean(),
+    EvaluationBatch.findOne({
+      hackathon: hackathonId,
+      reviewRound: round._id,
+      status: { $in: ["queued", "running"] },
+    }).lean(),
+    EvaluationBatch.findOne({ hackathon: hackathonId, reviewRound: round._id })
+      .sort({ createdAt: -1 })
+      .populate("initiatedBy", "name email")
+      .lean(),
+  ]);
+
+  const subByTeam = new Map(submissions.map((s) => [String(s.team), s]));
+  const repByTeam = new Map(reports.map((r) => [String(r.team), r]));
+
+  const maxSizeBytes = Number(hackathon.submissionConfig?.maxFileSizeMb || 25) * 1024 * 1024;
+  const allowedTypes = (
+    Array.isArray(hackathon.submissionConfig?.allowedFileTypes) &&
+    hackathon.submissionConfig.allowedFileTypes.length > 0
+      ? hackathon.submissionConfig.allowedFileTypes
+      : ["ppt", "pptx", "pdf"]
+  ).map((t) => String(t).toLowerCase());
+
+  let submittedCount = 0;
+  let validCount = 0;
+  let invalidCount = 0;
+  let pendingSubmissionsCount = 0;
+  let missingPresentationCount = 0;
+  let extractionFailuresCount = 0;
+  let eligibleForAICount = 0;
+
+  const teamItems = [];
+
+  for (const t of teams) {
+    const tid = String(t._id);
+    const sub = subByTeam.get(tid) || null;
+    const roundSub = (sub?.roundSubmissions || []).find(
+      (rs) => Number(rs.roundNumber) === Number(round.roundNumber) || String(rs.round) === String(round._id)
+    );
+    const isSubmitted = Boolean(
+      sub && (sub.status === "submitted" || sub.status === "evaluated" || roundSub?.status === "submitted")
+    );
+    const presFile = roundSub?.presentationFile?.storedName
+      ? roundSub.presentationFile
+      : sub?.presentationFile || null;
+
+    const validationReasons = [];
+    let isValidSubmission = false;
+
+    if (!isSubmitted) {
+      pendingSubmissionsCount += 1;
+      validationReasons.push("Submission is still in draft or not yet submitted.");
+    } else {
+      submittedCount += 1;
+      if (!presFile || (!presFile.storedName && !presFile.originalName)) {
+        missingPresentationCount += 1;
+        validationReasons.push("Mandatory PPT/PPTX/PDF presentation missing.");
+      } else {
+        const ext = String(presFile.fileType || "").toLowerCase();
+        if (ext && !allowedTypes.includes(ext)) {
+          validationReasons.push(`Unsupported presentation format (.${ext}). Allowed: ${allowedTypes.join(", ")}.`);
+        }
+        if (presFile.fileSize && Number(presFile.fileSize) > maxSizeBytes) {
+          validationReasons.push(`Presentation exceeds max size limit (${hackathon.submissionConfig?.maxFileSizeMb || 25} MB).`);
+        }
+        if (presFile.extraction?.status === "failed") {
+          extractionFailuresCount += 1;
+          validationReasons.push("Document text extraction failed — queued for AI Vision fallback / exception review, NOT auto-rejected.");
+        }
+      }
+
+      if (validationReasons.filter((r) => !r.includes("NOT auto-rejected")).length === 0) {
+        isValidSubmission = true;
+        validCount += 1;
+        eligibleForAICount += 1;
+      } else {
+        invalidCount += 1;
+      }
+    }
+
+    const rep = repByTeam.get(tid) || null;
+    teamItems.push({
+      teamId: tid,
+      teamName: t.teamName,
+      teamNumber: t.teamNumber,
+      submissionId: sub?._id ? String(sub._id) : null,
+      version: roundSub?.version || sub?.version || 1,
+      projectTitle: roundSub?.projectTitle || sub?.title || "Untitled Project",
+      submittedAt: roundSub?.submittedAt || sub?.submittedAt || null,
+      fileName: presFile?.originalName || null,
+      fileType: presFile?.fileType || null,
+      fileSize: presFile?.fileSize || null,
+      extractionStatus: presFile?.extraction?.status || (presFile?.storedName ? "pending" : "missing"),
+      hasSubmitted: isSubmitted,
+      isValid: isValidSubmission,
+      validationReasons,
+      aiStatus: rep?.status || (isSubmitted ? "not_started" : "no_submission"),
+      aiScore: rep?.status === "completed" ? rep.totalScore : null,
+    });
+  }
+
+  const criteria = Array.isArray(round.evaluationCriteria) ? round.evaluationCriteria : [];
+  const totalWeight = criteria.reduce((s, c) => s + Number(c.weight ?? c.maxScore ?? 0), 0);
+  const rubricReady = criteria.length > 0 && Math.abs(totalWeight - 100) <= 5;
+  const now = new Date();
+  const submissionClosed =
+    round.submissionStatus === "closed" ||
+    Boolean(round.endAt && now.getTime() > new Date(round.endAt).getTime());
+
+  const configuredAgents = [
+    "Document Intelligence Agent",
+    "Problem Understanding Agent",
+    "Innovation Analysis Agent",
+    "Solution Quality Agent",
+    "Technical Feasibility Agent",
+    `${round.evaluationDomain || "Domain"} Expert Agent`,
+    "Consensus & Evidence Report Agent",
+  ];
+
+  return {
+    round: {
+      _id: round._id,
+      roundNumber: round.roundNumber,
+      title: round.title,
+      status: round.status,
+      submissionStatus: round.submissionStatus,
+      lifecycleState: round.lifecycleState || "draft",
+      evaluationDomain: round.evaluationDomain || hackathon.hackathonType || "Full-stack Development",
+      rubricVersion: round.rubricVersion || "rubric-v1.0",
+      endAt: round.endAt || round.deadline || null,
+    },
+    readiness: {
+      totalRegisteredTeams: teams.length,
+      totalSubmissions: submittedCount,
+      validSubmissions: validCount,
+      invalidSubmissions: invalidCount,
+      pendingSubmissions: pendingSubmissionsCount,
+      missingPresentations: missingPresentationCount,
+      extractionFailures: extractionFailuresCount,
+      eligibleForEvaluation: eligibleForAICount,
+      submissionClosed,
+      rubricReady,
+      criteriaCount: criteria.length,
+      totalWeight,
+      configuredAgents,
+      qualificationRule: qualRule || { ruleType: "top_n", topN: 10 },
+      isBatchRunning: Boolean(runningBatch),
+      runningBatchId: runningBatch ? String(runningBatch._id) : null,
+      canStart: eligibleForAICount > 0 && criteria.length > 0 && !runningBatch,
+    },
+    latestBatch,
+    submissions: teamItems,
+  };
+};
+
+/**
+ * Organizer explicitly starts Round 1 AI Evaluation Batch.
+ * Creates persistent EvaluationBatch record and processes queued submissions asynchronously
+ * in the background (without blocking HTTP request). Prevents duplicate runs via batch lock.
+ */
+const startAIEvaluationBatch = async (hackathonId, roundId, user, options = {}) => {
+  const hackathon = await verifyOrganizerAccess(hackathonId, user);
+  const round = await resolveRoundForHackathon(hackathonId, roundId);
+  if (!round) {
+    const err = new Error("Review round not found.");
+    err.statusCode = 404;
+    throw err;
+  }
+
+  // Duplicate active batch check
+  const existingRunning = await EvaluationBatch.findOne({
+    hackathon: hackathonId,
+    reviewRound: round._id,
+    status: { $in: ["queued", "running"] },
+  });
+  if (existingRunning) {
+    const err = new Error("An AI evaluation batch is already running for this round. Please monitor its progress.");
+    err.statusCode = 409;
+    throw err;
+  }
+
+  const allowEarlyEvaluation = Boolean(options.allowEarlyEvaluation);
+  const now = new Date();
+  const isClosed =
+    round.submissionStatus === "closed" ||
+    Boolean(round.endAt && now.getTime() > new Date(round.endAt).getTime());
+
+  if (!isClosed && !allowEarlyEvaluation) {
+    const err = new Error(
+      "Submission window is still open. Close submissions first or pass allowEarlyEvaluation to evaluate early."
+    );
+    err.statusCode = 400;
+    throw err;
+  }
+
+  if (!Array.isArray(round.evaluationCriteria) || round.evaluationCriteria.length === 0) {
+    const err = new Error("Configure evaluation rubric criteria before starting AI evaluation.");
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const readinessData = await getEvaluationReadiness(hackathonId, round._id, user);
+  const eligibleTeams = (readinessData.submissions || []).filter((s) => s.hasSubmitted);
+  if (eligibleTeams.length === 0) {
+    const err = new Error("No eligible submitted team projects found for AI evaluation.");
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const idempotencyKey = `batch-${hackathonId}-${round._id}-${Math.floor(Date.now() / 5000)}`;
+  const batch = await EvaluationBatch.create({
+    hackathon: hackathonId,
+    reviewRound: round._id,
+    initiatedBy: user._id,
+    status: "running",
+    idempotencyKey,
+    rubricVersion: round.rubricVersion || "rubric-v1.0",
+    rubricSnapshot: round.evaluationCriteria,
+    allowEarlyEvaluation,
+    eligibleTeamCount: eligibleTeams.length,
+    queuedCount: eligibleTeams.length,
+    processingCount: 0,
+    completedCount: 0,
+    failedCount: 0,
+    exceptionCount: 0,
+    teamIds: eligibleTeams.map((t) => t.teamId),
+    startedAt: now,
+  });
+
+  // Update round lifecycle state to evaluating
+  round.lifecycleState = "evaluating";
+  round.evaluationStartedAt = round.evaluationStartedAt || now;
+  if (round.submissionStatus === "open" && allowEarlyEvaluation) {
+    round.submissionStatus = "closed";
+    round.scheduleState = "closed";
+  }
+  await round.save();
+
+  await logAudit(hackathonId, round._id, user._id, "AI_EVALUATION_BATCH_STARTED", {
+    batchId: batch._id,
+    eligibleCount: eligibleTeams.length,
+    rubricVersion: batch.rubricVersion,
+    allowEarlyEvaluation,
+  });
+
+  try {
+    const { dispatchEvaluationStartedNotifications } = require("./roundNotificationService");
+    dispatchEvaluationStartedNotifications(round._id).catch(() => {});
+  } catch (_) {}
+
+  // Asynchronous background execution so HTTP returns immediately
+  const executeBatch = async () => {
+    let completed = 0;
+    let failed = 0;
+    const errors = [];
+    try {
+      for (const item of eligibleTeams) {
+        batch.queuedCount = Math.max(0, batch.queuedCount - 1);
+        batch.processingCount = 1;
+        await batch.save().catch(() => {});
+        try {
+          await aiEvaluationService.generateAIReport(
+            hackathonId,
+            item.teamId,
+            user,
+            { roundId: round._id, force: Boolean(options.forceRegenerate) }
+          );
+          completed += 1;
+        } catch (evalErr) {
+          failed += 1;
+          errors.push({ teamId: item.teamId, teamName: item.teamName, message: evalErr.message });
+        }
+        batch.processingCount = 0;
+        batch.completedCount = completed;
+        batch.failedCount = failed;
+        await batch.save().catch(() => {});
+      }
+
+      const openExceptions = await EvaluationException.countDocuments({
+        hackathon: hackathonId,
+        reviewRound: round._id,
+        status: { $in: ["open", "retrying"] },
+      }).catch(() => 0);
+
+      batch.exceptionCount = openExceptions;
+      batch.errorSummary = errors;
+      batch.status = failed === 0 ? "completed" : completed > 0 ? "partial_failure" : "failed";
+      batch.completedAt = new Date();
+      await batch.save().catch(() => {});
+
+      if (failed === 0 && completed > 0) {
+        const { markRoundEvaluationCompleted } = require("./roundLifecycleService");
+        await markRoundEvaluationCompleted(hackathonId, round._id, user._id).catch(() => {});
+      }
+    } catch (fatalErr) {
+      batch.status = "failed";
+      batch.completedAt = new Date();
+      batch.errorSummary = [...errors, { message: fatalErr.message }];
+      await batch.save().catch(() => {});
+    }
+  };
+
+  if (options.syncExecutionForTest) {
+    await executeBatch();
+  } else {
+    setImmediate(() => {
+      executeBatch().catch((err) => console.error("[evaluationCenterService] Batch error:", err.message));
+    });
+  }
+
+  return batch;
+};
+
+/**
+ * Returns real-time batch monitor status + team-level EvaluationJob statuses.
+ */
+const getLatestEvaluationBatch = async (hackathonId, roundId, user) => {
+  await verifyOrganizerAccess(hackathonId, user);
+  const round = await resolveRoundForHackathon(hackathonId, roundId);
+  if (!round) return { batch: null, jobs: [], stageBreakdown: {} };
+
+  const [batch, jobs, exceptions] = await Promise.all([
+    EvaluationBatch.findOne({ hackathon: hackathonId, reviewRound: round._id })
+      .sort({ createdAt: -1 })
+      .populate("initiatedBy", "name email")
+      .lean(),
+    EvaluationJob.find({ hackathon: hackathonId, reviewRound: round._id })
+      .populate("team", "teamName teamNumber")
+      .sort({ updatedAt: -1 })
+      .lean(),
+    EvaluationException.find({
+      hackathon: hackathonId,
+      reviewRound: round._id,
+      status: { $in: ["open", "retrying"] },
+    })
+      .select("team exceptionType status")
+      .lean(),
+  ]);
+
+  const excTeamIds = new Set(exceptions.map((e) => String(e.team)));
+  const mappedJobs = jobs.map((j) => {
+    const tid = String(j.team?._id || j.team);
+    let stageLabel = "Queued";
+    if (excTeamIds.has(tid)) stageLabel = "Exception Review Required";
+    else if (j.status === "completed") stageLabel = "Evaluation Completed";
+    else if (j.status === "failed") stageLabel = "Failed";
+    else if (j.status === "running") stageLabel = "AI Evaluation";
+    return { ...j, stageLabel };
+  });
+
+  const completedCount = batch ? batch.completedCount : mappedJobs.filter((j) => j.status === "completed").length;
+  const totalCount = batch ? batch.eligibleTeamCount : mappedJobs.length;
+  const completionPercentage = totalCount > 0 ? Math.min(100, Math.round(((completedCount + (batch?.failedCount || 0)) / totalCount) * 100)) : 0;
+
+  return {
+    batch,
+    jobs: mappedJobs,
+    completionPercentage,
+    exceptionsCount: excTeamIds.size,
+  };
+};
+
 module.exports = {
   DOMAIN_RUBRIC_TEMPLATES,
   verifyOrganizerAccess,
@@ -1116,6 +1501,9 @@ module.exports = {
   validateWeightsTotal100,
   configureRound1Rubric,
   getEvaluationCenterOverview,
+  getEvaluationReadiness,
+  startAIEvaluationBatch,
+  getLatestEvaluationBatch,
   retryTeamExtractionAndEvaluation,
   listExceptions,
   reviewException,

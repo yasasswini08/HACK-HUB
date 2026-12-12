@@ -15,12 +15,18 @@ import {
   Sliders,
   Check,
   X,
+  Clock,
+  Play,
+  Eye,
+  ArrowRight,
+  Wand2,
 } from "lucide-react";
 import { Card } from "@/components/ui/Card";
 import { Button } from "@/components/ui/Button";
 import { Badge } from "@/components/ui/Badge";
 import { Input } from "@/components/ui/Input";
 import { Textarea } from "@/components/ui/Textarea";
+import { Dialog } from "@/components/ui/Dialog";
 import { Spinner } from "@/components/ui/Spinner";
 import { cn } from "@/lib/utils";
 import {
@@ -39,13 +45,16 @@ import {
   useRunBlindBenchmark,
   useDeployModelVersion,
   useRollbackModelVersion,
+  useEvaluationReadiness,
+  useLatestEvaluationBatch,
+  useStartAIEvaluationBatch,
 } from "@/hooks/useEvaluationCenter";
-import { useGenerateAllReports } from "@/hooks/useAIReports";
 import {
   useOrganizerMentorshipOverview,
   useAssignMentor,
   useUpdateMentorSettings,
   useRemoveMentorAssignment,
+  useSmartAllocateMentors,
 } from "@/hooks/useMentorship";
 import { useJudgeAccounts } from "@/hooks/useJudgeAccounts";
 import { useReviewRounds } from "@/hooks/useReviewRounds";
@@ -412,43 +421,64 @@ export function Round1RubricEnginePanel({
 export function EvaluationCenterAndExceptionsPanel({
   hackathon,
   toast,
+  onNavigateToQualification,
 }: {
   hackathon: Hackathon;
   toast: ToastFn;
+  onNavigateToQualification?: () => void;
 }) {
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
   const [onlyExceptions, setOnlyExceptions] = useState(false);
   const [selectedRow, setSelectedRow] = useState<EvaluationCenterRow | null>(null);
   const [resolutionNotes, setResolutionNotes] = useState<Record<string, string>>({});
+  const [confirmOpen, setConfirmOpen] = useState(false);
+  const [allowEarlyEval, setAllowEarlyEval] = useState(false);
+  const [forceRegenerate, setForceRegenerate] = useState(false);
+  const [showInboxTable, setShowInboxTable] = useState(false);
 
   const { data: overviewData, isLoading, refetch } = useEvaluationCenterOverview(hackathon._id, {
     search: search || undefined,
     status: statusFilter || undefined,
     onlyExceptions: onlyExceptions || undefined,
   });
+  const roundId = overviewData?.round?._id;
+  const { data: readinessData, refetch: refetchReadiness } = useEvaluationReadiness(hackathon._id, roundId);
+  const { data: batchData, refetch: refetchBatch } = useLatestEvaluationBatch(hackathon._id, roundId);
   const { data: excData, refetch: refetchExc } = useEvaluationExceptions(hackathon._id);
 
-  const batchEvalMut = useGenerateAllReports(hackathon._id);
+  const startBatchMut = useStartAIEvaluationBatch(hackathon._id);
   const retryMut = useRetryTeamEvaluation(hackathon._id);
   const reviewExcMut = useReviewException();
 
   const metrics = overviewData?.overview;
   const rows = overviewData?.evaluations || [];
   const exceptions = excData?.exceptions || [];
+  const readiness = readinessData?.readiness;
+  const inboxSubmissions = readinessData?.submissions || [];
+  const latestBatch = batchData?.batch || readinessData?.latestBatch;
+  const batchJobs = batchData?.jobs || [];
+  const batchRunning = latestBatch?.status === "queued" || latestBatch?.status === "running" || readiness?.isBatchRunning;
 
-  const handleBatchRun = async () => {
+  const handleConfirmStartBatch = async () => {
     try {
-      const res = await batchEvalMut.mutateAsync({ roundId: overviewData?.round?._id });
-      const s = (res?.summary || {}) as { evaluated?: number; skipped?: number; failed?: number };
+      const res = await startBatchMut.mutateAsync({
+        roundId,
+        allowEarlyEvaluation: allowEarlyEval,
+        forceRegenerate,
+      });
       toast(
-        `Batch AI evaluation complete: ${s.evaluated ?? 0} evaluated, ${s.skipped ?? 0} skipped, ${s.failed ?? 0} failed.`,
-        (s.failed ?? 0) > 0 ? "info" : "success"
+        res.message ||
+          `Started AI evaluation batch for ${res.batch?.eligibleTeamCount ?? readiness?.eligibleForEvaluation ?? 0} eligible submission(s).`,
+        "success"
       );
+      setConfirmOpen(false);
       refetch();
+      refetchReadiness();
+      refetchBatch();
       refetchExc();
     } catch (e) {
-      toast(e instanceof Error ? e.message : "Batch evaluation failed", "error");
+      toast(e instanceof Error ? e.message : "Failed to start AI evaluation batch", "error");
     }
   };
 
@@ -505,21 +535,279 @@ export function EvaluationCenterAndExceptionsPanel({
         ))}
       </div>
 
+      {/* Organizer-Controlled Evaluation Readiness & Batch Start */}
+      <Card className="p-5 space-y-4 bg-[#F8FAFC]">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <div className="flex items-center gap-2">
+              <Sparkles className="h-4 w-4 text-[#FF6534]" />
+              <h3 className="text-base font-bold text-[#1F2937]">
+                Organizer AI Evaluation Control — Submission Validation &amp; Launch
+              </h3>
+            </div>
+            <p className="text-xs text-[#64748B] mt-0.5">
+              Round 1 AI evaluation runs ONLY when explicitly started by the Organizer. Mentors and judges cannot start AI runs or score Round 1.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {onNavigateToQualification && (
+              <Button size="sm" variant="outline" onClick={onNavigateToQualification}>
+                Qualification Preview <ArrowRight className="h-3.5 w-3.5 ml-1" />
+              </Button>
+            )}
+            <Button
+              onClick={() => {
+                setAllowEarlyEval(!readiness?.submissionClosed);
+                setConfirmOpen(true);
+              }}
+              disabled={batchRunning || startBatchMut.isPending || !readiness || (readiness.eligibleForEvaluation === 0 && !forceRegenerate)}
+              className="bg-[#FF6534] hover:bg-[#ea5222] text-white font-bold border-2 border-[var(--hackhub-ink)]"
+            >
+              <Play className="h-4 w-4 mr-1.5" />
+              {batchRunning ? "AI Batch Running..." : "Start AI Evaluation"}
+            </Button>
+          </div>
+        </div>
+
+        {/* Readiness Checklist */}
+        {readiness && (
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-xs">
+            <div className="rounded-xl border border-slate-200 bg-white p-3 space-y-1">
+              <span className="text-[10px] font-bold uppercase text-slate-500">Submission Window</span>
+              <div className="flex items-center gap-1.5 font-bold text-[#1F2937]">
+                {readiness.submissionClosed ? (
+                  <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
+                ) : (
+                  <Clock className="h-3.5 w-3.5 text-amber-600" />
+                )}
+                <span>{readiness.submissionClosed ? "Closed & Ready" : "Still Open (Early Override Allowed)"}</span>
+              </div>
+            </div>
+            <div className="rounded-xl border border-slate-200 bg-white p-3 space-y-1">
+              <span className="text-[10px] font-bold uppercase text-slate-500">Valid Decks / Registered</span>
+              <div className="flex items-center gap-1.5 font-bold text-[#1F2937]">
+                <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
+                <span>
+                  {readiness.validSubmissions} valid · {readiness.eligibleForEvaluation} eligible
+                </span>
+              </div>
+              {(readiness.invalidSubmissions > 0 || readiness.missingPresentations > 0) && (
+                <p className="text-[10px] text-amber-700">
+                  {readiness.invalidSubmissions} invalid · {readiness.missingPresentations} missing PPT/PDF
+                </p>
+              )}
+            </div>
+            <div className="rounded-xl border border-slate-200 bg-white p-3 space-y-1">
+              <span className="text-[10px] font-bold uppercase text-slate-500">Rubric Configuration</span>
+              <div className="flex items-center gap-1.5 font-bold text-[#1F2937]">
+                {readiness.rubricReady ? (
+                  <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
+                ) : (
+                  <AlertTriangle className="h-3.5 w-3.5 text-rose-600" />
+                )}
+                <span>
+                  {readiness.criteriaCount} criteria ({readiness.totalWeight}% weight)
+                </span>
+              </div>
+            </div>
+            <div className="rounded-xl border border-slate-200 bg-white p-3 space-y-1">
+              <span className="text-[10px] font-bold uppercase text-slate-500">Pipeline Status</span>
+              <div className="flex items-center gap-1.5 font-bold text-[#1F2937]">
+                <Cpu className="h-3.5 w-3.5 text-[#0284C7]" />
+                <span>{readiness.configuredAgents} Specialized Agents Active</span>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Live AI Batch Processing Monitor */}
+        {latestBatch && (
+          <div className="rounded-xl border-2 border-[var(--hackhub-ink)]/20 bg-white p-4 space-y-3 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Badge
+                  tone={
+                    latestBatch.status === "completed"
+                      ? "success"
+                      : latestBatch.status === "failed"
+                        ? "danger"
+                        : "warning"
+                  }
+                >
+                  Batch: {latestBatch.status.replace(/_/g, " ").toUpperCase()}
+                </Badge>
+                <span className="font-bold text-[#1F2937]">
+                  {batchData?.completionPercentage ?? 0}% complete ({latestBatch.completedCount}/{latestBatch.eligibleTeamCount} completed)
+                </span>
+              </div>
+              <div className="flex flex-wrap gap-2 text-[11px] font-semibold text-slate-600">
+                <span>Queued: {latestBatch.queuedCount}</span>
+                <span>Processing: {latestBatch.processingCount}</span>
+                <span className="text-emerald-700">Completed: {latestBatch.completedCount}</span>
+                {latestBatch.exceptionCount > 0 && (
+                  <span className="text-amber-700">Exceptions: {latestBatch.exceptionCount}</span>
+                )}
+                {latestBatch.failedCount > 0 && (
+                  <span className="text-rose-700">Failed: {latestBatch.failedCount}</span>
+                )}
+              </div>
+            </div>
+            <div className="h-2.5 w-full rounded-full bg-slate-100 overflow-hidden border border-slate-200">
+              <div
+                className="h-full bg-[#FF6534] transition-all duration-500"
+                style={{ width: `${Math.min(100, batchData?.completionPercentage ?? 0)}%` }}
+              />
+            </div>
+            {batchJobs.length > 0 && (
+              <div className="flex flex-wrap gap-1.5 pt-1">
+                {batchJobs.slice(0, 12).map((job) => {
+                  const tName = typeof job.team === "object" ? job.team.name : String(job.team);
+                  return (
+                    <span
+                      key={job._id}
+                      className={cn(
+                        "inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[10px] font-bold border",
+                        job.status === "completed"
+                          ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                          : job.status === "failed"
+                            ? "bg-rose-50 text-rose-700 border-rose-200"
+                            : "bg-amber-50 text-amber-800 border-amber-200"
+                      )}
+                    >
+                      {tName}: {job.currentStage || job.status}
+                    </span>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Collapsible Submission Inbox & Document Validation */}
+        <div className="flex items-center justify-between pt-1">
+          <button
+            type="button"
+            onClick={() => setShowInboxTable((prev) => !prev)}
+            className="inline-flex items-center gap-1.5 text-xs font-bold text-[#0284C7] hover:underline"
+          >
+            <Eye className="h-3.5 w-3.5" />
+            {showInboxTable ? "Hide" : "Inspect"} Submission Inbox &amp; Document Validation ({inboxSubmissions.length} teams)
+          </button>
+          <Button size="sm" variant="ghost" onClick={() => { refetchReadiness(); refetchBatch(); refetch(); }}>
+            <RefreshCw className="h-3.5 w-3.5 mr-1" /> Refresh Status
+          </Button>
+        </div>
+
+        {showInboxTable && (
+          <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-slate-50 border-b border-slate-200 text-[10px] font-bold uppercase text-slate-500">
+                <tr>
+                  <th className="py-2 px-3">Team</th>
+                  <th className="py-2 px-3">Project / File</th>
+                  <th className="py-2 px-3">Extraction</th>
+                  <th className="py-2 px-3">Validation</th>
+                  <th className="py-2 px-3">AI Report</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {inboxSubmissions.map((item) => (
+                  <tr key={item.teamId}>
+                    <td className="py-2 px-3 font-bold text-[#1F2937]">{item.teamName}</td>
+                    <td className="py-2 px-3">
+                      <p className="font-semibold text-slate-800">{item.projectTitle || "—"}</p>
+                      <p className="text-[10px] text-slate-500">
+                        {item.fileName ? `${item.fileName} (${item.fileType || "file"})` : "No file uploaded"}
+                      </p>
+                    </td>
+                    <td className="py-2 px-3">
+                      <Badge tone={item.extractionStatus === "completed" ? "success" : "warning"}>
+                        {item.extractionStatus}
+                      </Badge>
+                    </td>
+                    <td className="py-2 px-3">
+                      {item.isValid ? (
+                        <Badge tone="success">Eligible</Badge>
+                      ) : (
+                        <div className="space-y-0.5">
+                          <Badge tone="danger">Blocked</Badge>
+                          <p className="text-[10px] text-rose-600">{item.validationReasons.join(", ")}</p>
+                        </div>
+                      )}
+                    </td>
+                    <td className="py-2 px-3 font-bold">
+                      {item.aiScore !== null && item.aiScore !== undefined ? `${item.aiScore}/100` : item.aiStatus}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Card>
+
+      {/* Start AI Evaluation Confirmation Modal */}
+      <Dialog
+        open={confirmOpen}
+        onClose={() => setConfirmOpen(false)}
+        title="Start Round 1 AI Evaluation?"
+        description="Confirm launching the multi-agent AI evaluation batch for all validated Round 1 team submissions."
+      >
+        <div className="space-y-4 text-xs">
+          <div className="rounded-xl border-2 border-[#FF6534]/30 bg-[#FFF7ED] p-3.5 text-[#1F2937] space-y-1">
+            <p className="font-bold">
+              Start AI evaluation for {readiness?.eligibleForEvaluation ?? 0} eligible team submission(s)?
+            </p>
+            <p className="text-slate-600">
+              Evaluations will run across the configured specialized AI agents and generate evidence-backed scores and feedback using the active rubric.
+            </p>
+          </div>
+          {!readiness?.submissionClosed && (
+            <label className="flex items-center gap-2 font-semibold text-amber-800 bg-amber-50 p-2.5 rounded-lg border border-amber-200 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={allowEarlyEval}
+                onChange={(e) => setAllowEarlyEval(e.target.checked)}
+                className="h-4 w-4 accent-[#FF6534]"
+              />
+              Submission window is still open — confirm early batch evaluation
+            </label>
+          )}
+          <label className="flex items-center gap-2 font-semibold text-slate-700 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={forceRegenerate}
+              onChange={(e) => setForceRegenerate(e.target.checked)}
+              className="h-4 w-4 accent-[#FF6534]"
+            />
+            Force re-evaluate teams that already have AI reports
+          </label>
+          <div className="flex justify-end gap-2 pt-2">
+            <Button variant="outline" onClick={() => setConfirmOpen(false)}>
+              Cancel
+            </Button>
+            <Button
+              loading={startBatchMut.isPending}
+              onClick={handleConfirmStartBatch}
+              className="bg-[#FF6534] hover:bg-[#ea5222] text-white font-bold"
+            >
+              <Play className="h-3.5 w-3.5 mr-1" /> Confirm &amp; Start AI Evaluation
+            </Button>
+          </div>
+        </div>
+      </Dialog>
+
       {/* Team Evaluation Monitoring Table */}
       <Card className="p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h3 className="text-base font-bold text-[#1F2937]">
-              Round 1 8-Agent Evaluation Center ({overviewData?.round?.evaluationDomain || "Full-stack Development"})
+              Multi-Agent Evaluation Reports ({overviewData?.round?.evaluationDomain || "Full-stack Development"})
             </h3>
             <p className="text-xs text-[#64748B]">
-              Normal decks are evaluated automatically by the 8 specialized agents. Only flagged exceptions enter manual review.
+              Routine screening is automated across specialized agents. Flagged anomalies route cleanly to Exception Review.
             </p>
           </div>
-          <Button onClick={handleBatchRun} disabled={batchEvalMut.isPending}>
-            <Sparkles className="h-4 w-4 mr-1.5" />
-            {batchEvalMut.isPending ? "Running 8-Agent Pipeline..." : "Evaluate All Pending Decks"}
-          </Button>
         </div>
 
         <div className="flex flex-wrap gap-2.5 items-center">
@@ -1097,10 +1385,57 @@ export function OrganizerMentorshipPanel({
   const assignMut = useAssignMentor(hackathon._id);
   const updateSettingsMut = useUpdateMentorSettings(hackathon._id);
   const removeMut = useRemoveMentorAssignment(hackathon._id);
+  const smartAllocateMut = useSmartAllocateMentors(hackathon._id);
 
   const [selectedTeamId, setSelectedTeamId] = useState("");
   const [selectedMentorId, setSelectedMentorId] = useState("");
   const [reassign, setReassign] = useState(true);
+  const [regenerateAll, setRegenerateAll] = useState(false);
+  const [smartCapacity, setSmartCapacity] = useState(5);
+  const [previewProposals, setPreviewProposals] = useState<Array<{
+    teamId: string;
+    teamName: string;
+    teamDomain?: string;
+    mentorId: string;
+    mentorName: string;
+    matchScore?: number;
+    matchReason?: string;
+  }> | null>(null);
+  const [skippedPreview, setSkippedPreview] = useState<Array<{ teamId: string; teamName: string; reason: string }>>([]);
+
+  const handlePreviewSmartAllocate = async () => {
+    try {
+      const res = await smartAllocateMut.mutateAsync({
+        preview: true,
+        regenerate: regenerateAll,
+        defaultCapacity: smartCapacity,
+      });
+      setPreviewProposals(res.proposals || []);
+      setSkippedPreview(res.skippedTeams || []);
+      toast(
+        `Previewed ${res.proposals?.length || 0} mentor pairing(s)${res.skippedTeams?.length ? ` (${res.skippedTeams.length} skipped)` : ""}.`,
+        "info"
+      );
+    } catch (e) {
+      toast(e instanceof Error ? e.message : "Failed to preview mentor allocation", "error");
+    }
+  };
+
+  const handleConfirmSmartAllocate = async () => {
+    try {
+      const res = await smartAllocateMut.mutateAsync({
+        preview: false,
+        regenerate: regenerateAll,
+        defaultCapacity: smartCapacity,
+      });
+      toast(`Assigned ${res.assignedCount ?? res.proposals?.length ?? 0} team(s) to Round 1 mentors.`, "success");
+      setPreviewProposals(null);
+      setSkippedPreview([]);
+      refetch();
+    } catch (e) {
+      toast(e instanceof Error ? e.message : "Smart allocation failed", "error");
+    }
+  };
 
   const judges = judgeData?.judges || [];
   const teams = overview?.teams || [];
@@ -1145,11 +1480,106 @@ export function OrganizerMentorshipPanel({
         <div>
           <h3 className="text-base font-bold text-[#1F2937] flex items-center gap-2">
             <Users className="h-4 w-4 text-[#FF6534]" />
-            Round 1 Mentor Assignment &amp; Capacity Governance
+            Round 1 Mentor Assignment &amp; Smart Allocation
           </h3>
           <p className="text-xs text-[#64748B]">
-            Judges assigned to Round 1 operate strictly as team mentors — feedback never modifies AI scores or qualification.
+            Assigned Round 1 accounts operate strictly as team mentors — feedback never modifies AI scores or qualification, and mentors have COI against judging those teams later.
           </p>
+        </div>
+
+        {/* Smart Random / Balanced Mentor Allocation */}
+        <div className="rounded-xl border-2 border-[#0284C7]/25 bg-[#F0F9FF] p-4 space-y-3 text-xs">
+          <div className="flex flex-wrap items-end justify-between gap-3">
+            <div>
+              <p className="font-bold text-[#0F172A] flex items-center gap-1.5">
+                <Wand2 className="h-3.5 w-3.5 text-[#0284C7]" />
+                Smart Random &amp; Domain-Balanced Mentor Allocation
+              </p>
+              <p className="text-[11px] text-slate-600">
+                Randomly and evenly pairs unassigned Round 1 teams with available mentors respecting domain expertise and capacity.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex items-center gap-1.5">
+                <span className="text-[11px] font-bold text-slate-600">Max/Mentor:</span>
+                <Input
+                  type="number"
+                  min={1}
+                  max={25}
+                  value={smartCapacity}
+                  onChange={(e) => setSmartCapacity(Math.max(1, Number(e.target.value) || 5))}
+                  className="w-16 h-8 text-xs bg-white"
+                />
+              </div>
+              <label className="flex items-center gap-1.5 font-semibold text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={regenerateAll}
+                  onChange={(e) => setRegenerateAll(e.target.checked)}
+                  className="h-4 w-4 accent-[#FF6534]"
+                />
+                Regenerate all pairings
+              </label>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={handlePreviewSmartAllocate}
+                loading={smartAllocateMut.isPending}
+                className="bg-white"
+              >
+                Preview Allocation
+              </Button>
+              <Button
+                size="sm"
+                onClick={handleConfirmSmartAllocate}
+                loading={smartAllocateMut.isPending}
+                className="bg-[#0284C7] hover:bg-[#075985] text-white font-bold"
+              >
+                Smart Allocate Mentors
+              </Button>
+            </div>
+          </div>
+
+          {previewProposals && (
+            <div className="rounded-xl border border-[#0284C7]/20 bg-white p-3 space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="font-bold text-[#1F2937]">
+                  Proposed Mentor Pairings ({previewProposals.length})
+                </span>
+                <div className="flex gap-2">
+                  <Button size="sm" variant="ghost" onClick={handlePreviewSmartAllocate}>
+                    Regenerate
+                  </Button>
+                  <Button
+                    size="sm"
+                    onClick={handleConfirmSmartAllocate}
+                    loading={smartAllocateMut.isPending}
+                  >
+                    Confirm Allocation
+                  </Button>
+                </div>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2 max-h-48 overflow-y-auto">
+                {previewProposals.map((p) => (
+                  <div
+                    key={`${p.teamId}-${p.mentorId}`}
+                    className="flex items-center justify-between rounded-lg border border-slate-200 px-2.5 py-1.5 bg-slate-50"
+                  >
+                    <div>
+                      <span className="font-bold text-[#1F2937]">{p.teamName}</span>
+                      {p.teamDomain && <span className="ml-1.5 text-[10px] text-slate-500">({p.teamDomain})</span>}
+                    </div>
+                    <span className="font-bold text-[#0284C7]">{p.mentorName}</span>
+                  </div>
+                ))}
+              </div>
+              {skippedPreview.length > 0 && (
+                <p className="text-[11px] text-amber-700">
+                  Skipped ({skippedPreview.length}): {skippedPreview.map((s) => `${s.teamName} (${s.reason})`).join(", ")}
+                </p>
+              )}
+            </div>
+          )}
         </div>
 
         <div className="rounded-xl border-2 border-slate-200 bg-slate-50 p-4 grid grid-cols-1 md:grid-cols-4 gap-3 items-end">

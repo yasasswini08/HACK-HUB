@@ -37,10 +37,12 @@ export function JudgeRoundsSection({
   hackathonId,
   maxRounds,
   createdRounds,
+  readOnly = true,
 }: {
   hackathonId: string;
   maxRounds: number;
   createdRounds: number;
+  readOnly?: boolean;
 }) {
   const { toast } = useToast();
   const { data, isLoading, refetch } = useReviewRounds(hackathonId);
@@ -109,11 +111,13 @@ export function JudgeRoundsSection({
             </h2>
           </div>
           <p className="mt-1 text-xs text-[var(--hackhub-ink)]/70 max-w-xl">
-            Manage stage progression, criteria rubrics, and round lifecycle ({createdRounds}/{maxRounds} configured).
+            {readOnly
+              ? `Configured rounds, schedules, and rubric criteria (${createdRounds}/${maxRounds} configured). Round progression is managed by the Organizer.`
+              : `Manage stage progression, criteria rubrics, and round lifecycle (${createdRounds}/${maxRounds} configured).`}
           </p>
         </div>
 
-        {createdRounds < maxRounds && (
+        {!readOnly && createdRounds < maxRounds && (
           <Button
             size="sm"
             className="font-bold bg-[var(--hackhub-ink)] hover:bg-[var(--hackhub-ink)]/90 text-white shadow-[0_2px_0_var(--hackhub-ink)]"
@@ -250,7 +254,7 @@ export function JudgeRoundsSection({
                 </div>
 
                 <div className="flex items-center gap-2">
-                  {round.status === "pending" && (
+                  {!readOnly && round.status === "pending" && (
                     <Button
                       size="sm"
                       loading={activateMut.isPending}
@@ -268,7 +272,7 @@ export function JudgeRoundsSection({
                       <PlayCircle className="h-4 w-4 mr-1.5" /> Activate Round
                     </Button>
                   )}
-                  {round.status === "active" && (
+                  {!readOnly && round.status === "active" && (
                     <Button
                       size="sm"
                       variant="outline"

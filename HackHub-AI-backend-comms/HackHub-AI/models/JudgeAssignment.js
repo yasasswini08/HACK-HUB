@@ -50,10 +50,21 @@ const judgeAssignmentSchema = new mongoose.Schema(
     },
     roleMode: {
       type: String,
-      enum: ["evaluator", "mentor"],
+      enum: ["mentor", "judge", "jury", "evaluator"],
       default: "evaluator",
       index: true,
     },
+    roleLabel: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+    conflictOfInterestTeams: [
+      {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: "Team",
+      },
+    ],
     capacity: {
       type: Number,
       default: 8,

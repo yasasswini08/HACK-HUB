@@ -174,4 +174,35 @@ export const mentorshipApi = {
         payload
       )
       .then((r) => r.data),
+
+  smartAllocate: (
+    hackathonId: string,
+    payload?: {
+      preview?: boolean;
+      regenerate?: boolean;
+      roundId?: string;
+      defaultCapacity?: number;
+      mentorIds?: string[];
+    }
+  ) =>
+    apiClient
+      .post<{
+        success: boolean;
+        previewOnly: boolean;
+        roundId?: string;
+        preservedCount?: number;
+        assignedCount?: number;
+        proposals: Array<{
+          teamId: string;
+          teamName: string;
+          teamDomain?: string;
+          mentorId: string;
+          mentorName: string;
+          mentorEmail?: string;
+          matchScore?: number;
+          matchReason?: string;
+        }>;
+        skippedTeams: Array<{ teamId: string; teamName: string; reason: string }>;
+      }>(`/mentorship/${hackathonId}/organizer/smart-allocate`, payload || {})
+      .then((r) => r.data),
 };

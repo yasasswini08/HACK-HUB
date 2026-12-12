@@ -10,6 +10,9 @@ const {
   getRubricTemplates,
   configureRound1Rubric,
   getEvaluationOverview,
+  getEvaluationReadiness,
+  startAIEvaluationBatch,
+  getLatestEvaluationBatch,
   retryTeamEvaluation,
   listExceptions,
   reviewException,
@@ -38,6 +41,27 @@ router.get(
   protect,
   authorize("organizer", "admin"),
   getEvaluationOverview
+);
+
+router.get(
+  "/:hackathonId/readiness",
+  protect,
+  authorize("organizer", "admin"),
+  getEvaluationReadiness
+);
+
+router.post(
+  "/:hackathonId/batches/start",
+  protect,
+  authorize("organizer", "admin"),
+  startAIEvaluationBatch
+);
+
+router.get(
+  "/:hackathonId/batches/latest",
+  protect,
+  authorize("organizer", "admin"),
+  getLatestEvaluationBatch
 );
 
 router.post(

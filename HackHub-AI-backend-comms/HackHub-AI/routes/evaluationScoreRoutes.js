@@ -13,11 +13,12 @@
 const express = require("express");
 const router = express.Router();
 
-const { submitScore, getMyScore, getTeamAggregate, getRoundAggregates } = require("../controllers/evaluationScoreController");
+const { submitScore, getMyScore, getMyRoundScores, getTeamAggregate, getRoundAggregates } = require("../controllers/evaluationScoreController");
 const { protect } = require("../middleware/authMiddleware");
 const { authorize } = require("../middleware/roleMiddleware");
 
 router.put("/:hackathonId/:roundId/:teamId", protect, authorize("judge"), submitScore);
+router.get("/:hackathonId/:roundId/mine", protect, authorize("judge"), getMyRoundScores);
 router.get("/:hackathonId/:roundId/:teamId/mine", protect, authorize("judge"), getMyScore);
 router.get("/:hackathonId/:roundId/:teamId/aggregate", protect, authorize("organizer", "judge"), getTeamAggregate);
 router.get("/:hackathonId/:roundId/aggregates", protect, authorize("organizer"), getRoundAggregates);

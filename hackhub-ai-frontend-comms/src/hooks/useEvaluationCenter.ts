@@ -155,3 +155,37 @@ export function useRollbackModelVersion(hackathonId: string) {
     onSuccess: () => qc.invalidateQueries({ queryKey: ["evaluationCenter", "models", hackathonId] }),
   });
 }
+
+export function useEvaluationReadiness(hackathonId: string | undefined, roundId?: string) {
+  return useQuery({
+    queryKey: ["evaluationCenter", "readiness", hackathonId, roundId],
+    queryFn: () => evaluationCenterApi.getReadiness(hackathonId as string, roundId),
+    enabled: !!hackathonId,
+    refetchInterval: (query) => (query.state.data?.readiness?.isBatchRunning ? 3000 : false),
+  });
+}
+
+export function useLatestEvaluationBatch(hackathonId: string | undefined, roundId?: string) {
+  return useQuery({
+    queryKey: ["evaluationCenter", "latestBatch", hackathonId, roundId],
+    queryFn: () => evaluationCenterApi.getLatestBatch(hackathonId as string, roundId),
+    enabled: !!hackathonId,
+    refetchInterval: (query) => {
+      const status = query.state.data?.batch?.status;
+      return status === "queued" || status === "running" ? 3000 : false;
+    },
+  });
+}
+
+export function useStartAIEvaluationBatch(hackathonId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (payload?: { roundId?: string; allowEarlyEvaluation?: boolean; forceRegenerate?: boolean }) =>
+      evaluationCenterApi.startBatch(hackathonId, payload),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["evaluationCenter"] });
+      qc.invalidateQueries({ queryKey: ["aiReports", hackathonId] });
+      qc.invalidateQueries({ queryKey: ["reviewRounds", hackathonId] });
+    },
+  });
+}

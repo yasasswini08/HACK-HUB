@@ -238,7 +238,7 @@ const autoCloseExpiredSubmissionWindow = async (roundId) => {
 
     const shouldStartEvalNow = evalStartMs !== null && nowMs >= evalStartMs;
 
-    // Close submission window ONLY — preserve active round lifecycle for evaluation/qualification/results
+    // Close submission window ONLY — Organizer controls when Round 1 AI Evaluation starts via AI Evaluation Center
     latest.status = "active";
     latest.submissionStatus = "closed";
     latest.scheduleState = "closed";
@@ -265,26 +265,6 @@ const autoCloseExpiredSubmissionWindow = async (roundId) => {
         dispatchEvaluationStartedNotifications(latest._id).catch(() => {});
       }
     } catch (_) {}
-
-    // Trigger automatic AI evaluation if configured for AI/preliminary Round 1
-    if (latest.roundType === "preliminary" || latest.roundNumber === 1 || latest.evaluatorType === "ai") {
-      try {
-        latest.lifecycleState = "evaluating";
-        latest.evaluationStartedAt = latest.evaluationStartedAt || now;
-        await latest.save();
-
-        const aiEvaluationService = require("./aiEvaluationService");
-        const actorUserId = latest.createdBy || (await Hackathon.findById(latest.hackathon))?.organizer;
-        console.log(
-          `[RoundTimer] Triggering automatic Round ${latest.roundNumber} AI evaluation for hackathon ${latest.hackathon}`
-        );
-        aiEvaluationService.generateAllAIReports(latest.hackathon, actorUserId).catch((evalErr) => {
-          console.warn("[RoundTimer] Auto-evaluation background task note:", evalErr.message);
-        });
-      } catch (triggerErr) {
-        console.warn("[RoundTimer] Could not auto-trigger evaluation:", triggerErr.message);
-      }
-    }
 
     clearRoundTimer(roundId);
     return true;

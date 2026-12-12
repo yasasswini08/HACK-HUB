@@ -265,8 +265,8 @@ async function finalizeRoundQualification(hackathonId, roundId, organizerId, con
   for (const t of teams) {
     // 1. Check AI reports
     const aiReport = await AIReport.findOne({ hackathon: hackathonId, reviewRound: roundId, team: t._id });
-    // 2. Check multi-judge evaluation scores
-    const judgeScores = await EvaluationScore.find({ hackathon: hackathonId, reviewRound: roundId, team: t._id });
+    // 2. Check multi-judge/jury submitted evaluation scores
+    const judgeScores = await EvaluationScore.find({ hackathon: hackathonId, reviewRound: roundId, team: t._id, status: "submitted" });
     // 3. Check single judgment
     const judgment = await Judgment.findOne({ reviewRound: roundId, team: t._id });
 

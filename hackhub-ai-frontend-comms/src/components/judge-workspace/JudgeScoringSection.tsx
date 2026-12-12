@@ -49,11 +49,13 @@ import { useTeamSubmission } from "@/hooks/useSubmissions";
 import { submissionsApi } from "@/api/submissions";
 import {
   useJudgmentsForRound,
-  useCreateJudgment,
-  useUpdateJudgment,
-  useFinalizeJudgment,
 } from "@/hooks/useJudgments";
-import { useTeamAIReport, useGenerateReport, useRegenerateReport } from "@/hooks/useAIReports";
+import {
+  useMyTeamEvaluationScore,
+  useMyRoundEvaluationScores,
+  useSubmitEvaluationScore,
+} from "@/hooks/useEvaluationScores";
+import { useTeamAIReport } from "@/hooks/useAIReports";
 import { useReviewRounds } from "@/hooks/useReviewRounds";
 import { useToast } from "@/hooks/useToast";
 import { cn, initials } from "@/lib/utils";
@@ -67,6 +69,10 @@ interface JudgeScoringSectionProps {
   selectedTeamId?: string | null;
   onSelectTeam: (teamId: string) => void;
   initialTab?: WorkspaceTab;
+  assignedTeamIds?: string[];
+  conflictTeamIds?: string[];
+  roundRole?: "mentor" | "judge" | "jury";
+  isStrictAssigned?: boolean;
 }
 
 type WorkspaceTab = "submission" | "ai" | "rubric" | "feedback" | "history" | "execution";
@@ -79,6 +85,10 @@ export function JudgeScoringSection({
   selectedTeamId,
   onSelectTeam,
   initialTab = "submission",
+  assignedTeamIds,
+  conflictTeamIds = [],
+  roundRole = "judge",
+  isStrictAssigned = false,
 }: JudgeScoringSectionProps) {
   const { toast } = useToast();
 
@@ -104,13 +114,32 @@ export function JudgeScoringSection({
     reviewRounds.find((r) => r.roundNumber === selectedRoundNumber) ||
     reviewRounds[0];
 
-  // Round qualification gate: team must have qualified for this round
+  const { data: myRoundScoresData, refetch: refetchMyRoundScores } = useMyRoundEvaluationScores(
+    hackathonId,
+    currentRoundObj?._id
+  );
+
+  // Round qualification gate, COI blocking against Round 1 mentors, and round allocations
   const eligibleTeams = useMemo(() => {
     return allTeams.filter((t) => {
       if (t.status === "eliminated") return false;
-      return (t.currentQualifiedRound || 1) >= selectedRoundNumber;
+      if ((t.currentQualifiedRound || 1) < selectedRoundNumber) return false;
+      if (conflictTeamIds.includes(t._id)) return false;
+      if (isStrictAssigned || (Array.isArray(assignedTeamIds) && assignedTeamIds.length > 0)) {
+        return (assignedTeamIds || []).includes(t._id);
+      }
+      return true;
     });
-  }, [allTeams, selectedRoundNumber]);
+  }, [allTeams, selectedRoundNumber, assignedTeamIds, conflictTeamIds, isStrictAssigned]);
+
+  const myScoresMap = useMemo(() => {
+    const m = new Map<string, any>();
+    for (const ev of myRoundScoresData?.evaluations || []) {
+      const tid = typeof ev.team === "string" ? ev.team : ev.team?._id;
+      if (tid) m.set(tid, ev);
+    }
+    return m;
+  }, [myRoundScoresData?.evaluations]);
 
   // Filtered teams list based on search and status
   const filteredTeams = useMemo(() => {
@@ -122,15 +151,17 @@ export function JudgeScoringSection({
         if (!matchesName && !matchesProject) return false;
       }
       if (filterPendingOnly) {
+        const myScore = myScoresMap.get(t._id);
+        if (myScore?.status === "submitted") return false;
         const j = (judgmentsData?.judgments || []).find((item) => {
           const tid = typeof item.team === "string" ? item.team : item.team?._id;
           return tid === t._id;
         });
-        if (j?.status === "finalized") return false;
+        if (!myScore && j?.status === "finalized") return false;
       }
       return true;
     });
-  }, [eligibleTeams, searchQuery, filterPendingOnly, judgmentsData?.judgments]);
+  }, [eligibleTeams, searchQuery, filterPendingOnly, myScoresMap, judgmentsData?.judgments]);
 
   const activeTeamId =
     selectedTeamId || (eligibleTeams.length > 0 ? eligibleTeams[0]._id : null);
@@ -144,21 +175,23 @@ export function JudgeScoringSection({
   const {
     data: aiData,
     isLoading: aiLoading,
-    refetch: refetchAI,
   } = useTeamAIReport(hackathonId, activeTeamId || undefined, {
     roundId: currentRoundObj?._id,
     roundNumber: selectedRoundNumber,
   });
+  const { data: myTeamScoreData, refetch: refetchMyTeamScore } = useMyTeamEvaluationScore(
+    hackathonId,
+    currentRoundObj?._id,
+    activeTeamId || undefined
+  );
 
-  // Mutations
-  const createMut = useCreateJudgment(hackathonId);
-  const updateMut = useUpdateJudgment(hackathonId);
-  const finalizeMut = useFinalizeJudgment(hackathonId);
-  const generateAIMut = useGenerateReport(hackathonId);
-  const regenerateAIMut = useRegenerateReport(hackathonId);
-  const isAIEvaluating = generateAIMut.isPending || regenerateAIMut.isPending;
+  // Per-evaluator independent scoring mutation (Round 2 Judges & Final Jury)
+  const submitScoreMut = useSubmitEvaluationScore(hackathonId, currentRoundObj?._id || "");
+  const isAIEvaluating = false;
 
-  // Judgment for active team in this round
+  const myTeamScore = myTeamScoreData?.evaluation || null;
+
+  // Fallback legacy judgment summary
   const existingJudgment = useMemo(() => {
     return (judgmentsData?.judgments || []).find((j) => {
       const tid = typeof j.team === "string" ? j.team : j.team?._id;
@@ -166,7 +199,9 @@ export function JudgeScoringSection({
     });
   }, [judgmentsData?.judgments, activeTeamId]);
 
-  const isFinalized = existingJudgment?.status === "finalized";
+  const isFinalized = myTeamScore
+    ? myTeamScore.status === "submitted"
+    : existingJudgment?.status === "finalized";
 
   // Form State
   const [decision, setDecision] = useState<JudgmentDecision>("advance");
@@ -279,9 +314,24 @@ export function JudgeScoringSection({
       ? defaultRound2Criteria
       : defaultRound3Criteria;
 
-  // Sync form when active team or judgment changes
+  // Sync form when active team or this evaluator's independent score changes
   useEffect(() => {
-    if (existingJudgment) {
+    if (myTeamScore) {
+      setNotes(myTeamScore.overallComment || "");
+      const scoreMap: Record<string, number> = {};
+      for (const cs of myTeamScore.criterionScores || []) {
+        const matched = activeRubric.find(
+          (c: any) =>
+            String(c._id || "") === String(cs.criterionId) ||
+            String(c.key || "") === String(cs.criterionId) ||
+            c.name === (cs as any).criterionName
+        );
+        if (matched) {
+          scoreMap[matched.key] = cs.score;
+        }
+      }
+      setCriterionScores(scoreMap);
+    } else if (selectedRoundNumber === 1 && existingJudgment) {
       setDecision(existingJudgment.decision || "advance");
       setNotes(existingJudgment.notes || "");
       setInternalComments(existingJudgment.internalComments || "");
@@ -304,7 +354,7 @@ export function JudgeScoringSection({
       setOverrideReason("");
       setCriterionScores({});
     }
-  }, [activeTeamId, existingJudgment?._id]);
+  }, [activeTeamId, myTeamScore?._id, myTeamScore?.updatedAt, selectedRoundNumber]);
 
   const aiReport = aiData?.report;
   const aiRecommendation = aiReport?.recommendation;
@@ -338,29 +388,26 @@ export function JudgeScoringSection({
   // Has the human judge submitted/saved or entered any non-zero rubric scores?
   const hasHumanEvaluation =
     isFinalized ||
-    existingJudgment?.status === "draft" ||
-    (existingJudgment?.totalScore !== undefined && existingJudgment?.totalScore !== null) ||
+    myTeamScore?.status === "draft" ||
     Object.values(criterionScores).some((s) => typeof s === "number" && s > 0);
 
-  const humanJudgeScore = existingJudgment?.totalScore ?? totalScore;
+  const humanJudgeScore =
+    myTeamScore && Object.keys(criterionScores).length === 0 ? myTeamScore.totalScore : totalScore;
   const hasAIScore = aiReport && typeof aiReport.totalScore === "number";
 
   let displayedTotalScore: string | number = "—";
-  let displayedTotalStatus = "Awaiting judge evaluation";
+  let displayedTotalStatus = "Awaiting your evaluation";
 
   if (roundEvaluatorType === "ai") {
-    if (isFinalized) {
-      displayedTotalScore = humanJudgeScore;
-      displayedTotalStatus = "Finalized (Override)";
-    } else if (hasAIScore) {
+    if (hasAIScore) {
       displayedTotalScore = aiReport.totalScore;
       displayedTotalStatus = "AI Evaluated";
-    } else if (generateAIMut.isPending || aiLoading) {
+    } else if (aiLoading) {
       displayedTotalScore = "—";
-      displayedTotalStatus = "Evaluating...";
+      displayedTotalStatus = "Loading AI report...";
     } else {
       displayedTotalScore = "—";
-      displayedTotalStatus = "Awaiting AI evaluation";
+      displayedTotalStatus = "Organizer AI Batch Pending";
     }
   } else if (roundEvaluatorType === "hybrid") {
     if (hasHumanEvaluation) {
@@ -369,21 +416,21 @@ export function JudgeScoringSection({
           ((humanJudgeScore * humanWeight) + (aiReport.totalScore * aiWeight)) / 100
         );
         displayedTotalScore = weighted;
-        displayedTotalStatus = isFinalized ? "Finalized (Hybrid)" : "Draft saved (Hybrid)";
+        displayedTotalStatus = isFinalized ? "Submitted (Hybrid)" : "Draft saved (Hybrid)";
       } else {
         displayedTotalScore = humanJudgeScore;
-        displayedTotalStatus = isFinalized ? "Finalized (Awaiting AI)" : "Draft saved (Awaiting AI)";
+        displayedTotalStatus = isFinalized ? "Submitted (Awaiting AI)" : "Draft saved (Awaiting AI)";
       }
     } else {
       displayedTotalScore = "—";
-      displayedTotalStatus = "Awaiting judge evaluation";
+      displayedTotalStatus = "Awaiting your evaluation";
     }
   } else {
-    // Standard "judge" round
+    // Independent Judge / Jury Rubric Score
     if (isFinalized) {
       displayedTotalScore = humanJudgeScore;
-      displayedTotalStatus = "Finalized";
-    } else if (existingJudgment?.status === "draft") {
+      displayedTotalStatus = roundRole === "jury" ? "Jury Submitted (Locked)" : "Submitted (Locked)";
+    } else if (myTeamScore?.status === "draft") {
       displayedTotalScore = humanJudgeScore;
       displayedTotalStatus = "Draft saved";
     } else if (Object.values(criterionScores).some((s) => typeof s === "number" && s > 0)) {
@@ -391,99 +438,82 @@ export function JudgeScoringSection({
       displayedTotalStatus = "In Progress";
     } else {
       displayedTotalScore = "—";
-      displayedTotalStatus = "Awaiting judge evaluation";
+      displayedTotalStatus = "Awaiting your evaluation";
     }
   }
 
-  // Counts for round summary strip
+  // Counts for THIS evaluator's round summary strip (isolated per judge/jury)
   const eligibleCount = eligibleTeams.length;
-  const finalizedCount = (judgmentsData?.judgments || []).filter(
-    (j) => j.status === "finalized"
+  const finalizedCount = (myRoundScoresData?.evaluations || []).filter(
+    (s) => s.status === "submitted"
   ).length;
   const pendingCount = Math.max(0, eligibleCount - finalizedCount);
 
-  // Canonical round navigation options
-  const r1Obj = reviewRounds.find((r) => r.roundNumber === 1);
-  const r2Obj = reviewRounds.find((r) => r.roundNumber === 2);
-  const r3Obj = reviewRounds.find((r) => r.roundNumber === 3);
-
-  const roundNavigationOptions = [
-    {
-      roundNumber: 1,
-      badgeText: "R1",
-      title: "Idea Submission",
-      fullTitle: "Round 1 — Idea Evaluation",
-      description:
-        r1Obj?.description ||
-        "Teams explain problem understanding, target users, solution approach, and execution roadmap.",
-      status: r1Obj?.status || "active",
-      statusBadge: "OPEN",
-      subLabel: `${pendingCount} pending`,
-      isLocked: false,
-    },
-    {
-      roundNumber: 2,
-      badgeText: "R2",
-      title: "Model Development",
-      fullTitle: "Round 2 — Model Development Evaluation",
-      description:
-        r2Obj?.description ||
-        "Technical implementation, model/prototype architecture, and code evaluation.",
-      status: r2Obj?.status || "locked",
-      statusBadge: r2Obj?.status === "active" ? "ACTIVE" : "LOCKED",
-      subLabel: r2Obj?.status === "active" ? "In Progress" : "Opens after R1",
-      isLocked: r2Obj?.status !== "active" && r2Obj?.status !== "completed",
-    },
-    {
-      roundNumber: 3,
-      badgeText: "R3",
-      title: "Full-stack Integration",
-      fullTitle: "Round 3 — Final Integration & Demo Evaluation",
-      description:
-        r3Obj?.description ||
-        "Full-stack integration, live deployment, presentation, and final demo evaluation.",
-      status: r3Obj?.status || "locked",
-      statusBadge: r3Obj?.status === "active" ? "ACTIVE" : "LOCKED",
-      subLabel: r3Obj?.status === "active" ? "In Progress" : "Opens after R2",
-      isLocked: r3Obj?.status !== "active" && r3Obj?.status !== "completed",
-    },
-  ];
+  // Dynamic round navigation options from actual configured ReviewRounds (2, 3, or N rounds)
+  const maxRoundNum = reviewRounds.reduce((acc, r) => Math.max(acc, Number(r.roundNumber || 1)), 1);
+  const roundNavigationOptions =
+    reviewRounds.length > 0
+      ? reviewRounds.map((r) => {
+          const rNum = Number(r.roundNumber || 1);
+          const isR1 = rNum === 1 || (r as any).evaluationMethod === "ai_only";
+          const isFinal = !isR1 && rNum === maxRoundNum && maxRoundNum >= 2;
+          return {
+            roundNumber: rNum,
+            badgeText: `R${rNum}`,
+            title: r.title || `Round ${rNum}`,
+            fullTitle: `Round ${rNum} — ${r.title || (isR1 ? "Idea Evaluation" : isFinal ? "Final Jury Evaluation" : "Judge Evaluation")}`,
+            description:
+              r.description ||
+              (isR1
+                ? "Evaluated solely by Organizer-started AI. Mentors provide non-scoring guidance."
+                : isFinal
+                ? "Independent Jury panel scoring for finalized hackathon rankings."
+                : "Human judge rubric evaluation for advancing teams."),
+            status: r.status || "locked",
+            statusBadge: isR1 ? "AI ONLY" : r.status === "active" ? "ACTIVE" : r.status === "completed" ? "DONE" : "LOCKED",
+            subLabel: isR1 ? "Mentors Only" : isFinal ? "Independent Jury" : r.status === "active" ? `${pendingCount} pending` : "Upcoming",
+            isLocked: r.status !== "active" && r.status !== "completed",
+          };
+        })
+      : [
+          {
+            roundNumber: 1,
+            badgeText: "R1",
+            title: "Idea Submission",
+            fullTitle: "Round 1 — Idea Evaluation",
+            description: "Evaluated solely by Organizer-started AI.",
+            status: "active",
+            statusBadge: "AI ONLY",
+            subLabel: "Mentors Only",
+            isLocked: false,
+          },
+        ];
 
   const currentRoundOption =
     roundNavigationOptions.find((r) => r.roundNumber === selectedRoundNumber) ||
     roundNavigationOptions[0];
 
+  const buildEvaluationPayload = () =>
+    activeRubric.map((c: any) => ({
+      criterionId: String(c._id || c.key),
+      criterionName: c.name,
+      score: Math.min(c.maxScore || 25, Math.max(0, criterionScores[c.key] ?? 0)),
+      maxScore: c.maxScore || 25,
+      comment: "",
+    }));
+
   const handleSaveDraft = async () => {
-    if (!activeTeamId) return;
+    if (!activeTeamId || !currentRoundObj?._id) return;
     try {
-      if (existingJudgment) {
-        await updateMut.mutateAsync({
-          judgmentId: existingJudgment._id,
-          data: {
-            decision,
-            notes,
-            internalComments,
-            decisionConfidence: confidence,
-            overrideReason,
-            criterionScores: formattedCriterionScores,
-            totalScore,
-          },
-        });
-        toast(`Round ${selectedRoundNumber} draft evaluation updated`, "success");
-      } else {
-        await createMut.mutateAsync({
-          teamId: activeTeamId,
-          decision,
-          notes,
-          internalComments,
-          decisionConfidence: confidence,
-          roundId: currentRoundObj?._id,
-          roundNumber: selectedRoundNumber,
-          criterionScores: formattedCriterionScores,
-          totalScore,
-        });
-        toast(`Round ${selectedRoundNumber} draft evaluation saved`, "success");
-      }
+      await submitScoreMut.mutateAsync({
+        teamId: activeTeamId,
+        criterionScores: buildEvaluationPayload(),
+        overallComment: notes,
+        status: "draft",
+      });
+      toast(`Round ${selectedRoundNumber} independent draft saved`, "success");
+      refetchMyTeamScore();
+      refetchMyRoundScores();
       refetchJudgments();
     } catch (e) {
       toast(e instanceof Error ? e.message : "Failed to save draft evaluation", "error");
@@ -491,67 +521,26 @@ export function JudgeScoringSection({
   };
 
   const handleFinalize = async () => {
-    if (!activeTeamId) return;
+    if (!activeTeamId || !currentRoundObj?._id) return;
     try {
-      let judgmentId = existingJudgment?._id;
-      if (!judgmentId) {
-        const created = await createMut.mutateAsync({
-          teamId: activeTeamId,
-          decision,
-          notes,
-          internalComments,
-          decisionConfidence: confidence,
-          roundId: currentRoundObj?._id,
-          roundNumber: selectedRoundNumber,
-          criterionScores: formattedCriterionScores,
-          totalScore,
-        });
-        judgmentId = created.judgment._id;
-      } else {
-        await updateMut.mutateAsync({
-          judgmentId,
-          data: {
-            decision,
-            notes,
-            internalComments,
-            decisionConfidence: confidence,
-            overrideReason,
-            criterionScores: formattedCriterionScores,
-            totalScore,
-          },
-        });
-      }
-
-      await finalizeMut.mutateAsync(judgmentId);
-      toast(`Round ${selectedRoundNumber} evaluation finalized successfully!`, "success");
+      await submitScoreMut.mutateAsync({
+        teamId: activeTeamId,
+        criterionScores: buildEvaluationPayload(),
+        overallComment: notes,
+        status: "submitted",
+      });
+      toast(
+        roundRole === "jury"
+          ? "Final Jury evaluation submitted and locked cleanly!"
+          : `Round ${selectedRoundNumber} evaluation submitted and locked!`,
+        "success"
+      );
       setConfirmFinalizeOpen(false);
+      refetchMyTeamScore();
+      refetchMyRoundScores();
       refetchJudgments();
     } catch (e) {
-      toast(e instanceof Error ? e.message : "Failed to finalize evaluation", "error");
-    }
-  };
-
-  const handleRunAI = async () => {
-    if (!activeTeamId) return;
-    try {
-      if (aiReport && aiReport.status === "completed") {
-        await regenerateAIMut.mutateAsync({
-          teamId: activeTeamId,
-          roundId: currentRoundObj?._id,
-          roundNumber: selectedRoundNumber,
-        });
-        toast("AI evaluation re-run successfully", "success");
-      } else {
-        await generateAIMut.mutateAsync({
-          teamId: activeTeamId,
-          roundId: currentRoundObj?._id,
-          roundNumber: selectedRoundNumber,
-        });
-        toast("AI evaluation completed successfully", "success");
-      }
-      refetchAI();
-    } catch (e) {
-      toast(e instanceof Error ? e.message : "AI evaluation failed", "error");
+      toast(e instanceof Error ? e.message : "Failed to submit evaluation", "error");
     }
   };
 
@@ -665,8 +654,33 @@ export function JudgeScoringSection({
       </div>
 
       {/* ============================================================ */}
-      {/* 2. ROUND SUMMARY STRIP                                       */}
+      {/* 2. ROUND 1 AI-ONLY LOCK OR ROUND SUMMARY + SCORING WORKSPACE */}
       {/* ============================================================ */}
+      {selectedRoundNumber === 1 || roundRole === "mentor" ? (
+        <div className="rounded-2xl border-2 border-[#0284C7]/40 bg-[#F0F9FF] p-8 text-center space-y-3">
+          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-white border-2 border-[#0284C7] text-[#0284C7]">
+            <Shield className="h-6 w-6" />
+          </div>
+          <h3 className="text-lg font-bold text-[#0F172A]">
+            Round 1 — AI Sole Evaluator (No Human Scoring)
+          </h3>
+          <p className="text-xs sm:text-sm text-[#475569] max-w-xl mx-auto">
+            In Round 1, routine scoring, ranking, and qualification calculation are executed strictly by the Organizer-controlled AI evaluation pipeline. Mentors provide non-scoring team guidance via the Mentorship navigation items.
+          </p>
+          {roundNavigationOptions.length > 1 && onSelectRoundNumber && (
+            <div className="pt-2">
+              <Button
+                size="sm"
+                onClick={() => onSelectRoundNumber(roundNavigationOptions[1].roundNumber)}
+                className="bg-[var(--hackhub-ink)] text-white font-bold"
+              >
+                Switch to {roundNavigationOptions[1].title}
+              </Button>
+            </div>
+          )}
+        </div>
+      ) : (
+      <>
       <div className="bg-white rounded-2xl border border-slate-200/90 p-3.5 sm:p-4 shadow-2xs flex flex-col md:flex-row md:items-center justify-between gap-3">
         {/* Left: Context Icon + Title + Description */}
         <div className="flex items-center gap-3 min-w-0">
@@ -771,13 +785,9 @@ export function JudgeScoringSection({
                   ) : (
                     filteredTeams.map((team, idx) => {
                       const isSelected = team._id === activeTeamId;
-                      const j = (judgmentsData?.judgments || []).find((item) => {
-                        const tid =
-                          typeof item.team === "string" ? item.team : item.team?._id;
-                        return tid === team._id;
-                      });
-                      const isDone = j?.status === "finalized";
-                      const isDraft = j?.status === "draft";
+                      const myScore = myScoresMap.get(team._id);
+                      const isDone = myScore?.status === "submitted";
+                      const isDraft = myScore?.status === "draft";
 
                       return (
                         <button
@@ -815,7 +825,7 @@ export function JudgeScoringSection({
                             <div className="flex flex-col items-end gap-1">
                               {isDone ? (
                                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border border-emerald-300 bg-emerald-50 text-emerald-700">
-                                  Evaluated
+                                  Submitted
                                 </span>
                               ) : (
                                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border border-amber-300 bg-amber-50 text-amber-700">
@@ -824,8 +834,8 @@ export function JudgeScoringSection({
                               )}
 
                               <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-medium border border-slate-200 bg-white text-slate-600">
-                                {isDone && j?.totalScore !== undefined
-                                  ? `${j.totalScore} pts`
+                                {isDone && myScore?.totalScore !== undefined
+                                  ? `${myScore.totalScore} pts`
                                   : isDraft
                                   ? "Draft"
                                   : "Unscored"}
@@ -863,7 +873,7 @@ export function JudgeScoringSection({
                       Team #{activeTeam.teamNumber}
                     </span>
                     <span className="px-2.5 py-0.5 rounded-full text-xs font-medium bg-slate-100 text-slate-700 border border-slate-200">
-                      {isFinalized ? "Finalized" : existingJudgment ? "Draft saved" : "Unscored"}
+                      {isFinalized ? "Submitted (Locked)" : myTeamScore?.status === "draft" ? "Draft saved" : "Unscored"}
                     </span>
                     <button
                       type="button"
@@ -1305,15 +1315,9 @@ export function JudgeScoringSection({
                           <span className="font-bold text-purple-700 bg-purple-100 px-2.5 py-1 rounded-lg">
                             Score: {typeof aiReport.totalScore === "number" ? aiReport.totalScore : "N/A"} / 100
                           </span>
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            onClick={handleRunAI}
-                            loading={generateAIMut.isPending}
-                            className="h-8 text-xs font-semibold"
-                          >
-                            <RefreshCw className="h-3 w-3 mr-1" /> Re-run AI
-                          </Button>
+                          <span className="text-[11px] font-semibold text-slate-500">
+                            Read-Only Advisory
+                          </span>
                         </div>
                       </div>
 
@@ -1354,19 +1358,11 @@ export function JudgeScoringSection({
                         <Sparkles className="h-6 w-6" />
                       </div>
                       <h4 className="font-bold text-sm text-slate-900">
-                        AI Evaluation Not Run Yet
+                        AI Advisory Report Unavailable
                       </h4>
                       <p className="text-xs text-slate-500 max-w-md mx-auto">
-                        Trigger the automated multi-agent AI evaluation engine to inspect problem
-                        alignment, novelty, technical feasibility, and originality.
+                        AI evaluation reports are initiated solely by the Organizer. Enter your independent judge/jury rubric scores in the Scoring Rubric tab.
                       </p>
-                      <Button
-                        onClick={handleRunAI}
-                        loading={generateAIMut.isPending}
-                        className="bg-purple-600 hover:bg-purple-700 text-white font-bold"
-                      >
-                        <Sparkles className="h-4 w-4 mr-1.5" /> Run AI Evaluation
-                      </Button>
                     </div>
                   )}
                 </div>
@@ -1559,9 +1555,9 @@ export function JudgeScoringSection({
                       </span>
                     </div>
                     <div className="flex items-center justify-between">
-                      <span className="font-medium text-slate-600">Judgment Status</span>
+                      <span className="font-medium text-slate-600">Your Evaluation Status</span>
                       <span className="font-bold text-slate-900 capitalize">
-                        {existingJudgment?.status || "Pending Evaluation"}
+                        {myTeamScore?.status || "Pending Evaluation"}
                       </span>
                     </div>
                   </div>
@@ -1687,19 +1683,17 @@ export function JudgeScoringSection({
 
             {/* Item 4: Primary Action Button */}
             <div className="flex items-center gap-2 shrink-0">
-              {activeTab === "rubric" || activeTab === "feedback" ? (
+              {!isFinalized && (
                 <>
-                  {!isFinalized && (
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      onClick={handleSaveDraft}
-                      loading={createMut.isPending || updateMut.isPending}
-                      className="text-xs font-bold border-slate-200 bg-white hover:bg-slate-50"
-                    >
-                      <Save className="h-3.5 w-3.5 mr-1" /> Save Draft
-                    </Button>
-                  )}
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={handleSaveDraft}
+                    loading={submitScoreMut.isPending}
+                    className="text-xs font-bold border-slate-200 bg-white hover:bg-slate-50"
+                  >
+                    <Save className="h-3.5 w-3.5 mr-1" /> Save Draft
+                  </Button>
                   <Button
                     size="sm"
                     disabled={isFinalized}
@@ -1707,37 +1701,31 @@ export function JudgeScoringSection({
                     className="bg-purple-600 hover:bg-purple-700 text-white font-bold text-xs shadow-sm"
                   >
                     <CheckCircle2 className="h-3.5 w-3.5 mr-1" />
-                    {isFinalized ? "Finalized" : "Submit Evaluation"}
+                    Submit Evaluation
                   </Button>
                 </>
-              ) : (
-                <Button
-                  onClick={handleRunAI}
-                  loading={isAIEvaluating}
-                  className="bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-700 hover:to-indigo-700 text-white font-bold px-5 py-2.5 rounded-xl flex items-center gap-2 shadow-sm text-xs sm:text-sm transition-all hover:shadow hover:-translate-y-0.5 active:translate-y-0"
-                >
-                  <Sparkles className="h-4 w-4" />
-                  <span>
-                    {aiReport && aiReport.status === "completed"
-                      ? "Re-run AI Evaluation"
-                      : "Run AI Evaluation"}
-                  </span>
-                </Button>
+              )}
+              {isFinalized && (
+                <Badge tone="success" className="px-3 py-1">
+                  Submitted &amp; Locked
+                </Badge>
               )}
             </div>
           </div>
         </div>
       </div>
+      </>
+      )}
 
       {/* Confirmation Dialog for Finalizing Evaluation */}
       <Dialog
         open={confirmFinalizeOpen}
         onClose={() => setConfirmFinalizeOpen(false)}
-        title="Confirm Finalize Evaluation"
+        title="Confirm Submit & Lock Evaluation"
       >
         <div className="space-y-4 p-4 text-sm">
           <p className="text-slate-800">
-            Are you sure you want to finalize your evaluation for{" "}
+            Are you sure you want to submit and lock your independent evaluation for{" "}
             <strong>{activeTeam?.teamName}</strong>?
           </p>
           <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-1 text-xs">
@@ -1745,20 +1733,12 @@ export function JudgeScoringSection({
               <strong>Total Score:</strong> {totalScore} / {maxTotalScore} pts
             </p>
             <p>
-              <strong>Decision:</strong> <span className="capitalize">{decision}</span>
+              <strong>Evaluator Role:</strong>{" "}
+              <span className="capitalize">{roundRole === "jury" ? "Independent Jury Member" : "Round Judge"}</span>
             </p>
-            <p>
-              <strong>Confidence:</strong> <span className="capitalize">{confidence}</span>
-            </p>
-            {isOverridingAI && (
-              <p className="text-amber-700">
-                <strong>AI Override:</strong> Yes (Reason provided)
-              </p>
-            )}
           </div>
           <p className="text-xs text-slate-500">
-            Once finalized, this judgment is permanently locked in the official hackathon audit
-            trail.
+            Once submitted, this independent score is locked and consolidated for the Organizer without being visible to peer evaluators.
           </p>
           <div className="flex justify-end gap-3 pt-2">
             <Button variant="outline" onClick={() => setConfirmFinalizeOpen(false)}>
@@ -1767,9 +1747,9 @@ export function JudgeScoringSection({
             <Button
               className="bg-purple-600 hover:bg-purple-700 text-white font-bold"
               onClick={handleFinalize}
-              loading={finalizeMut.isPending}
+              loading={submitScoreMut.isPending}
             >
-              Confirm & Lock Decision
+              Confirm & Lock Evaluation
             </Button>
           </div>
         </div>
