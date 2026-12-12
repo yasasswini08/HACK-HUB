@@ -309,28 +309,35 @@ const updateRoundSubmissionStatus = async (req, res) => {
     if (status === "open") {
       const durMinutes =
         Number(round.durationMinutes) ||
-        (Number(round.durationHours) ? Math.round(Number(round.durationHours) * 60) : 60);
+        (Number(round.durationHours) ? Math.round(Number(round.durationHours) * 60) : 2880);
+
+      const roundTz = round.timezone || hackathon.timezone || "Asia/Kolkata";
+      const { formatDateInTimezone, formatTimeInTimezone } = require("../services/reviewRoundService");
 
       const isFutureScheduled = Boolean(round.startAt && new Date(round.startAt).getTime() > now.getTime());
+      const existingEnd = round.endAt || round.deadline;
       const isDeadlinePassed = Boolean(
-        (round.endAt || round.deadline) && new Date(round.endAt || round.deadline).getTime() <= now.getTime()
+        existingEnd && new Date(existingEnd).getTime() <= now.getTime()
       );
 
-      // If the round was scheduled in the future, or its deadline passed, or startAt is missing:
-      // Manual opening by organizer explicitly starts the submission window NOW for the configured duration.
-      if (isFutureScheduled || isDeadlinePassed || !round.startAt) {
+      // Manual opening by organizer opens the submission window NOW.
+      if (isFutureScheduled || !round.startAt) {
         round.startAt = now;
+        round.startDate = formatDateInTimezone(now, roundTz);
+        round.startTime = formatTimeInTimezone(now, roundTz);
+      }
+      if (!existingEnd || isDeadlinePassed) {
         const computedEnd = new Date(now.getTime() + durMinutes * 60000);
         round.endAt = computedEnd;
         round.deadline = computedEnd;
-
-        const roundTz = round.timezone || hackathon.timezone || "UTC";
-        const { formatDateInTimezone, formatTimeInTimezone } = require("../services/reviewRoundService");
-        round.startDate = formatDateInTimezone(now, roundTz);
-        round.startTime = formatTimeInTimezone(now, roundTz);
         round.endDate = formatDateInTimezone(computedEnd, roundTz);
         round.endTime = formatTimeInTimezone(computedEnd, roundTz);
       }
+
+      round.manualOpenOverride = true;
+      round.manualClosedOverride = false;
+      round.autoOpenOnSchedule = false;
+      round.scheduleState = "open";
 
       // Update round submission status
       round.submissionStatus = "open";
@@ -348,7 +355,7 @@ const updateRoundSubmissionStatus = async (req, res) => {
       await hackathon.save();
 
       // Restart server-side timer enforcement with updated deadline
-      if (round.endAt) {
+      if (round.endAt || round.deadline) {
         try {
           const { startTimerCheck } = require("../services/roundTimerService");
           startTimerCheck(round._id);
@@ -357,6 +364,10 @@ const updateRoundSubmissionStatus = async (req, res) => {
     } else {
       // status === "closed"
       round.submissionStatus = "closed";
+      round.manualClosedOverride = true;
+      round.manualOpenOverride = false;
+      round.autoOpenOnSchedule = false;
+      round.scheduleState = "closed";
       await round.save();
 
       hackathon.submissionStatus = "closed";

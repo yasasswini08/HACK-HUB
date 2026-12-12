@@ -25,6 +25,7 @@ const Message = require("../models/Message");
 const User = require("../models/User");
 const resultsService = require("./resultsService");
 const { evaluateSubmissionAvailability } = require("./submissionService");
+const { reconcileRoundWindowState } = require("./reviewRoundService");
 const {
   resolveActorPermission,
   computeRound1Readiness,
@@ -428,8 +429,14 @@ const getWorkspaceData = async (hackathonId, studentId) => {
   const regStatus = computeRegistrationStatus(hackathon, now);
   const stage = hackathon.lifecycleStage || "draft";
 
-  const activeRound = reviewRounds.find((r) => r.status === "active") ||
-    reviewRounds.find((r) => hackathon.currentReviewRound && r._id.toString() === hackathon.currentReviewRound.toString());
+  for (const r of reviewRounds) {
+    await reconcileRoundWindowState(r, hackathon, now);
+  }
+
+  const activeRound =
+    reviewRounds.find((r) => r.status === "active") ||
+    reviewRounds.find((r) => hackathon.currentReviewRound && r._id.toString() === hackathon.currentReviewRound.toString()) ||
+    reviewRounds.find((r) => r.autoOpenOnSchedule && r.startAt && now.getTime() < new Date(r.startAt).getTime());
 
   let activeDeadline = null;
   let deadlinePhase = stage;
@@ -444,13 +451,14 @@ const getWorkspaceData = async (hackathonId, studentId) => {
     deadlinePhase = "countdown_to_start";
     deadlineLabel = "Hackathon starts in";
   } else if (activeRound) {
-    if (activeRound.startAt && now.getTime() < new Date(activeRound.startAt).getTime()) {
+    const avail = evaluateSubmissionAvailability(activeRound, hackathon, now);
+    if (avail.reason === "WINDOW_NOT_OPEN" && activeRound.startAt) {
       activeDeadline = activeRound.startAt;
       deadlinePhase = "round_scheduled";
       deadlineLabel = `${activeRound.title || `Round ${activeRound.roundNumber}`} opens in`;
     } else {
       activeDeadline = activeRound.endAt || activeRound.deadline || hackathon.hackathonEnd;
-      if (activeRound.submissionStatus === "open") {
+      if (avail.isOpen || activeRound.submissionStatus === "open") {
         deadlinePhase = "submission";
         deadlineLabel = `${activeRound.title || `Round ${activeRound.roundNumber}`} submissions close in`;
       } else {
@@ -925,13 +933,16 @@ const getWorkspaceData = async (hackathonId, studentId) => {
           submissionRequirements: r.submissionRequirements,
           status: r.status,
           submissionStatus: r.submissionStatus,
+          roundState: availability.roundState,
+          manualOpenOverride: Boolean(r.manualOpenOverride),
+          autoOpenOnSchedule: Boolean(r.autoOpenOnSchedule),
           isSubmissionOpen: availability.isOpen,
           submissionAvailabilityReason: availability.reason,
           submissionAvailabilityMessage: availability.message,
           isPublished: r.isPublished || false,
           deadline: r.deadline || r.endAt || null,
           durationHours: r.durationHours || 48,
-          timezone: r.timezone || "UTC",
+          timezone: r.timezone || hackathon.timezone || "Asia/Kolkata",
           startDate: r.startDate || "",
           startTime: r.startTime || "",
           endDate: r.endDate || "",

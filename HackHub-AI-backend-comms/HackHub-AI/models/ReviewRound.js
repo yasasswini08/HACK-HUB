@@ -421,6 +421,27 @@ const reviewRoundSchema = new mongoose.Schema(
       default: "closed",
     },
 
+    scheduleState: {
+      type: String,
+      enum: ["draft", "scheduled", "open", "closed"],
+      default: "draft",
+    },
+
+    autoOpenOnSchedule: {
+      type: Boolean,
+      default: false,
+    },
+
+    manualOpenOverride: {
+      type: Boolean,
+      default: false,
+    },
+
+    manualClosedOverride: {
+      type: Boolean,
+      default: false,
+    },
+
     isPublished: {
       type: Boolean,
       default: false,
@@ -465,7 +486,7 @@ const reviewRoundSchema = new mongoose.Schema(
 
     timezone: {
       type: String,
-      default: "UTC",
+      default: "Asia/Kolkata",
     },
 
     startDate: {

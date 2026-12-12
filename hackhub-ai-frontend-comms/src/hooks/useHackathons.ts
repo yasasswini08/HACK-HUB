@@ -17,6 +17,9 @@ export function useHackathon(id: string | undefined) {
     queryKey: hackathonKeys.detail(id ?? ""),
     queryFn: () => hackathonsApi.getById(id as string),
     enabled: !!id,
+    staleTime: 5_000,
+    refetchInterval: 15_000,
+    refetchOnWindowFocus: true,
   });
 }
 
@@ -110,7 +113,14 @@ export function useUpdateSubmissionStatus(id: string) {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (status: SubmissionPortalStatus) => hackathonsApi.updateSubmissionStatus(id, status),
-    onSuccess: () => qc.invalidateQueries({ queryKey: hackathonKeys.detail(id) }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: hackathonKeys.detail(id) });
+      qc.invalidateQueries({ queryKey: hackathonKeys.all });
+      qc.invalidateQueries({ queryKey: ["reviewRounds", id] });
+      qc.invalidateQueries({ queryKey: ["reviewRounds", "current", id] });
+      qc.invalidateQueries({ queryKey: ["student-workspace", id] });
+      qc.invalidateQueries({ queryKey: ["hackathons", id, "timer"] });
+    },
   });
 }
 

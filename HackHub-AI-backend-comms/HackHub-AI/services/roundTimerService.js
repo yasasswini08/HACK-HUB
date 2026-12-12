@@ -116,43 +116,99 @@ const getRoundTimerInfo = (round) => {
 // Checks if a round is expired and auto-completes
 // it if so. Called by the periodic timer check and
 // on API access.
+const autoOpenScheduledRound = async (roundId) => {
+  try {
+    const round = await ReviewRound.findById(roundId);
+    if (!round || round.status === "completed") {
+      return false;
+    }
+    if (!round.autoOpenOnSchedule || round.manualClosedOverride) {
+      return false;
+    }
+    if (!round.startAt) return false;
+    const now = new Date();
+    const startMs = new Date(round.startAt).getTime();
+    const endMs = round.endAt || round.deadline ? new Date(round.endAt || round.deadline).getTime() : null;
+    if (now.getTime() < startMs || (endMs && now.getTime() > endMs)) {
+      return false;
+    }
+
+    if (round.status === "active" && round.submissionStatus === "open") {
+      return false;
+    }
+
+    round.status = "active";
+    round.submissionStatus = "open";
+    round.scheduleState = "open";
+    round.activatedAt = round.activatedAt || now;
+    await round.save();
+
+    await Hackathon.findByIdAndUpdate(round.hackathon, {
+      currentReviewRound: round._id,
+      submissionStatus: "open",
+      status: "ongoing",
+      lifecycleStage: "evaluation",
+    });
+
+    console.log(
+      `[RoundTimer] Auto-opened scheduled round ${roundId} (startAt ${new Date(round.startAt).toISOString()})`
+    );
+    return true;
+  } catch (err) {
+    console.error(`[RoundTimer] Error auto-opening round ${roundId}:`, err.message);
+    return false;
+  }
+};
+
 const autoCompleteExpiredRound = async (roundId) => {
   try {
     const round = await ReviewRound.findById(roundId);
-    if (!round || round.status !== "active") {
+    if (!round) {
       clearRoundTimer(roundId);
       return false;
     }
 
-    if (!isRoundExpired(round)) {
+    // Attempt scheduled opening if due
+    if (round.status !== "active" && round.status !== "completed") {
+      await autoOpenScheduledRound(roundId);
+    }
+
+    const latest = await ReviewRound.findById(roundId);
+    if (!latest || latest.status !== "active") {
+      if (latest?.status === "completed") clearRoundTimer(roundId);
+      return false;
+    }
+
+    if (!isRoundExpired(latest)) {
       return false;
     }
 
     // Auto-complete the round and close submissions
-    round.status = "completed";
-    round.submissionStatus = "closed";
-    round.completedAt = new Date();
-    await round.save();
+    latest.status = "completed";
+    latest.submissionStatus = "closed";
+    latest.scheduleState = "closed";
+    latest.completedAt = new Date();
+    await latest.save();
 
     // Clear hackathon.currentReviewRound and close global submissionStatus
-    await Hackathon.findByIdAndUpdate(round.hackathon, {
+    await Hackathon.findByIdAndUpdate(latest.hackathon, {
       currentReviewRound: null,
       submissionStatus: "closed",
     });
 
     console.log(
       `[RoundTimer] Auto-completed round ${roundId} ` +
-      `(deadline was ${(round.endAt || round.deadline).toISOString()})`
+      `(deadline was ${(latest.endAt || latest.deadline).toISOString()})`
     );
 
     // If preliminary round (or round 1), trigger automatic preliminary evaluation pipeline
-    if (round.roundType === "preliminary" || round.roundNumber === 1) {
+    if (latest.roundType === "preliminary" || latest.roundNumber === 1) {
       try {
         const aiEvaluationService = require("./aiEvaluationService");
         console.log(
-          `[RoundTimer] Triggering automatic Preliminary Round AI evaluation for hackathon ${round.hackathon}`
+          `[RoundTimer] Triggering automatic Preliminary Round AI evaluation for hackathon ${latest.hackathon}`
         );
-        aiEvaluationService.generateAllAIReports(round.hackathon, round.createdBy).catch((evalErr) => {
+        aiEvaluationService.generateAllAIReports(latest.hackathon, latest.createdBy).catch((evalErr) => {
           console.warn("[RoundTimer] Auto-evaluation background task note:", evalErr.message);
         });
       } catch (triggerErr) {
@@ -212,12 +268,17 @@ const clearRoundTimer = (roundId) => {
 // any rounds that are currently active with deadlines.
 const restoreActiveTimers = async () => {
   try {
-    const activeRounds = await ReviewRound.find({
-      status: "active",
-      $or: [{ endAt: { $ne: null } }, { deadline: { $ne: null } }],
+    const watchedRounds = await ReviewRound.find({
+      $or: [
+        { status: "active", $or: [{ endAt: { $ne: null } }, { deadline: { $ne: null } }] },
+        { autoOpenOnSchedule: true, manualClosedOverride: { $ne: true }, status: { $ne: "completed" }, startAt: { $ne: null } },
+      ],
     });
 
-    for (const round of activeRounds) {
+    for (const round of watchedRounds) {
+      if (round.autoOpenOnSchedule && !round.manualClosedOverride && round.status !== "completed") {
+        await autoOpenScheduledRound(round._id);
+      }
       if (isRoundExpired(round)) {
         await autoCompleteExpiredRound(round._id);
       } else {
@@ -225,9 +286,9 @@ const restoreActiveTimers = async () => {
       }
     }
 
-    if (activeRounds.length > 0) {
+    if (watchedRounds.length > 0) {
       console.log(
-        `[RoundTimer] Restored ${activeRounds.length} active round timer(s)`
+        `[RoundTimer] Restored ${watchedRounds.length} active/scheduled round timer(s)`
       );
     }
   } catch (err) {
@@ -240,6 +301,7 @@ module.exports = {
   getTimeRemaining,
   isRoundExpired,
   getRoundTimerInfo,
+  autoOpenScheduledRound,
   autoCompleteExpiredRound,
   startTimerCheck,
   clearRoundTimer,

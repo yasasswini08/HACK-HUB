@@ -66,11 +66,10 @@ export function WorkspaceSidebar({
       icon: Users,
       badge: (
         <span
-          className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
-            workspaceData?.team
+          className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${workspaceData?.team
               ? "bg-emerald-100 text-emerald-800"
               : "bg-amber-100 text-amber-800"
-          }`}
+            }`}
         >
           {teamStatus}
         </span>
@@ -92,11 +91,10 @@ export function WorkspaceSidebar({
       icon: Rocket,
       badge: submissionStatus ? (
         <span
-          className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${
-            submissionStatus === "submitted"
+          className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${submissionStatus === "submitted"
               ? "bg-emerald-100 text-emerald-800"
               : "bg-slate-100 text-slate-700"
-          }`}
+            }`}
         >
           {submissionStatus}
         </span>
@@ -213,15 +211,15 @@ export function WorkspaceSidebar({
                 isTeamLeader
                   ? "border-amber-300 bg-amber-50 text-amber-800"
                   : isDelegatedMember
-                  ? "border-blue-300 bg-blue-50 text-blue-800"
-                  : "border-slate-300 bg-slate-100 text-slate-700"
+                    ? "border-blue-300 bg-blue-50 text-blue-800"
+                    : "border-slate-300 bg-slate-100 text-slate-700"
               )}
             >
               {isTeamLeader
                 ? "Team Leader"
                 : isDelegatedMember
-                ? "Delegated Submitter"
-                : "Team Member"}
+                  ? "Delegated Submitter"
+                  : "Team Member"}
             </span>
           </div>
           <div className="border-t border-slate-100 pt-2 text-[11px] space-y-1">
@@ -231,8 +229,8 @@ export function WorkspaceSidebar({
                 {isTeamLeader
                   ? "Direct Submit"
                   : isDelegatedMember
-                  ? "Draft + Approval Req."
-                  : "View Only"}
+                    ? "Draft + Approval Req."
+                    : "View Only"}
               </span>
             </div>
             <div className="flex items-center justify-between gap-2">

@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import {
   Clock,
   AlertTriangle,
@@ -36,13 +37,7 @@ export function HackathonStatusTimer({
 }: HackathonStatusTimerProps) {
   // Live tick every second for real-time countdown updates
   const [now, setNow] = useState<number>(Date.now());
-
-  useEffect(() => {
-    const timer = setInterval(() => {
-      setNow(Date.now());
-    }, 1000);
-    return () => clearInterval(timer);
-  }, []);
+  const qc = useQueryClient();
 
   const hackathonId = hackathon?._id || hackathon?.id;
 
@@ -60,6 +55,25 @@ export function HackathonStatusTimer({
           : null) ||
         reviewRounds[0] ||
         null;
+
+  useEffect(() => {
+    const startMs = activeRound?.startAt ? new Date(activeRound.startAt).getTime() : null;
+    const endMs = activeRound?.deadline || activeRound?.endAt ? new Date(activeRound.deadline || activeRound.endAt!).getTime() : null;
+    const timer = setInterval(() => {
+      const tick = Date.now();
+      setNow((prev) => {
+        if (hackathonId) {
+          if ((startMs !== null && prev < startMs && tick >= startMs) || (endMs !== null && prev <= endMs && tick > endMs)) {
+            qc.invalidateQueries({ queryKey: ["reviewRounds", hackathonId] });
+            qc.invalidateQueries({ queryKey: ["student-workspace", hackathonId] });
+            qc.invalidateQueries({ queryKey: ["hackathons", hackathonId, "timer"] });
+          }
+        }
+        return tick;
+      });
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [activeRound?.startAt, activeRound?.deadline, activeRound?.endAt, hackathonId, qc]);
 
   // Lifecycle Stage
   const lifecycleStage: LifecycleStage = hackathon?.lifecycleStage || "draft";
@@ -104,10 +118,20 @@ export function HackathonStatusTimer({
 
         const roundStartMs = activeRound.startAt ? new Date(activeRound.startAt).getTime() : null;
         const roundEndMs = activeRound.deadline || activeRound.endAt ? new Date(activeRound.deadline || activeRound.endAt!).getTime() : null;
-        const isFutureOpening = roundStartMs !== null && now < roundStartMs;
+        const isManuallyOpened = Boolean((activeRound as any).manualOpenOverride);
+        const isFutureOpening = roundStartMs !== null && now < roundStartMs && !isManuallyOpened;
         const isPassedDeadline = roundEndMs !== null && now > roundEndMs;
 
-        // 1. If scheduled opening time is in the future, display Scheduled regardless of manual toggle
+        // 1. During valid active window: check organizer submissionStatus when not future-scheduled
+        if (!isFutureOpening && !isPassedDeadline && activeRound.submissionStatus === "open") {
+          return {
+            label: `Round ${activeRound.roundNumber} Submissions Open`,
+            tone: "orange",
+            icon: Unlock,
+          };
+        }
+
+        // 2. Scheduled future opening (when not manually opened)
         if (isFutureOpening) {
           return {
             label: `Round ${activeRound.roundNumber} Submissions Scheduled`,
@@ -115,8 +139,6 @@ export function HackathonStatusTimer({
             icon: Clock,
           };
         }
-
-        // 2. If deadline passed, submissions are closed
         if (isPassedDeadline) {
           return {
             label: `Round ${activeRound.roundNumber} Submissions Closed`,
@@ -229,31 +251,35 @@ export function HackathonStatusTimer({
   }
 
   const getTargetDeadline = (): string | null => {
-    // 1. If explicit deadline object provided (e.g. Student Workspace)
-    if (passedDeadline?.deadline) {
-      return passedDeadline.deadline;
-    }
-
-    // 2. Active Round Context
+    // 1. Active Round Context takes priority over stale outer deadline strings
     if (activeRound) {
       const roundStartMs = activeRound.startAt ? new Date(activeRound.startAt).getTime() : null;
-      const isFutureOpening = roundStartMs !== null && now < roundStartMs;
+      const isManuallyOpened = Boolean((activeRound as any).manualOpenOverride);
+      const isFutureOpening = roundStartMs !== null && now < roundStartMs && !isManuallyOpened;
 
       // If round is active with submissions open
       if (activeRound.submissionStatus === "open") {
         if (isFutureOpening) {
           return activeRound.startAt || null;
         }
-        return activeRound.deadline || activeRound.endAt || hackathon?.submissionDeadline || null;
+        return activeRound.deadline || activeRound.endAt || hackathon?.submissionDeadline || passedDeadline?.deadline || null;
+      }
+      // If upcoming round with future scheduled opening
+      if ((activeRound.status === "upcoming" || activeRound.status === "pending") && isFutureOpening && activeRound.startAt) {
+        return activeRound.startAt;
       }
       // If submissions closed and in evaluation -> evaluation deadline or endAt
       if (activeRound.submissionStatus === "closed" || lifecycleStage === "evaluation") {
-        return activeRound.endAt || activeRound.deadline || hackathon?.hackathonEnd || null;
+        return activeRound.endAt || activeRound.deadline || hackathon?.hackathonEnd || passedDeadline?.deadline || null;
       }
-      // If upcoming round -> startAt
       if (activeRound.status === "upcoming" && activeRound.startAt) {
         return activeRound.startAt;
       }
+    }
+
+    // 2. Explicit deadline fallback (e.g. when no activeRound object attached)
+    if (passedDeadline?.deadline) {
+      return passedDeadline.deadline;
     }
 
     // 3. Lifecycle Stage Context
@@ -336,9 +362,10 @@ export function HackathonStatusTimer({
 
     const pad = (n: number) => String(n).padStart(2, "0");
 
+    const isManuallyOpened = Boolean((activeRound as any)?.manualOpenOverride);
     const isFutureOpening = Boolean(
       activeRound &&
-      activeRound.submissionStatus === "open" &&
+      !isManuallyOpened &&
       activeRound.startAt &&
       now < new Date(activeRound.startAt).getTime()
     );

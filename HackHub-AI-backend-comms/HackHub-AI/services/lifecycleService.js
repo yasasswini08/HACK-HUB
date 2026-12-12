@@ -393,20 +393,44 @@ const transitionLifecycle = async (hackathonId, organizerId, targetStage, reason
 
   // When entering evaluation phase, ensure review rounds exist and activate Round 1 if no round is active
   if (["evaluation", "round_1"].includes(resolvedTarget)) {
-    const { ensureHackathonRounds } = require("./reviewRoundService");
+    const { ensureHackathonRounds, formatDateInTimezone, formatTimeInTimezone } = require("./reviewRoundService");
     const rounds = await ensureHackathonRounds(hackathon._id, organizerId);
-    let activeRound = rounds.find((r) => r.status === "active");
-    if (!activeRound) {
-      const firstRound = rounds.find((r) => r.roundNumber === 1) || rounds[0];
-      if (firstRound) {
-        firstRound.status = "active";
-        firstRound.activatedAt = firstRound.activatedAt || new Date();
-        await firstRound.save();
-        activeRound = firstRound;
-      }
-    }
+    let activeRound = rounds.find((r) => r.status === "active") || rounds.find((r) => r.roundNumber === 1) || rounds[0];
     if (activeRound) {
+      const now = new Date();
+      const tz = activeRound.timezone || hackathon.timezone || "Asia/Kolkata";
+      if (activeRound.status !== "active") {
+        activeRound.status = "active";
+        activeRound.activatedAt = activeRound.activatedAt || now;
+      }
+      // If Round 1 has not been explicitly closed manually by the organizer, ensure manual transition opens submissions now
+      if (!activeRound.manualClosedOverride) {
+        if (!activeRound.startAt || new Date(activeRound.startAt).getTime() > now.getTime()) {
+          activeRound.startAt = now;
+          activeRound.startDate = formatDateInTimezone(now, tz);
+          activeRound.startTime = formatTimeInTimezone(now, tz);
+        }
+        const durMin = Number(activeRound.durationMinutes) || (Number(activeRound.durationHours) ? Math.round(Number(activeRound.durationHours) * 60) : 2880);
+        const existingEndMs = (activeRound.endAt || activeRound.deadline) ? new Date(activeRound.endAt || activeRound.deadline).getTime() : 0;
+        if (!existingEndMs || existingEndMs <= new Date(activeRound.startAt).getTime()) {
+          const computedEnd = new Date(now.getTime() + durMin * 60000);
+          activeRound.endAt = computedEnd;
+          activeRound.deadline = computedEnd;
+          activeRound.endDate = formatDateInTimezone(computedEnd, tz);
+          activeRound.endTime = formatTimeInTimezone(computedEnd, tz);
+        }
+        activeRound.submissionStatus = "open";
+        activeRound.scheduleState = "open";
+        activeRound.manualOpenOverride = true;
+        activeRound.autoOpenOnSchedule = false;
+        hackathon.submissionStatus = "open";
+      }
+      await activeRound.save();
       hackathon.currentReviewRound = activeRound._id;
+      try {
+        const { startTimerCheck } = require("./roundTimerService");
+        if (activeRound.endAt || activeRound.startAt) startTimerCheck(activeRound._id);
+      } catch (_) {}
     }
   }
 

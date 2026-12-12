@@ -194,6 +194,10 @@ export function HackathonBaseSection({ data }: HackathonBaseSectionProps) {
   } = useReviewRounds(hackathonId);
 
   const reviewRounds: ReviewRound[] = useMemo(() => {
+    // Prefer authoritative backend-reconciled workspace rounds when present
+    if (data?.reviewRounds && data.reviewRounds.length > 0) {
+      return data.reviewRounds as any[];
+    }
     let rounds: any[] = [];
     if (fetchedRoundsData) {
       if (Array.isArray(fetchedRoundsData)) rounds = fetchedRoundsData;
@@ -201,13 +205,7 @@ export function HackathonBaseSection({ data }: HackathonBaseSectionProps) {
       else if (Array.isArray((fetchedRoundsData as any).rounds)) rounds = (fetchedRoundsData as any).rounds;
       else if (Array.isArray((fetchedRoundsData as any).data)) rounds = (fetchedRoundsData as any).data;
     }
-    if (rounds.length > 0) {
-      return rounds;
-    }
-    if (data?.reviewRounds && data.reviewRounds.length > 0) {
-      return data.reviewRounds as any[];
-    }
-    return [];
+    return rounds;
   }, [data?.reviewRounds, fetchedRoundsData]);
 
   const currentQualifiedRound = team?.currentQualifiedRound || 1;
@@ -234,13 +232,35 @@ export function HackathonBaseSection({ data }: HackathonBaseSectionProps) {
     : { isLocked: false, lockReason: "", isQualified: true, roundSub: null, currentStanding: null };
 
   const isTeamEliminated = team?.status === "eliminated";
-  const now = Date.now();
+  const [liveNow, setLiveNow] = useState(() => Date.now());
   const roundStartMs = selectedRound?.startAt ? new Date(selectedRound.startAt).getTime() : null;
   const roundDeadline = selectedRound?.deadline || selectedRound?.endAt || hackathon?.submissionDeadline;
   const roundDeadlineMs = roundDeadline ? new Date(roundDeadline).getTime() : null;
 
-  const isWindowNotOpenYet = Boolean(roundStartMs !== null && now < roundStartMs);
-  const isWindowExpired = Boolean(roundDeadlineMs !== null && now > roundDeadlineMs);
+  useEffect(() => {
+    const id = setInterval(() => {
+      const tick = Date.now();
+      setLiveNow((prev) => {
+        if (roundStartMs !== null && prev < roundStartMs && tick >= roundStartMs) {
+          if (hackathonId) invalidateWorkspace(hackathonId);
+          refetchRounds();
+        }
+        if (roundDeadlineMs !== null && prev <= roundDeadlineMs && tick > roundDeadlineMs) {
+          if (hackathonId) invalidateWorkspace(hackathonId);
+          refetchRounds();
+        }
+        return tick;
+      });
+    }, 1000);
+    return () => clearInterval(id);
+  }, [roundStartMs, roundDeadlineMs, hackathonId, invalidateWorkspace, refetchRounds]);
+
+  const isWindowNotOpenYet = Boolean(
+    roundStartMs !== null &&
+    liveNow < roundStartMs &&
+    !(selectedRound as any)?.manualOpenOverride
+  );
+  const isWindowExpired = Boolean(roundDeadlineMs !== null && liveNow > roundDeadlineMs);
 
   const isSelectedRoundActive = selectedRound?.status === "active";
   const isSelectedRoundSubmissionsOpen =

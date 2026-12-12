@@ -549,15 +549,17 @@ export function OrganizerSubmissionsSection({
     }
 
     try {
-      // 1. Persist schedule configuration first to ensure saved schedule and duration agree
-      const totalMinutes = Math.round((end.getTime() - start.getTime()) / 60000);
+      // 1. Persist schedule configuration first — manual start opens now if scheduled in the future
+      const nowDate = new Date();
+      const effectiveStart = start.getTime() > nowDate.getTime() ? nowDate : start;
+      const totalMinutes = Math.max(1, Math.round((end.getTime() - effectiveStart.getTime()) / 60000));
       await updateScheduleMut.mutateAsync({
         roundId,
         data: {
-          startAt: start.toISOString(),
+          startAt: effectiveStart.toISOString(),
           endAt: end.toISOString(),
-          startDate: scheduleForm.startDate,
-          startTime: scheduleForm.startTime,
+          startDate: formatDateByTimezone(effectiveStart, scheduleForm.timezone),
+          startTime: formatTimeByTimezone(effectiveStart, scheduleForm.timezone),
           endDate: scheduleForm.endDate,
           endTime: scheduleForm.endTime,
           durationMinutes: totalMinutes,
@@ -570,7 +572,7 @@ export function OrganizerSubmissionsSection({
 
       // 2. Activate round
       await activateMut.mutateAsync(roundId);
-      toast(`Round "${title}" started and activated! You can now open submissions.`, "success");
+      toast(`Round "${title}" started and activated! Submissions are open.`, "success");
       await refetchRounds();
     } catch (e) {
       toast(e instanceof Error ? e.message : "Failed to activate round", "error");

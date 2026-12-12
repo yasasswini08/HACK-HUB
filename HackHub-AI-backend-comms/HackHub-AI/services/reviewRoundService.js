@@ -586,7 +586,79 @@ const createReviewRound = async (hackathonId, organizerId, data) => {
 // Side effects (in transaction):
 //   ReviewRound: status → "active", activatedAt = now
 //   Hackathon: currentReviewRound = round._id
-const activateReviewRound = async (roundId, hackathonId, organizerId) => {
+const reconcileRoundWindowState = async (round, hackathon, now = new Date()) => {
+  if (!round || round.status === "completed") return round;
+  const nowDate = now instanceof Date ? now : new Date(now);
+  const nowMs = nowDate.getTime();
+  const startMs = round.startAt ? new Date(round.startAt).getTime() : null;
+  const endMs = round.endAt || round.deadline ? new Date(round.endAt || round.deadline).getTime() : null;
+
+  let roundDirty = false;
+  let hackathonDirty = false;
+
+  // 1. Auto-open scheduled rounds once opening time has arrived (unless manually closed)
+  if (
+    round.autoOpenOnSchedule &&
+    !round.manualClosedOverride &&
+    startMs !== null &&
+    nowMs >= startMs &&
+    (!endMs || nowMs <= endMs)
+  ) {
+    if (round.status !== "active" || round.submissionStatus !== "open" || round.scheduleState !== "open") {
+      round.status = "active";
+      round.submissionStatus = "open";
+      round.scheduleState = "open";
+      round.activatedAt = round.activatedAt || nowDate;
+      roundDirty = true;
+    }
+    if (hackathon) {
+      if (String(hackathon.currentReviewRound || "") !== String(round._id || "")) {
+        hackathon.currentReviewRound = round._id;
+        hackathonDirty = true;
+      }
+      if (hackathon.submissionStatus !== "open") {
+        hackathon.submissionStatus = "open";
+        hackathonDirty = true;
+      }
+      if (hackathon.status !== "completed" && hackathon.status !== "ongoing") {
+        hackathon.status = "ongoing";
+        hackathonDirty = true;
+      }
+      if (!["completed", "results"].includes(hackathon.lifecycleStage)) {
+        hackathon.lifecycleStage = "evaluation";
+        hackathonDirty = true;
+      }
+    }
+  }
+
+  // 2. Auto-close expired active windows at/after deadline
+  if (
+    round.status === "active" &&
+    endMs !== null &&
+    nowMs > endMs &&
+    (round.submissionStatus === "open" || round.scheduleState !== "closed")
+  ) {
+    round.status = "completed";
+    round.submissionStatus = "closed";
+    round.scheduleState = "closed";
+    round.completedAt = round.completedAt || nowDate;
+    roundDirty = true;
+    if (hackathon && String(hackathon.currentReviewRound || "") === String(round._id || "")) {
+      hackathon.submissionStatus = "closed";
+      hackathonDirty = true;
+    }
+  }
+
+  if (roundDirty && typeof round.save === "function") {
+    try { await round.save(); } catch (_) {}
+  }
+  if (hackathonDirty && hackathon && typeof hackathon.save === "function") {
+    try { await hackathon.save(); } catch (_) {}
+  }
+  return round;
+};
+
+const activateReviewRound = async (roundId, hackathonId, organizerId, options = {}) => {
   // ──────────────────────────────────────────
   // GUARD 1: Hackathon exists + Organizer owns it
   // ──────────────────────────────────────────
@@ -600,40 +672,43 @@ const activateReviewRound = async (roundId, hackathonId, organizerId) => {
   // ──────────────────────────────────────────
   // GUARDS 3–5: All activation pre-conditions
   // ──────────────────────────────────────────
-  // Delegated to canActivateNextRound() which checks:
-  //   - hackathon.status === "reviewing"
-  //   - hackathon.currentReviewRound === null  (one-round invariant)
-  //   - round.status === "pending"
-  //
-  // Any future activation rules (e.g., previous round's
-  // AI reports all complete) are added there only.
   await canActivateNextRound(hackathon, round);
 
   // ──────────────────────────────────────────
   // Transactional update: Round + Hackathon
   // ──────────────────────────────────────────
-  // Both updates must succeed together.
-  // If setting currentReviewRound fails, the round
-  // must not be marked "active" (and vice versa).
   const activatedRound = await runInTransaction(async (session) => {
     const now = new Date();
     const updateOpts = session ? { new: true, session } : { new: true };
+    const effectiveTz = round.timezone || hackathon.timezone || "Asia/Kolkata";
+    const durMinutes = Number(round.durationMinutes) || (Number(round.durationHours) ? Math.round(Number(round.durationHours) * 60) : 2880);
+    const existingStartMs = round.startAt ? new Date(round.startAt).getTime() : null;
+    const existingEndMs = (round.endAt || round.deadline) ? new Date(round.endAt || round.deadline).getTime() : null;
 
     const updateFields = {
       status: "active",
       submissionStatus: "open",
+      scheduleState: "open",
+      manualOpenOverride: options.keepScheduledStart ? false : true,
+      manualClosedOverride: false,
+      autoOpenOnSchedule: Boolean(options.keepScheduledStart && existingStartMs && existingStartMs > now.getTime()),
       activatedAt: now,
     };
-    if (!round.startAt) {
+
+    // Manual start overrides an unreached scheduled start time so Round 1 opens immediately.
+    if (!existingStartMs || (!options.keepScheduledStart && existingStartMs > now.getTime())) {
       updateFields.startAt = now;
+      updateFields.startDate = formatDateInTimezone(now, effectiveTz);
+      updateFields.startTime = formatTimeInTimezone(now, effectiveTz);
     }
-    if (!round.endAt) {
-      const durMinutes = round.durationMinutes
-        ? round.durationMinutes
-        : (round.durationHours || 48) * 60;
-      const computedEnd = new Date((updateFields.startAt || round.startAt).getTime() + durMinutes * 60000);
+
+    const effectiveStartMs = (updateFields.startAt || round.startAt || now).getTime();
+    if (!existingEndMs || existingEndMs <= effectiveStartMs) {
+      const computedEnd = new Date(effectiveStartMs + durMinutes * 60000);
       updateFields.endAt = computedEnd;
       updateFields.deadline = computedEnd;
+      updateFields.endDate = formatDateInTimezone(computedEnd, effectiveTz);
+      updateFields.endTime = formatTimeInTimezone(computedEnd, effectiveTz);
     }
 
     // Mark the round as active and open for submissions
@@ -854,9 +929,11 @@ const ensureHackathonRounds = async (hackathonId, userId = null, options = {}) =
     const roundStart = new Date(hackStart.getTime() + i * (roundDurationHours / 2) * 3600 * 1000);
     const roundEnd = new Date(roundStart.getTime() + roundDurationHours * 3600 * 1000);
 
-    const pad = (n) => String(n).padStart(2, "0");
-    const startDateStr = `${roundStart.getUTCFullYear()}-${pad(roundStart.getUTCMonth() + 1)}-${pad(roundStart.getUTCDate())}`;
-    const endDateStr = `${roundEnd.getUTCFullYear()}-${pad(roundEnd.getUTCMonth() + 1)}-${pad(roundEnd.getUTCDate())}`;
+    const defaultTz = (hackathon && hackathon.timezone) || "Asia/Kolkata";
+    const startDateStr = formatDateInTimezone(roundStart, defaultTz);
+    const startTimeStr = formatTimeInTimezone(roundStart, defaultTz);
+    const endDateStr = formatDateInTimezone(roundEnd, defaultTz);
+    const endTimeStr = formatTimeInTimezone(roundEnd, defaultTz);
 
     await ReviewRound.findOneAndUpdate(
       { hackathon: hackathonId, roundNumber: r.roundNumber },
@@ -876,6 +953,8 @@ const ensureHackathonRounds = async (hackathonId, userId = null, options = {}) =
           evaluationCriteria: r.evaluationCriteria,
           status: "upcoming",
           submissionStatus: "closed",
+          scheduleState: roundStart.getTime() > now.getTime() ? "scheduled" : "draft",
+          autoOpenOnSchedule: false,
           isPublished: false,
           createdBy: creatorId,
           startAt: roundStart,
@@ -883,11 +962,11 @@ const ensureHackathonRounds = async (hackathonId, userId = null, options = {}) =
           deadline: roundEnd,
           durationHours: roundDurationHours,
           durationMinutes: roundDurationHours * 60,
-          timezone: (hackathon && hackathon.timezone) || "UTC",
+          timezone: defaultTz,
           startDate: startDateStr,
-          startTime: "09:00",
+          startTime: startTimeStr,
           endDate: endDateStr,
-          endTime: "18:00",
+          endTime: endTimeStr,
         },
       },
       { upsert: true, new: true, setDefaultsOnInsert: true }
@@ -919,9 +998,7 @@ const ensureHackathonRounds = async (hackathonId, userId = null, options = {}) =
 // not roundNumber, to respect any future reordering.
 // Populates createdBy with Judge's name and email.
 const getReviewRounds = async (hackathonId, userId) => {
-  // Verify access — either the owning organizer or an
-  // assigned judge can view rounds for this hackathon.
-  await verifyReadAccess(hackathonId, userId);
+  const hackathon = await verifyReadAccess(hackathonId, userId);
 
   let rounds = await ReviewRound.find({ hackathon: hackathonId })
     .populate("createdBy", "name email")
@@ -930,6 +1007,11 @@ const getReviewRounds = async (hackathonId, userId) => {
 
   if (!rounds || rounds.length === 0) {
     rounds = await ensureHackathonRounds(hackathonId, userId);
+  }
+
+  const now = new Date();
+  for (const r of rounds) {
+    await reconcileRoundWindowState(r, hackathon, now);
   }
 
   return rounds;
@@ -963,6 +1045,10 @@ const getCurrentReviewRound = async (hackathonId, userId) => {
   const activeRound = await ReviewRound.findById(
     hackathon.currentReviewRound
   ).populate("createdBy", "name email");
+
+  if (activeRound) {
+    await reconcileRoundWindowState(activeRound, hackathon, new Date());
+  }
 
   return activeRound;
 };
@@ -1118,7 +1204,7 @@ const updateRoundSchedule = async (roundId, hackathonId, organizerId, scheduleDa
     round.durationMinutes = effectiveDurationMinutes;
   }
 
-  const effectiveTimezone = timezone || round.timezone || (hackathon && hackathon.timezone) || "UTC";
+  const effectiveTimezone = timezone || round.timezone || (hackathon && hackathon.timezone) || "Asia/Kolkata";
   round.timezone = effectiveTimezone;
 
   const hasExplicitEnd = (scheduleData && (scheduleData.endAt !== undefined || scheduleData.endDate !== undefined));
@@ -1258,6 +1344,23 @@ const updateRoundSchedule = async (roundId, hackathonId, organizerId, scheduleDa
     round.description = description;
   }
 
+  // Synchronize explicit scheduled / open state based on saved window
+  const now = new Date();
+  if (round.status !== "completed" && round.startAt) {
+    const startMs = new Date(round.startAt).getTime();
+    const endMs = round.endAt || round.deadline ? new Date(round.endAt || round.deadline).getTime() : null;
+    if (startMs > now.getTime()) {
+      round.autoOpenOnSchedule = true;
+      round.scheduleState = "scheduled";
+      round.manualOpenOverride = false;
+      round.manualClosedOverride = false;
+    } else if (endMs && now.getTime() > endMs) {
+      round.scheduleState = "closed";
+    } else if (round.status === "active" && round.submissionStatus === "open") {
+      round.scheduleState = "open";
+    }
+  }
+
   // Ensure activatedAt is set if round is active
   if (round.status === "active" && !round.activatedAt) {
     round.activatedAt = new Date();
@@ -1308,8 +1411,8 @@ const updateRoundSchedule = async (roundId, hackathonId, organizerId, scheduleDa
     console.warn("[reviewRoundService] LifecycleEvent recording warning:", lcErr.message);
   }
 
-  // If round is active, restart server timer with updated deadline
-  if (round.status === "active" && round.endAt) {
+  // Start server timer monitoring for active OR auto-open scheduled rounds
+  if (round.status !== "completed" && (round.startAt || round.endAt)) {
     try {
       const { startTimerCheck } = require("./roundTimerService");
       startTimerCheck(round._id);
@@ -1453,6 +1556,7 @@ module.exports = {
   ensureHackathonRounds,
   updateRoundDeliveryMode,
   resetRoundToUpcoming,
+  reconcileRoundWindowState,
   parseZonedDateTime,
   formatDateInTimezone,
   formatTimeInTimezone,

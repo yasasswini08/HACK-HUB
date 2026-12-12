@@ -557,25 +557,27 @@ export function RoundsSubmissionsSection({
     }
 
     try {
-      const totalMinutes = Math.round((parsedEnd.getTime() - parsedStart.getTime()) / 60000);
+      const nowDate = new Date();
+      const effectiveStart = parsedStart.getTime() > nowDate.getTime() ? nowDate : parsedStart;
+      const totalMinutes = Math.round((parsedEnd.getTime() - effectiveStart.getTime()) / 60000);
       await updateScheduleMut.mutateAsync({
         roundId,
         data: {
-          startAt: parsedStart.toISOString(),
+          startAt: effectiveStart.toISOString(),
           endAt: parsedEnd.toISOString(),
-          startDate: scheduleForm.startDate,
-          startTime: scheduleForm.startTime,
+          startDate: formatDateByTimezone(effectiveStart, scheduleForm.timezone),
+          startTime: formatTimeByTimezone(effectiveStart, scheduleForm.timezone),
           endDate: scheduleForm.endDate,
           endTime: scheduleForm.endTime,
-          durationMinutes: totalMinutes,
-          durationHours: Number((totalMinutes / 60).toFixed(4)),
+          durationMinutes: Math.max(1, totalMinutes),
+          durationHours: Number((Math.max(1, totalMinutes) / 60).toFixed(4)),
           timezone: scheduleForm.timezone,
           purpose: scheduleForm.purpose,
           description: scheduleForm.description,
         },
       });
       await activateMut.mutateAsync(roundId);
-      toast(`Round "${title}" activated!`, "success");
+      toast(`Round "${title}" activated and open for submissions!`, "success");
       await refetchRounds();
     } catch (e) {
       toast(e instanceof Error ? e.message : "Failed to activate round", "error");

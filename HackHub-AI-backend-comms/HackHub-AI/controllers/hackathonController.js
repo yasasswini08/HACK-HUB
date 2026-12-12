@@ -943,18 +943,13 @@ const updateSubmissionStatus = async (req, res, next) => {
         });
       }
 
-      // Guard 4b: Hackathon must be "ongoing".
-      // Submissions only happen during the active development phase.
-      //
-      //   "upcoming" / "open" → Too early. Registration not closed.
-      //   "reviewing"         → Too late. Evaluation in progress.
-      //   "completed"         → Hackathon is over.
-      if (hackathon.status !== "ongoing") {
+      // Guard 4b: Hackathon must be "ongoing" or "reviewing" (active round submission portal control).
+      if (!["ongoing", "reviewing"].includes(hackathon.status)) {
         return res.status(400).json({
           success: false,
           message:
             `Cannot open submissions when hackathon status is "${hackathon.status}". ` +
-            `Hackathon must be in "ongoing" status.`,
+            `Hackathon must be in "ongoing" or "reviewing" status.`,
         });
       }
     }
@@ -962,14 +957,9 @@ const updateSubmissionStatus = async (req, res, next) => {
     // ------------------------------------------
     // Step 5: Guard for closing submissions
     // ------------------------------------------
-    // Prevent toggling submissionStatus once the
-    // hackathon has moved past "ongoing".
-    // If status is "reviewing" or "completed",
-    // submissions are permanently closed and the
-    // submissionStatus field is irrelevant.
     if (
       submissionStatus === "closed" &&
-      ["reviewing", "completed"].includes(hackathon.status)
+      hackathon.status === "completed"
     ) {
       return res.status(400).json({
         success: false,
@@ -980,10 +970,63 @@ const updateSubmissionStatus = async (req, res, next) => {
     }
 
     // ------------------------------------------
-    // Step 6: Apply the update
+    // Step 6: Apply the update & sync active round
     // ------------------------------------------
     hackathon.submissionStatus = submissionStatus;
+    if (submissionStatus === "open" && hackathon.status === "reviewing" && hackathon.lifecycleStage !== "results") {
+      hackathon.status = "ongoing";
+    }
     await hackathon.save();
+
+    // Synchronize the target/active ReviewRound so global portal status never drifts from Round 1
+    try {
+      const ReviewRound = require("../models/ReviewRound");
+      const { formatDateInTimezone, formatTimeInTimezone } = require("../services/reviewRoundService");
+      let activeRound = hackathon.currentReviewRound
+        ? await ReviewRound.findById(hackathon.currentReviewRound)
+        : await ReviewRound.findOne({ hackathon: hackathon._id, status: { $ne: "completed" } }).sort({ roundNumber: 1 });
+      if (activeRound && activeRound.status !== "completed") {
+        const now = new Date();
+        if (submissionStatus === "open") {
+          const tz = activeRound.timezone || hackathon.timezone || "Asia/Kolkata";
+          if (!activeRound.startAt || new Date(activeRound.startAt).getTime() > now.getTime()) {
+            activeRound.startAt = now;
+            activeRound.startDate = formatDateInTimezone(now, tz);
+            activeRound.startTime = formatTimeInTimezone(now, tz);
+          }
+          const durMin = Number(activeRound.durationMinutes) || (Number(activeRound.durationHours) ? Math.round(Number(activeRound.durationHours) * 60) : 2880);
+          const endMs = (activeRound.endAt || activeRound.deadline) ? new Date(activeRound.endAt || activeRound.deadline).getTime() : 0;
+          if (!endMs || endMs <= now.getTime()) {
+            const computedEnd = new Date(now.getTime() + durMin * 60000);
+            activeRound.endAt = computedEnd;
+            activeRound.deadline = computedEnd;
+            activeRound.endDate = formatDateInTimezone(computedEnd, tz);
+            activeRound.endTime = formatTimeInTimezone(computedEnd, tz);
+          }
+          activeRound.status = "active";
+          activeRound.activatedAt = activeRound.activatedAt || now;
+          activeRound.submissionStatus = "open";
+          activeRound.scheduleState = "open";
+          activeRound.manualOpenOverride = true;
+          activeRound.manualClosedOverride = false;
+          activeRound.autoOpenOnSchedule = false;
+          await activeRound.save();
+          if (!hackathon.currentReviewRound) {
+            hackathon.currentReviewRound = activeRound._id;
+            await hackathon.save();
+          }
+        } else {
+          activeRound.submissionStatus = "closed";
+          activeRound.scheduleState = "closed";
+          activeRound.manualClosedOverride = true;
+          activeRound.manualOpenOverride = false;
+          activeRound.autoOpenOnSchedule = false;
+          await activeRound.save();
+        }
+      }
+    } catch (syncErr) {
+      console.warn("[hackathonController] Round sync note:", syncErr.message);
+    }
 
     const action = submissionStatus === "open" ? "opened" : "closed";
 

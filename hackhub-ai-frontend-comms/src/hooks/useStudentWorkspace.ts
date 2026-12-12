@@ -16,8 +16,9 @@ export function useStudentWorkspace(hackathonId: string | undefined) {
     queryKey: workspaceKeys.detail(hackathonId ?? ""),
     queryFn: () => fetchStudentWorkspace(hackathonId as string),
     enabled: !!hackathonId,
-    staleTime: 15_000,
-    refetchInterval: 60_000, // keep workspace and deadline synced periodically
+    staleTime: 3_000,
+    refetchInterval: 10_000, // keep workspace, round status, and deadline synced promptly
+    refetchOnWindowFocus: true,
   });
 }
 

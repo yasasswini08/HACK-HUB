@@ -105,16 +105,30 @@ const evaluateSubmissionAvailability = (targetRound, hackathon, now = new Date()
     return {
       isOpen: false,
       statusCode: 404,
+      roundState: "draft",
       reason: "ROUND_NOT_FOUND",
       message: "Review round not found for this hackathon.",
     };
   }
 
-  // Round lifecycle: must be active
+  // Round lifecycle: must be active (or explicitly scheduled for future opening display)
   if (targetRound.status !== "active") {
+    const startMs = targetRound.startAt ? new Date(targetRound.startAt).getTime() : null;
+    if (targetRound.autoOpenOnSchedule && startMs && currentTime < startMs) {
+      const tz = targetRound.timezone || (hackathon && hackathon.timezone) || "Asia/Kolkata";
+      return {
+        isOpen: false,
+        statusCode: 400,
+        roundState: "scheduled",
+        reason: "WINDOW_NOT_OPEN",
+        message: `Submissions for Round ${targetRound.roundNumber} ("${targetRound.title}") are scheduled and will open on ${formatWindowTime(targetRound.startAt, tz)}.`,
+        opensAt: targetRound.startAt,
+      };
+    }
     return {
       isOpen: false,
       statusCode: 400,
+      roundState: targetRound.status === "completed" ? "closed" : "draft",
       reason: "ROUND_NOT_ACTIVE",
       message: `Round ${targetRound.roundNumber} ("${targetRound.title}") is not active. Submissions are only accepted when the round is active.`,
     };
@@ -124,10 +138,11 @@ const evaluateSubmissionAvailability = (targetRound, hackathon, now = new Date()
   if (targetRound.startAt) {
     const startTime = new Date(targetRound.startAt).getTime();
     if (currentTime < startTime) {
-      const tz = targetRound.timezone || (hackathon && hackathon.timezone) || null;
+      const tz = targetRound.timezone || (hackathon && hackathon.timezone) || "Asia/Kolkata";
       return {
         isOpen: false,
         statusCode: 400,
+        roundState: "scheduled",
         reason: "WINDOW_NOT_OPEN",
         message: `Submissions for Round ${targetRound.roundNumber} ("${targetRound.title}") have not opened yet. Window opens on ${formatWindowTime(targetRound.startAt, tz)}.`,
         opensAt: targetRound.startAt,
@@ -140,10 +155,11 @@ const evaluateSubmissionAvailability = (targetRound, hackathon, now = new Date()
   if (deadline) {
     const deadlineTime = new Date(deadline).getTime();
     if (currentTime > deadlineTime) {
-      const tz = targetRound.timezone || (hackathon && hackathon.timezone) || null;
+      const tz = targetRound.timezone || (hackathon && hackathon.timezone) || "Asia/Kolkata";
       return {
         isOpen: false,
         statusCode: 400,
+        roundState: "closed",
         reason: "DEADLINE_PASSED",
         message: `Submissions for Round ${targetRound.roundNumber} ("${targetRound.title}") closed on ${formatWindowTime(deadline, tz)}. The deadline has passed.`,
         closedAt: deadline,
@@ -156,6 +172,7 @@ const evaluateSubmissionAvailability = (targetRound, hackathon, now = new Date()
     return {
       isOpen: false,
       statusCode: 400,
+      roundState: "closed",
       reason: "ROUND_SUBMISSIONS_CLOSED",
       message: `Submissions for Round ${targetRound.roundNumber} ("${targetRound.title}") are currently closed. Wait for the Organizer to open submissions.`,
     };
@@ -166,6 +183,7 @@ const evaluateSubmissionAvailability = (targetRound, hackathon, now = new Date()
     return {
       isOpen: false,
       statusCode: 400,
+      roundState: "closed",
       reason: "PORTAL_CLOSED",
       message: "The submission portal is currently closed. Wait for the Organizer to open submissions.",
     };
@@ -176,6 +194,7 @@ const evaluateSubmissionAvailability = (targetRound, hackathon, now = new Date()
     return {
       isOpen: false,
       statusCode: 400,
+      roundState: "closed",
       reason: "HACKATHON_NOT_OPEN",
       message: `Submissions are only accepted when hackathon status is "open", "ongoing", or "reviewing". Current status: "${hackathon.status}".`,
     };
@@ -184,6 +203,7 @@ const evaluateSubmissionAvailability = (targetRound, hackathon, now = new Date()
   return {
     isOpen: true,
     statusCode: 200,
+    roundState: "open",
     reason: "OPEN",
     message: `Submissions for Round ${targetRound.roundNumber} ("${targetRound.title}") are open.`,
   };
@@ -294,6 +314,12 @@ const runGates = async (hackathonId, studentId, options = {}) => {
   }
 
   if (checkSubmissionWindow) {
+    try {
+      const { reconcileRoundWindowState } = require("./reviewRoundService");
+      if (targetRound && typeof reconcileRoundWindowState === "function") {
+        await reconcileRoundWindowState(targetRound, hackathon, new Date());
+      }
+    } catch (_) {}
     const availability = evaluateSubmissionAvailability(targetRound, hackathon, new Date());
     if (!availability.isOpen) {
       if (availability.reason === "DEADLINE_PASSED" && targetRound?._id) {
