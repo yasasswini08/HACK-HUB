@@ -144,10 +144,13 @@ export function useRevokeInviteCode(hackathonId: string) {
   });
 }
 
-export function useFinalizationStatus(hackathonId: string | undefined) {
+export function useFinalizationStatus(
+  hackathonId: string | undefined,
+  includeSingleMemberCreatedTeams = false
+) {
   return useQuery({
-    queryKey: ["teams", "finalization-status", hackathonId],
-    queryFn: () => teamsApi.getFinalizationStatus(hackathonId as string),
+    queryKey: ["teams", "finalization-status", hackathonId, includeSingleMemberCreatedTeams],
+    queryFn: () => teamsApi.getFinalizationStatus(hackathonId as string, includeSingleMemberCreatedTeams),
     enabled: !!hackathonId,
   });
 }
@@ -155,7 +158,7 @@ export function useFinalizationStatus(hackathonId: string | undefined) {
 export function useGenerateAiProposals(hackathonId: string) {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (options?: { excludedMemberIds?: string[] }) =>
+    mutationFn: (options?: { excludedMemberIds?: string[]; includeSingleMemberCreatedTeams?: boolean }) =>
       teamsApi.generateAiProposals(hackathonId, options),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["teams", "finalization-status", hackathonId] });
@@ -173,11 +176,24 @@ export function useRecalculateAiProposal(hackathonId: string) {
 export function useApplyAiProposals(hackathonId: string) {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (proposals: any[]) => teamsApi.applyAiProposals(hackathonId, proposals),
+    mutationFn: (
+      payload:
+        | any[]
+        | { acceptedProposals: any[]; includeSingleMemberCreatedTeams?: boolean }
+    ) => {
+      if (Array.isArray(payload)) {
+        return teamsApi.applyAiProposals(hackathonId, payload);
+      }
+      return teamsApi.applyAiProposals(hackathonId, payload.acceptedProposals, {
+        includeSingleMemberCreatedTeams: payload.includeSingleMemberCreatedTeams,
+      });
+    },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["teams", "hackathon", hackathonId] });
       qc.invalidateQueries({ queryKey: ["teams", "finalization-status", hackathonId] });
+      qc.invalidateQueries({ queryKey: ["teams", "my", hackathonId] });
       qc.invalidateQueries({ queryKey: ["registrations", "hackathon", hackathonId] });
+      qc.invalidateQueries({ queryKey: ["student-workspace", hackathonId] });
       qc.invalidateQueries({ queryKey: hackathonKeys.detail(hackathonId) });
     },
   });

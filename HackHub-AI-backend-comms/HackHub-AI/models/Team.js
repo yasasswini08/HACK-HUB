@@ -133,6 +133,13 @@ const teamSchema = new mongoose.Schema(
       default: "ai",
     },
 
+    // Tracks auto-provisioned or single-participant placeholder solo teams
+    // so unfinalized 1-member solo teams remain eligible for AI team formation.
+    isSoloTeam: {
+      type: Boolean,
+      default: false,
+    },
+
     // ------------------------------------------
     // createdBy: For manually-created teams, the
     // student who created the team during

@@ -5,19 +5,16 @@ import {
   AlertTriangle,
   RefreshCw,
   ShieldAlert,
-  Database,
   Cpu,
   Users,
   Plus,
-  Rocket,
-  RotateCcw,
   FileText,
   Sliders,
-  Check,
   X,
   Clock,
   Play,
   Eye,
+  Download,
   ArrowRight,
   Wand2,
 } from "lucide-react";
@@ -25,7 +22,6 @@ import { Card } from "@/components/ui/Card";
 import { Button } from "@/components/ui/Button";
 import { Badge } from "@/components/ui/Badge";
 import { Input } from "@/components/ui/Input";
-import { Textarea } from "@/components/ui/Textarea";
 import { Dialog } from "@/components/ui/Dialog";
 import { Spinner } from "@/components/ui/Spinner";
 import { cn } from "@/lib/utils";
@@ -36,15 +32,6 @@ import {
   useRetryTeamEvaluation,
   useEvaluationExceptions,
   useReviewException,
-  useBenchmarkSamples,
-  useCreateBenchmarkSample,
-  useSeedSyntheticSamples,
-  useReviewDatasetSample,
-  useModelVersions,
-  useCreateModelVersion,
-  useRunBlindBenchmark,
-  useDeployModelVersion,
-  useRollbackModelVersion,
   useEvaluationReadiness,
   useLatestEvaluationBatch,
   useStartAIEvaluationBatch,
@@ -58,7 +45,11 @@ import {
 } from "@/hooks/useMentorship";
 import { useJudgeAccounts } from "@/hooks/useJudgeAccounts";
 import { useReviewRounds } from "@/hooks/useReviewRounds";
-import type { Hackathon, Round1RubricCriterionInput, EvaluationCenterRow } from "@/types";
+import { submissionsApi } from "@/api/submissions";
+import { PresentationPreviewModal, type PreviewFileTarget } from "@/components/student-workspace/PresentationPreviewModal";
+import { Round1AIReportModal } from "./Round1AIReportModal";
+import type { Hackathon } from "@/types";
+import type { Round1RubricCriterionInput, EvaluationCenterRow } from "@/api/evaluationCenter";
 
 type ToastFn = (msg: string, tone?: "success" | "error" | "info") => void;
 
@@ -94,7 +85,8 @@ export function Round1RubricEnginePanel({
   useEffect(() => {
     if (round1) {
       setDomain((round1 as any).evaluationDomain || "Full-stack Development");
-      setScaleMax((round1 as any).scoringScale?.max || 10);
+      const rawScale = (round1 as any).scoringScale;
+      setScaleMax(typeof rawScale === "number" ? rawScale : rawScale?.max || 10);
       setMentorshipEnabled((round1 as any).mentorshipEnabled !== false);
       setRoundVisibility((round1 as any).roundVisibility || "participants_only");
       const er = (round1 as any).exceptionRules;
@@ -430,7 +422,8 @@ export function EvaluationCenterAndExceptionsPanel({
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
   const [onlyExceptions, setOnlyExceptions] = useState(false);
-  const [selectedRow, setSelectedRow] = useState<EvaluationCenterRow | null>(null);
+  const [selectedTeamId, setSelectedTeamId] = useState<string | null>(null);
+  const [previewFile, setPreviewFile] = useState<PreviewFileTarget | null>(null);
   const [resolutionNotes, setResolutionNotes] = useState<Record<string, string>>({});
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [allowEarlyEval, setAllowEarlyEval] = useState(false);
@@ -453,6 +446,26 @@ export function EvaluationCenterAndExceptionsPanel({
 
   const metrics = overviewData?.overview;
   const rows = overviewData?.evaluations || [];
+  const selectedRow: EvaluationCenterRow | null = useMemo(
+    () => rows.find((r) => r.teamId === selectedTeamId) || null,
+    [rows, selectedTeamId]
+  );
+
+  const handleDownloadPresentation = async (fileId: string, fileName: string) => {
+    try {
+      const blob = await submissionsApi.fetchSubmissionFileBlob(hackathon._id, fileId, "download");
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = fileName || "presentation";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (err) {
+      toast(err instanceof Error ? err.message : "Failed to download original file", "error");
+    }
+  };
   const exceptions = excData?.exceptions || [];
   const readiness = readinessData?.readiness;
   const inboxSubmissions = readinessData?.submissions || [];
@@ -704,24 +717,70 @@ export function EvaluationCenterAndExceptionsPanel({
               <thead className="bg-slate-50 border-b border-slate-200 text-[10px] font-bold uppercase text-slate-500">
                 <tr>
                   <th className="py-2 px-3">Team</th>
-                  <th className="py-2 px-3">Project / File</th>
+                  <th className="py-2 px-3">Assigned Problem</th>
+                  <th className="py-2 px-3">Project / Original Presentation</th>
                   <th className="py-2 px-3">Extraction</th>
                   <th className="py-2 px-3">Validation</th>
                   <th className="py-2 px-3">AI Report</th>
+                  <th className="py-2 px-3 text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {inboxSubmissions.map((item) => (
                   <tr key={item.teamId}>
                     <td className="py-2 px-3 font-bold text-[#1F2937]">{item.teamName}</td>
-                    <td className="py-2 px-3">
-                      <p className="font-semibold text-slate-800">{item.projectTitle || "—"}</p>
-                      <p className="text-[10px] text-slate-500">
-                        {item.fileName ? `${item.fileName} (${item.fileType || "file"})` : "No file uploaded"}
-                      </p>
+                    <td className="py-2 px-3 max-w-[200px]">
+                      {item.assignedProblem ? (
+                        <div>
+                          <span className="text-[10px] font-mono font-bold text-blue-800">
+                            {item.assignedProblem.code || "PS"}
+                          </span>
+                          <p className="font-semibold text-slate-800 truncate" title={item.assignedProblem.title}>
+                            {item.assignedProblem.title}
+                          </p>
+                        </div>
+                      ) : (
+                        <span className="text-[11px] font-semibold text-amber-700">Unassigned</span>
+                      )}
                     </td>
                     <td className="py-2 px-3">
-                      <Badge tone={item.extractionStatus === "completed" ? "success" : "warning"}>
+                      <p className="font-semibold text-slate-800">{item.projectTitle || "—"}</p>
+                      {item.fileName && item.fileId ? (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setPreviewFile({
+                              fileId: item.fileId!,
+                              name: item.fileName!,
+                              mimeType:
+                                item.mimeType ||
+                                "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                              fileType: item.fileType || undefined,
+                              sizeBytes: item.fileSize || undefined,
+                              uploadedAt: item.uploadedAt || null,
+                              documentVersion: item.version || 1,
+                            })
+                          }
+                          className="text-[10px] font-semibold text-[#0284C7] hover:underline text-left"
+                        >
+                          {item.fileName} ({item.fileType || "file"} · Preview)
+                        </button>
+                      ) : (
+                        <p className="text-[10px] text-slate-500">
+                          {item.fileName ? `${item.fileName} (${item.fileType || "file"})` : "No file uploaded"}
+                        </p>
+                      )}
+                    </td>
+                    <td className="py-2 px-3">
+                      <Badge
+                        tone={
+                          item.extractionStatus === "completed" || item.extractionStatus === "processed"
+                            ? "success"
+                            : item.extractionStatus === "failed"
+                              ? "danger"
+                              : "warning"
+                        }
+                      >
                         {item.extractionStatus}
                       </Badge>
                     </td>
@@ -736,7 +795,34 @@ export function EvaluationCenterAndExceptionsPanel({
                       )}
                     </td>
                     <td className="py-2 px-3 font-bold">
-                      {item.aiScore !== null && item.aiScore !== undefined ? `${item.aiScore}/100` : item.aiStatus}
+                      {item.aiStatus === "failed"
+                        ? "Failed"
+                        : item.aiScore !== null && item.aiScore !== undefined
+                          ? `${item.aiScore}/100`
+                          : item.aiStatus}
+                    </td>
+                    <td className="py-2 px-3 text-right space-x-1 whitespace-nowrap">
+                      {item.fileId && item.fileName && (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          title="Download Original"
+                          onClick={() => handleDownloadPresentation(item.fileId!, item.fileName!)}
+                        >
+                          <Download className="h-3.5 w-3.5" />
+                        </Button>
+                      )}
+                      {item.hasSubmitted && (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          title="Retry Extraction & AI Evaluation"
+                          onClick={() => handleRetryTeam(item.teamId)}
+                          disabled={retryMut.isPending}
+                        >
+                          <RefreshCw className="h-3.5 w-3.5" />
+                        </Button>
+                      )}
                     </td>
                   </tr>
                 ))}
@@ -844,7 +930,9 @@ export function EvaluationCenterAndExceptionsPanel({
             <thead>
               <tr className="border-b border-slate-200 text-[10px] font-bold uppercase text-slate-500">
                 <th className="py-2 pr-3">Team / Idea</th>
-                <th className="py-2 pr-3">Doc Intel</th>
+                <th className="py-2 pr-3">Assigned Problem</th>
+                <th className="py-2 pr-3">Doc Intel &amp; 7-Req</th>
+                <th className="py-2 pr-3">Alignment &amp; Feasibility</th>
                 <th className="py-2 pr-3">Status</th>
                 <th className="py-2 pr-3">Score</th>
                 <th className="py-2 pr-3">Confidence</th>
@@ -853,71 +941,152 @@ export function EvaluationCenterAndExceptionsPanel({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {rows.map((row) => (
-                <tr key={row.teamId} className="hover:bg-slate-50/70">
-                  <td className="py-2.5 pr-3">
-                    <p className="font-bold text-[#1F2937]">{row.teamName}</p>
-                    <p className="text-[11px] text-slate-500">{row.projectTitle}</p>
-                  </td>
-                  <td className="py-2.5 pr-3">
-                    <Badge tone={row.documentStatus === "completed" || row.documentStatus === "processed" ? "success" : "warning"}>
-                      {row.presentationFormat ? row.presentationFormat.toUpperCase() : "TEXT"} · {row.documentStatus}
-                    </Badge>
-                  </td>
-                  <td className="py-2.5 pr-3">
-                    <Badge
-                      tone={
-                        row.evaluationStatus === "completed"
-                          ? "success"
-                          : row.evaluationStatus === "failed"
-                            ? "danger"
-                            : "warning"
-                      }
-                    >
-                      {row.evaluationStatus}
-                    </Badge>
-                  </td>
-                  <td className="py-2.5 pr-3 font-extrabold text-[#1F2937]">
-                    {row.overallScore !== null ? `${row.overallScore}/100` : "—"}
-                  </td>
-                  <td className="py-2.5 pr-3">
-                    {row.confidence !== null ? `${Math.round(row.confidence * 100)}%` : "—"}
-                  </td>
-                  <td className="py-2.5 pr-3">
-                    {row.exceptionFlags.length > 0 ? (
-                      <div className="flex flex-wrap gap-1">
-                        {row.exceptionFlags.map((f) => (
-                          <Badge key={f} tone="danger">
-                            {f}
-                          </Badge>
-                        ))}
-                      </div>
-                    ) : (
-                      <span className="text-slate-400">None</span>
-                    )}
-                  </td>
-                  <td className="py-2.5 text-right space-x-1.5">
-                    {row.aiReportId && (
-                      <Button size="sm" variant="outline" onClick={() => setSelectedRow(row)}>
-                        Inspect
-                      </Button>
-                    )}
-                    {row.hasSubmitted && (
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        onClick={() => handleRetryTeam(row.teamId)}
-                        disabled={retryMut.isPending}
+              {rows.map((row) => {
+                const compSummary = row.presentationCompleteness;
+                const align = row.problemAlignment;
+                const feas = row.technicalFeasibility;
+                return (
+                  <tr key={row.teamId} className="hover:bg-slate-50/70">
+                    <td className="py-2.5 pr-3">
+                      <p className="font-bold text-[#1F2937]">{row.teamName}</p>
+                      <p className="text-[11px] text-slate-500">{row.projectTitle}</p>
+                      {row.presentationFileName && row.fileId && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setPreviewFile({
+                              fileId: row.fileId!,
+                              name: row.presentationFileName!,
+                              mimeType:
+                                row.mimeType ||
+                                "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                              fileType: row.presentationFormat || undefined,
+                              sizeBytes: row.sizeBytes || undefined,
+                              uploadedAt: row.uploadedAt || null,
+                              documentVersion: row.documentVersion || 1,
+                              warnings: row.extractionWarnings || [],
+                            })
+                          }
+                          className="text-[10px] font-semibold text-[#0284C7] hover:underline"
+                        >
+                          {row.presentationFileName}
+                        </button>
+                      )}
+                    </td>
+                    <td className="py-2.5 pr-3 max-w-[180px]">
+                      {row.assignedProblem ? (
+                        <div>
+                          {row.assignedProblem.code && (
+                            <span className="text-[10px] font-mono font-bold text-blue-800">
+                              {row.assignedProblem.code}
+                            </span>
+                          )}
+                          <p className="text-[11px] font-semibold text-slate-700 truncate" title={row.assignedProblem.title}>
+                            {row.assignedProblem.title}
+                          </p>
+                        </div>
+                      ) : (
+                        <Badge tone="warning">Missing Problem</Badge>
+                      )}
+                    </td>
+                    <td className="py-2.5 pr-3 space-y-1">
+                      <Badge
+                        tone={
+                          row.documentStatus === "completed" || row.documentStatus === "processed"
+                            ? "success"
+                            : row.documentStatus === "failed"
+                              ? "danger"
+                              : "warning"
+                        }
                       >
-                        <RefreshCw className="h-3.5 w-3.5" />
-                      </Button>
-                    )}
-                  </td>
-                </tr>
-              ))}
+                        {row.presentationFormat ? row.presentationFormat.toUpperCase() : "TEXT"} · {row.documentStatus}
+                      </Badge>
+                      {compSummary && (
+                        <p className="text-[10px] font-bold text-slate-600">
+                          {compSummary.foundCount}/7 Found · {compSummary.partiallyFoundCount} Partial · {compSummary.missingCount} Missing
+                        </p>
+                      )}
+                    </td>
+                    <td className="py-2.5 pr-3 space-y-1">
+                      {align ? (
+                        <Badge
+                          tone={
+                            align.overallRelevance === "aligned"
+                              ? "success"
+                              : align.overallRelevance === "unrelated"
+                                ? "danger"
+                                : "warning"
+                          }
+                        >
+                          {align.overallRelevance.replace(/_/g, " ")}
+                        </Badge>
+                      ) : (
+                        <span className="text-slate-400">—</span>
+                      )}
+                      {feas && (
+                        <p className="text-[10px] font-semibold text-slate-600">{feas.verdict}</p>
+                      )}
+                    </td>
+                    <td className="py-2.5 pr-3">
+                      <Badge
+                        tone={
+                          row.evaluationStatus === "completed"
+                            ? "success"
+                            : row.evaluationStatus === "failed"
+                              ? "danger"
+                              : "warning"
+                        }
+                      >
+                        {row.evaluationStatus}
+                      </Badge>
+                    </td>
+                    <td className="py-2.5 pr-3 font-extrabold text-[#1F2937]">
+                      {row.overallScore !== null && row.evaluationStatus === "completed"
+                        ? `${row.overallScore}/100`
+                        : "—"}
+                    </td>
+                    <td className="py-2.5 pr-3">
+                      {row.confidence !== null && row.evaluationStatus === "completed"
+                        ? `${Math.round(row.confidence * 100)}%`
+                        : "—"}
+                    </td>
+                    <td className="py-2.5 pr-3">
+                      {row.exceptionFlags.length > 0 ? (
+                        <div className="flex flex-wrap gap-1">
+                          {row.exceptionFlags.map((f) => (
+                            <Badge key={f} tone="danger">
+                              {f.replace(/_/g, " ")}
+                            </Badge>
+                          ))}
+                        </div>
+                      ) : (
+                        <span className="text-slate-400">None</span>
+                      )}
+                    </td>
+                    <td className="py-2.5 text-right space-x-1 whitespace-nowrap">
+                      {row.aiReportId && (
+                        <Button size="sm" variant="outline" onClick={() => setSelectedTeamId(row.teamId)}>
+                          View Report
+                        </Button>
+                      )}
+                      {row.hasSubmitted && (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          title="Retry Extraction & AI Evaluation"
+                          onClick={() => handleRetryTeam(row.teamId)}
+                          disabled={retryMut.isPending}
+                        >
+                          <RefreshCw className="h-3.5 w-3.5" />
+                        </Button>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
               {rows.length === 0 && (
                 <tr>
-                  <td colSpan={7} className="py-6 text-center text-slate-500">
+                  <td colSpan={9} className="py-6 text-center text-slate-500">
                     No matching evaluation records found.
                   </td>
                 </tr>
@@ -927,39 +1096,24 @@ export function EvaluationCenterAndExceptionsPanel({
         </div>
       </Card>
 
-      {/* Selected Report Deep Breakdown */}
-      {selectedRow && (
-        <Card className="p-5 bg-[#FFFBEB] space-y-3">
-          <div className="flex items-center justify-between">
-            <h4 className="text-sm font-bold text-[#1F2937]">
-              8-Agent Traceability &amp; Evidence: {selectedRow.teamName} ({selectedRow.overallScore ?? "—"}/100)
-            </h4>
-            <Button size="sm" variant="ghost" onClick={() => setSelectedRow(null)}>
-              Close
-            </Button>
-          </div>
-          {selectedRow.confidenceBreakdown && (
-            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-[11px] bg-white p-3 rounded-xl border border-slate-200">
-              <span>Extraction: <strong>{Math.round((selectedRow.confidenceBreakdown.extractionQuality || 0) * 100)}%</strong></span>
-              <span>Evidence Cov.: <strong>{Math.round((selectedRow.confidenceBreakdown.evidenceCoverage || 0) * 100)}%</strong></span>
-              <span>Agent Agmt: <strong>{Math.round((selectedRow.confidenceBreakdown.agentAgreement || 0) * 100)}%</strong></span>
-              <span>Completeness: <strong>{Math.round((selectedRow.confidenceBreakdown.informationCompleteness || 0) * 100)}%</strong></span>
-              <span>Output Valid: <strong>{Math.round((selectedRow.confidenceBreakdown.outputValidation || 0) * 100)}%</strong></span>
-            </div>
-          )}
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            {selectedRow.agentOutputs.map((ag) => (
-              <div key={ag.agentName} className="rounded-xl border border-slate-200 bg-white p-3 text-xs space-y-1">
-                <div className="flex justify-between font-bold text-[#1F2937]">
-                  <span>{ag.agentName}</span>
-                  <span className="text-[#FF6534]">{ag.scoreOutOf10}/10</span>
-                </div>
-                <p className="text-[11px] text-slate-600">{ag.reason}</p>
-              </div>
-            ))}
-          </div>
-        </Card>
-      )}
+      <Round1AIReportModal
+        open={Boolean(selectedRow)}
+        onClose={() => setSelectedTeamId(null)}
+        hackathonId={hackathon._id}
+        row={selectedRow}
+        onRetryTeam={handleRetryTeam}
+        retrying={retryMut.isPending}
+        onPreviewPresentation={(f) => setPreviewFile(f)}
+        onDownloadPresentation={handleDownloadPresentation}
+      />
+
+      <PresentationPreviewModal
+        open={Boolean(previewFile)}
+        onClose={() => setPreviewFile(null)}
+        hackathonId={hackathon._id}
+        file={previewFile}
+        onDownloadOriginal={handleDownloadPresentation}
+      />
 
       {/* Organizer Exception Review Queue */}
       <Card className="p-5 space-y-4">
@@ -1037,340 +1191,7 @@ export function EvaluationCenterAndExceptionsPanel({
 }
 
 // =============================================
-// 3. COMBINED DATASET & BENCHMARK PANEL
-// =============================================
-export function DatasetAndBenchmarkPanel({
-  hackathon,
-  toast,
-}: {
-  hackathon: Hackathon;
-  toast: ToastFn;
-}) {
-  const { data: dsData, refetch: refetchDs } = useBenchmarkSamples(hackathon._id);
-  const { data: mvData, refetch: refetchMv } = useModelVersions(hackathon._id);
-
-  const createSampleMut = useCreateBenchmarkSample(hackathon._id);
-  const seedMut = useSeedSyntheticSamples(hackathon._id);
-  const reviewSampleMut = useReviewDatasetSample(hackathon._id);
-  const createModelMut = useCreateModelVersion(hackathon._id);
-  const runBenchMut = useRunBlindBenchmark(hackathon._id);
-  const deployMut = useDeployModelVersion(hackathon._id);
-  const rollbackMut = useRollbackModelVersion(hackathon._id);
-
-  const [sampleTitle, setSampleTitle] = useState("");
-  const [sampleDomain, setSampleDomain] = useState("Full-stack Development");
-  const [sampleSource, setSampleSource] = useState<"real_expert_reviewed" | "synthetic_edge_case">("real_expert_reviewed");
-  const [sampleSplit, setSampleSplit] = useState<"train" | "validation" | "blind_test">("blind_test");
-  const [sampleRefScore, setSampleRefScore] = useState(78);
-  const [sampleContent, setSampleContent] = useState("");
-  const [newModelLabel, setNewModelLabel] = useState("hackhub-round1-8agent-v1.1");
-
-  const samples = dsData?.samples || [];
-  const models = mvData?.models || [];
-
-  const handleCreateSample = async () => {
-    if (!sampleTitle.trim() || !sampleContent.trim()) {
-      toast("Sample title and extracted content are required.", "info");
-      return;
-    }
-    try {
-      await createSampleMut.mutateAsync({
-        title: sampleTitle.trim(),
-        domain: sampleDomain,
-        sampleSource,
-        datasetSplit: sampleSplit,
-        referenceOverallScore: Number(sampleRefScore),
-        extractedContent: sampleContent.trim(),
-      });
-      setSampleTitle("");
-      setSampleContent("");
-      toast("Reference sample created (awaiting organizer approval).", "success");
-      refetchDs();
-    } catch (e) {
-      toast(e instanceof Error ? e.message : "Failed to create sample", "error");
-    }
-  };
-
-  return (
-    <div className="space-y-5">
-      {/* Combined Dataset Management */}
-      <Card className="p-5 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h3 className="text-base font-bold text-[#1F2937] flex items-center gap-2">
-              <Database className="h-4 w-4 text-[#0284C7]" />
-              Combined Benchmark Dataset &amp; Reference Score Approval
-            </h3>
-            <p className="text-xs text-[#64748B]">
-              Strict train / validation / blind_test isolation. Only organizer-approved <code>blind_test</code> samples execute in benchmarks.
-            </p>
-          </div>
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={async () => {
-              const r = await seedMut.mutateAsync();
-              toast(r.message, "success");
-              refetchDs();
-            }}
-            disabled={seedMut.isPending}
-          >
-            Seed Synthetic Edge Cases
-          </Button>
-        </div>
-
-        {/* Upload New Sample */}
-        <div className="rounded-xl border-2 border-slate-200 bg-slate-50 p-4 space-y-3">
-          <p className="text-xs font-bold text-slate-700">Add Expert-Reviewed or Synthetic Reference Sample</p>
-          <div className="grid grid-cols-1 md:grid-cols-4 gap-2.5">
-            <Input value={sampleTitle} onChange={(e) => setSampleTitle(e.target.value)} placeholder="Sample Title" />
-            <select
-              value={sampleDomain}
-              onChange={(e) => setSampleDomain(e.target.value)}
-              className="rounded-xl border-2 border-slate-200 bg-white px-2.5 py-2 text-xs font-semibold"
-            >
-              <option value="Full-stack Development">Full-stack Development</option>
-              <option value="Frontend Development">Frontend Development</option>
-              <option value="Model Development">Model Development</option>
-            </select>
-            <select
-              value={sampleSource}
-              onChange={(e) => setSampleSource(e.target.value as any)}
-              className="rounded-xl border-2 border-slate-200 bg-white px-2.5 py-2 text-xs font-semibold"
-            >
-              <option value="real_expert_reviewed">Expert-Reviewed Real Sample</option>
-              <option value="synthetic_edge_case">Synthetic Edge Case</option>
-            </select>
-            <div className="flex gap-2">
-              <select
-                value={sampleSplit}
-                onChange={(e) => setSampleSplit(e.target.value as any)}
-                className="rounded-xl border-2 border-slate-200 bg-white px-2 py-2 text-xs font-semibold flex-1"
-              >
-                <option value="blind_test">blind_test</option>
-                <option value="validation">validation</option>
-                <option value="train">train</option>
-              </select>
-              <Input
-                type="number"
-                min={0}
-                max={100}
-                value={sampleRefScore}
-                onChange={(e) => setSampleRefScore(Number(e.target.value || 70))}
-                className="w-20"
-              />
-            </div>
-          </div>
-          <Textarea
-            rows={2}
-            value={sampleContent}
-            onChange={(e) => setSampleContent(e.target.value)}
-            placeholder="Paste anonymized slide deck content (Slide 1: ..., Slide 2: ...)"
-          />
-          <div className="flex justify-end">
-            <Button size="sm" onClick={handleCreateSample} disabled={createSampleMut.isPending}>
-              Add Reference Sample
-            </Button>
-          </div>
-        </div>
-
-        {/* Sample List */}
-        <div className="space-y-2 max-h-80 overflow-y-auto">
-          {samples.map((s) => (
-            <div key={s._id} className="rounded-xl border border-slate-200 bg-white p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
-              <div>
-                <p className="font-bold text-[#1F2937]">{s.title}</p>
-                <p className="text-[11px] text-slate-500">
-                  {s.domain} · Source: <strong>{s.sampleSource}</strong> · Split: <code>{s.datasetSplit}</code> · Ref Score: <strong>{s.referenceOverallScore}/100</strong>
-                </p>
-              </div>
-              <div className="flex items-center gap-1.5">
-                <Badge tone={s.approvalStatus === "approved" ? "success" : s.approvalStatus === "rejected" ? "danger" : "warning"}>
-                  {s.approvalStatus}
-                </Badge>
-                {s.approvalStatus !== "approved" && (
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={async () => {
-                      await reviewSampleMut.mutateAsync({ sampleId: s._id, decision: "approved" });
-                      toast("Sample approved for reference dataset.", "success");
-                      refetchDs();
-                    }}
-                  >
-                    <Check className="h-3.5 w-3.5 mr-1" /> Approve
-                  </Button>
-                )}
-                {s.approvalStatus !== "rejected" && (
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    className="text-rose-600"
-                    onClick={async () => {
-                      await reviewSampleMut.mutateAsync({
-                        sampleId: s._id,
-                        decision: "rejected",
-                        rejectionReason: "Excluded by organizer audit",
-                      });
-                      toast("Sample rejected.", "info");
-                      refetchDs();
-                    }}
-                  >
-                    Reject
-                  </Button>
-                )}
-              </div>
-            </div>
-          ))}
-        </div>
-      </Card>
-
-      {/* Model Calibration, Blind Benchmark & Release Governance */}
-      <Card className="p-5 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h3 className="text-base font-bold text-[#1F2937] flex items-center gap-2">
-              <Cpu className="h-4 w-4 text-[#FF6534]" />
-              Model Registry, Blind Benchmarking &amp; Deployment Governance
-            </h3>
-            <p className="text-xs text-[#64748B]">
-              Deployment requires passing measured blind-test acceptance thresholds (MAE, rank correlation, false pass/reject, evidence validity).
-            </p>
-          </div>
-          <div className="flex gap-2">
-            <Input
-              value={newModelLabel}
-              onChange={(e) => setNewModelLabel(e.target.value)}
-              placeholder="Model version label"
-              className="w-52"
-            />
-            <Button
-              size="sm"
-              onClick={async () => {
-                await createModelMut.mutateAsync({ modelVersion: newModelLabel });
-                toast(`Registered ${newModelLabel}.`, "success");
-                refetchMv();
-              }}
-              disabled={createModelMut.isPending}
-            >
-              Register Model
-            </Button>
-          </div>
-        </div>
-
-        <div className="space-y-3">
-          {models.map((mv) => {
-            const run = mv.latestBenchmarkRun;
-            return (
-              <div key={mv._id} className="rounded-xl border-2 border-slate-200 bg-slate-50 p-4 space-y-2.5 text-xs">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <span className="font-bold text-sm text-[#1F2937]">{mv.modelVersion}</span>
-                    <span className="ml-2 text-[11px] text-slate-500">
-                      Prompt: {mv.promptVersion} · Rubric: {mv.rubricVersion}
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <Badge tone={mv.deploymentStatus === "deployed" ? "success" : mv.deploymentStatus === "validated" ? "info" : "warning"}>
-                      {mv.deploymentStatus}
-                    </Badge>
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      onClick={async () => {
-                        try {
-                          const r = await runBenchMut.mutateAsync({ modelVersionId: mv._id });
-                          toast(r.message, r.benchmarkRun.passedThresholds ? "success" : "info");
-                          refetchMv();
-                        } catch (e) {
-                          toast(e instanceof Error ? e.message : "Benchmark failed", "error");
-                        }
-                      }}
-                      disabled={runBenchMut.isPending}
-                    >
-                      Run Blind Benchmark
-                    </Button>
-                    <Button
-                      size="sm"
-                      disabled={!run?.passedThresholds || mv.deploymentStatus === "deployed"}
-                      onClick={async () => {
-                        await deployMut.mutateAsync(mv._id);
-                        toast(`Deployed ${mv.modelVersion}.`, "success");
-                        refetchMv();
-                      }}
-                    >
-                      <Rocket className="h-3.5 w-3.5 mr-1" /> Deploy
-                    </Button>
-                    {mv.previousDeployedVersionId && mv.deploymentStatus === "deployed" && (
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        onClick={async () => {
-                          await rollbackMut.mutateAsync(mv._id);
-                          toast("Rolled back to previous deployed model.", "info");
-                          refetchMv();
-                        }}
-                      >
-                        <RotateCcw className="h-3.5 w-3.5 mr-1" /> Rollback
-                      </Button>
-                    )}
-                  </div>
-                </div>
-
-                {run && (
-                  <div className="grid grid-cols-2 sm:grid-cols-6 gap-2 bg-white rounded-xl border border-slate-200 p-3">
-                    <div>
-                      <span className="text-[10px] text-slate-500 block">Samples</span>
-                      <strong>{run.sampleCount}</strong>
-                    </div>
-                    <div>
-                      <span className="text-[10px] text-slate-500 block">MAE</span>
-                      <strong>{run.metrics.meanAbsoluteError ?? "—"}</strong>
-                    </div>
-                    <div>
-                      <span className="text-[10px] text-slate-500 block">Spearman Corr</span>
-                      <strong>{run.metrics.spearmanRankCorrelation ?? "—"}</strong>
-                    </div>
-                    <div>
-                      <span className="text-[10px] text-slate-500 block">Agreement</span>
-                      <strong>
-                        {run.metrics.agreementWithinToleranceRate !== null
-                          ? `${Math.round(run.metrics.agreementWithinToleranceRate * 100)}%`
-                          : "—"}
-                      </strong>
-                    </div>
-                    <div>
-                      <span className="text-[10px] text-slate-500 block">Evidence Valid</span>
-                      <strong>
-                        {run.metrics.evidenceValidityRate !== null
-                          ? `${Math.round(run.metrics.evidenceValidityRate * 100)}%`
-                          : "—"}
-                      </strong>
-                    </div>
-                    <div>
-                      <span className="text-[10px] text-slate-500 block">Threshold Gate</span>
-                      <Badge tone={run.passedThresholds ? "success" : "danger"}>
-                        {run.passedThresholds ? "PASSED" : "BLOCKED"}
-                      </Badge>
-                    </div>
-                  </div>
-                )}
-              </div>
-            );
-          })}
-          {models.length === 0 && (
-            <p className="text-xs text-slate-500 text-center py-4">
-              No model versions registered yet. Register <code>hackhub-round1-8agent-v1.1</code> to benchmark on approved blind_test samples.
-            </p>
-          )}
-        </div>
-      </Card>
-    </div>
-  );
-}
-
-// =============================================
-// 4. ORGANIZER MENTORSHIP MANAGEMENT PANEL
+// 3. ORGANIZER MENTORSHIP MANAGEMENT PANEL
 // =============================================
 export function OrganizerMentorshipPanel({
   hackathon,

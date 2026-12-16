@@ -109,6 +109,10 @@ const qualificationPreviewSchema = new mongoose.Schema(
         ref: "Team",
       },
     ],
+    tieGroups: {
+      type: [mongoose.Schema.Types.Mixed],
+      default: [],
+    },
     entries: {
       type: [previewEntrySchema],
       default: [],
@@ -120,6 +124,11 @@ const qualificationPreviewSchema = new mongoose.Schema(
     staleReason: {
       type: String,
       default: "",
+    },
+    reviewStatus: {
+      type: String,
+      enum: ["pending_review", "finalized"],
+      default: "pending_review",
     },
     generatedBy: {
       type: mongoose.Schema.Types.ObjectId,

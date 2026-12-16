@@ -175,9 +175,16 @@ class LLMProvider:
                             return parsed
                         self.last_model = m
                         return {"text": text}
+                    elif resp.status_code in (401, 403, 429):
+                        logger.warning(f"Gemini auth/rate error {resp.status_code}, skipping remaining Gemini models.")
+                        break
                     elif resp.status_code in (400, 404, 503):
                         logger.warning(f"Gemini model {m} returned {resp.status_code}, trying next model...")
                         continue
+                except (httpx.ConnectError, httpx.TimeoutException) as net_ex:
+                    logger.warning(f"Gemini network unreachable ({net_ex}), skipping remaining Gemini models.")
+                    self.last_error = f"Gemini network: {str(net_ex)}"
+                    break
                 except Exception as ex:
                     logger.warning(f"Gemini error with model {m}: {ex}")
                     self.last_error = f"Gemini model {m}: {str(ex)}"

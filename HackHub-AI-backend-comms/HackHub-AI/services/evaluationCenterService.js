@@ -8,10 +8,12 @@
 // deployment / rollback governance.
 // =============================================
 
+const mongoose = require("mongoose");
 const Hackathon = require("../models/Hackathon");
 const ReviewRound = require("../models/ReviewRound");
 const Team = require("../models/Team");
 const Submission = require("../models/Submission");
+const ProblemStatement = require("../models/ProblemStatement");
 const AIReport = require("../models/AIReport");
 const EvaluationException = require("../models/EvaluationException");
 const EvaluationBatch = require("../models/EvaluationBatch");
@@ -297,7 +299,7 @@ const configureRound1Rubric = async (hackathonId, roundId, user, payload) => {
     }
 
     round.evaluationCriteria = evaluationCriteria.map((c) => {
-      const name = String(c.criterion || c.name || "Criterion").trim();
+      const name = String(c.name || c.criterion || "Criterion").trim();
       const key =
         String(c.key || "")
           .trim()
@@ -307,6 +309,7 @@ const configureRound1Rubric = async (hackathonId, roundId, user, payload) => {
       const w = Number(c.weight ?? c.maxScore ?? 20);
       return {
         key,
+        name,
         criterion: name,
         description: String(c.description || ""),
         scoringGuidance: String(c.scoringGuidance || ""),
@@ -321,11 +324,14 @@ const configureRound1Rubric = async (hackathonId, roundId, user, payload) => {
   }
 
   if (evaluationDomain) round.evaluationDomain = String(evaluationDomain).trim();
-  if (scoringScale) {
-    round.scoringScale = {
-      min: Number(scoringScale.min ?? 0),
-      max: Number(scoringScale.max ?? 10),
-    };
+  if (scoringScale !== undefined && scoringScale !== null) {
+    const rawScale =
+      typeof scoringScale === "object"
+        ? Number(scoringScale.max ?? scoringScale.min ?? 10)
+        : Number(scoringScale);
+    if (!Number.isNaN(rawScale) && rawScale > 0) {
+      round.scoringScale = Math.max(5, Math.min(100, rawScale));
+    }
   }
   if (roundVisibility) round.roundVisibility = roundVisibility;
   if (typeof mentorshipEnabled === "boolean") round.mentorshipEnabled = mentorshipEnabled;
@@ -363,6 +369,21 @@ const configureRound1Rubric = async (hackathonId, roundId, user, payload) => {
   return round;
 };
 
+const safeCheckProblemPool = async (hackathonId, hackathonDoc = null) => {
+  const canQuery =
+    mongoose.connection.readyState === 1 || ProblemStatement.exists !== mongoose.Model.exists;
+  if (canQuery) {
+    try {
+      const hit = await ProblemStatement.exists({ hackathons: hackathonId, status: "active" });
+      if (hit) return true;
+    } catch (_) {}
+  }
+  return Boolean(
+    hackathonDoc?.problemAllocationStatus === "confirmed" ||
+      (Array.isArray(hackathonDoc?.problemStatements) && hackathonDoc.problemStatements.length > 0)
+  );
+};
+
 const resolveRoundForHackathon = async (hackathonId, roundId = null) => {
   if (roundId) {
     const r = await ReviewRound.findOne({ _id: roundId, hackathon: hackathonId });
@@ -394,10 +415,14 @@ const getEvaluationCenterOverview = async (hackathonId, roundId, user, filters =
     };
   }
 
-  const [teams, submissions, reports, openExceptionsCount] = await Promise.all([
+  const [hackathonDoc, teams, submissions, reports, openExceptionsCount] = await Promise.all([
+    Hackathon.findById(hackathonId).select("problemStatement hackathonType problemAllocationStatus problemStatements").lean(),
     Team.find({ hackathon: hackathonId, status: { $ne: "deleted" } })
-      .select("teamName teamNumber members problemStatement")
-      .populate("problemStatement", "title domain")
+      .select("teamName teamNumber members assignedProblem isFinalized status")
+      .populate(
+        "assignedProblem",
+        "code title summary description domain difficulty requiredSkills objectives functionalRequirements constraints expectedOutcome"
+      )
       .lean(),
     Submission.find({ hackathon: hackathonId }).lean(),
     AIReport.find({ hackathon: hackathonId, reviewRound: round._id })
@@ -410,6 +435,7 @@ const getEvaluationCenterOverview = async (hackathonId, roundId, user, filters =
       status: { $in: ["open", "retrying"] },
     }),
   ]);
+  const hasProblemPool = await safeCheckProblemPool(hackathonId, hackathonDoc);
 
   const submissionByTeam = new Map();
   for (const sub of submissions) {
@@ -462,17 +488,65 @@ const getEvaluationCenterOverview = async (hackathonId, roundId, user, filters =
       failedEvalCount += 1;
     }
 
-    const domainVal = rep?.domain || round.evaluationDomain || team.problemStatement?.domain || "Full-stack Development";
+    const resolvedProblem =
+      team.assignedProblem && typeof team.assignedProblem === "object" && team.assignedProblem.title
+        ? {
+            _id: String(team.assignedProblem._id || ""),
+            code: team.assignedProblem.code || "",
+            title: team.assignedProblem.title,
+            summary: team.assignedProblem.summary || "",
+            description: team.assignedProblem.description || "",
+            domain: team.assignedProblem.domain || "",
+            difficulty: team.assignedProblem.difficulty || "",
+            objectives: team.assignedProblem.objectives || [],
+            functionalRequirements: team.assignedProblem.functionalRequirements || [],
+            constraints: team.assignedProblem.constraints || "",
+            expectedOutcome: team.assignedProblem.expectedOutcome || "",
+          }
+        : !hasProblemPool && hackathonDoc?.problemStatement
+        ? {
+            _id: "",
+            code: "GENERAL",
+            title: "Hackathon Problem Statement",
+            summary: "",
+            description: hackathonDoc.problemStatement,
+            domain: hackathonDoc.hackathonType || "",
+            difficulty: "",
+            objectives: [],
+            functionalRequirements: [],
+            constraints: "",
+            expectedOutcome: "",
+          }
+        : rep?.assignedProblemSnapshot || null;
+
+    const ideaEval = rep?.multiAgentReport?.ideaEvaluation || null;
+    const domainVal =
+      rep?.domain ||
+      round.evaluationDomain ||
+      resolvedProblem?.domain ||
+      "Full-stack Development";
+
     rows.push({
       teamId: tid,
       teamName: team.teamName,
       teamNumber: team.teamNumber,
       submissionId: sub?._id ? String(sub._id) : null,
-      projectTitle: sub?.title || roundSub?.projectTitle || "Untitled Idea",
+      projectTitle: roundSub?.title || sub?.title || "Untitled Idea",
       hasSubmitted,
+      submittedAt: roundSub?.submittedAt || sub?.submittedAt || null,
+      assignedProblem: resolvedProblem,
+      missingAssignedProblem: Boolean(hasProblemPool && !team.assignedProblem),
+      fileId: presFile?.fileId || null,
       presentationFileName: presFile?.originalName || null,
       presentationFormat: presFile?.fileType || null,
+      mimeType: presFile?.mimeType || null,
+      sizeBytes: presFile?.sizeBytes || null,
+      documentVersion: presFile?.documentVersion || roundSub?.version || sub?.version || 1,
+      uploadedAt: presFile?.uploadedAt || null,
       documentStatus: docStatus,
+      extractionWarnings: presFile?.extraction?.warnings || [],
+      extractionErrors: presFile?.extraction?.errors || [],
+      extractionSlideCount: presFile?.extraction?.pageCount || presFile?.extraction?.slides?.length || 0,
       domain: domainVal,
       aiReportId: rep?._id ? String(rep._id) : null,
       evaluationStatus: evalStatus,
@@ -481,13 +555,31 @@ const getEvaluationCenterOverview = async (hackathonId, roundId, user, filters =
       confidenceBreakdown: rep?.confidenceBreakdown || null,
       agentDisagreementScore: rep?.agentDisagreementScore ?? null,
       recommendation: rep?.recommendation || null,
+      overallFeedback: rep?.overallFeedback || "",
+      failureReason: rep?.failureReason || null,
+      howToFix: rep?.howToFix || null,
+      conflicts: rep?.conflicts || [],
       exceptionFlags: rep?.exceptionFlags || [],
       criterionScores: rep?.criterionScores || [],
       strengths: rep?.executiveSummary?.verifiedCapabilities || [],
       weaknesses: rep?.executiveSummary?.majorGaps || [],
       missingInformation: rep?.missingInformation || [],
+      technicalConcerns: rep?.technicalConcerns || ideaEval?.technicalConcerns || [],
       improvementSuggestions: rep?.improvementSuggestions || [],
+      sevenRequirements: rep?.sevenRequirements || ideaEval?.sevenRequirements || null,
+      presentationCompleteness:
+        rep?.presentationCompleteness || ideaEval?.presentationCompleteness || null,
+      contentQualityReport:
+        rep?.contentQualityReport || ideaEval?.contentQualityReport || null,
+      problemAlignment: rep?.problemAlignment || ideaEval?.problemAlignment || null,
+      crossRequirementConsistency:
+        rep?.crossRequirementConsistency || ideaEval?.crossRequirementConsistency || null,
+      technicalFeasibility:
+        rep?.technicalFeasibility || ideaEval?.technicalFeasibility || null,
+      requirementsMatrix: rep?.requirementsMatrix || ideaEval?.requirementsMatrix || [],
       agentOutputs: rep?.agentOutputs || [],
+      documentIntelligence: ideaEval?.documentIntelligence || null,
+      evidenceValidation: ideaEval?.evidenceValidation || null,
       modelVersion: rep?.modelVersion || null,
       rubricVersion: rep?.rubricVersion || round.rubricVersion || "v1.0",
       generatedAt: rep?.generatedAt || null,
@@ -573,14 +665,27 @@ const retryTeamExtractionAndEvaluation = async (hackathonId, roundId, teamId, us
       if (diResp?.success && diResp?.documentIntelligence) {
         docIntelResult = diResp.documentIntelligence;
         if (!presFile.extraction) presFile.extraction = {};
-        presFile.extraction.status = docIntelResult.documentStatus === "failed" ? "failed" : "completed";
+        presFile.extraction.status =
+          docIntelResult.documentStatus === "failed"
+            ? "failed"
+            : docIntelResult.documentStatus === "partial"
+            ? "partial"
+            : "completed";
         presFile.extraction.extractedText = docIntelResult.fullText || presFile.extraction.extractedText || "";
+        presFile.extraction.extractedPreview = (presFile.extraction.extractedText || "").slice(0, 1200);
+        presFile.extraction.pageCount = Array.isArray(docIntelResult.slides) ? docIntelResult.slides.length : 0;
+        presFile.extraction.charCount = (presFile.extraction.extractedText || "").length;
         presFile.extraction.slides = docIntelResult.slides || [];
         presFile.extraction.missingSections = docIntelResult.missingSections || [];
-        presFile.extraction.extractionVersion = docIntelResult.extractionVersion || "doc-intel-v1";
+        presFile.extraction.extractionVersion = docIntelResult.extractionVersion || "doc-intel-v2.0";
         presFile.extraction.retryCount = Number(presFile.extraction.retryCount || 0) + 1;
         presFile.extraction.warnings = docIntelResult.processingWarnings || [];
-        presFile.extraction.extractedAt = new Date();
+        presFile.extraction.errors = docIntelResult.processingErrors || [];
+        presFile.extraction.processedAt = new Date();
+        if (submission.markModified) {
+          submission.markModified("roundSubmissions");
+          submission.markModified("presentationFile");
+        }
         await submission.save();
       }
     } catch (docErr) {
@@ -1125,7 +1230,8 @@ const getEvaluationReadiness = async (hackathonId, roundId, user) => {
 
   const [teams, submissions, reports, qualRule, runningBatch, latestBatch] = await Promise.all([
     Team.find({ hackathon: hackathonId, status: { $nin: ["deleted", "eliminated"] } })
-      .select("teamName teamNumber members")
+      .select("teamName teamNumber members assignedProblem isFinalized status")
+      .populate("assignedProblem", "code title domain")
       .lean(),
     Submission.find({ hackathon: hackathonId }).lean(),
     AIReport.find({ hackathon: hackathonId, reviewRound: round._id })
@@ -1142,6 +1248,7 @@ const getEvaluationReadiness = async (hackathonId, roundId, user) => {
       .populate("initiatedBy", "name email")
       .lean(),
   ]);
+  const hasProblemPool = await safeCheckProblemPool(hackathonId, hackathon);
 
   const subByTeam = new Map(submissions.map((s) => [String(s.team), s]));
   const repByTeam = new Map(reports.map((r) => [String(r.team), r]));
@@ -1193,16 +1300,24 @@ const getEvaluationReadiness = async (hackathonId, roundId, user) => {
         if (ext && !allowedTypes.includes(ext)) {
           validationReasons.push(`Unsupported presentation format (.${ext}). Allowed: ${allowedTypes.join(", ")}.`);
         }
-        if (presFile.fileSize && Number(presFile.fileSize) > maxSizeBytes) {
+        if (presFile.sizeBytes && Number(presFile.sizeBytes) > maxSizeBytes) {
           validationReasons.push(`Presentation exceeds max size limit (${hackathon.submissionConfig?.maxFileSizeMb || 25} MB).`);
         }
         if (presFile.extraction?.status === "failed") {
           extractionFailuresCount += 1;
-          validationReasons.push("Document text extraction failed — queued for AI Vision fallback / exception review, NOT auto-rejected.");
+          validationReasons.push("Document text extraction failed — queued for exception review/retry, NOT auto-rejected.");
         }
       }
 
-      if (validationReasons.filter((r) => !r.includes("NOT auto-rejected")).length === 0) {
+      if (hasProblemPool && !t.assignedProblem) {
+        validationReasons.push("Assigned problem statement missing — problem alignment will be flagged until allocated (NOT auto-rejected).");
+      }
+
+      if (
+        validationReasons.filter(
+          (r) => !r.includes("NOT auto-rejected")
+        ).length === 0
+      ) {
         isValidSubmission = true;
         validCount += 1;
         eligibleForAICount += 1;
@@ -1212,17 +1327,31 @@ const getEvaluationReadiness = async (hackathonId, roundId, user) => {
     }
 
     const rep = repByTeam.get(tid) || null;
+    const assignedProbSummary =
+      t.assignedProblem && typeof t.assignedProblem === "object" && t.assignedProblem.title
+        ? {
+            _id: String(t.assignedProblem._id || ""),
+            code: t.assignedProblem.code || "",
+            title: t.assignedProblem.title,
+            domain: t.assignedProblem.domain || "",
+          }
+        : null;
+
     teamItems.push({
       teamId: tid,
       teamName: t.teamName,
       teamNumber: t.teamNumber,
       submissionId: sub?._id ? String(sub._id) : null,
-      version: roundSub?.version || sub?.version || 1,
-      projectTitle: roundSub?.projectTitle || sub?.title || "Untitled Project",
+      version: presFile?.documentVersion || roundSub?.version || sub?.version || 1,
+      projectTitle: roundSub?.title || sub?.title || "Untitled Project",
+      assignedProblem: assignedProbSummary,
       submittedAt: roundSub?.submittedAt || sub?.submittedAt || null,
+      fileId: presFile?.fileId || null,
       fileName: presFile?.originalName || null,
       fileType: presFile?.fileType || null,
-      fileSize: presFile?.fileSize || null,
+      mimeType: presFile?.mimeType || null,
+      fileSize: presFile?.sizeBytes || null,
+      uploadedAt: presFile?.uploadedAt || null,
       extractionStatus: presFile?.extraction?.status || (presFile?.storedName ? "pending" : "missing"),
       hasSubmitted: isSubmitted,
       isValid: isValidSubmission,
@@ -1240,14 +1369,14 @@ const getEvaluationReadiness = async (hackathonId, roundId, user) => {
     round.submissionStatus === "closed" ||
     Boolean(round.endAt && now.getTime() > new Date(round.endAt).getTime());
 
-  const configuredAgents = [
+  const configuredAgentNames = [
     "Document Intelligence Agent",
     "Problem Understanding Agent",
-    "Innovation Analysis Agent",
-    "Solution Quality Agent",
+    "Innovation Analyzer",
     "Technical Feasibility Agent",
-    `${round.evaluationDomain || "Domain"} Expert Agent`,
-    "Consensus & Evidence Report Agent",
+    "Solution Quality Agent",
+    "Impact Analyzer",
+    "Consensus & Evidence Verification Agent",
   ];
 
   return {
@@ -1259,7 +1388,7 @@ const getEvaluationReadiness = async (hackathonId, roundId, user) => {
       submissionStatus: round.submissionStatus,
       lifecycleState: round.lifecycleState || "draft",
       evaluationDomain: round.evaluationDomain || hackathon.hackathonType || "Full-stack Development",
-      rubricVersion: round.rubricVersion || "rubric-v1.0",
+      rubricVersion: round.rubricVersion || "rubric-v2.0",
       endAt: round.endAt || round.deadline || null,
     },
     readiness: {
@@ -1275,7 +1404,8 @@ const getEvaluationReadiness = async (hackathonId, roundId, user) => {
       rubricReady,
       criteriaCount: criteria.length,
       totalWeight,
-      configuredAgents,
+      configuredAgents: configuredAgentNames.length,
+      configuredAgentNames,
       qualificationRule: qualRule || { ruleType: "top_n", topN: 10 },
       isBatchRunning: Boolean(runningBatch),
       runningBatchId: runningBatch ? String(runningBatch._id) : null,
@@ -1392,13 +1522,22 @@ const startAIEvaluationBatch = async (hackathonId, roundId, user, options = {}) 
         batch.processingCount = 1;
         await batch.save().catch(() => {});
         try {
-          await aiEvaluationService.generateAIReport(
+          const generated = await aiEvaluationService.generateAIReport(
             hackathonId,
             item.teamId,
             user,
             { roundId: round._id, force: Boolean(options.forceRegenerate) }
           );
-          completed += 1;
+          if (generated?.status === "failed") {
+            failed += 1;
+            errors.push({
+              teamId: item.teamId,
+              teamName: item.teamName,
+              message: generated.failureReason || "Document extraction or AI processing failed.",
+            });
+          } else {
+            completed += 1;
+          }
         } catch (evalErr) {
           failed += 1;
           errors.push({ teamId: item.teamId, teamName: item.teamName, message: evalErr.message });

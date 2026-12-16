@@ -123,7 +123,7 @@ export const teamsApi = {
       )
       .then((r) => r.data),
 
-  getFinalizationStatus: (hackathonId: string) =>
+  getFinalizationStatus: (hackathonId: string, includeSingleMemberCreatedTeams = false) =>
     apiClient
       .get<{
         success: boolean;
@@ -132,21 +132,93 @@ export const teamsApi = {
         totalTeams: number;
         finalizedCount: number;
         formingCount: number;
+        totalParticipants?: number;
+        multiMemberTeamsCount?: number;
+        soloTeamsCount?: number;
         unassignedCount: number;
+        eligibleSoloCount?: number;
+        eligibleBreakdown?: {
+          unassignedCount: number;
+          soloTeamEligibleCount: number;
+          customSingleMemberEligibleCount: number;
+          optionalCustomPendingPermissionCount: number;
+        };
+        optionalSingleMemberCustomTeams?: Array<{
+          _id: string;
+          studentId: string;
+          name: string;
+          email: string;
+          teamId: string;
+          teamName: string;
+        }>;
         teams: Team[];
         unassignedParticipants: any[];
-      }>(`/teams/${hackathonId}/finalization-status`)
+        eligibleSoloParticipants?: Array<{
+          _id: string;
+          studentId?: string;
+          name: string;
+          email: string;
+          preferredDomain?: string;
+          skills: string[];
+          experienceLevel?: string;
+          role?: string;
+          sourceType?: string;
+          currentTeamId?: string | null;
+          currentTeamName?: string | null;
+          teamFormationMode?: string | null;
+        }>;
+      }>(`/teams/${hackathonId}/finalization-status`, {
+        params: includeSingleMemberCreatedTeams ? { includeSingleMemberCreatedTeams: "true" } : undefined,
+      })
       .then((r) => r.data),
 
-  generateAiProposals: (hackathonId: string, options?: { excludedMemberIds?: string[] }) =>
+  generateAiProposals: (
+    hackathonId: string,
+    options?: { excludedMemberIds?: string[]; includeSingleMemberCreatedTeams?: boolean }
+  ) =>
     apiClient
       .post<{
         success: boolean;
+        totalParticipants?: number;
+        existingMultiMemberTeamsCount?: number;
+        finalizedTeamsCount?: number;
         totalUnassigned: number;
+        eligibleSoloCount?: number;
+        eligibleBreakdown?: {
+          unassignedCount: number;
+          soloTeamEligibleCount: number;
+          customSingleMemberEligibleCount: number;
+          optionalCustomPendingPermissionCount: number;
+        };
+        optionalSingleMemberCustomTeams?: Array<{
+          _id: string;
+          studentId: string;
+          name: string;
+          email: string;
+          teamId: string;
+          teamName: string;
+        }>;
         proposedTeamsCount: number;
+        matchedParticipantsCount?: number;
+        remainingSoloCount?: number;
         unmatchedCount: number;
         minTeamSize?: number;
         maxTeamSize?: number;
+        effectiveMinTeamSize?: number;
+        matchingStrategy?: string;
+        summary?: {
+          totalParticipants?: number;
+          existingMultiMemberTeamsCount?: number;
+          finalizedTeamsCount?: number;
+          totalEligible?: number;
+          proposedTeams?: number;
+          matchedParticipantsCount?: number;
+          unmatchedCount?: number;
+          excludedCount?: number;
+          matchingStrategy?: string;
+          complementaryProposalsCount?: number;
+          fallbackProposalsCount?: number;
+        };
         proposals: Array<{
           proposalId: string;
           tempId?: string;
@@ -156,6 +228,8 @@ export const teamsApi = {
           dominantDomain?: string;
           matchScore?: number;
           compatibilityScore?: number;
+          matchingStrategy?: "complementary" | "fallback" | "none" | string;
+          strategyLabel?: string;
           size?: number;
           memberCount?: number;
           memberIds?: string[];
@@ -171,12 +245,18 @@ export const teamsApi = {
             role: string;
             primaryRole?: string;
             contribution: string;
+            teamFormationMode?: string | null;
+            sourceType?: string;
+            currentTeamId?: string | null;
+            currentTeamName?: string | null;
           }>;
           rationale: string;
           matchRationale?: string;
           sharedDomainExplanation?: string;
           complementarySkillsExplanation?: string;
+          memberSummaries?: string[];
           coveredPillars?: string[];
+          coveredPillarLabels?: string[];
           missingCoverage?: string[];
           warnings?: string[];
           complementarySkills: string[];
@@ -191,6 +271,10 @@ export const teamsApi = {
           preferredDomain?: string;
           skills: string[];
           experienceLevel: string;
+          role?: string;
+          sourceType?: string;
+          currentTeamId?: string | null;
+          currentTeamName?: string | null;
           reason: string;
         }>;
         message?: string;
@@ -203,6 +287,8 @@ export const teamsApi = {
         success: boolean;
         matchScore: number;
         compatibilityScore: number;
+        matchingStrategy?: string;
+        strategyLabel?: string;
         teamName: string;
         proposedTeamName: string;
         dominantDomain: string;
@@ -214,6 +300,7 @@ export const teamsApi = {
           name: string;
           email: string;
           preferredDomain?: string;
+          isInferredDomain?: boolean;
           skills: string[];
           experienceLevel: string;
           role: string;
@@ -221,19 +308,32 @@ export const teamsApi = {
           contribution: string;
         }>;
         rationale: string;
+        matchRationale?: string;
         sharedDomainExplanation?: string;
         complementarySkillsExplanation?: string;
+        memberSummaries?: string[];
         coveredPillars?: string[];
+        coveredPillarLabels?: string[];
         missingCoverage?: string[];
         warnings?: string[];
+        complementarySkills?: string[];
       }>(`/teams/${hackathonId}/ai-proposals/recalculate`, data)
       .then((r) => r.data),
 
-  applyAiProposals: (hackathonId: string, acceptedProposals: Array<{ teamName: string; memberIds: string[] }>) =>
+  applyAiProposals: (
+    hackathonId: string,
+    acceptedProposals: Array<{ teamName: string; memberIds: string[] }>,
+    options?: { includeSingleMemberCreatedTeams?: boolean }
+  ) =>
     apiClient
-      .post<{ success: boolean; message: string; teams: Team[] }>(
+      .post<{ success: boolean; message: string; consolidatedSoloCount?: number; teams: Team[] }>(
         `/teams/${hackathonId}/ai-proposals/apply`,
-        { acceptedProposals }
+        {
+          acceptedProposals,
+          ...(options?.includeSingleMemberCreatedTeams !== undefined
+            ? { includeSingleMemberCreatedTeams: options.includeSingleMemberCreatedTeams }
+            : {}),
+        }
       )
       .then((r) => r.data),
 

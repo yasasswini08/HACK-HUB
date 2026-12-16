@@ -285,6 +285,63 @@ const downloadSubmissionFile = async (req, res) => {
   }
 };
 
+const getSubmissionFilePreview = async (req, res) => {
+  try {
+    const { hackathonId, fileId } = req.params;
+    const preview = await submissionService.getSubmissionFilePreviewManifest(
+      hackathonId,
+      fileId,
+      req.user
+    );
+    res.setHeader("Cache-Control", "private, no-store, max-age=0");
+    res.status(200).json({
+      success: true,
+      preview,
+    });
+  } catch (error) {
+    const statusCode = error.statusCode || 500;
+    res.status(statusCode).json({
+      success: false,
+      message: error.message || "Failed to load presentation preview",
+    });
+  }
+};
+
+const getSubmissionFilePreviewSlide = async (req, res) => {
+  try {
+    const { hackathonId, fileId, slideNumber } = req.params;
+    const asset = await submissionService.getSubmissionFilePreviewSlide(
+      hackathonId,
+      fileId,
+      slideNumber,
+      req.user
+    );
+    res.setHeader("Content-Type", asset.mimeType);
+    res.setHeader("Content-Length", String(asset.buffer.length));
+    res.setHeader("Cache-Control", "private, no-store, max-age=0");
+    res.setHeader("Pragma", "no-cache");
+    if (asset.sha256) {
+      res.setHeader("ETag", `"${asset.sha256}-${slideNumber}"`);
+    }
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    if (String(asset.mimeType || "").startsWith("image/svg+xml")) {
+      res.setHeader(
+        "Content-Security-Policy",
+        "default-src 'none'; style-src 'unsafe-inline'; img-src data:;"
+      );
+    } else {
+      res.setHeader("Content-Security-Policy", "sandbox");
+    }
+    res.status(200).send(asset.buffer);
+  } catch (error) {
+    const statusCode = error.statusCode || 500;
+    res.status(statusCode).json({
+      success: false,
+      message: error.message || "Failed to load presentation preview slide",
+    });
+  }
+};
+
 const getAccessRoster = async (req, res) => {
   try {
     const { hackathonId } = req.params;
@@ -604,6 +661,8 @@ module.exports = {
   uploadSupportingDoc,
   removeSupportingDoc,
   downloadSubmissionFile,
+  getSubmissionFilePreview,
+  getSubmissionFilePreviewSlide,
   getAccessRoster,
   grantAccess,
   revokeAccess,

@@ -31,7 +31,12 @@ const {
   validateInviteCode,
   isTeamFinalizedLock,
 } = require("../services/registrationWizardService");
-const { generateAiTeamProposals, recalculateProposedTeam, applyAcceptedProposals } = require("../services/aiTeamMatchingService");
+const {
+  resolveMatchingPool,
+  generateAiTeamProposals,
+  recalculateProposedTeam,
+  applyAcceptedProposals,
+} = require("../services/aiTeamMatchingService");
 const { getFrontendUrl } = require("../utils/frontendUrl");
 
 // The service contains legacy team formation logic.
@@ -1629,16 +1634,14 @@ const getFinalizationStatus = async (req, res, next) => {
     const hackathon = await Hackathon.findById(hackathonId);
     if (!hackathon) return res.status(404).json({ success: false, message: "Hackathon not found" });
 
-    const teams = await Team.find({ hackathon: hackathonId })
-      .populate("members", "name email skills technologyPreferences domainInterests preferredDomain experienceLevel")
-      .populate("leader", "name email skills")
-      .sort({ teamNumber: 1 });
-
-    const unassignedRegistrations = await Registration.find({
-      hackathon: hackathonId,
-      status: "registered",
-      team: null,
-    }).populate("student", "name email skills technologyPreferences domainInterests preferredDomain experienceLevel");
+    const includeSingleMemberCreatedTeams = req.query?.includeSingleMemberCreatedTeams === "true";
+    const [teams, poolData] = await Promise.all([
+      Team.find({ hackathon: hackathonId })
+        .populate("members", "name email skills technologyPreferences domainInterests preferredDomain experienceLevel")
+        .populate("leader", "name email skills")
+        .sort({ teamNumber: 1 }),
+      resolveMatchingPool(hackathonId, { includeSingleMemberCreatedTeams }),
+    ]);
 
     const totalTeams = teams.length;
     const finalizedCount = teams.filter((t) => t.isFinalized === true).length;
@@ -1650,6 +1653,23 @@ const getFinalizationStatus = async (req, res, next) => {
     } else if (formingCount > 0 || finalizedCount > 0 || hackathon.lifecycleStage === "team_finalization") {
       finalizationState = "in_progress";
     }
+
+    const eligibleSoloParticipants = (poolData.eligibleCandidates || []).map((c) => ({
+      _id: c.userId,
+      studentId: c.userId,
+      name: c.name,
+      email: c.email,
+      preferredDomain: c.preferredDomain,
+      skills: c.skills,
+      experienceLevel: c.experienceLevel,
+      role: c.primaryRole,
+      sourceType: c.sourceType,
+      currentTeamId: c.currentTeamId,
+      currentTeamName: c.currentTeamName,
+      teamFormationMode: c.teamFormationMode,
+    }));
+
+    const unassignedOnly = eligibleSoloParticipants.filter((c) => c.sourceType === "unassigned");
 
     res.status(200).json({
       success: true,
@@ -1665,9 +1685,16 @@ const getFinalizationStatus = async (req, res, next) => {
       totalTeams,
       finalizedCount,
       formingCount,
-      unassignedCount: unassignedRegistrations.length,
+      totalParticipants: poolData.registeredCount,
+      multiMemberTeamsCount: poolData.multiMemberTeamsCount,
+      soloTeamsCount: poolData.soloTeamsCount,
+      unassignedCount: unassignedOnly.length,
+      eligibleSoloCount: eligibleSoloParticipants.length,
+      eligibleBreakdown: poolData.eligibleBreakdown,
+      optionalSingleMemberCustomTeams: poolData.optionalSingleMemberCustomTeams,
       teams,
-      unassignedParticipants: unassignedRegistrations.map((r) => r.student),
+      unassignedParticipants: unassignedOnly,
+      eligibleSoloParticipants,
     });
   } catch (error) {
     next(error);
@@ -1682,7 +1709,7 @@ const getFinalizationStatus = async (req, res, next) => {
 const generateAiProposals = async (req, res, next) => {
   try {
     const { hackathonId } = req.params;
-    const { excludedMemberIds } = req.body || {};
+    const { excludedMemberIds, includeSingleMemberCreatedTeams } = req.body || {};
     const hackathon = await Hackathon.findById(hackathonId);
     if (!hackathon) return res.status(404).json({ success: false, message: "Hackathon not found" });
 
@@ -1690,7 +1717,11 @@ const generateAiProposals = async (req, res, next) => {
       return res.status(403).json({ success: false, message: "Not authorized. Only the organizer can generate team proposals." });
     }
 
-    const result = await generateAiTeamProposals(hackathonId, { excludedMemberIds });
+    const result = await generateAiTeamProposals(hackathonId, {
+      excludedMemberIds,
+      includeSingleMemberCreatedTeams: Boolean(includeSingleMemberCreatedTeams),
+      actorId: req.user._id,
+    });
     res.status(200).json(result);
   } catch (error) {
     next(error);
@@ -1729,7 +1760,7 @@ const recalculateAiProposal = async (req, res, next) => {
 const applyAiProposals = async (req, res, next) => {
   try {
     const { hackathonId } = req.params;
-    const { acceptedProposals } = req.body;
+    const { acceptedProposals, includeSingleMemberCreatedTeams } = req.body;
 
     const hackathon = await Hackathon.findById(hackathonId);
     if (!hackathon) return res.status(404).json({ success: false, message: "Hackathon not found" });
@@ -1738,7 +1769,9 @@ const applyAiProposals = async (req, res, next) => {
       return res.status(403).json({ success: false, message: "Not authorized. Only the organizer can apply team proposals." });
     }
 
-    const result = await applyAcceptedProposals(hackathonId, acceptedProposals, req.user._id);
+    const result = await applyAcceptedProposals(hackathonId, acceptedProposals, req.user._id, {
+      includeSingleMemberCreatedTeams: Boolean(includeSingleMemberCreatedTeams),
+    });
     res.status(201).json(result);
   } catch (error) {
     next(error);

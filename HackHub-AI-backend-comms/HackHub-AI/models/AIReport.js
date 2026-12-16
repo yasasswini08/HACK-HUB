@@ -689,6 +689,38 @@ const aiReportSchema = new mongoose.Schema(
       type: [String],
       default: [],
     },
+    assignedProblemSnapshot: {
+      type: mongoose.Schema.Types.Mixed,
+      default: null,
+    },
+    sevenRequirements: {
+      type: mongoose.Schema.Types.Mixed,
+      default: null,
+    },
+    presentationCompleteness: {
+      type: mongoose.Schema.Types.Mixed,
+      default: null,
+    },
+    contentQualityReport: {
+      type: mongoose.Schema.Types.Mixed,
+      default: null,
+    },
+    problemAlignment: {
+      type: mongoose.Schema.Types.Mixed,
+      default: null,
+    },
+    crossRequirementConsistency: {
+      type: mongoose.Schema.Types.Mixed,
+      default: null,
+    },
+    technicalFeasibility: {
+      type: mongoose.Schema.Types.Mixed,
+      default: null,
+    },
+    technicalConcerns: {
+      type: [String],
+      default: [],
+    },
 
     // ------------------------------------------
     // generatedAt: The exact timestamp when the

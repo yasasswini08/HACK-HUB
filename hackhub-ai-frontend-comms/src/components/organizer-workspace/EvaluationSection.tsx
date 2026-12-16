@@ -4,7 +4,6 @@ import {
   Gavel,
   Sliders,
   Sparkles,
-  BarChart3,
   UserPlus2,
   Mail,
   User,
@@ -21,7 +20,6 @@ import {
   X,
   Wand2,
   Check,
-  Database,
   Cpu,
   ShieldAlert,
   Users,
@@ -35,7 +33,6 @@ import { Dialog } from "@/components/ui/Dialog";
 import { Textarea } from "@/components/ui/Textarea";
 import { Spinner } from "@/components/ui/Spinner";
 import { EmptyState } from "@/components/ui/EmptyState";
-import { StatusBadge } from "@/components/common/StatusBadge";
 import {
   useJudgeAccounts,
   useCreateJudge,
@@ -50,20 +47,15 @@ import {
   useAutoAssignJudges,
   useRoundAllocations,
 } from "@/hooks/useReviewRounds";
-import { useRoundScoreAggregates } from "@/hooks/useEvaluationScores";
-import { useJudgmentsForRound } from "@/hooks/useJudgments";
 import { useLeaderboard } from "@/hooks/useAIReports";
 import { useOpenThread } from "@/hooks/useConversations";
 import { conversationsApi } from "@/api/conversations";
-import { reviewRoundsApi } from "@/api/reviewRounds";
 import { OrganizerAIReportsSection } from "./OrganizerAIReportsSection";
 import {
   Round1RubricEnginePanel,
   EvaluationCenterAndExceptionsPanel,
-  DatasetAndBenchmarkPanel,
   OrganizerMentorshipPanel,
 } from "./EvaluationCenterSubpanels";
-import { AiVsHumanComparison } from "@/components/analytics/AiVsHumanComparison";
 import { isValidEmail, normalizeEmail, formatDate, cn } from "@/lib/utils";
 import type { Hackathon, EvaluationCriterion } from "@/types";
 import type { JudgeAccount } from "@/api/judgeAccounts";
@@ -75,9 +67,7 @@ export type EvaluationSubTab =
   | "round1-rubric"
   | "ai-evaluation"
   | "eval-center"
-  | "datasets-models"
-  | "mentorship"
-  | "reports";
+  | "mentorship";
 
 const VALID_EVALUATION_TABS: EvaluationSubTab[] = [
   "judges",
@@ -85,9 +75,7 @@ const VALID_EVALUATION_TABS: EvaluationSubTab[] = [
   "round1-rubric",
   "ai-evaluation",
   "eval-center",
-  "datasets-models",
   "mentorship",
-  "reports",
 ];
 
 interface EvaluationSectionProps {
@@ -132,8 +120,6 @@ export function EvaluationSection({
     { id: "rubrics", label: "Evaluation Criteria", icon: Sliders },
     { id: "round1-rubric", label: "Round 1 Rubric Engine", icon: Cpu },
     { id: "mentorship", label: "Round 1 Mentorship", icon: Users },
-    { id: "reports", label: "Score Consolidation", icon: BarChart3 },
-    { id: "datasets-models", label: "Advanced AI Settings", icon: Database },
   ];
 
   return (
@@ -214,12 +200,10 @@ export function EvaluationSection({
         <EvaluationCenterAndExceptionsPanel
           hackathon={hackathon}
           toast={toast}
-          onNavigateToQualification={() => onNavigate?.("results-finalists", "results")}
+          onNavigateToQualification={() => onNavigate?.("results-finalists", "qualification")}
         />
       )}
-      {activeTab === "datasets-models" && <DatasetAndBenchmarkPanel hackathon={hackathon} toast={toast} />}
       {activeTab === "mentorship" && <OrganizerMentorshipPanel hackathon={hackathon} toast={toast} />}
-      {activeTab === "reports" && <EvaluationReportsPanel hackathon={hackathon} toast={toast} />}
     </div>
   );
 }
@@ -1364,275 +1348,6 @@ function EvaluationRubricsPanel({
           </CardContent>
         </Card>
       )}
-    </div>
-  );
-}
-
-// =============================================
-// D. EVALUATION REPORTS PANEL
-// =============================================
-function EvaluationReportsPanel({
-  hackathon,
-  toast,
-}: {
-  hackathon: Hackathon;
-  toast: (msg: string, tone?: "success" | "error" | "info") => void;
-}) {
-  const { data: roundsData } = useReviewRounds(hackathon._id);
-  const rounds = useMemo(() => roundsData?.reviewRounds || [], [roundsData]);
-  const [selectedRoundId, setSelectedRoundId] = useState<string>("");
-
-  useEffect(() => {
-    if (rounds.length > 0 && !selectedRoundId) {
-      const active = rounds.find((r) => r.status === "active") || rounds[0];
-      setSelectedRoundId(active._id);
-    }
-  }, [rounds, selectedRoundId]);
-
-  const { data: judgmentsData, isLoading: judgmentsLoading } = useJudgmentsForRound(
-    hackathon._id,
-    selectedRoundId || undefined
-  );
-  const { data: scoreAggData, isLoading: scoreAggLoading } = useRoundScoreAggregates(
-    hackathon._id,
-    selectedRoundId || undefined
-  );
-  const consolidatedTeams = scoreAggData?.aggregates || [];
-
-  const [calibrationLoading, setCalibrationLoading] = useState(false);
-  const [calibrationReports, setCalibrationReports] = useState<any[] | null>(null);
-
-  const handleCheckCalibration = async () => {
-    if (!selectedRoundId) return;
-    setCalibrationLoading(true);
-    try {
-      const res: any = await reviewRoundsApi.getCalibration(hackathon._id, selectedRoundId);
-      setCalibrationReports(res.calibrationReports || (res.calibration ? [res.calibration] : []));
-      toast("Calibration check complete", "success");
-    } catch (e) {
-      toast(e instanceof Error ? e.message : "Failed to load calibration data", "error");
-    } finally {
-      setCalibrationLoading(false);
-    }
-  };
-
-  const judgments = judgmentsData?.judgments || [];
-  const summary = judgmentsData?.summary || { total: 0, finalized: 0, draft: 0, overridden: 0 };
-
-  return (
-    <div className="space-y-6">
-      {/* Round Selector & Summary */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border-2 border-[var(--hackhub-ink)] bg-white p-4 shadow-[2px_2px_0_var(--hackhub-ink)]">
-        <div className="flex items-center gap-2">
-          <Label className="text-xs font-bold">Round:</Label>
-          <select
-            value={selectedRoundId}
-            onChange={(e) => setSelectedRoundId(e.target.value)}
-            className="rounded-xl border-2 border-[var(--hackhub-ink)] bg-white px-3 py-1.5 text-xs font-bold"
-          >
-            {rounds.map((r) => (
-              <option key={r._id} value={r._id}>
-                Round {r.roundNumber}: {r.title}
-              </option>
-            ))}
-          </select>
-        </div>
-
-        <Button
-          size="sm"
-          variant="outline"
-          loading={calibrationLoading}
-          disabled={!selectedRoundId}
-          onClick={handleCheckCalibration}
-          className="text-xs font-bold border-2 border-[var(--hackhub-ink)]"
-        >
-          Check Judge Calibration Variance
-        </Button>
-      </div>
-
-      {/* Metrics */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-        <Card className="p-4 border-2 border-[var(--hackhub-ink)] bg-white rounded-2xl shadow-[2px_2px_0_var(--hackhub-ink)]">
-          <span className="text-[11px] font-bold uppercase text-slate-500">Total Judge Reports</span>
-          <p className="mt-1 text-2xl font-bold font-mono text-[#1F2937]">{summary.total}</p>
-        </Card>
-        <Card className="p-4 border-2 border-[var(--hackhub-ink)] bg-white rounded-2xl shadow-[2px_2px_0_var(--hackhub-ink)]">
-          <span className="text-[11px] font-bold uppercase text-emerald-700">Finalized</span>
-          <p className="mt-1 text-2xl font-bold font-mono text-emerald-700">{summary.finalized}</p>
-        </Card>
-        <Card className="p-4 border-2 border-[var(--hackhub-ink)] bg-white rounded-2xl shadow-[2px_2px_0_var(--hackhub-ink)]">
-          <span className="text-[11px] font-bold uppercase text-amber-700">Drafts</span>
-          <p className="mt-1 text-2xl font-bold font-mono text-amber-700">{summary.draft}</p>
-        </Card>
-        <Card className="p-4 border-2 border-[var(--hackhub-ink)] bg-white rounded-2xl shadow-[2px_2px_0_var(--hackhub-ink)]">
-          <span className="text-[11px] font-bold uppercase text-purple-700">AI Overridden</span>
-          <p className="mt-1 text-2xl font-bold font-mono text-purple-700">{summary.overridden}</p>
-        </Card>
-      </div>
-
-      {calibrationReports && (
-        <Card className="border-2 border-[var(--hackhub-ink)] bg-white rounded-2xl p-4 space-y-2 text-xs">
-          <h4 className="font-bold text-sm text-[#1F2937]">Judge Calibration Variance Report</h4>
-          {calibrationReports.length === 0 ? (
-            <p className="text-slate-500">No multi-judge variance outliers detected in this round.</p>
-          ) : (
-            <div className="divide-y divide-slate-100">
-              {calibrationReports.map((cr: any, i: number) => (
-                <div key={i} className="py-2 flex items-center justify-between">
-                  <span className="font-semibold">{cr.teamName || cr.judgeName || `Entry ${i + 1}`}</span>
-                  <Badge tone={cr.needsCalibration ? "warning" : "success"}>
-                    Variance: {cr.variance ?? cr.scoreSpread ?? 0}
-                  </Badge>
-                </div>
-              ))}
-            </div>
-          )}
-        </Card>
-      )}
-
-      {/* Multi-Evaluator Consolidated Rubric Scores (Round 2 Judges / Final Jury) */}
-      <Card className="border-2 border-[var(--hackhub-ink)] bg-white shadow-[3px_3px_0_var(--hackhub-ink)] rounded-2xl overflow-hidden">
-        <CardHeader className="border-b border-slate-100 pb-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <CardTitle className="text-base font-bold text-[#1F2937]">
-                Consolidated Multi-Evaluator Scores (Judges &amp; Independent Jury)
-              </CardTitle>
-              <CardDescription className="text-xs text-[#64748B]">
-                Aggregated per-team scores calculated strictly from finalized evaluator rubric submissions (`EvaluationScore`).
-              </CardDescription>
-            </div>
-            <Badge tone="info">{consolidatedTeams.length} Team(s)</Badge>
-          </div>
-        </CardHeader>
-        <CardContent className="p-0">
-          {scoreAggLoading ? (
-            <div className="p-6">
-              <Spinner label="Aggregating evaluator scores..." />
-            </div>
-          ) : consolidatedTeams.length === 0 ? (
-            <div className="p-6 text-center text-xs text-[#64748B]">
-              No individual judge or jury rubric scores recorded for this round yet.
-            </div>
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead className="bg-slate-50 border-b border-slate-200 text-[11px] font-bold uppercase text-slate-600">
-                  <tr>
-                    <th className="py-2.5 px-4">Team</th>
-                    <th className="py-2.5 px-4">Evaluators Completed</th>
-                    <th className="py-2.5 px-4">Consolidated Avg</th>
-                    <th className="py-2.5 px-4">Spread / Calibration</th>
-                    <th className="py-2.5 px-4">Individual Jury/Judge Breakdown</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {consolidatedTeams.map((agg) => (
-                    <tr key={agg.team?._id || Math.random()} className="hover:bg-slate-50/70">
-                      <td className="py-2.5 px-4 font-bold text-[#1F2937]">
-                        {agg.team?.teamName || "Team"} {agg.team?.teamNumber ? `#${agg.team.teamNumber}` : ""}
-                      </td>
-                      <td className="py-2.5 px-4">
-                        <Badge tone={agg.judgeCount > 0 ? "success" : "warning"}>
-                          {agg.judgeCount} submitted
-                        </Badge>
-                      </td>
-                      <td className="py-2.5 px-4 font-mono font-extrabold text-[#0284C7]">
-                        {agg.averageScore !== null ? `${agg.averageScore}/100` : "—"}
-                      </td>
-                      <td className="py-2.5 px-4">
-                        {agg.highVariance ? (
-                          <Badge tone="danger">StdDev: {agg.variance ?? 0} pts</Badge>
-                        ) : (
-                          <Badge tone="success">Aligned (σ {agg.variance ?? 0})</Badge>
-                        )}
-                      </td>
-                      <td className="py-2.5 px-4">
-                        <div className="flex flex-wrap gap-1">
-                          {(agg.perJudge || []).map((pj, idx) => (
-                            <span
-                              key={pj.judge?._id || idx}
-                              className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold border bg-emerald-50 text-emerald-700 border-emerald-200"
-                            >
-                              {pj.judge?.name || "Evaluator"}: {pj.totalScore}
-                            </span>
-                          ))}
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </CardContent>
-      </Card>
-
-      {/* Judge Evaluations Table */}
-      <Card className="border-2 border-[var(--hackhub-ink)] bg-white shadow-[3px_3px_0_var(--hackhub-ink)] rounded-2xl overflow-hidden">
-        <CardHeader className="border-b border-slate-100 pb-3">
-          <CardTitle className="text-base font-bold text-[#1F2937]">Judge Scores &amp; Feedback</CardTitle>
-          <CardDescription className="text-xs text-[#64748B]">
-            Detailed team evaluation reports submitted by assigned judges.
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="p-0">
-          {judgmentsLoading ? (
-            <div className="p-6">
-              <Spinner label="Loading evaluation reports..." />
-            </div>
-          ) : judgments.length === 0 ? (
-            <div className="p-6 text-center text-xs text-[#64748B]">
-              No human judge evaluations submitted for this round yet.
-            </div>
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead className="bg-slate-50 border-b border-slate-200 text-[11px] font-bold uppercase text-slate-600">
-                  <tr>
-                    <th className="py-2.5 px-4">Team</th>
-                    <th className="py-2.5 px-4">Judge</th>
-                    <th className="py-2.5 px-4">Score</th>
-                    <th className="py-2.5 px-4">Decision</th>
-                    <th className="py-2.5 px-4">Status</th>
-                    <th className="py-2.5 px-4">Notes</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {judgments.map((j) => {
-                    const team = typeof j.team === "string" ? null : j.team;
-                    const decidedByObj =
-                      typeof j.decidedBy === "object" && j.decidedBy !== null
-                        ? (j.decidedBy as { name?: string })
-                        : null;
-                    return (
-                      <tr key={j._id} className="hover:bg-slate-50/70">
-                        <td className="py-2.5 px-4 font-bold text-[#1F2937]">
-                          {team?.teamName || "Team"} {team?.teamNumber ? `#${team.teamNumber}` : ""}
-                        </td>
-                        <td className="py-2.5 px-4 text-slate-700">{decidedByObj?.name || "Assigned Judge"}</td>
-                        <td className="py-2.5 px-4 font-mono font-bold">
-                          {j.totalScore !== undefined && j.totalScore !== null ? `${j.totalScore}/100` : "—"}
-                        </td>
-                        <td className="py-2.5 px-4">
-                          <StatusBadge status={j.decision} />
-                        </td>
-                        <td className="py-2.5 px-4">
-                          <Badge tone={j.status === "finalized" ? "success" : "warning"}>{j.status}</Badge>
-                        </td>
-                        <td className="py-2.5 px-4 text-slate-600 max-w-xs truncate">{j.notes || "—"}</td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </CardContent>
-      </Card>
-
-      {/* AI vs Human Score Comparison */}
-      <AiVsHumanComparison hackathonId={hackathon._id} />
     </div>
   );
 }

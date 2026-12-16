@@ -1,12 +1,276 @@
 import apiClient from "./client";
-import type {
-  Round1RubricCriterionInput,
-  EvaluationCenterOverviewMetrics,
-  EvaluationCenterRow,
-  EvaluationExceptionItem,
-  BenchmarkSampleItem,
-  ModelVersionItem,
-} from "@/types";
+
+export interface Round1RubricCriterionInput {
+  key: string;
+  criterion: string;
+  name?: string;
+  description?: string;
+  scoringGuidance?: string;
+  weight: number;
+  maxScore?: number;
+  mandatory?: boolean;
+  passingScore?: number;
+}
+
+export interface EvaluationCenterOverviewMetrics {
+  totalRegisteredTeams: number;
+  totalSubmissions: number;
+  pendingDocumentProcessing: number;
+  completedEvaluations: number;
+  pendingEvaluations: number;
+  failedEvaluations: number;
+  openExceptions: number;
+  averageScore: number | null;
+  averageConfidence: number | null;
+}
+
+export interface AssignedProblemSummary {
+  _id: string;
+  code?: string;
+  title: string;
+  summary?: string;
+  description?: string;
+  domain?: string;
+  difficulty?: string;
+  objectives?: string[];
+  functionalRequirements?: string[];
+  constraints?: string;
+  expectedOutcome?: string;
+}
+
+export interface QualityDimensionCheck {
+  status: string;
+  score?: number;
+  detail: string;
+}
+
+export interface SevenRequirementItem {
+  key: string;
+  label: string;
+  presenceStatus: "Found" | "Partially Found" | "Missing" | string;
+  completeness: "complete" | "partial" | "insufficient" | "missing" | string;
+  completenessScore: number;
+  extractedExplanation: string;
+  slideReferences: number[];
+  missingInformation: string[];
+  initialObservations: string;
+  qualityChecks: {
+    existence: QualityDimensionCheck;
+    completeness: QualityDimensionCheck;
+    correctness: QualityDimensionCheck;
+    relevance: QualityDimensionCheck;
+    consistency: QualityDimensionCheck;
+    evidence: QualityDimensionCheck;
+  };
+  issueFlags: string[];
+  specificFindings: string[];
+  overallQualityScore: number;
+}
+
+export interface PresentationCompletenessSummary {
+  foundCount: number;
+  partiallyFoundCount: number;
+  missingCount: number;
+  completenessPercentage: number;
+  requirements: Array<{
+    key: string;
+    label: string;
+    presenceStatus: string;
+    completeness: string;
+    completenessScore: number;
+    slideReferences: number[];
+    extractedExplanation: string;
+    missingInformation: string[];
+    initialObservations: string;
+  }>;
+}
+
+export interface ProblemAlignmentSummary {
+  hasAssignedProblem: boolean;
+  assignedProblemTitle: string;
+  assignedProblemCode?: string;
+  assignedProblemDomain?: string;
+  overallRelevance: string;
+  relevanceScore: number;
+  unrelatedProposalDetected: boolean;
+  misunderstoodProblemDetected: boolean;
+  addressedRequirements: string[];
+  missedRequirements: string[];
+  misalignedSections: string[];
+  unrelatedSections: string[];
+  alignmentStrengths: string[];
+  alignmentGaps: string[];
+  supportingEvidence: string[];
+  llmAlignmentNote?: string;
+}
+
+export interface CrossRequirementConsistencySummary {
+  overallConsistency: string;
+  contradictionCount: number;
+  pairChecks: Array<{
+    pair: string;
+    label: string;
+    status: string;
+    detail: string;
+  }>;
+  contradictions: Array<{
+    pair: string;
+    severity: string;
+    slideA: number;
+    slideB: number;
+    explanation: string;
+    affectedRequirements?: string[];
+  }>;
+  unsupportedClaims?: string[];
+}
+
+export interface TechnicalFeasibilitySummary {
+  verdict: string;
+  feasibilityScore: number;
+  architectureClarity: string;
+  technologyCompatibility: string;
+  detectedTechnologies: string[];
+  securityPrivacyConsidered: boolean;
+  scalabilityConsidered: boolean;
+  majorRisks: string[];
+}
+
+export interface EvaluationCenterRow {
+  teamId: string;
+  teamName: string;
+  teamNumber?: number;
+  submissionId: string | null;
+  projectTitle: string;
+  hasSubmitted: boolean;
+  submittedAt?: string | null;
+  assignedProblem?: AssignedProblemSummary | null;
+  missingAssignedProblem?: boolean;
+  fileId?: string | null;
+  presentationFileName: string | null;
+  presentationFormat: string | null;
+  mimeType?: string | null;
+  sizeBytes?: number | null;
+  documentVersion?: number | null;
+  uploadedAt?: string | null;
+  documentStatus: string;
+  extractionWarnings?: string[];
+  extractionErrors?: string[];
+  extractionSlideCount?: number;
+  domain: string;
+  aiReportId: string | null;
+  evaluationStatus: string;
+  overallScore: number | null;
+  confidence: number | null;
+  confidenceBreakdown: {
+    extractionQuality?: number;
+    evidenceCoverage?: number;
+    agentAgreement?: number;
+    informationCompleteness?: number;
+    outputValidation?: number;
+    finalConfidence?: number;
+  } | null;
+  agentDisagreementScore: number | null;
+  recommendation: string | null;
+  overallFeedback?: string;
+  failureReason?: string | null;
+  howToFix?: string | null;
+  conflicts?: string[];
+  exceptionFlags: string[];
+  criterionScores: Array<{
+    key: string;
+    score: number;
+    maxScore: number;
+    feedback?: string;
+    confidence?: number;
+    evidence?: Array<{ slideNumber?: number; excerpt?: string; verified?: boolean } | string>;
+    strengths?: string[];
+    concerns?: string[];
+    missingRequirements?: string[];
+  }>;
+  strengths: string[];
+  weaknesses: string[];
+  missingInformation: string[];
+  technicalConcerns?: string[];
+  improvementSuggestions: string[];
+  sevenRequirements?: Record<string, SevenRequirementItem> | null;
+  presentationCompleteness?: PresentationCompletenessSummary | null;
+  contentQualityReport?: {
+    requirements?: Array<{
+      key: string;
+      label: string;
+      qualityChecks: SevenRequirementItem["qualityChecks"];
+      issueFlags: string[];
+      overallQualityScore: number;
+      specificFindings: string[];
+      slideReferences: number[];
+    }>;
+  } | null;
+  problemAlignment?: ProblemAlignmentSummary | null;
+  crossRequirementConsistency?: CrossRequirementConsistencySummary | null;
+  technicalFeasibility?: TechnicalFeasibilitySummary | null;
+  agentOutputs: Array<{
+    agentName: string;
+    focusArea?: string;
+    scoreOutOf10: number;
+    reason: string;
+    strengths?: string[];
+    weaknesses?: string[];
+    missingInfo?: string[];
+    suggestions?: string[];
+    evidence?: Array<{ slideNumber?: number; excerpt?: string; verified?: boolean }>;
+    rawConfidence?: number;
+  }>;
+  modelVersion: string | null;
+  rubricVersion: string;
+  generatedAt: string | null;
+}
+
+export interface EvaluationExceptionItem {
+  _id: string;
+  hackathon: string;
+  reviewRound: string;
+  team: { _id: string; teamName: string; teamNumber?: number } | string;
+  submission?: { _id: string; title?: string; presentationFile?: { originalName?: string } } | string;
+  aiReport?: {
+    _id: string;
+    totalScore?: number;
+    overallConfidence?: number;
+    agentDisagreementScore?: number;
+    status?: string;
+    exceptionFlags?: string[];
+  } | null;
+  exceptionType: string;
+  severity: "low" | "medium" | "high" | "critical" | string;
+  reason: string;
+  status: "open" | "retrying" | "resolved" | "waived" | string;
+  resolutionNotes?: string;
+  processingHistory?: Array<{ event: string; details?: string; timestamp?: string }>;
+  createdAt?: string;
+}
+
+export interface BenchmarkSampleItem {
+  _id: string;
+  title: string;
+  domain: string;
+  sampleSource: "real_expert_reviewed" | "synthetic_edge_case" | string;
+  datasetSplit: "train" | "validation" | "blind_test" | string;
+  approvalStatus: "pending" | "approved" | "rejected" | string;
+  referenceOverallScore: number;
+  extractedContent?: string;
+  rejectionReason?: string;
+}
+
+export interface ModelVersionItem {
+  _id: string;
+  modelVersion: string;
+  rubricVersion?: string;
+  promptVersion?: string;
+  deploymentStatus: "draft" | "validated" | "deployed" | "rolled_back" | "archived" | string;
+  benchmarkPassed?: boolean;
+  previousDeployedVersionId?: string | null;
+  latestBenchmarkRun?: any;
+  metricsSummary?: Record<string, unknown>;
+}
 
 export const evaluationCenterApi = {
   getRubricTemplates: () =>
@@ -22,8 +286,8 @@ export const evaluationCenterApi = {
     payload: {
       evaluationDomain?: string;
       evaluationCriteria?: Round1RubricCriterionInput[];
-      scoringScale?: { min: number; max: number };
-      roundVisibility?: "public" | "participants_only" | "organizers_only";
+      scoringScale?: { min: number; max: number } | number;
+      roundVisibility?: "public" | "participants_only" | "organizers_only" | string;
       mentorshipEnabled?: boolean;
       exceptionRules?: Record<string, unknown>;
     }
@@ -160,6 +424,7 @@ export const evaluationCenterApi = {
           criteriaCount: number;
           totalWeight: number;
           configuredAgents: number;
+          configuredAgentNames?: string[];
           qualificationRule: { ruleType?: string; topN?: number; cutoffScore?: number; topPercentage?: number };
           isBatchRunning: boolean;
           runningBatchId?: string | null;
@@ -180,14 +445,18 @@ export const evaluationCenterApi = {
         submissions: Array<{
           teamId: string;
           teamName: string;
-          teamNumber?: string;
+          teamNumber?: number | string;
           submissionId?: string | null;
           version?: number | null;
           projectTitle?: string;
+          assignedProblem?: AssignedProblemSummary | null;
           submittedAt?: string | null;
+          fileId?: string | null;
           fileName?: string | null;
           fileType?: string | null;
-          fileSize?: number;
+          mimeType?: string | null;
+          fileSize?: number | null;
+          uploadedAt?: string | null;
           extractionStatus: string;
           hasSubmitted: boolean;
           isValid: boolean;
@@ -238,8 +507,9 @@ export const evaluationCenterApi = {
         } | null;
         jobs: Array<{
           _id: string;
-          team: { _id: string; name: string; teamNumber?: string } | string;
+          team: { _id: string; name?: string; teamName?: string; teamNumber?: number | string } | string;
           status: string;
+          stageLabel?: string;
           currentStage?: string;
           confidenceScore?: number;
           retryCount?: number;

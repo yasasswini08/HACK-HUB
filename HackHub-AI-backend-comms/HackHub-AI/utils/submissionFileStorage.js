@@ -306,6 +306,120 @@ async function deleteStoredFileIfExists(hackathonId, teamId, storedName) {
   }
 }
 
+function resolveContainedPreviewDir(hackathonId, teamId, fileId, docVersion = 1) {
+  const hId = assertSafeId(hackathonId, "hackathonId");
+  const tId = assertSafeId(teamId, "teamId");
+  const fId = assertSafeId(fileId, "fileId");
+  const verNum = Math.max(1, Number.parseInt(String(docVersion || 1), 10) || 1);
+  const previewKey = `${fId}_v${verNum}`;
+  const previewsRoot = path.resolve(UPLOADS_ROOT, hId, tId, "previews");
+  const targetDir = path.resolve(previewsRoot, previewKey);
+  if (!targetDir.startsWith(previewsRoot + path.sep)) {
+    const err = new Error("Path traversal blocked");
+    err.statusCode = 403;
+    throw err;
+  }
+  return { previewsRoot, targetDir, previewKey, documentVersion: verNum };
+}
+
+function assertSafePreviewAssetName(assetName) {
+  const safe = path.basename(String(assetName || "").trim());
+  if (!safe || safe !== assetName) {
+    const err = new Error("Invalid preview asset name");
+    err.statusCode = 400;
+    throw err;
+  }
+  if (!/^(manifest\.json|slide-\d{1,4}\.svg|preview\.pdf)$/.test(safe)) {
+    const err = new Error("Invalid preview asset name");
+    err.statusCode = 400;
+    throw err;
+  }
+  return safe;
+}
+
+async function storePresentationPreviewAssets(
+  hackathonId,
+  teamId,
+  fileId,
+  docVersion,
+  { manifest, slideAssets = [], pdfBuffer = null }
+) {
+  const { targetDir } = resolveContainedPreviewDir(hackathonId, teamId, fileId, docVersion);
+  // Clear prior preview artifacts for this exact fileId+version before writing fresh slides
+  await fsp.rm(targetDir, { recursive: true, force: true });
+  await fsp.mkdir(targetDir, { recursive: true });
+
+  for (const slide of slideAssets) {
+    const safeName = assertSafePreviewAssetName(slide.assetName);
+    const assetPath = path.resolve(targetDir, safeName);
+    if (!assetPath.startsWith(targetDir + path.sep)) {
+      const err = new Error("Path traversal blocked");
+      err.statusCode = 403;
+      throw err;
+    }
+    const content = Buffer.isBuffer(slide.buffer)
+      ? slide.buffer
+      : Buffer.from(String(slide.svg || slide.content || ""), "utf8");
+    await fsp.writeFile(assetPath, content, { mode: 0o640 });
+  }
+
+  if (pdfBuffer && Buffer.isBuffer(pdfBuffer)) {
+    const pdfPath = path.resolve(targetDir, "preview.pdf");
+    await fsp.writeFile(pdfPath, pdfBuffer, { mode: 0o640 });
+  }
+
+  const manifestPath = path.resolve(targetDir, "manifest.json");
+  await fsp.writeFile(manifestPath, JSON.stringify(manifest, null, 2), { mode: 0o640 });
+  return manifest;
+}
+
+async function readPresentationPreviewManifest(hackathonId, teamId, fileId, docVersion) {
+  const { targetDir } = resolveContainedPreviewDir(hackathonId, teamId, fileId, docVersion);
+  const manifestPath = path.resolve(targetDir, "manifest.json");
+  try {
+    const raw = await fsp.readFile(manifestPath, "utf8");
+    return JSON.parse(raw);
+  } catch (err) {
+    if (err.code === "ENOENT") return null;
+    throw err;
+  }
+}
+
+async function readPresentationPreviewAssetBuffer(
+  hackathonId,
+  teamId,
+  fileId,
+  docVersion,
+  assetName
+) {
+  const { targetDir } = resolveContainedPreviewDir(hackathonId, teamId, fileId, docVersion);
+  const safeName = assertSafePreviewAssetName(assetName);
+  const fullPath = path.resolve(targetDir, safeName);
+  if (!fullPath.startsWith(targetDir + path.sep)) {
+    const err = new Error("Path traversal blocked");
+    err.statusCode = 403;
+    throw err;
+  }
+  try {
+    return await fsp.readFile(fullPath);
+  } catch (err) {
+    if (err.code === "ENOENT") return null;
+    throw err;
+  }
+}
+
+async function deletePresentationPreviewAssets(hackathonId, teamId, fileId, docVersion) {
+  if (!fileId) return;
+  try {
+    const { targetDir } = resolveContainedPreviewDir(hackathonId, teamId, fileId, docVersion);
+    await fsp.rm(targetDir, { recursive: true, force: true });
+  } catch (err) {
+    if (err.code !== "ENOENT") {
+      console.warn("[submissionFileStorage] Preview cleanup note:", err.message);
+    }
+  }
+}
+
 module.exports = {
   UPLOADS_ROOT,
   sanitizeDisplayFilename,
@@ -316,5 +430,10 @@ module.exports = {
   storeSubmissionFile,
   readSubmissionFileBuffer,
   deleteStoredFileIfExists,
+  resolveContainedPreviewDir,
+  storePresentationPreviewAssets,
+  readPresentationPreviewManifest,
+  readPresentationPreviewAssetBuffer,
+  deletePresentationPreviewAssets,
   MIME_BY_TYPE,
 };

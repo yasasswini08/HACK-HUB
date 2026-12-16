@@ -420,6 +420,9 @@ const submissionSchema = new mongoose.Schema(
       sha256: { type: String, trim: true, default: "" },
       uploadedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
       uploadedAt: { type: Date, default: null },
+      documentVersion: { type: Number, default: 1 },
+      uploadedByName: { type: String, trim: true, default: "" },
+      preview: { type: mongoose.Schema.Types.Mixed, default: null },
       extraction: {
         status: {
           type: String,
@@ -450,6 +453,7 @@ const submissionSchema = new mongoose.Schema(
         originalName: { type: String, trim: true, required: true },
         storedName: { type: String, trim: true, required: true },
         mimeType: { type: String, trim: true, default: "" },
+        fileType: { type: String, trim: true, default: "" },
         category: {
           type: String,
           enum: [
@@ -465,6 +469,9 @@ const submissionSchema = new mongoose.Schema(
         sha256: { type: String, trim: true, default: "" },
         uploadedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
         uploadedAt: { type: Date, default: Date.now },
+        documentVersion: { type: Number, default: 1 },
+        uploadedByName: { type: String, trim: true, default: "" },
+        preview: { type: mongoose.Schema.Types.Mixed, default: null },
       },
     ],
 

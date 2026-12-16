@@ -36,6 +36,8 @@ const {
   uploadSupportingDoc,
   removeSupportingDoc,
   downloadSubmissionFile,
+  getSubmissionFilePreview,
+  getSubmissionFilePreviewSlide,
   getAccessRoster,
   grantAccess,
   revokeAccess,
@@ -259,6 +261,19 @@ router.get(
   "/:hackathonId/files/:fileId",
   protect,
   downloadSubmissionFile
+);
+
+// Authorized inline presentation preview manifest & rendered slide assets
+router.get(
+  "/:hackathonId/files/:fileId/preview",
+  protect,
+  getSubmissionFilePreview
+);
+
+router.get(
+  "/:hackathonId/files/:fileId/preview/slides/:slideNumber",
+  protect,
+  getSubmissionFilePreviewSlide
 );
 
 // Submission audit log

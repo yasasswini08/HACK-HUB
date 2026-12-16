@@ -214,6 +214,7 @@ const getWorkspaceData = async (hackathonId, studentId) => {
       members: [studentId],
       formationMode: "manual",
       formedByAI: false,
+      isSoloTeam: true,
       createdBy: studentId,
       leader: studentId,
       status: "active",
@@ -436,6 +437,7 @@ const getWorkspaceData = async (hackathonId, studentId) => {
     (Array.isArray(docs) ? docs : []).map(({ storedName, ...safe }) => ({
       ...safe,
       uploadedByName: safe.uploadedByName || (safe.uploadedBy ? teamNameLookup.get(String(safe.uploadedBy)) : null) || null,
+      documentVersion: safe.documentVersion || 1,
     }));
 
   // 5. Determine assigned Problem Statement

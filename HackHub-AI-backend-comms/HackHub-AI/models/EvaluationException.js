@@ -44,6 +44,8 @@ const evaluationExceptionSchema = new mongoose.Schema(
         "extraction_failure",
         "unsupported_file",
         "missing_information",
+        "missing_problem_statement",
+        "missing_rubric",
         "agent_disagreement",
         "invalid_output",
         "suspected_duplicate",

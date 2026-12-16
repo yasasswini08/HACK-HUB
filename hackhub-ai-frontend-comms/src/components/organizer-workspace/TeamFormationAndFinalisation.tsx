@@ -1,4 +1,4 @@
-import { useState, Fragment } from "react";
+import { useState, useMemo, Fragment } from "react";
 import { useNavigate } from "react-router-dom";
 import {
   Users,
@@ -67,8 +67,12 @@ export function TeamFormationPanel({
   const navigate = useNavigate();
 
   const { data: teamsData, isLoading: teamsLoading, refetch: refetchTeams } = useHackathonTeams(hackathonId);
-  const { data: registrationsData } = useHackathonRegistrations(hackathonId);
-  const { refetch: refetchFinalization } = useFinalizationStatus(hackathonId);
+  const { data: registrationsData, refetch: refetchRegistrations } = useHackathonRegistrations(hackathonId);
+  const [includeCustomSoloTeams, setIncludeCustomSoloTeams] = useState(false);
+  const { data: finalizationStatusData, refetch: refetchFinalization } = useFinalizationStatus(
+    hackathonId,
+    includeCustomSoloTeams
+  );
 
   const generateProposalsMut = useGenerateAiProposals(hackathonId);
   const recalculateProposalMut = useRecalculateAiProposal(hackathonId);
@@ -90,6 +94,13 @@ export function TeamFormationPanel({
   const [aiProposals, setAiProposals] = useState<any[]>([]);
   const [acceptedProposalIndices, setAcceptedProposalIndices] = useState<Set<number>>(new Set());
   const [unmatchedParticipants, setUnmatchedParticipants] = useState<any[]>([]);
+  const [proposalMeta, setProposalMeta] = useState<{
+    totalEligible: number;
+    matchedParticipantsCount: number;
+    remainingSoloCount: number;
+    matchingStrategy: string;
+    message?: string;
+  } | null>(null);
   const [excludedMemberIds, setExcludedMemberIds] = useState<Set<string>>(new Set());
   const [moveModalOpen, setMoveModalOpen] = useState(false);
   const [movingParticipant, setMovingParticipant] = useState<{ member: any; sourceProposalIndex: number } | null>(null);
@@ -99,10 +110,112 @@ export function TeamFormationPanel({
 
   const teams = teamsData?.teams ?? [];
   const registrations = registrationsData?.registrations ?? [];
-  const soloRegistrations = registrations.filter((r) => !r.team && r.status === "registered");
-  const inTeamRegistrations = registrations.filter((r) => !!r.team);
+  const registeredParticipants = registrations.filter((r) => r.status === "registered");
   const finalizedTeams = teams.filter((t) => t.isFinalized === true);
   const formingTeams = teams.filter((t) => !t.isFinalized);
+  const multiMemberTeams = teams.filter((t) => (t.members || []).length >= 2);
+  const inMultiMemberCount = multiMemberTeams.reduce((sum, t) => sum + (t.members || []).length, 0);
+
+  const clientEligiblePool = useMemo(() => {
+    const teamById = new Map<string, any>();
+    for (const t of teams) {
+      teamById.set(t._id, t);
+    }
+
+    const eligible: Array<{
+      _id: string;
+      studentId: string;
+      name: string;
+      email: string;
+      preferredDomain?: string;
+      skills: string[];
+      experienceLevel?: string;
+      sourceType: string;
+      currentTeamId?: string | null;
+      currentTeamName?: string | null;
+    }> = [];
+    let customSingleCount = 0;
+
+    for (const reg of registeredParticipants) {
+      const student = typeof reg.student === "object" && reg.student ? reg.student : null;
+      const studentId = student?._id || (typeof reg.student === "string" ? reg.student : "");
+      if (!studentId) continue;
+
+      const teamId = typeof reg.team === "object" && reg.team ? (reg.team as any)._id : reg.team;
+      const team = teamId ? teamById.get(teamId) : null;
+
+      if (!team) {
+        eligible.push({
+          _id: studentId,
+          studentId,
+          name: student?.name || "Participant",
+          email: student?.email || "",
+          preferredDomain: reg.preferredDomain || student?.preferredDomain || "",
+          skills: (reg.skills?.length ? reg.skills : student?.skills) || [],
+          experienceLevel: reg.experienceLevel || student?.experienceLevel || "beginner",
+          sourceType: "unassigned",
+          currentTeamId: null,
+          currentTeamName: null,
+        });
+        continue;
+      }
+
+      const uniqueCount = (team.members || []).length;
+      if (uniqueCount === 1 && !team.isFinalized && !["eliminated", "disqualified", "winner"].includes(team.status || "")) {
+        const isAutoOrIndividual =
+          reg.teamFormationMode === "individual" ||
+          !reg.teamFormationMode ||
+          Boolean((team as any).isSoloTeam) ||
+          /\((solo|individual)\)$/i.test(team.teamName || "");
+
+        if (isAutoOrIndividual) {
+          eligible.push({
+            _id: studentId,
+            studentId,
+            name: student?.name || "Participant",
+            email: student?.email || "",
+            preferredDomain: reg.preferredDomain || student?.preferredDomain || "",
+            skills: (reg.skills?.length ? reg.skills : student?.skills) || [],
+            experienceLevel: reg.experienceLevel || student?.experienceLevel || "beginner",
+            sourceType: "solo_team",
+            currentTeamId: team._id,
+            currentTeamName: team.teamName,
+          });
+        } else {
+          customSingleCount += 1;
+          if (includeCustomSoloTeams) {
+            eligible.push({
+              _id: studentId,
+              studentId,
+              name: student?.name || "Participant",
+              email: student?.email || "",
+              preferredDomain: reg.preferredDomain || student?.preferredDomain || "",
+              skills: (reg.skills?.length ? reg.skills : student?.skills) || [],
+              experienceLevel: reg.experienceLevel || student?.experienceLevel || "beginner",
+              sourceType: "single_member_custom_team",
+              currentTeamId: team._id,
+              currentTeamName: team.teamName,
+            });
+          }
+        }
+      }
+    }
+
+    return { eligible, customSingleCount };
+  }, [teams, registeredParticipants, includeCustomSoloTeams]);
+
+  const eligibleSoloParticipants =
+    finalizationStatusData?.eligibleSoloParticipants ?? clientEligiblePool.eligible;
+  const totalParticipantsCount =
+    finalizationStatusData?.totalParticipants ?? registeredParticipants.length;
+  const existingMultiMemberTeamsCount =
+    finalizationStatusData?.multiMemberTeamsCount ?? multiMemberTeams.length;
+  const eligibleSoloCount = eligibleSoloParticipants.length;
+  const unassignedOnlyCount = eligibleSoloParticipants.filter((s) => s.sourceType === "unassigned").length;
+  const soloTeamPoolCount = eligibleSoloCount - unassignedOnlyCount;
+  const optionalCustomSoloCount =
+    finalizationStatusData?.optionalSingleMemberCustomTeams?.length ??
+    (!includeCustomSoloTeams ? clientEligiblePool.customSingleCount : 0);
 
   const isRosterFinalized = Boolean(
     (teams.length > 0 && finalizedTeams.length === teams.length) ||
@@ -113,6 +226,7 @@ export function TeamFormationPanel({
   const filteredTeams = teams.filter((t) => {
     if (filterMode === "finalized" && !t.isFinalized) return false;
     if (filterMode === "pending" && t.isFinalized) return false;
+    if (filterMode === "in_team" && (t.members || []).length < 2) return false;
     if (filterMode === "solo") return false;
 
     if (!searchQuery.trim()) return true;
@@ -126,25 +240,45 @@ export function TeamFormationPanel({
     return nameMatch || codeMatch || memberMatch;
   });
 
-  const filteredSolo = soloRegistrations.filter((r) => {
+  const filteredSolo = eligibleSoloParticipants.filter((s) => {
     if (filterMode === "finalized" || filterMode === "pending" || filterMode === "in_team") return false;
     if (!searchQuery.trim()) return true;
     const q = searchQuery.toLowerCase();
-    const student = typeof r.student === "object" ? r.student : null;
-    const nameMatch = (student?.name || "").toLowerCase().includes(q);
-    const emailMatch = (student?.email || "").toLowerCase().includes(q);
-    return nameMatch || emailMatch;
+    const nameMatch = (s.name || "").toLowerCase().includes(q);
+    const emailMatch = (s.email || "").toLowerCase().includes(q);
+    const teamMatch = (s.currentTeamName || "").toLowerCase().includes(q);
+    return nameMatch || emailMatch || teamMatch;
   });
 
   const handleGenerateAiProposals = async (customExcluded?: string[]) => {
     try {
       const excludedList = customExcluded !== undefined ? customExcluded : Array.from(excludedMemberIds);
-      const res = await generateProposalsMut.mutateAsync({ excludedMemberIds: excludedList });
+      const res = await generateProposalsMut.mutateAsync({
+        excludedMemberIds: excludedList,
+        includeSingleMemberCreatedTeams: includeCustomSoloTeams,
+      });
       const proposals = res.proposals || [];
       setAiProposals(proposals);
       setUnmatchedParticipants(res.unmatched || []);
+      setProposalMeta({
+        totalEligible: res.eligibleSoloCount ?? res.totalUnassigned ?? 0,
+        matchedParticipantsCount:
+          res.matchedParticipantsCount ?? proposals.reduce((sum, p) => sum + (p.members?.length || 0), 0),
+        remainingSoloCount: res.remainingSoloCount ?? (res.unmatched || []).length,
+        matchingStrategy: res.matchingStrategy || res.summary?.matchingStrategy || "none",
+        message: res.message,
+      });
       setAcceptedProposalIndices(new Set(proposals.map((_, i) => i)));
-      toast(`AI generated ${proposals.length} domain-aware team proposal(s)!`, "success");
+      if (proposals.length > 0) {
+        toast(
+          `AI generated ${proposals.length} team proposal(s) matching ${
+            res.matchedParticipantsCount ?? proposals.reduce((sum, p) => sum + (p.members?.length || 0), 0)
+          } participant(s)!`,
+          "success"
+        );
+      } else {
+        toast(res.message || "No multi-member proposals could be formed with the current solo pool.", "info");
+      }
     } catch (e: any) {
       toast(e?.response?.data?.message || e?.message || "Failed to generate AI proposals", "error");
     }
@@ -161,7 +295,13 @@ export function TeamFormationPanel({
       });
       if (res?.success) {
         const updated = [...aiProposals];
-        updated[idx] = { ...proposal, ...res };
+        updated[idx] = {
+          ...proposal,
+          ...res,
+          memberIds: (res.members || proposal.members || [])
+            .map((m: any) => m.studentId || m._id)
+            .filter(Boolean),
+        };
         setAiProposals(updated);
         toast(`Recalculated compatibility for "${proposal.proposedTeamName}".`, "success");
       }
@@ -200,6 +340,7 @@ export function TeamFormationPanel({
     updatedProposals[proposalIdx] = {
       ...proposal,
       members: updatedMembers,
+      memberIds: updatedMembers.map((m: any) => m.studentId || m._id).filter(Boolean),
       size: updatedMembers.length,
       memberCount: updatedMembers.length,
     };
@@ -259,12 +400,14 @@ export function TeamFormationPanel({
     updated[sourceProposalIndex] = {
       ...sourceProp,
       members: newSourceMembers,
+      memberIds: newSourceMembers.map((m: any) => m.studentId || m._id).filter(Boolean),
       size: newSourceMembers.length,
       memberCount: newSourceMembers.length,
     };
     updated[targetProposalIndex] = {
       ...targetProp,
       members: newTargetMembers,
+      memberIds: newTargetMembers.map((m: any) => m.studentId || m._id).filter(Boolean),
       size: newTargetMembers.length,
       memberCount: newTargetMembers.length,
     };
@@ -326,12 +469,17 @@ export function TeamFormationPanel({
     }
 
     try {
-      const res = await applyProposalsMut.mutateAsync(accepted);
+      const res = await applyProposalsMut.mutateAsync({
+        acceptedProposals: accepted,
+        includeSingleMemberCreatedTeams: includeCustomSoloTeams,
+      });
       toast(res.message || `Successfully committed ${res.teams?.length || accepted.length} AI team(s)!`, "success");
       setAiProposals([]);
       setUnmatchedParticipants([]);
+      setProposalMeta(null);
       refetchTeams();
       refetchFinalization();
+      refetchRegistrations();
     } catch (e: any) {
       toast(e?.response?.data?.message || e?.message || "Failed to apply AI proposals", "error");
     }
@@ -374,19 +522,29 @@ export function TeamFormationPanel({
       {/* Formation Metrics */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
         <div className="rounded-xl border border-gray-200 bg-white p-3.5 shadow-sm">
-          <p className="text-[10px] font-bold uppercase tracking-wider text-gray-400 font-mono">Total Teams</p>
-          <p className="text-xl font-bold text-gray-900 mt-1">{teams.length}</p>
-          <p className="text-[11px] text-gray-500 mt-0.5">{finalizedTeams.length} finalized</p>
+          <p className="text-[10px] font-bold uppercase tracking-wider text-gray-400 font-mono">Total Participants</p>
+          <p className="text-xl font-bold text-gray-900 mt-1">{totalParticipantsCount}</p>
+          <p className="text-[11px] text-gray-500 mt-0.5">
+            {teams.length} teams · {finalizedTeams.length} finalized
+          </p>
         </div>
         <div className="rounded-xl border border-gray-200 bg-white p-3.5 shadow-sm">
-          <p className="text-[10px] font-bold uppercase tracking-wider text-gray-400 font-mono">In a Team</p>
-          <p className="text-xl font-bold text-emerald-600 mt-1">{inTeamRegistrations.length}</p>
-          <p className="text-[11px] text-gray-500 mt-0.5">Participants</p>
+          <p className="text-[10px] font-bold uppercase tracking-wider text-gray-400 font-mono">Multi-Member Teams</p>
+          <p className="text-xl font-bold text-emerald-600 mt-1">{existingMultiMemberTeamsCount}</p>
+          <p className="text-[11px] text-gray-500 mt-0.5">{inMultiMemberCount} participants in 2+ teams</p>
         </div>
         <div className="rounded-xl border border-gray-200 bg-white p-3.5 shadow-sm">
-          <p className="text-[10px] font-bold uppercase tracking-wider text-gray-400 font-mono">Solo Unassigned</p>
-          <p className="text-xl font-bold text-amber-600 mt-1">{soloRegistrations.length}</p>
-          <p className="text-[11px] text-gray-500 mt-0.5">Awaiting formation</p>
+          <p className="text-[10px] font-bold uppercase tracking-wider text-gray-400 font-mono">Eligible Solo Pool</p>
+          <p className="text-xl font-bold text-amber-600 mt-1">{eligibleSoloCount}</p>
+          <p className="text-[11px] text-gray-500 mt-0.5">
+            {soloTeamPoolCount > 0
+              ? `${soloTeamPoolCount} in 1-member solo team${soloTeamPoolCount === 1 ? "" : "s"}${
+                  unassignedOnlyCount > 0 ? ` · ${unassignedOnlyCount} unassigned` : ""
+                }`
+              : unassignedOnlyCount > 0
+              ? `${unassignedOnlyCount} unassigned awaiting match`
+              : "All matched or finalized"}
+          </p>
         </div>
         <div className="rounded-xl border border-gray-200 bg-white p-3.5 shadow-sm">
           <p className="text-[10px] font-bold uppercase tracking-wider text-gray-400 font-mono">Team Size Limit</p>
@@ -407,27 +565,42 @@ export function TeamFormationPanel({
                 AI-Powered Team Matching for Solo Participants
               </h4>
               <span className="rounded-full bg-indigo-100 border border-indigo-300 text-indigo-900 text-[10px] font-bold px-2.5 py-0.5">
-                Domain-Aware Multi-Factor Engine
+                Skill-Complementary + Fallback Engine
               </span>
             </div>
             <p className="text-xs text-gray-600 leading-relaxed">
-              Evaluates participant profiles (preferred domain, complementary skill coverage, collaboration overlap, and proficiency level) to propose balanced teams under constraints ({h.minTeamSize || 2}–{h.maxTeamSize || 4} members).
+              Priority 1 maximizes complementary technical skills across eligible solo participants (including participants in unfinalized 1-member solo teams). Priority 2 applies intelligent fallback grouping when skills overlap or are minimal ({h.minTeamSize || 2}–{h.maxTeamSize || 4} members).
             </p>
             <div className="flex flex-wrap items-center gap-1.5 pt-1 text-[10px] font-medium text-gray-500 font-mono">
-              <span className="font-bold text-gray-600">Model Weights:</span>
-              <span className="rounded bg-white px-2 py-0.5 border border-indigo-200 text-indigo-800">Domain Alignment: 40%</span>
-              <span className="rounded bg-white px-2 py-0.5 border border-blue-200 text-blue-800">Complementary Skills: 30%</span>
+              <span className="font-bold text-gray-600">Priority Weights:</span>
+              <span className="rounded bg-white px-2 py-0.5 border border-blue-200 text-blue-800">Complementary Skills: 45%</span>
+              <span className="rounded bg-white px-2 py-0.5 border border-indigo-200 text-indigo-800">Domain Alignment: 25%</span>
               <span className="rounded bg-white px-2 py-0.5 border border-emerald-200 text-emerald-800">Collaboration Overlap: 15%</span>
-              <span className="rounded bg-white px-2 py-0.5 border border-purple-200 text-purple-800">Seniority Balance: 10%</span>
+              <span className="rounded bg-white px-2 py-0.5 border border-purple-200 text-purple-800">Proficiency Balance: 10%</span>
               <span className="rounded bg-white px-2 py-0.5 border border-slate-200 text-slate-700">Interests: 5%</span>
             </div>
+            {(optionalCustomSoloCount > 0 || includeCustomSoloTeams) && !isRosterFinalized && (
+              <label className="mt-2 inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer select-none pt-1">
+                <input
+                  type="checkbox"
+                  checked={includeCustomSoloTeams}
+                  onChange={(e) => setIncludeCustomSoloTeams(e.target.checked)}
+                  className="h-3.5 w-3.5 rounded border-gray-300 text-indigo-600"
+                />
+                <span>
+                  Also permit reorganizing{" "}
+                  <strong>{optionalCustomSoloCount || clientEligiblePool.customSingleCount}</strong>{" "}
+                  unfinalized 1-member self-created team(s) without teammates
+                </span>
+              </label>
+            )}
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
             <Button
               onClick={() => handleGenerateAiProposals()}
               loading={generateProposalsMut.isPending}
-              disabled={isRosterFinalized || soloRegistrations.length < (h.minTeamSize || 2)}
+              disabled={isRosterFinalized || eligibleSoloCount === 0 || (h.maxTeamSize || 4) <= 1}
               className="bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs gap-1.5 shadow-sm px-4 py-2"
             >
               <Sparkles className="h-4 w-4" />
@@ -436,18 +609,33 @@ export function TeamFormationPanel({
           </div>
         </div>
 
-        {soloRegistrations.length < (h.minTeamSize || 2) && !isRosterFinalized && (
+        {!isRosterFinalized && eligibleSoloCount > 0 && (
+          <div className="mt-3 rounded-lg bg-indigo-50/80 border border-indigo-200 p-2.5 text-xs text-indigo-900 flex items-center gap-2">
+            <Info className="h-4 w-4 text-indigo-600 shrink-0" />
+            <span>
+              <strong>{eligibleSoloCount}</strong> eligible solo participant{eligibleSoloCount === 1 ? "" : "s"} available for AI matching
+              {soloTeamPoolCount > 0
+                ? ` (${soloTeamPoolCount} currently represented as unfinalized 1-member solo team${
+                    soloTeamPoolCount === 1 ? "" : "s"
+                  }${unassignedOnlyCount > 0 ? `, ${unassignedOnlyCount} unassigned` : ""}).`
+                : "."}
+              {eligibleSoloCount === 1 && " At least 2 eligible solo participants are needed to form a multi-member team; generating proposals will show solo status."}
+            </span>
+          </div>
+        )}
+
+        {!isRosterFinalized && eligibleSoloCount === 0 && (
           <div className="mt-3 rounded-lg bg-amber-50 border border-amber-200 p-2.5 text-xs text-amber-800 flex items-center gap-2">
             <Info className="h-4 w-4 text-amber-600 shrink-0" />
             <span>
-              At least <strong>{h.minTeamSize || 2}</strong> solo unassigned participants are required to form an AI team (currently <strong>{soloRegistrations.length}</strong> available).
+              No eligible solo participants available for AI matching (existing teams are already multi-member or finalized).
             </span>
           </div>
         )}
       </Card>
 
       {/* AI Proposals Review */}
-      {aiProposals.length > 0 && (
+      {(aiProposals.length > 0 || unmatchedParticipants.length > 0 || proposalMeta) && (
         <div className="space-y-4 rounded-2xl border-2 border-indigo-300 bg-white p-5 shadow-sm">
           <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 border-b border-gray-100 pb-4">
             <div>
@@ -456,47 +644,87 @@ export function TeamFormationPanel({
                   <Sparkles className="h-4 w-4 text-indigo-600" />
                   Candidate AI Team Proposals ({aiProposals.length})
                 </h4>
-                <Badge tone="primary" className="text-[10px]">
-                  {acceptedProposalIndices.size} of {aiProposals.length} Accepted
-                </Badge>
+                {aiProposals.length > 0 && (
+                  <Badge tone="primary" className="text-[10px]">
+                    {acceptedProposalIndices.size} of {aiProposals.length} Accepted
+                  </Badge>
+                )}
               </div>
               <p className="text-xs text-gray-500 mt-1">
-                Review proposed compositions, rename teams, move/remove participants, or recalculate scores before committing.
+                Review proposed compositions, skill coverage, rename teams, move/remove participants, or recalculate scores before committing.
               </p>
+              {proposalMeta && (
+                <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[10px] font-mono">
+                  <span className="rounded bg-slate-100 px-2 py-0.5 text-slate-700 font-semibold">
+                    Eligible: {proposalMeta.totalEligible}
+                  </span>
+                  <span className="rounded bg-indigo-50 border border-indigo-200 px-2 py-0.5 text-indigo-800 font-semibold">
+                    Proposed Teams: {aiProposals.length}
+                  </span>
+                  <span className="rounded bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-emerald-800 font-semibold">
+                    Matched: {aiProposals.reduce((sum, p) => sum + (p.members?.length || 0), 0)}
+                  </span>
+                  <span className="rounded bg-amber-50 border border-amber-200 px-2 py-0.5 text-amber-800 font-semibold">
+                    Remaining Solo: {unmatchedParticipants.length}
+                  </span>
+                  <span className="rounded bg-purple-50 border border-purple-200 px-2 py-0.5 text-purple-800 font-semibold capitalize">
+                    Strategy:{" "}
+                    {proposalMeta.matchingStrategy === "complementary"
+                      ? "Priority 1: Skill-Complementary"
+                      : proposalMeta.matchingStrategy === "fallback"
+                      ? "Priority 2: Intelligent Fallback"
+                      : proposalMeta.matchingStrategy === "hybrid"
+                      ? "Hybrid (Complementary + Fallback)"
+                      : "None"}
+                  </span>
+                </div>
+              )}
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={handleApproveAllValidProposals}
-                className="text-xs font-semibold gap-1 text-emerald-700 border-emerald-300 hover:bg-emerald-50"
-              >
-                <Check className="h-3.5 w-3.5" /> Approve All Valid
-              </Button>
+              {aiProposals.length > 0 && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={handleApproveAllValidProposals}
+                  className="text-xs font-semibold gap-1 text-emerald-700 border-emerald-300 hover:bg-emerald-50"
+                >
+                  <Check className="h-3.5 w-3.5" /> Approve All Valid
+                </Button>
+              )}
               <Button
                 size="sm"
                 variant="outline"
                 onClick={() => {
                   setAiProposals([]);
                   setUnmatchedParticipants([]);
+                  setProposalMeta(null);
                 }}
                 className="text-xs font-semibold text-gray-600 hover:bg-gray-50"
               >
                 Discard Proposals
               </Button>
-              <Button
-                size="sm"
-                onClick={handleApplyAiProposals}
-                loading={applyProposalsMut.isPending}
-                disabled={acceptedProposalIndices.size === 0}
-                className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs gap-1.5 shadow-[2px_2px_0_var(--hackhub-ink)] border-2 border-[var(--hackhub-ink)] px-3.5 py-1.5"
-              >
-                <Check className="h-3.5 w-3.5" /> Commit Approved Teams ({acceptedProposalIndices.size})
-              </Button>
+              {aiProposals.length > 0 && (
+                <Button
+                  size="sm"
+                  onClick={handleApplyAiProposals}
+                  loading={applyProposalsMut.isPending}
+                  disabled={acceptedProposalIndices.size === 0}
+                  className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs gap-1.5 shadow-[2px_2px_0_var(--hackhub-ink)] border-2 border-[var(--hackhub-ink)] px-3.5 py-1.5"
+                >
+                  <Check className="h-3.5 w-3.5" /> Commit Approved Teams ({acceptedProposalIndices.size})
+                </Button>
+              )}
             </div>
           </div>
 
+          {aiProposals.length === 0 && proposalMeta?.message && (
+            <div className="rounded-xl bg-amber-50 border border-amber-200 p-3 text-xs text-amber-900">
+              {proposalMeta.message}
+            </div>
+          )}
+
+          {aiProposals.length > 0 && (
           <div className="grid gap-4 lg:grid-cols-2">
             {aiProposals.map((proposal, idx) => {
               const isAccepted = acceptedProposalIndices.has(idx);
@@ -568,6 +796,14 @@ export function TeamFormationPanel({
                             className="text-[10px] font-bold"
                           >
                             Score: {score}%
+                          </Badge>
+                          <Badge
+                            tone={proposal.matchingStrategy === "fallback" ? "warning" : "primary"}
+                            className="text-[10px] font-semibold"
+                          >
+                            {proposal.matchingStrategy === "fallback"
+                              ? "Priority 2: Fallback"
+                              : "Priority 1: Complementary"}
                           </Badge>
                           {proposal.dominantDomain && (
                             <span className="rounded bg-indigo-50 border border-indigo-200 text-indigo-800 text-[10px] px-2 py-0.5 font-semibold">
@@ -660,8 +896,25 @@ export function TeamFormationPanel({
                                     {m.experienceLevel}
                                   </span>
                                 )}
+                                {m.currentTeamName && (
+                                  <span className="rounded bg-amber-50 border border-amber-200 text-amber-800 text-[9px] px-1.5 py-0.2 font-mono">
+                                    From {m.currentTeamName}
+                                  </span>
+                                )}
                               </div>
                               <p className="text-[11px] text-gray-400 truncate">{m.email}</p>
+                              {(m.skills || []).length > 0 && (
+                                <div className="mt-1 flex flex-wrap gap-1">
+                                  {m.skills.slice(0, 5).map((skill: string, sIdx: number) => (
+                                    <span
+                                      key={sIdx}
+                                      className="rounded bg-slate-50 border border-slate-200 px-1.5 py-0.2 text-[9px] text-slate-700"
+                                    >
+                                      {skill}
+                                    </span>
+                                  ))}
+                                </div>
+                              )}
                             </div>
 
                             <div className="flex items-center gap-1.5 shrink-0 self-end sm:self-center">
@@ -691,6 +944,7 @@ export function TeamFormationPanel({
               );
             })}
           </div>
+          )}
 
           {unmatchedParticipants.length > 0 && (
             <div className="mt-4 pt-4 border-t border-gray-200 space-y-3">
@@ -760,8 +1014,8 @@ export function TeamFormationPanel({
           {(
             [
               { id: "all", label: `All Teams (${teams.length})` },
-              { id: "in_team", label: "In Team" },
-              { id: "solo", label: `Solo Unassigned (${soloRegistrations.length})` },
+              { id: "in_team", label: `Multi-Member (${existingMultiMemberTeamsCount})` },
+              { id: "solo", label: `Eligible Solo (${eligibleSoloCount})` },
               { id: "finalized", label: `Finalized (${finalizedTeams.length})` },
               { id: "pending", label: `Pending (${formingTeams.length})` },
             ] as const
@@ -785,59 +1039,67 @@ export function TeamFormationPanel({
 
       {teamsLoading && <Spinner label="Loading teams and participants..." />}
 
-      {/* Solo Unassigned Participants */}
+      {/* Eligible Solo Participants */}
       {(filterMode === "solo" || filterMode === "all") && filteredSolo.length > 0 && (
         <div className="space-y-3">
           <div className="flex items-center justify-between gap-2">
             <h3 className="text-xs font-bold uppercase tracking-wider text-amber-900 font-mono flex items-center gap-1.5">
               <UserPlus2 className="h-4 w-4 text-amber-600" />
-              Solo Unassigned Participants ({filteredSolo.length})
+              Eligible Solo Participants ({filteredSolo.length})
             </h3>
             <Button
               size="sm"
               type="button"
               onClick={() => handleGenerateAiProposals()}
               loading={generateProposalsMut.isPending}
-              disabled={isRosterFinalized || soloRegistrations.length < (h.minTeamSize || 2)}
+              disabled={isRosterFinalized || eligibleSoloCount === 0 || (h.maxTeamSize || 4) <= 1}
               className="bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs gap-1 shadow-sm py-1 h-7"
             >
               <Sparkles className="h-3 w-3" /> Match with AI
             </Button>
           </div>
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-            {filteredSolo.map((reg) => {
-              const student = typeof reg.student === "object" ? reg.student : null;
-              return (
-                <Card key={reg._id} className="p-3.5 border-amber-200 bg-amber-50/40">
-                  <div className="flex items-center justify-between">
-                    <span className="font-bold text-xs text-gray-900">{student?.name || "Participant"}</span>
-                    <Badge tone="warning" className="text-[10px]">Solo</Badge>
-                  </div>
-                  <p className="text-[11px] text-gray-500 truncate mt-0.5">{student?.email}</p>
-                  <div className="mt-2 flex flex-wrap items-center gap-1 text-[10px]">
-                    {reg.preferredDomain && (
-                      <span className="rounded bg-white px-1.5 py-0.5 font-medium border border-amber-200 text-amber-800">
-                        {reg.preferredDomain}
-                      </span>
-                    )}
-                    {reg.experienceLevel && (
-                      <span className="rounded bg-white px-1.5 py-0.5 capitalize border border-gray-200 text-gray-600">
-                        {reg.experienceLevel}
-                      </span>
-                    )}
-                  </div>
-                  {(reg.skills || []).length > 0 && (
-                    <div className="mt-2 pt-2 border-t border-amber-200/60 flex flex-wrap gap-1">
-                      {reg.skills.slice(0, 4).map((s: string, i: number) => (
-                        <span key={i} className="rounded bg-white px-1.5 py-0.5 text-[9px] text-slate-700 border border-slate-200">
-                          {s}
-                        </span>
-                      ))}
-                    </div>
+            {filteredSolo.map((solo) => (
+              <Card key={solo._id} className="p-3.5 border-amber-200 bg-amber-50/40">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-bold text-xs text-gray-900 truncate">{solo.name || "Participant"}</span>
+                  <Badge tone="warning" className="text-[10px] shrink-0">
+                    {solo.sourceType === "solo_team"
+                      ? "Solo Team"
+                      : solo.sourceType === "single_member_custom_team"
+                      ? "1-Member Team"
+                      : "Unassigned Solo"}
+                  </Badge>
+                </div>
+                <p className="text-[11px] text-gray-500 truncate mt-0.5">{solo.email}</p>
+                {solo.currentTeamName && (
+                  <p className="text-[10px] text-amber-800 font-mono mt-1 truncate">
+                    Current record: {solo.currentTeamName}
+                  </p>
+                )}
+                <div className="mt-2 flex flex-wrap items-center gap-1 text-[10px]">
+                  {solo.preferredDomain && (
+                    <span className="rounded bg-white px-1.5 py-0.5 font-medium border border-amber-200 text-amber-800">
+                      {solo.preferredDomain}
+                    </span>
                   )}
-                </Card>
-              );
-            })}
+                  {solo.experienceLevel && (
+                    <span className="rounded bg-white px-1.5 py-0.5 capitalize border border-gray-200 text-gray-600">
+                      {solo.experienceLevel}
+                    </span>
+                  )}
+                </div>
+                {(solo.skills || []).length > 0 && (
+                  <div className="mt-2 pt-2 border-t border-amber-200/60 flex flex-wrap gap-1">
+                    {solo.skills.slice(0, 5).map((s: string, i: number) => (
+                      <span key={i} className="rounded bg-white px-1.5 py-0.5 text-[9px] text-slate-700 border border-slate-200">
+                        {s}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </Card>
+            ))}
           </div>
         </div>
       )}

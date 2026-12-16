@@ -958,7 +958,7 @@ export function OverviewSection({ hackathon: h, onNavigate }: OverviewSectionPro
                                 <Button
                                   size="sm"
                                   variant="outline"
-                                  onClick={() => onNavigate("evaluation", "reports")}
+                                  onClick={() => onNavigate("results-finalists", "results")}
                                   className="h-7 px-2.5 text-[11px] font-bold bg-white"
                                 >
                                   {allowed.includes("monitor_jury_evaluation") ? "Monitor Jury" : "Monitor Judges"}

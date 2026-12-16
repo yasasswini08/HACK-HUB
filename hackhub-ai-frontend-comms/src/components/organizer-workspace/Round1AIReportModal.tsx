@@ -1,0 +1,786 @@
+import { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
+import {
+  AlertCircle,
+  AlertTriangle,
+  CheckCircle2,
+  Cpu,
+  Download,
+  Eye,
+  FileText,
+  Layers,
+  RefreshCw,
+  ShieldAlert,
+  Sparkles,
+  Target,
+  X,
+} from "lucide-react";
+import { Button } from "@/components/ui/Button";
+import { Badge } from "@/components/ui/Badge";
+import { cn } from "@/lib/utils";
+import type { EvaluationCenterRow } from "@/api/evaluationCenter";
+import type { PreviewFileTarget } from "@/components/student-workspace/PresentationPreviewModal";
+
+type ReportTab = "overview" | "requirements" | "feasibility" | "agents" | "feedback";
+
+interface Round1AIReportModalProps {
+  open: boolean;
+  onClose: () => void;
+  hackathonId: string;
+  row: EvaluationCenterRow | null;
+  onRetryTeam: (teamId: string) => void;
+  retrying?: boolean;
+  onPreviewPresentation: (file: PreviewFileTarget) => void;
+  onDownloadPresentation: (fileId: string, fileName: string) => void;
+}
+
+const ISSUE_FLAG_LABELS: Record<string, string> = {
+  content_missing: "Content Missing",
+  content_incomplete: "Content Incomplete",
+  content_incorrect: "Content Incorrect",
+  content_irrelevant: "Content Irrelevant",
+  content_technically_infeasible: "Technically Infeasible",
+};
+
+function presenceTone(status?: string): "success" | "warning" | "danger" {
+  if (status === "Found") return "success";
+  if (status === "Partially Found") return "warning";
+  return "danger";
+}
+
+function relevanceTone(verdict?: string): "success" | "warning" | "danger" {
+  if (verdict === "aligned" || verdict === "high") return "success";
+  if (verdict === "partially_relevant" || verdict === "partial" || verdict === "missing_problem_context") {
+    return "warning";
+  }
+  return "danger";
+}
+
+function feasibilityTone(verdict?: string): "success" | "warning" | "danger" {
+  if (verdict === "Feasible") return "success";
+  if (verdict === "Feasible with limitations" || verdict === "Partially feasible") return "warning";
+  return "danger";
+}
+
+export function Round1AIReportModal({
+  open,
+  onClose,
+  row,
+  onRetryTeam,
+  retrying = false,
+  onPreviewPresentation,
+  onDownloadPresentation,
+}: Round1AIReportModalProps) {
+  const [activeTab, setActiveTab] = useState<ReportTab>("overview");
+
+  useEffect(() => {
+    if (!open) return;
+    setActiveTab("overview");
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", handleKey);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener("keydown", handleKey);
+    };
+  }, [open, row?.teamId, onClose]);
+
+  if (!open || !row) return null;
+
+  const sevenReqs = row.sevenRequirements ? Object.values(row.sevenRequirements) : [];
+  const completeness = row.presentationCompleteness;
+  const alignment = row.problemAlignment;
+  const consistency = row.crossRequirementConsistency;
+  const feasibility = row.technicalFeasibility;
+
+  const tabs: Array<{ id: ReportTab; label: string }> = [
+    { id: "overview", label: "Submission & Problem Alignment" },
+    { id: "requirements", label: `7 Requirements (${completeness ? `${completeness.foundCount}/7` : sevenReqs.length})` },
+    { id: "feasibility", label: "Consistency & Feasibility" },
+    { id: "agents", label: "Multi-Agent & Rubric Scoring" },
+    { id: "feedback", label: "Actionable Feedback" },
+  ];
+
+  const handleOpenPreview = () => {
+    if (!row.fileId) return;
+    onPreviewPresentation({
+      fileId: row.fileId,
+      name: row.presentationFileName || "Presentation",
+      mimeType: row.mimeType || "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+      fileType: row.presentationFormat || undefined,
+      sizeBytes: row.sizeBytes || undefined,
+      uploadedAt: row.uploadedAt || null,
+      documentVersion: row.documentVersion || 1,
+      warnings: row.extractionWarnings || [],
+    });
+  };
+
+  return createPortal(
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/65 backdrop-blur-xs p-2 sm:p-4"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={`Round 1 AI Evaluation Report: ${row.teamName}`}
+        className="w-full max-w-5xl h-[92vh] sm:h-[88vh] rounded-2xl border-2 border-[var(--hackhub-ink)] bg-white shadow-2xl flex flex-col overflow-hidden text-[#1F2937]"
+      >
+        {/* Header */}
+        <header className="shrink-0 border-b border-slate-200 bg-[#F8FAFC] px-4 sm:px-6 py-3.5 space-y-3">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="min-w-0 space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl border-2 border-[var(--hackhub-ink)] bg-[#E0F2FE] text-[#0284C7]">
+                  <Sparkles className="h-4 w-4" />
+                </span>
+                <h2 className="text-base sm:text-lg font-extrabold text-[var(--hackhub-ink)] truncate">
+                  {row.teamName} — {row.projectTitle}
+                </h2>
+                <Badge
+                  tone={
+                    row.evaluationStatus === "completed"
+                      ? "success"
+                      : row.evaluationStatus === "failed"
+                        ? "danger"
+                        : "warning"
+                  }
+                >
+                  {row.evaluationStatus}
+                </Badge>
+                {row.recommendation && (
+                  <Badge
+                    tone={
+                      row.recommendation === "advance"
+                        ? "success"
+                        : row.recommendation === "eliminate"
+                          ? "danger"
+                          : "warning"
+                    }
+                  >
+                    Rec: {row.recommendation.replace(/_/g, " ")}
+                  </Badge>
+                )}
+              </div>
+              <p className="text-xs text-slate-500 font-mono">
+                Domain: {row.domain} · Rubric: {row.rubricVersion} · Model: {row.modelVersion || "Round 1 Multi-Agent"}
+                {row.generatedAt ? ` · Evaluated ${new Date(row.generatedAt).toLocaleString()}` : ""}
+              </p>
+            </div>
+
+            <div className="flex items-center gap-3 shrink-0">
+              <div className="rounded-xl border-2 border-[var(--hackhub-ink)] bg-white px-3 py-1.5 text-right shadow-xs">
+                <p className="text-[10px] font-bold uppercase text-slate-500">Rubric Score</p>
+                <p className="text-base font-extrabold text-[#1F2937]">
+                  {row.overallScore !== null && row.evaluationStatus === "completed"
+                    ? `${row.overallScore}/100`
+                    : "—"}
+                  {row.confidence !== null && row.evaluationStatus === "completed" && (
+                    <span className="ml-1.5 text-xs font-semibold text-slate-500">
+                      ({Math.round(row.confidence * 100)}% conf)
+                    </span>
+                  )}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label="Close report modal"
+                className="rounded-lg border border-slate-300 bg-white p-1.5 text-slate-600 hover:bg-slate-100"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          </div>
+
+          {/* Sub-navigation Tabs */}
+          <div className="flex flex-wrap gap-1.5">
+            {tabs.map((tab) => {
+              const active = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setActiveTab(tab.id)}
+                  className={cn(
+                    "rounded-xl px-3 py-1.5 text-xs font-bold border-2 transition-all",
+                    active
+                      ? "bg-[#FF6534] text-white border-[var(--hackhub-ink)] shadow-[2px_2px_0_var(--hackhub-ink)]"
+                      : "bg-white text-slate-600 border-slate-200 hover:border-slate-400"
+                  )}
+                >
+                  {tab.label}
+                </button>
+              );
+            })}
+          </div>
+        </header>
+
+        {/* Scrollable Content */}
+        <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-6 space-y-5 bg-[#EFF6FF]/40 text-xs">
+          {/* Technical / Extraction / Exception Banner */}
+          {(row.evaluationStatus === "failed" || row.exceptionFlags.length > 0 || row.failureReason) && (
+            <div className="rounded-xl border-2 border-amber-300 bg-amber-50 p-3.5 space-y-1.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <ShieldAlert className="h-4 w-4 text-amber-700 shrink-0" />
+                <span className="font-extrabold text-amber-950">
+                  {row.evaluationStatus === "failed"
+                    ? "Technical Processing Failure — Not Penalized as Weak Proposal"
+                    : "Evaluation Exceptions Flagged for Organizer Review"}
+                </span>
+                {row.exceptionFlags.map((flag) => (
+                  <Badge key={flag} tone="danger">
+                    {flag.replace(/_/g, " ")}
+                  </Badge>
+                ))}
+              </div>
+              {row.failureReason && <p className="text-amber-900">{row.failureReason}</p>}
+              {row.howToFix && <p className="text-[11px] font-semibold text-amber-800">{row.howToFix}</p>}
+            </div>
+          )}
+
+          {/* TAB 1: SUBMISSION INFO & ASSIGNED PROBLEM ALIGNMENT (A & D) */}
+          {activeTab === "overview" && (
+            <div className="space-y-4">
+              {/* A. Submission Information */}
+              <div className="rounded-2xl border-2 border-slate-200 bg-white p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-sm font-extrabold text-[var(--hackhub-ink)] flex items-center gap-2">
+                    <FileText className="h-4 w-4 text-[#0284C7]" />
+                    A. Submission &amp; Original Presentation Document
+                  </h3>
+                  <div className="flex flex-wrap gap-2">
+                    {row.fileId && (
+                      <Button size="sm" variant="outline" onClick={handleOpenPreview}>
+                        <Eye className="h-3.5 w-3.5 mr-1" /> Preview Slides Inline
+                      </Button>
+                    )}
+                    {row.fileId && row.presentationFileName && (
+                      <Button
+                        size="sm"
+                        className="bg-[#FF6534] hover:bg-[#ea5222] text-white font-bold"
+                        onClick={() => onDownloadPresentation(row.fileId!, row.presentationFileName!)}
+                      >
+                        <Download className="h-3.5 w-3.5 mr-1" /> Download Original
+                      </Button>
+                    )}
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs bg-slate-50 p-3 rounded-xl border border-slate-200">
+                  <div>
+                    <p className="text-[10px] font-bold uppercase text-slate-500">Team</p>
+                    <p className="font-bold text-[#1F2937]">{row.teamName}</p>
+                  </div>
+                  <div>
+                    <p className="text-[10px] font-bold uppercase text-slate-500">Submission ID</p>
+                    <p className="font-mono text-[11px] text-slate-700 truncate">{row.submissionId || "—"}</p>
+                  </div>
+                  <div>
+                    <p className="text-[10px] font-bold uppercase text-slate-500">Uploaded Presentation</p>
+                    <p className="font-semibold text-slate-800 truncate">
+                      {row.presentationFileName || "None uploaded"}
+                      {row.documentVersion ? ` (v${row.documentVersion})` : ""}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-[10px] font-bold uppercase text-slate-500">Extraction Status</p>
+                    <p className="font-bold text-slate-800">
+                      {row.documentStatus} ({row.extractionSlideCount || 0} slide/pages)
+                    </p>
+                  </div>
+                </div>
+
+                {/* Exact Assigned Problem Statement */}
+                <div className="rounded-xl border border-blue-200 bg-blue-50/60 p-3.5 space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11px] font-extrabold uppercase tracking-wider text-blue-900">
+                      Team Assigned Problem Statement
+                    </span>
+                    {row.assignedProblem?.code && (
+                      <Badge tone="info">{row.assignedProblem.code}</Badge>
+                    )}
+                  </div>
+                  {row.assignedProblem ? (
+                    <>
+                      <p className="text-sm font-extrabold text-[#1F2937]">{row.assignedProblem.title}</p>
+                      {row.assignedProblem.description && (
+                        <p className="text-slate-700 leading-relaxed">{row.assignedProblem.description}</p>
+                      )}
+                      {row.assignedProblem.constraints && (
+                        <p className="text-[11px] text-amber-900 font-semibold">
+                          Constraints: {row.assignedProblem.constraints}
+                        </p>
+                      )}
+                    </>
+                  ) : (
+                    <p className="text-amber-800 font-semibold">
+                      No assigned problem statement record was linked to this team.
+                    </p>
+                  )}
+                </div>
+
+                {row.overallFeedback && (
+                  <p className="text-xs text-slate-700 bg-slate-50 rounded-xl border border-slate-200 p-3">
+                    {row.overallFeedback}
+                  </p>
+                )}
+              </div>
+
+              {/* D. Problem Alignment Report */}
+              <div className="rounded-2xl border-2 border-slate-200 bg-white p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-sm font-extrabold text-[var(--hackhub-ink)] flex items-center gap-2">
+                    <Target className="h-4 w-4 text-[#FF6534]" />
+                    D. Assigned Problem Statement Alignment Report
+                  </h3>
+                  {alignment && (
+                    <div className="flex items-center gap-2">
+                      <Badge tone={relevanceTone(alignment.overallRelevance)}>
+                        {alignment.overallRelevance.replace(/_/g, " ").toUpperCase()}
+                      </Badge>
+                      <span className="font-mono font-bold text-slate-700">
+                        {Math.round((alignment.relevanceScore || 0) * 100)}% match
+                      </span>
+                    </div>
+                  )}
+                </div>
+
+                {alignment ? (
+                  <div className="space-y-3">
+                    {alignment.unrelatedProposalDetected && (
+                      <div className="rounded-xl border-2 border-rose-300 bg-rose-50 p-3 text-rose-900 font-bold flex items-center gap-2">
+                        <AlertCircle className="h-4 w-4 shrink-0" />
+                        <span>
+                          Critical Misalignment: Proposal appears unrelated to assigned problem &ldquo;{alignment.assignedProblemTitle}&rdquo;.
+                        </span>
+                      </div>
+                    )}
+                    {alignment.llmAlignmentNote && (
+                      <p className="text-xs text-slate-700 bg-slate-50 p-2.5 rounded-lg border border-slate-200">
+                        {alignment.llmAlignmentNote}
+                      </p>
+                    )}
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                      <div className="rounded-xl border border-emerald-200 bg-emerald-50/50 p-3 space-y-1">
+                        <p className="font-bold text-emerald-900">Alignment Strengths &amp; Addressed Requirements</p>
+                        {[...alignment.alignmentStrengths, ...alignment.addressedRequirements].length > 0 ? (
+                          <ul className="list-disc pl-4 space-y-0.5 text-emerald-950">
+                            {[...alignment.alignmentStrengths, ...alignment.addressedRequirements].map((item, idx) => (
+                              <li key={idx}>{item}</li>
+                            ))}
+                          </ul>
+                        ) : (
+                          <p className="text-slate-500">No strong problem alignment points evidenced.</p>
+                        )}
+                      </div>
+                      <div className="rounded-xl border border-rose-200 bg-rose-50/50 p-3 space-y-1">
+                        <p className="font-bold text-rose-900">Misalignment, Gaps &amp; Unrelated Sections</p>
+                        {[...alignment.alignmentGaps, ...alignment.misalignedSections, ...alignment.missedRequirements].length > 0 ? (
+                          <ul className="list-disc pl-4 space-y-0.5 text-rose-950">
+                            {[...alignment.alignmentGaps, ...alignment.misalignedSections, ...alignment.missedRequirements].map((item, idx) => (
+                              <li key={idx}>{item}</li>
+                            ))}
+                          </ul>
+                        ) : (
+                          <p className="text-slate-500">No significant problem misalignment detected.</p>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                ) : (
+                  <p className="text-slate-500">Problem alignment analysis unavailable for this report version.</p>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* TAB 2: 7-REQUIREMENT COMPLETENESS & CONTENT QUALITY (B & C) */}
+          {activeTab === "requirements" && (
+            <div className="space-y-4">
+              {completeness && (
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  <div className="rounded-xl border border-slate-200 bg-white p-3">
+                    <p className="text-[10px] font-bold uppercase text-slate-500">Found Complete</p>
+                    <p className="text-base font-extrabold text-emerald-700">{completeness.foundCount} / 7</p>
+                  </div>
+                  <div className="rounded-xl border border-slate-200 bg-white p-3">
+                    <p className="text-[10px] font-bold uppercase text-slate-500">Partially Found</p>
+                    <p className="text-base font-extrabold text-amber-700">{completeness.partiallyFoundCount} / 7</p>
+                  </div>
+                  <div className="rounded-xl border border-slate-200 bg-white p-3">
+                    <p className="text-[10px] font-bold uppercase text-slate-500">Missing</p>
+                    <p className="text-base font-extrabold text-rose-700">{completeness.missingCount} / 7</p>
+                  </div>
+                  <div className="rounded-xl border border-slate-200 bg-white p-3">
+                    <p className="text-[10px] font-bold uppercase text-slate-500">Completeness Depth</p>
+                    <p className="text-base font-extrabold text-[#1F2937]">{completeness.completenessPercentage}%</p>
+                  </div>
+                </div>
+              )}
+
+              {sevenReqs.length === 0 ? (
+                <div className="rounded-xl border border-slate-200 bg-white p-6 text-center text-slate-500">
+                  Run or re-run AI Evaluation to generate semantic 7-requirement analysis for this team.
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {sevenReqs.map((req) => (
+                    <div key={req.key} className="rounded-2xl border-2 border-slate-200 bg-white p-4 space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-sm font-extrabold text-[var(--hackhub-ink)]">{req.label}</span>
+                          <Badge tone={presenceTone(req.presenceStatus)}>{req.presenceStatus}</Badge>
+                          <Badge tone="muted">Completeness: {req.completeness}</Badge>
+                          {req.slideReferences.length > 0 && (
+                            <span className="rounded bg-blue-50 border border-blue-200 px-2 py-0.5 font-mono text-[10px] font-bold text-blue-800">
+                              Slides: {req.slideReferences.join(", ")}
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex flex-wrap gap-1">
+                          {req.issueFlags.map((flag) => (
+                            <Badge key={flag} tone="danger">
+                              {ISSUE_FLAG_LABELS[flag] || flag}
+                            </Badge>
+                          ))}
+                        </div>
+                      </div>
+
+                      {req.extractedExplanation ? (
+                        <p className="text-slate-700 bg-slate-50 p-2.5 rounded-lg border border-slate-200 leading-relaxed">
+                          <strong className="text-slate-900">Extracted Evidence:</strong> {req.extractedExplanation}
+                        </p>
+                      ) : (
+                        <p className="text-rose-700 bg-rose-50/70 p-2 rounded-lg border border-rose-200">
+                          {req.initialObservations}
+                        </p>
+                      )}
+
+                      {/* 6-Dimension Content Quality Grid */}
+                      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 text-[11px]">
+                        {(
+                          [
+                            ["Existence", req.qualityChecks.existence],
+                            ["Completeness", req.qualityChecks.completeness],
+                            ["Correctness", req.qualityChecks.correctness],
+                            ["Relevance", req.qualityChecks.relevance],
+                            ["Consistency", req.qualityChecks.consistency],
+                            ["Evidence", req.qualityChecks.evidence],
+                          ] as const
+                        ).map(([dimLabel, check]) => (
+                          <div
+                            key={dimLabel}
+                            title={check.detail}
+                            className="rounded-lg border border-slate-200 bg-slate-50 p-2 space-y-0.5"
+                          >
+                            <p className="text-[10px] font-bold uppercase text-slate-500">{dimLabel}</p>
+                            <p className="font-extrabold text-[#1F2937] capitalize">{check.status.replace(/_/g, " ")}</p>
+                            <p className="text-[10px] text-slate-600 line-clamp-2">{check.detail}</p>
+                          </div>
+                        ))}
+                      </div>
+
+                      {req.missingInformation.length > 0 && (
+                        <p className="text-[11px] text-amber-800 font-semibold">
+                          Missing Info: {req.missingInformation.join(" · ")}
+                        </p>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* TAB 3: CROSS-REQUIREMENT CONSISTENCY & TECHNICAL FEASIBILITY (E) */}
+          {activeTab === "feasibility" && (
+            <div className="space-y-4">
+              {/* Technical Feasibility */}
+              <div className="rounded-2xl border-2 border-slate-200 bg-white p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-sm font-extrabold text-[var(--hackhub-ink)] flex items-center gap-2">
+                    <Cpu className="h-4 w-4 text-[#0284C7]" />
+                    E1. Technical &amp; Practical Feasibility Assessment
+                  </h3>
+                  {feasibility && (
+                    <Badge tone={feasibilityTone(feasibility.verdict)}>{feasibility.verdict}</Badge>
+                  )}
+                </div>
+                {feasibility ? (
+                  <div className="space-y-3">
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
+                      <div className="rounded-xl border border-slate-200 bg-slate-50 p-2.5">
+                        <p className="text-[10px] font-bold uppercase text-slate-500">Architecture Clarity</p>
+                        <p className="font-bold capitalize">{feasibility.architectureClarity}</p>
+                      </div>
+                      <div className="rounded-xl border border-slate-200 bg-slate-50 p-2.5">
+                        <p className="text-[10px] font-bold uppercase text-slate-500">Stack Compatibility</p>
+                        <p className="font-bold capitalize">{feasibility.technologyCompatibility.replace(/_/g, " ")}</p>
+                      </div>
+                      <div className="rounded-xl border border-slate-200 bg-slate-50 p-2.5">
+                        <p className="text-[10px] font-bold uppercase text-slate-500">Security/Privacy Noted</p>
+                        <p className="font-bold">{feasibility.securityPrivacyConsidered ? "Yes" : "Not explicitly"}</p>
+                      </div>
+                      <div className="rounded-xl border border-slate-200 bg-slate-50 p-2.5">
+                        <p className="text-[10px] font-bold uppercase text-slate-500">Scalability Noted</p>
+                        <p className="font-bold">{feasibility.scalabilityConsidered ? "Yes" : "Not explicitly"}</p>
+                      </div>
+                    </div>
+
+                    {feasibility.detectedTechnologies.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="font-bold text-slate-700 mr-1">Detected Tech Stack:</span>
+                        {feasibility.detectedTechnologies.map((t) => (
+                          <Badge key={t} tone="info">{t}</Badge>
+                        ))}
+                      </div>
+                    )}
+
+                    {feasibility.majorRisks.length > 0 && (
+                      <div className="rounded-xl border border-rose-200 bg-rose-50/70 p-3 space-y-1">
+                        <p className="font-bold text-rose-900">Technical Risks &amp; Limitations</p>
+                        <ul className="list-disc pl-4 space-y-0.5 text-rose-950">
+                          {feasibility.majorRisks.map((risk, idx) => (
+                            <li key={idx}>{risk}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <p className="text-slate-500">Technical feasibility breakdown unavailable.</p>
+                )}
+              </div>
+
+              {/* Cross-Requirement Consistency */}
+              <div className="rounded-2xl border-2 border-slate-200 bg-white p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-sm font-extrabold text-[var(--hackhub-ink)] flex items-center gap-2">
+                    <Layers className="h-4 w-4 text-[#FF6534]" />
+                    E2. Cross-Requirement Consistency Validation
+                  </h3>
+                  {consistency && (
+                    <Badge tone={consistency.contradictionCount === 0 ? "success" : "danger"}>
+                      {consistency.contradictionCount} Contradiction(s) Found
+                    </Badge>
+                  )}
+                </div>
+                {consistency ? (
+                  <div className="space-y-3">
+                    {consistency.contradictions.length > 0 && (
+                      <div className="space-y-2">
+                        {consistency.contradictions.map((c, idx) => (
+                          <div key={idx} className="rounded-xl border-2 border-rose-300 bg-rose-50 p-3 text-xs space-y-1">
+                            <div className="flex items-center justify-between font-bold text-rose-900">
+                              <span>Contradiction: Slide {c.slideA} ↔ Slide {c.slideB}</span>
+                              <Badge tone="danger">{c.severity}</Badge>
+                            </div>
+                            <p className="text-rose-950">{c.explanation}</p>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                      {consistency.pairChecks.map((pc) => (
+                        <div key={pc.pair} className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-bold text-[#1F2937]">{pc.label}</span>
+                            <Badge
+                              tone={
+                                pc.status === "consistent"
+                                  ? "success"
+                                  : pc.status === "incomplete"
+                                    ? "warning"
+                                    : "danger"
+                              }
+                            >
+                              {pc.status}
+                            </Badge>
+                          </div>
+                          <p className="text-[11px] text-slate-600">{pc.detail}</p>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ) : (
+                  <p className="text-slate-500">Cross-requirement consistency breakdown unavailable.</p>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* TAB 4: MULTI-AGENT RESULTS & RUBRIC SCORING (F & G) */}
+          {activeTab === "agents" && (
+            <div className="space-y-4">
+              {row.confidenceBreakdown && (
+                <div className="rounded-2xl border-2 border-slate-200 bg-white p-4 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-sm font-extrabold text-[var(--hackhub-ink)]">
+                      F. Measurable Confidence &amp; Multi-Agent Consensus
+                    </h3>
+                    <span className="font-mono font-bold text-xs text-slate-600">
+                      Inter-Agent Spread: {row.agentDisagreementScore ?? 0} pts
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-[11px]">
+                    <div className="rounded-lg bg-slate-50 border border-slate-200 p-2">
+                      Extraction: <strong>{Math.round((row.confidenceBreakdown.extractionQuality || 0) * 100)}%</strong>
+                    </div>
+                    <div className="rounded-lg bg-slate-50 border border-slate-200 p-2">
+                      Evidence Cov: <strong>{Math.round((row.confidenceBreakdown.evidenceCoverage || 0) * 100)}%</strong>
+                    </div>
+                    <div className="rounded-lg bg-slate-50 border border-slate-200 p-2">
+                      Agent Agmt: <strong>{Math.round((row.confidenceBreakdown.agentAgreement || 0) * 100)}%</strong>
+                    </div>
+                    <div className="rounded-lg bg-slate-50 border border-slate-200 p-2">
+                      Completeness: <strong>{Math.round((row.confidenceBreakdown.informationCompleteness || 0) * 100)}%</strong>
+                    </div>
+                    <div className="rounded-lg bg-slate-50 border border-slate-200 p-2">
+                      Output Valid: <strong>{Math.round((row.confidenceBreakdown.outputValidation || 0) * 100)}%</strong>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Specialized Agent Outputs */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {row.agentOutputs.map((ag) => (
+                  <div key={ag.agentName} className="rounded-2xl border border-slate-200 bg-white p-3.5 space-y-2">
+                    <div className="flex justify-between items-center font-bold text-[#1F2937]">
+                      <span>{ag.agentName}</span>
+                      <span className="text-[#FF6534] font-extrabold">{ag.scoreOutOf10}/10</span>
+                    </div>
+                    <p className="text-[11px] text-slate-700">{ag.reason}</p>
+                    {ag.evidence && ag.evidence.length > 0 && (
+                      <div className="space-y-1 pt-1 border-t border-slate-100">
+                        {ag.evidence.map((ev, i) => (
+                          <p key={i} className="text-[10px] font-mono text-blue-900 bg-blue-50 px-2 py-1 rounded">
+                            Slide {ev.slideNumber}: &ldquo;{ev.excerpt}&rdquo;
+                          </p>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+
+              {/* G. Final Rubric Scoring Table */}
+              <div className="rounded-2xl border-2 border-slate-200 bg-white p-4 space-y-3">
+                <h3 className="text-sm font-extrabold text-[var(--hackhub-ink)]">
+                  G. Rubric Scoring Breakdown (Total: {row.overallScore ?? "—"}/100)
+                </h3>
+                <div className="space-y-2.5">
+                  {row.criterionScores.map((cs) => (
+                    <div key={cs.key} className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-1.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-extrabold text-[#1F2937] capitalize">
+                          {cs.key.replace(/_/g, " ")}
+                        </span>
+                        <div className="flex items-center gap-2 font-mono font-bold">
+                          <span className="text-[#FF6534]">{cs.score} / {cs.maxScore}</span>
+                          {cs.confidence !== undefined && (
+                            <span className="text-[10px] text-slate-500">({Math.round(cs.confidence * 100)}% conf)</span>
+                          )}
+                        </div>
+                      </div>
+                      {cs.feedback && <p className="text-slate-700">{cs.feedback}</p>}
+                      {cs.missingRequirements && cs.missingRequirements.length > 0 && (
+                        <p className="text-[11px] text-amber-800">
+                          Missing evidence: {cs.missingRequirements.join("; ")}
+                        </p>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* TAB 5: FEEDBACK (H) */}
+          {activeTab === "feedback" && (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div className="rounded-2xl border-2 border-emerald-200 bg-white p-4 space-y-2">
+                <h4 className="font-extrabold text-emerald-900 flex items-center gap-1.5">
+                  <CheckCircle2 className="h-4 w-4" /> Strengths
+                </h4>
+                {row.strengths.length > 0 ? (
+                  <ul className="list-disc pl-4 space-y-1 text-slate-700">
+                    {row.strengths.map((s, idx) => <li key={idx}>{s}</li>)}
+                  </ul>
+                ) : (
+                  <p className="text-slate-500">No strengths recorded.</p>
+                )}
+              </div>
+
+              <div className="rounded-2xl border-2 border-rose-200 bg-white p-4 space-y-2">
+                <h4 className="font-extrabold text-rose-900 flex items-center gap-1.5">
+                  <AlertTriangle className="h-4 w-4" /> Weaknesses &amp; Technical Concerns
+                </h4>
+                {[...row.weaknesses, ...(row.technicalConcerns || [])].length > 0 ? (
+                  <ul className="list-disc pl-4 space-y-1 text-slate-700">
+                    {Array.from(new Set([...row.weaknesses, ...(row.technicalConcerns || [])])).map((w, idx) => (
+                      <li key={idx}>{w}</li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="text-slate-500">No major weaknesses recorded.</p>
+                )}
+              </div>
+
+              <div className="rounded-2xl border-2 border-amber-200 bg-white p-4 space-y-2">
+                <h4 className="font-extrabold text-amber-900">Missing Requirements</h4>
+                {row.missingInformation.length > 0 ? (
+                  <ul className="list-disc pl-4 space-y-1 text-slate-700">
+                    {row.missingInformation.map((m, idx) => <li key={idx}>{m}</li>)}
+                  </ul>
+                ) : (
+                  <p className="text-slate-500">All 7 presentation requirements provided.</p>
+                )}
+              </div>
+
+              <div className="rounded-2xl border-2 border-blue-200 bg-white p-4 space-y-2">
+                <h4 className="font-extrabold text-blue-900">Improvement Recommendations</h4>
+                {row.improvementSuggestions.length > 0 ? (
+                  <ul className="list-disc pl-4 space-y-1 text-slate-700">
+                    {row.improvementSuggestions.map((sg, idx) => <li key={idx}>{sg}</li>)}
+                  </ul>
+                ) : (
+                  <p className="text-slate-500">No extra recommendations needed.</p>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Footer */}
+        <footer className="shrink-0 border-t border-slate-200 bg-[#F8FAFC] px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-2">
+          <p className="text-[11px] text-slate-500">
+            Round 1 evaluation is strictly evidence-based AI screening against the assigned problem statement &amp; configured rubric.
+          </p>
+          <div className="flex items-center gap-2">
+            {row.hasSubmitted && (
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => onRetryTeam(row.teamId)}
+                disabled={retrying}
+              >
+                <RefreshCw className={cn("h-3.5 w-3.5 mr-1.5", retrying && "animate-spin")} />
+                Retry Extraction + Re-run AI
+              </Button>
+            )}
+            <Button size="sm" variant="outline" onClick={onClose}>
+              Close
+            </Button>
+          </div>
+        </footer>
+      </div>
+    </div>,
+    document.body
+  );
+}

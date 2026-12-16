@@ -136,15 +136,27 @@ function extractPptxBuffer(buffer) {
     slideEntries.forEach((entry, idx) => {
       const m = /slide(\d+)\.xml$/i.exec(entry.name);
       const slideNum = m ? parseInt(m[1], 10) : idx + 1;
-      const texts = extractDrawingMlText(entry.xml);
+      const nonTableXml = entry.xml.replace(/<a:tbl\b[\s\S]*?<\/a:tbl>/g, "");
+      const texts = extractDrawingMlText(nonTableXml);
       if (texts.length > 0) {
         slideTitles.push(texts[0].slice(0, 140));
       }
+      const tableRows = [];
+      const rowMatches = entry.xml.match(/<a:tr\b[\s\S]*?<\/a:tr>/g) || [];
+      for (const rowXml of rowMatches) {
+        const cellMatches = rowXml.match(/<a:tc\b[\s\S]*?<\/a:tc>/g) || [];
+        const rowCells = cellMatches
+          .map((cXml) => extractDrawingMlText(cXml).join(" ").trim())
+          .filter(Boolean);
+        if (rowCells.length > 0) {
+          tableRows.push(rowCells.join(" | "));
+        }
+      }
       const noteText = notesByIndex.get(slideNum);
       if (noteText) notesIncluded = true;
-      const parts = [`[Slide ${slideNum}]`, ...texts];
+      const parts = [`[Slide ${slideNum}]`, ...texts, ...tableRows];
       if (noteText) parts.push(`[Speaker Notes]: ${noteText}`);
-      if (texts.length > 0 || noteText) {
+      if (texts.length > 0 || tableRows.length > 0 || noteText) {
         slideSections.push(parts.join("\n"));
       }
     });

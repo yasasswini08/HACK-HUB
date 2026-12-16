@@ -40,6 +40,7 @@ const Hackathon = require("../models/Hackathon");
 const Registration = require("../models/Registration");
 const Submission = require("../models/Submission");
 const Team = require("../models/Team");
+const User = require("../models/User");
 const ReviewRound = require("../models/ReviewRound");
 const SubmissionVersion = require("../models/SubmissionVersion");
 const SubmissionDelegation = require("../models/SubmissionDelegation");
@@ -51,8 +52,17 @@ const {
   storeSubmissionFile,
   readSubmissionFileBuffer,
   deleteStoredFileIfExists,
+  storePresentationPreviewAssets,
+  readPresentationPreviewManifest,
+  readPresentationPreviewAssetBuffer,
+  deletePresentationPreviewAssets,
+  MIME_BY_TYPE,
 } = require("../utils/submissionFileStorage");
 const { processPresentationDocument } = require("../utils/documentProcessor");
+const {
+  PREVIEW_RENDERER_VERSION,
+  generatePresentationPreviewAssets,
+} = require("../utils/presentationPreviewRenderer");
 const {
   buildSubmissionHashInput,
   computeSubmissionContentHash,
@@ -365,7 +375,9 @@ const runGates = async (hackathonId, studentId, options = {}) => {
         members: [studentId],
         formationMode: "manual",
         formedByAI: false,
+        isSoloTeam: true,
         createdBy: studentId,
+        leader: studentId,
         status: "active",
         currentQualifiedRound: 1,
         inviteCode: autoInviteCode,
@@ -478,8 +490,130 @@ const runGates = async (hackathonId, studentId, options = {}) => {
 };
 
 
+// Helper: infer normalized file type extension safely from metadata
+function inferFileTypeFromMeta(fileMeta = {}) {
+  const explicit = String(fileMeta?.fileType || "").toLowerCase().trim();
+  if (explicit) return explicit;
+  const name = String(fileMeta?.storedName || fileMeta?.originalName || "").toLowerCase().trim();
+  const dotIdx = name.lastIndexOf(".");
+  if (dotIdx >= 0 && dotIdx < name.length - 1) {
+    return name.slice(dotIdx + 1);
+  }
+  const mime = String(fileMeta?.mimeType || "").toLowerCase();
+  if (mime.includes("presentationml")) return "pptx";
+  if (mime.includes("ms-powerpoint")) return "ppt";
+  if (mime.includes("pdf")) return "pdf";
+  return "";
+}
+
+function buildPreviewSummaryMetadata(manifest) {
+  if (!manifest) return null;
+  return {
+    status: manifest.status || "failed",
+    format: manifest.format || "unknown",
+    renderer: manifest.renderer || "none",
+    rendererVersion: manifest.rendererVersion || PREVIEW_RENDERER_VERSION,
+    slideCount: Number(manifest.slideCount || 0),
+    width: Number(manifest.width || 960),
+    height: Number(manifest.height || 540),
+    documentVersion: Number(manifest.documentVersion || 1),
+    warnings: Array.isArray(manifest.warnings) ? manifest.warnings : [],
+    errorMessage: manifest.errorMessage || "",
+    generatedAt: manifest.generatedAt || new Date().toISOString(),
+  };
+}
+
+// Helper: generate & persist separate preview assets without altering the original file
+async function generateAndPersistPreviewForFile({ hackathonId, teamId, fileMeta, buffer }) {
+  const fileType = inferFileTypeFromMeta(fileMeta);
+  const docVersion = Math.max(1, Number(fileMeta?.documentVersion || 1));
+  if (!["pptx", "ppt", "pdf"].includes(fileType)) {
+    return null;
+  }
+
+  try {
+    const rendered = await generatePresentationPreviewAssets(fileType, buffer);
+    const format =
+      rendered.status === "ready"
+        ? rendered.renderer === "native_pdf" || rendered.renderer === "libreoffice_pdf"
+          ? "pdf"
+          : "svg_slides"
+        : fileType;
+
+    const manifest = {
+      fileId: fileMeta.fileId,
+      originalName: fileMeta.originalName || "",
+      fileType,
+      mimeType: fileMeta.mimeType || MIME_BY_TYPE[fileType] || "application/octet-stream",
+      sizeBytes: Number(fileMeta.sizeBytes || (Buffer.isBuffer(buffer) ? buffer.length : 0)),
+      sha256: fileMeta.sha256 || "",
+      documentVersion: docVersion,
+      status: rendered.status,
+      format,
+      renderer: rendered.renderer || "none",
+      rendererVersion: PREVIEW_RENDERER_VERSION,
+      slideCount: Number(rendered.slideCount || 0),
+      width: Number(rendered.width || 960),
+      height: Number(rendered.height || 540),
+      slides: (rendered.slides || []).map((s) => ({
+        slideNumber: s.slideNumber,
+        assetName: s.assetName || `slide-${s.slideNumber}.svg`,
+        title: s.title || "",
+        hasNotes: Boolean(s.hasNotes),
+      })),
+      warnings: rendered.warnings || [],
+      errorMessage: rendered.errorMessage || "",
+      generatedAt: new Date().toISOString(),
+    };
+
+    const slideAssets = (rendered.slides || []).map((s) => ({
+      assetName: s.assetName || `slide-${s.slideNumber}.svg`,
+      buffer: s.buffer,
+      svg: s.svg,
+    }));
+
+    await storePresentationPreviewAssets(hackathonId, teamId, fileMeta.fileId, docVersion, {
+      manifest,
+      slideAssets,
+      pdfBuffer: rendered.pdfBuffer || null,
+    });
+
+    return manifest;
+  } catch (err) {
+    const failedManifest = {
+      fileId: fileMeta.fileId,
+      originalName: fileMeta.originalName || "",
+      fileType,
+      mimeType: fileMeta.mimeType || "",
+      sizeBytes: Number(fileMeta.sizeBytes || 0),
+      sha256: fileMeta.sha256 || "",
+      documentVersion: docVersion,
+      status: "failed",
+      format: fileType,
+      renderer: "none",
+      rendererVersion: PREVIEW_RENDERER_VERSION,
+      slideCount: 0,
+      width: 960,
+      height: 540,
+      slides: [],
+      warnings: [],
+      errorMessage: err?.message || "Failed to generate presentation preview.",
+      generatedAt: new Date().toISOString(),
+    };
+    try {
+      await storePresentationPreviewAssets(hackathonId, teamId, fileMeta.fileId, docVersion, {
+        manifest: failedManifest,
+        slideAssets: [],
+      });
+    } catch (_ignore) {
+      // Do not fail upload or request on preview persistence errors
+    }
+    return failedManifest;
+  }
+}
+
 // Helper: safe file deletion when no historical version or active approval references it
-async function cleanupUnreferencedStoredFile(hackathonId, teamId, storedName) {
+async function cleanupUnreferencedStoredFile(hackathonId, teamId, storedName, oldFileMeta = null) {
   if (!storedName) return;
   const usedInVersion = await SubmissionVersion.exists({
     hackathon: hackathonId,
@@ -503,6 +637,14 @@ async function cleanupUnreferencedStoredFile(hackathonId, teamId, storedName) {
   if (usedInApproval) return;
 
   await deleteStoredFileIfExists(hackathonId, teamId, storedName);
+  if (oldFileMeta?.fileId) {
+    await deletePresentationPreviewAssets(
+      hackathonId,
+      teamId,
+      oldFileMeta.fileId,
+      oldFileMeta.documentVersion || 1
+    );
+  }
 }
 
 // Helper: assert submission is writable (not evaluated, and if previously submitted respects resubmissionPolicy)
@@ -1030,10 +1172,26 @@ const uploadPresentationFile = async (hackathonId, studentId, file, options = {}
     uploadedAt: new Date(),
     documentVersion: nextRoundVersionForFile,
     extraction,
+    preview: null,
   };
 
-  const oldStoredName =
-    prevEntry?.presentationFile?.storedName || submission?.presentationFile?.storedName || "";
+  // Generate separate inline preview asset (SVG slide stack / PDF) without blocking or altering original file
+  const previewManifest = await generateAndPersistPreviewForFile({
+    hackathonId,
+    teamId: team._id,
+    fileMeta: fileRecord,
+    buffer: file.buffer,
+  });
+  if (previewManifest) {
+    fileRecord.preview = buildPreviewSummaryMetadata(previewManifest);
+  }
+
+  const oldFileMeta = prevEntry?.presentationFile?.storedName
+    ? prevEntry.presentationFile
+    : submission?.presentationFile?.storedName
+    ? submission.presentationFile
+    : null;
+  const oldStoredName = oldFileMeta?.storedName || "";
   const isReplacement = Boolean(oldStoredName);
 
   if (!submission) {
@@ -1134,7 +1292,7 @@ const uploadPresentationFile = async (hackathonId, studentId, file, options = {}
     });
 
     if (oldStoredName && oldStoredName !== storedName) {
-      await cleanupUnreferencedStoredFile(hackathonId, team._id, oldStoredName);
+      await cleanupUnreferencedStoredFile(hackathonId, team._id, oldStoredName, oldFileMeta);
     }
   }
 
@@ -1180,10 +1338,13 @@ const removePresentationFile = async (hackathonId, studentId, options = {}) => {
   const prevEntry = existingRoundIdx >= 0 ? roundSubmissions[existingRoundIdx] : null;
   assertRoundEditableForDraft(team, prevEntry, roundNum, targetRound);
 
-  const oldStoredName =
-    prevEntry?.presentationFile?.storedName || submission.presentationFile?.storedName;
-  const oldFileName =
-    prevEntry?.presentationFile?.originalName || submission.presentationFile?.originalName || "";
+  const oldPresMeta = prevEntry?.presentationFile?.storedName
+    ? prevEntry.presentationFile
+    : submission.presentationFile?.storedName
+    ? submission.presentationFile
+    : null;
+  const oldStoredName = oldPresMeta?.storedName;
+  const oldFileName = oldPresMeta?.originalName || "";
 
   if (!oldStoredName) {
     const err = new Error("No uploaded presentation file to remove.");
@@ -1234,7 +1395,7 @@ const removePresentationFile = async (hackathonId, studentId, options = {}) => {
     reason: "Mandatory presentation file was removed.",
   });
 
-  await cleanupUnreferencedStoredFile(hackathonId, team._id, oldStoredName);
+  await cleanupUnreferencedStoredFile(hackathonId, team._id, oldStoredName, oldPresMeta);
 
   await logSubmissionAudit({
     hackathonId,
@@ -1299,17 +1460,37 @@ const uploadSupportingDocument = async (hackathonId, studentId, file, options = 
     file.buffer
   );
 
+  const docVersion = Math.max(
+    1,
+    Number(!submission ? 1 : prevEntry ? (prevEntry.version || 1) + 1 : (submission.version || 1) + 1)
+  );
+
   const docRecord = {
     fileId,
     originalName: validation.originalName,
     storedName,
     mimeType: validation.mimeType,
+    fileType: validation.fileType,
     category,
     sizeBytes: validation.sizeBytes,
     sha256: validation.sha256,
     uploadedBy: studentId,
     uploadedAt: new Date(),
+    documentVersion: docVersion,
+    preview: null,
   };
+
+  if (["pptx", "ppt", "pdf"].includes(validation.fileType)) {
+    const previewManifest = await generateAndPersistPreviewForFile({
+      hackathonId,
+      teamId: team._id,
+      fileMeta: docRecord,
+      buffer: file.buffer,
+    });
+    if (previewManifest) {
+      docRecord.preview = buildPreviewSummaryMetadata(previewManifest);
+    }
+  }
 
   if (!submission) {
     const fallbackTitle = (options.title || "").trim() || `${team.teamName} — Idea Draft`;
@@ -1492,7 +1673,7 @@ const removeSupportingDocument = async (hackathonId, studentId, fileId, options 
     reason: "Supporting document was removed.",
   });
 
-  await cleanupUnreferencedStoredFile(hackathonId, team._id, targetDoc.storedName);
+  await cleanupUnreferencedStoredFile(hackathonId, team._id, targetDoc.storedName, targetDoc);
 
   await logSubmissionAudit({
     hackathonId,
@@ -1510,12 +1691,9 @@ const removeSupportingDocument = async (hackathonId, studentId, fileId, options 
 };
 
 /**
- * Authorized file download/preview verifying ownership:
- * - Student: must belong to the owning team
- * - Judge: must be assigned to the hackathon
- * - Organizer: must own the hackathon (or admin)
+ * Shared locator + role-based authorization returning file metadata without reading/altering original download behavior.
  */
-const getAuthorizedSubmissionFile = async (hackathonId, fileId, user) => {
+async function findSubmissionFileDoc(hackathonId, fileId) {
   const submission = await Submission.findOne({
     hackathon: hackathonId,
     $or: [
@@ -1525,41 +1703,40 @@ const getAuthorizedSubmissionFile = async (hackathonId, fileId, user) => {
       { "roundSubmissions.supportingDocuments.fileId": fileId },
     ],
   }).lean();
-
-  if (!submission) {
-    // Check historical immutable snapshots
-    const versionHit = await SubmissionVersion.findOne({
-      hackathon: hackathonId,
-      $or: [
-        { "presentationFile.fileId": fileId },
-        { "supportingDocuments.fileId": fileId },
-      ],
-    }).lean();
-    if (versionHit) {
-      return await authorizeAndReadFoundFile(hackathonId, versionHit.team, versionHit, fileId, user);
-    }
-
-    // Check approval request snapshots (Team Leader / delegated team member review)
-    const approvalHit = await SubmissionApprovalRequest.findOne({
-      hackathon: hackathonId,
-      $or: [
-        { "snapshot.presentationFile.fileId": fileId },
-        { "snapshot.supportingDocuments.fileId": fileId },
-      ],
-    }).lean();
-    if (approvalHit) {
-      return await authorizeAndReadFoundFile(hackathonId, approvalHit.team, approvalHit, fileId, user);
-    }
-
-    const err = new Error("Requested submission file not found.");
-    err.statusCode = 404;
-    throw err;
+  if (submission) {
+    return { teamId: submission.team, doc: submission };
   }
 
-  return await authorizeAndReadFoundFile(hackathonId, submission.team, submission, fileId, user);
-};
+  // Check historical immutable snapshots
+  const versionHit = await SubmissionVersion.findOne({
+    hackathon: hackathonId,
+    $or: [
+      { "presentationFile.fileId": fileId },
+      { "supportingDocuments.fileId": fileId },
+    ],
+  }).lean();
+  if (versionHit) {
+    return { teamId: versionHit.team, doc: versionHit };
+  }
 
-async function authorizeAndReadFoundFile(hackathonId, teamId, doc, fileId, user) {
+  // Check approval request snapshots (Team Leader / delegated team member review)
+  const approvalHit = await SubmissionApprovalRequest.findOne({
+    hackathon: hackathonId,
+    $or: [
+      { "snapshot.presentationFile.fileId": fileId },
+      { "snapshot.supportingDocuments.fileId": fileId },
+    ],
+  }).lean();
+  if (approvalHit) {
+    return { teamId: approvalHit.team, doc: approvalHit };
+  }
+
+  const err = new Error("Requested submission file not found.");
+  err.statusCode = 404;
+  throw err;
+}
+
+async function authorizeAndResolveFileMeta(hackathonId, teamId, doc, fileId, user) {
   const userIdStr = String(user?._id || "");
   const role = user?.role || "student";
 
@@ -1634,6 +1811,23 @@ async function authorizeAndReadFoundFile(hackathonId, teamId, doc, fileId, user)
     throw err;
   }
 
+  return { fileMeta, teamId };
+}
+
+/**
+ * Authorized file download/preview verifying ownership:
+ * - Student: must belong to the owning team
+ * - Judge: must be assigned to the hackathon
+ * - Organizer: must own the hackathon (or admin)
+ */
+const getAuthorizedSubmissionFile = async (hackathonId, fileId, user) => {
+  const { teamId, doc } = await findSubmissionFileDoc(hackathonId, fileId);
+  return await authorizeAndReadFoundFile(hackathonId, teamId, doc, fileId, user);
+};
+
+async function authorizeAndReadFoundFile(hackathonId, teamId, doc, fileId, user) {
+  const { fileMeta } = await authorizeAndResolveFileMeta(hackathonId, teamId, doc, fileId, user);
+
   const buffer = await readSubmissionFileBuffer(hackathonId, teamId, fileMeta.storedName);
   if (!buffer) {
     const err = new Error("Stored file content could not be located on the server.");
@@ -1650,6 +1844,339 @@ async function authorizeAndReadFoundFile(hackathonId, teamId, doc, fileId, user)
     sizeBytes: buffer.length,
   };
 }
+
+/**
+ * Ensure preview manifest exists for an authorized presentation/document file.
+ * Lazily renders from the authentic original uploaded file if preview assets are missing or from an older renderer version.
+ */
+async function ensurePreviewManifestReady({ hackathonId, teamId, fileMeta }) {
+  const fileType = inferFileTypeFromMeta(fileMeta);
+  const docVersion = Math.max(1, Number(fileMeta?.documentVersion || 1));
+
+  if (["png", "jpg", "jpeg", "webp", "gif"].includes(fileType)) {
+    return {
+      fileId: fileMeta.fileId,
+      originalName: fileMeta.originalName || "",
+      fileType,
+      mimeType: fileMeta.mimeType || MIME_BY_TYPE[fileType] || "image/png",
+      sizeBytes: Number(fileMeta.sizeBytes || 0),
+      sha256: fileMeta.sha256 || "",
+      documentVersion: docVersion,
+      status: "ready",
+      format: "image",
+      renderer: "native_image",
+      rendererVersion: PREVIEW_RENDERER_VERSION,
+      slideCount: 1,
+      width: 960,
+      height: 540,
+      slides: [{ slideNumber: 1, assetName: "original", title: fileMeta.originalName || "Image", hasNotes: false }],
+      warnings: [],
+      errorMessage: "",
+      generatedAt: fileMeta.uploadedAt || null,
+    };
+  }
+
+  if (!["pptx", "ppt", "pdf"].includes(fileType)) {
+    return {
+      fileId: fileMeta.fileId,
+      originalName: fileMeta.originalName || "",
+      fileType: fileType || "unknown",
+      mimeType: fileMeta.mimeType || "application/octet-stream",
+      sizeBytes: Number(fileMeta.sizeBytes || 0),
+      sha256: fileMeta.sha256 || "",
+      documentVersion: docVersion,
+      status: "unsupported_format",
+      format: fileType || "unknown",
+      renderer: "none",
+      rendererVersion: PREVIEW_RENDERER_VERSION,
+      slideCount: 0,
+      width: 960,
+      height: 540,
+      slides: [],
+      warnings: [],
+      errorMessage: `Inline preview is not supported for .${fileType || "unknown"} files. Use Download Original below.`,
+      generatedAt: new Date().toISOString(),
+    };
+  }
+
+  if (fileType === "pdf") {
+    const existingBuffer = await readSubmissionFileBuffer(hackathonId, teamId, fileMeta.storedName);
+    if (!existingBuffer) {
+      const err = new Error("Stored file content could not be located on the server.");
+      err.statusCode = 404;
+      throw err;
+    }
+    return {
+      fileId: fileMeta.fileId,
+      originalName: fileMeta.originalName || "",
+      fileType: "pdf",
+      mimeType: fileMeta.mimeType || "application/pdf",
+      sizeBytes: Number(fileMeta.sizeBytes || existingBuffer.length),
+      sha256: fileMeta.sha256 || "",
+      documentVersion: docVersion,
+      status: "ready",
+      format: "pdf",
+      renderer: "native_pdf",
+      rendererVersion: PREVIEW_RENDERER_VERSION,
+      slideCount: 1,
+      width: 960,
+      height: 720,
+      slides: [],
+      warnings: [],
+      errorMessage: "",
+      generatedAt: fileMeta.uploadedAt || new Date().toISOString(),
+    };
+  }
+
+  let manifest = await readPresentationPreviewManifest(
+    hackathonId,
+    teamId,
+    fileMeta.fileId,
+    docVersion
+  );
+
+  let cacheValid =
+    Boolean(manifest) &&
+    manifest.sha256 === (fileMeta.sha256 || "") &&
+    manifest.rendererVersion === PREVIEW_RENDERER_VERSION;
+
+  if (cacheValid && manifest.status === "ready" && manifest.format === "svg_slides" && manifest.slideCount > 0) {
+    const firstSlideBuf = await readPresentationPreviewAssetBuffer(
+      hackathonId,
+      teamId,
+      fileMeta.fileId,
+      docVersion,
+      "slide-1.svg"
+    );
+    if (!firstSlideBuf) {
+      cacheValid = false;
+    }
+  }
+
+  if (cacheValid) {
+    return manifest;
+  }
+
+  // Generate lazily from the authentic original uploaded file buffer
+  const originalBuffer = await readSubmissionFileBuffer(hackathonId, teamId, fileMeta.storedName);
+  if (!originalBuffer) {
+    const err = new Error("Stored file content could not be located on the server.");
+    err.statusCode = 404;
+    throw err;
+  }
+
+  manifest = await generateAndPersistPreviewForFile({
+    hackathonId,
+    teamId,
+    fileMeta,
+    buffer: originalBuffer,
+  });
+
+  return manifest;
+}
+
+/**
+ * Authorized inline presentation preview manifest endpoint service.
+ * Never alters original uploaded file or Download Original contract, and never exposes storedName or extracted text.
+ */
+const getSubmissionFilePreviewManifest = async (hackathonId, fileId, user) => {
+  const { teamId, doc } = await findSubmissionFileDoc(hackathonId, fileId);
+  const { fileMeta } = await authorizeAndResolveFileMeta(hackathonId, teamId, doc, fileId, user);
+  const manifest = await ensurePreviewManifestReady({ hackathonId, teamId, fileMeta });
+
+  let uploadedByName = fileMeta.uploadedByName || "";
+  if (!uploadedByName && fileMeta.uploadedBy) {
+    const uploader = await User.findById(fileMeta.uploadedBy).select("name email").lean();
+    if (uploader) {
+      uploadedByName = uploader.name || uploader.email || "";
+    }
+  }
+
+  return {
+    fileId: fileMeta.fileId,
+    originalName: fileMeta.originalName || "presentation",
+    fileType: manifest.fileType || inferFileTypeFromMeta(fileMeta),
+    mimeType: fileMeta.mimeType || manifest.mimeType || "application/octet-stream",
+    sizeBytes: Number(fileMeta.sizeBytes || manifest.sizeBytes || 0),
+    documentVersion: Math.max(1, Number(fileMeta.documentVersion || manifest.documentVersion || 1)),
+    uploadedBy: fileMeta.uploadedBy || null,
+    uploadedByName: uploadedByName || "Team Member",
+    uploadedAt: fileMeta.uploadedAt || null,
+    status: manifest.status,
+    format: manifest.format,
+    renderer: manifest.renderer,
+    rendererVersion: manifest.rendererVersion,
+    slideCount: Number(manifest.slideCount || 0),
+    width: Number(manifest.width || 960),
+    height: Number(manifest.height || 540),
+    slides: (manifest.slides || []).map((s) => ({
+      slideNumber: s.slideNumber,
+      title: s.title || "",
+      hasNotes: Boolean(s.hasNotes),
+    })),
+    warnings: Array.isArray(manifest.warnings) ? manifest.warnings : [],
+    errorMessage: manifest.errorMessage || "",
+    generatedAt: manifest.generatedAt || null,
+  };
+};
+
+/**
+ * Authorized rendered slide asset reader (SVG slide image or PDF/image preview asset).
+ */
+const getSubmissionFilePreviewSlide = async (hackathonId, fileId, slideNumberParam, user) => {
+  const slideStr = String(slideNumberParam || "").trim();
+  const slideNum = Number.parseInt(slideStr, 10);
+  if (!Number.isInteger(slideNum) || slideNum < 1 || String(slideNum) !== slideStr) {
+    const err = new Error("Invalid slide number requested.");
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const { teamId, doc } = await findSubmissionFileDoc(hackathonId, fileId);
+  const { fileMeta } = await authorizeAndResolveFileMeta(hackathonId, teamId, doc, fileId, user);
+  const docVersion = Math.max(1, Number(fileMeta?.documentVersion || 1));
+  let manifest = await ensurePreviewManifestReady({ hackathonId, teamId, fileMeta });
+
+  if (manifest.status !== "ready") {
+    const err = new Error(
+      manifest.errorMessage || "Inline slide preview is unavailable for this presentation."
+    );
+    err.statusCode = 400;
+    throw err;
+  }
+
+  if (manifest.format === "image") {
+    if (slideNum !== 1) {
+      const err = new Error("Requested preview asset not found.");
+      err.statusCode = 404;
+      throw err;
+    }
+    const imgBuf = await readSubmissionFileBuffer(hackathonId, teamId, fileMeta.storedName);
+    if (!imgBuf) {
+      const err = new Error("Stored image content could not be located on the server.");
+      err.statusCode = 404;
+      throw err;
+    }
+    return {
+      buffer: imgBuf,
+      mimeType: fileMeta.mimeType || "image/png",
+      fileName: fileMeta.originalName || "image",
+      sha256: fileMeta.sha256 || "",
+    };
+  }
+
+  if (manifest.format === "pdf") {
+    if (slideNum !== 1) {
+      const err = new Error("Requested PDF preview asset not found.");
+      err.statusCode = 404;
+      throw err;
+    }
+    if (manifest.renderer === "libreoffice_pdf") {
+      let pdfBuf = await readPresentationPreviewAssetBuffer(
+        hackathonId,
+        teamId,
+        fileMeta.fileId,
+        docVersion,
+        "preview.pdf"
+      );
+      if (!pdfBuf) {
+        const origBuf = await readSubmissionFileBuffer(hackathonId, teamId, fileMeta.storedName);
+        if (!origBuf) {
+          const err = new Error("Stored file content could not be located on the server.");
+          err.statusCode = 404;
+          throw err;
+        }
+        manifest = await generateAndPersistPreviewForFile({
+          hackathonId,
+          teamId,
+          fileMeta,
+          buffer: origBuf,
+        });
+        pdfBuf = await readPresentationPreviewAssetBuffer(
+          hackathonId,
+          teamId,
+          fileMeta.fileId,
+          docVersion,
+          "preview.pdf"
+        );
+      }
+      if (!pdfBuf) {
+        const err = new Error("Converted PDF preview could not be located.");
+        err.statusCode = 404;
+        throw err;
+      }
+      return {
+        buffer: pdfBuf,
+        mimeType: "application/pdf",
+        fileName: `${(fileMeta.originalName || "presentation").replace(/\.[^/.]+$/, "")}.pdf`,
+        sha256: fileMeta.sha256 || "",
+      };
+    }
+
+    const nativePdfBuf = await readSubmissionFileBuffer(hackathonId, teamId, fileMeta.storedName);
+    if (!nativePdfBuf) {
+      const err = new Error("Stored PDF file could not be located on the server.");
+      err.statusCode = 404;
+      throw err;
+    }
+    return {
+      buffer: nativePdfBuf,
+      mimeType: "application/pdf",
+      fileName: fileMeta.originalName || "presentation.pdf",
+      sha256: fileMeta.sha256 || "",
+    };
+  }
+
+  if (slideNum > Number(manifest.slideCount || 0)) {
+    const err = new Error(`Slide ${slideNum} does not exist (total slides: ${manifest.slideCount}).`);
+    err.statusCode = 404;
+    throw err;
+  }
+
+  const assetName = `slide-${slideNum}.svg`;
+  let svgBuffer = await readPresentationPreviewAssetBuffer(
+    hackathonId,
+    teamId,
+    fileMeta.fileId,
+    docVersion,
+    assetName
+  );
+
+  if (!svgBuffer) {
+    const origBuf = await readSubmissionFileBuffer(hackathonId, teamId, fileMeta.storedName);
+    if (!origBuf) {
+      const err = new Error("Stored presentation file could not be located on the server.");
+      err.statusCode = 404;
+      throw err;
+    }
+    await generateAndPersistPreviewForFile({
+      hackathonId,
+      teamId,
+      fileMeta,
+      buffer: origBuf,
+    });
+    svgBuffer = await readPresentationPreviewAssetBuffer(
+      hackathonId,
+      teamId,
+      fileMeta.fileId,
+      docVersion,
+      assetName
+    );
+  }
+
+  if (!svgBuffer) {
+    const err = new Error("Rendered slide asset could not be located.");
+    err.statusCode = 404;
+    throw err;
+  }
+
+  return {
+    buffer: svgBuffer,
+    mimeType: "image/svg+xml; charset=utf-8",
+    fileName: assetName,
+    sha256: fileMeta.sha256 || "",
+  };
+};
 
 
 // =============================================
@@ -2320,6 +2847,8 @@ module.exports = {
   uploadSupportingDocument,
   removeSupportingDocument,
   getAuthorizedSubmissionFile,
+  getSubmissionFilePreviewManifest,
+  getSubmissionFilePreviewSlide,
   submitProject,
   getSubmission,
   getSubmissionHistory,

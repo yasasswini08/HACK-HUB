@@ -1021,6 +1021,7 @@ const finalizeRegistration = async (hackathonId, studentId) => {
       members: [studentId],
       formationMode: "manual",
       formedByAI: false,
+      isSoloTeam: true,
       createdBy: studentId,
       leader: studentId,
       status: "active",

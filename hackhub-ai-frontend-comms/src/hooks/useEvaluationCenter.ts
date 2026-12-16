@@ -1,6 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { evaluationCenterApi } from "@/api/evaluationCenter";
-import type { Round1RubricCriterionInput } from "@/types";
+import { evaluationCenterApi, type Round1RubricCriterionInput } from "@/api/evaluationCenter";
 
 export function useRubricTemplates() {
   return useQuery({
@@ -26,8 +25,8 @@ export function useConfigureRound1Rubric(hackathonId: string, roundId: string) {
     mutationFn: (payload: {
       evaluationDomain?: string;
       evaluationCriteria?: Round1RubricCriterionInput[];
-      scoringScale?: { min: number; max: number };
-      roundVisibility?: "public" | "participants_only" | "organizers_only";
+      scoringScale?: { min: number; max: number } | number;
+      roundVisibility?: "public" | "participants_only" | "organizers_only" | string;
       mentorshipEnabled?: boolean;
       exceptionRules?: Record<string, unknown>;
     }) => evaluationCenterApi.configureRound1Rubric(hackathonId, roundId, payload),

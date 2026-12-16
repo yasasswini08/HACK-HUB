@@ -64,7 +64,14 @@ const getTeamMemberUserIds = (team) => {
   const ids = [];
   if (team?.leader) ids.push(team.leader._id || team.leader);
   for (const m of team?.members || []) {
-    if (m.user) ids.push(m.user._id || m.user);
+    if (!m) continue;
+    if (typeof m === "object" && m.user) {
+      ids.push(m.user._id || m.user);
+    } else if (typeof m === "object" && m._id) {
+      ids.push(m._id);
+    } else {
+      ids.push(m);
+    }
   }
   return [...new Set(ids.filter(Boolean).map(String))];
 };
@@ -629,14 +636,18 @@ const generateQualificationPreview = async (hackathonId, roundId, organizerId, o
     // Mandatory criterion fail check on completed reports
     if (!eligibilityFailure && elig.requireMandatoryCriteriaPass !== false && rep?.status === "completed") {
       const roundCritMap = new Map((reviewRound.evaluationCriteria || []).map((c) => [c.key, c]));
+      const roundScaleMax =
+        typeof reviewRound.scoringScale === "number"
+          ? reviewRound.scoringScale
+          : Number(reviewRound.scoringScale?.max || 10);
       for (const cs of rep.criterionScores || []) {
         const def = roundCritMap.get(cs.key);
         if (def?.mandatory && def.passingScore > 0) {
-          const normalizedOut10 = cs.maxScore ? (cs.score / cs.maxScore) * (reviewRound.scoringScale?.max || 10) : cs.score;
+          const normalizedOut10 = cs.maxScore ? (cs.score / cs.maxScore) * roundScaleMax : cs.score;
           if (normalizedOut10 < def.passingScore) {
             eligibilityFailure = {
               category: "evaluation_weakness",
-              message: `Did not meet mandatory minimum on "${def.criterion}" (${Math.round(normalizedOut10 * 10) / 10}/${reviewRound.scoringScale?.max || 10} vs required ${def.passingScore}).`,
+              message: `Did not meet mandatory minimum on "${def.name || def.criterion || cs.key}" (${Math.round(normalizedOut10 * 10) / 10}/${roundScaleMax} vs required ${def.passingScore}).`,
             };
             break;
           }
@@ -648,7 +659,7 @@ const generateQualificationPreview = async (hackathonId, roundId, organizerId, o
       teamId: tid,
       teamName: team.teamName,
       teamNumber: team.teamNumber || 0,
-      projectTitle: sub?.title || roundSub?.projectTitle || "Untitled Project",
+      projectTitle: roundSub?.title || sub?.title || roundSub?.projectTitle || "Untitled Project",
       submissionId: sub?._id || null,
       aiReportId: rep?._id || null,
       report: rep,

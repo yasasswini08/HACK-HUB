@@ -230,19 +230,29 @@ class SubmissionExtractor:
                     break
 
                 slide_texts = []
+                title_shape = None
+                try:
+                    title_shape = slide.shapes.title
+                except Exception:
+                    title_shape = None
 
-                # Extract shapes (text boxes, titles, content placeholders)
+                # Extract shapes (text boxes, titles, content placeholders, tables)
                 for shape in slide.shapes:
                     if shape.has_text_frame:
-                        for paragraph in shape.text_frame.paragraphs:
+                        is_title_shape = False
+                        if title_shape is not None and shape == title_shape:
+                            is_title_shape = True
+                        elif (
+                            hasattr(shape, "placeholder_format")
+                            and shape.placeholder_format is not None
+                            and shape.placeholder_format.idx == 0
+                        ):
+                            is_title_shape = True
+
+                        for p_idx, paragraph in enumerate(shape.text_frame.paragraphs):
                             para_text = paragraph.text.strip()
                             if para_text:
-                                # Determine if this is a title
-                                is_title = hasattr(shape, "placeholder_format") and \
-                                           shape.placeholder_format is not None and \
-                                           shape.placeholder_format.idx in (0, 1)
-
-                                source = "slide_title" if is_title else "slide_body"
+                                source = "slide_title" if (is_title_shape and p_idx == 0) else "slide_body"
                                 result.passages.append(ExtractedPassage(
                                     text=para_text,
                                     source_type=source,
@@ -251,19 +261,19 @@ class SubmissionExtractor:
                                 ))
                                 slide_texts.append(para_text)
 
-                    # Extract table content
+                    # Extract table content preserving row groupings
                     if shape.has_table:
                         for row in shape.table.rows:
-                            for cell in row.cells:
-                                cell_text = cell.text.strip()
-                                if cell_text:
-                                    result.passages.append(ExtractedPassage(
-                                        text=cell_text,
-                                        source_type="table_cell",
-                                        slide_number=slide_num,
-                                        location_label=f"Slide {slide_num} (table)",
-                                    ))
-                                    slide_texts.append(cell_text)
+                            row_cells = [cell.text.strip() for cell in row.cells if cell.text.strip()]
+                            if row_cells:
+                                row_line = " | ".join(row_cells)
+                                result.passages.append(ExtractedPassage(
+                                    text=row_line,
+                                    source_type="table_cell",
+                                    slide_number=slide_num,
+                                    location_label=f"Slide {slide_num} (table)",
+                                ))
+                                slide_texts.append(row_line)
 
                 # Extract speaker notes
                 if slide.has_notes_slide and slide.notes_slide.notes_text_frame:

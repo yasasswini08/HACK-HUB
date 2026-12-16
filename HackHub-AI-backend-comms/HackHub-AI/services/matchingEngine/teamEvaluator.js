@@ -1,12 +1,13 @@
 // =============================================
 //      HackHub AI — Team Composition Evaluator
 // =============================================
-// Evaluates an entire proposed team's aggregate compatibility,
-// domain cohesion, aggregate skill coverage, role balance,
-// and team-size constraints.
+// Evaluates an entire proposed team's aggregate complementarity,
+// domain cohesion, skill coverage across pillars, role balance,
+// honest missing coverage, and Priority 1 vs Priority 2 strategy.
 // =============================================
 
 const { calculatePairCompatibility } = require("./pairwiseScorer");
+const { SPECIALIZED_PILLARS } = require("./normalizer");
 
 // Domain-specific Team Naming Prefixes
 const DOMAIN_NAME_TEMPLATES = {
@@ -24,22 +25,40 @@ const DOMAIN_NAME_TEMPLATES = {
   DevTools: ["DevTools Architecture", "Cloud Infrastructure Squad", "Platform Engineering Lab", "DevOps Core"],
   "Enterprise SaaS": ["Enterprise SaaS Architects", "SaaS Dynamics Team", "Cloud Solutions Squad", "Enterprise Core"],
   Mobile: ["Mobile Experience Lab", "Native Mobile Collective", "CrossPlatform App Team", "Mobile Nexus"],
+  "Web Development": ["Web Architecture Squad", "Full-Stack Web Builders", "Interactive Web Core", "Web Systems Team"],
 };
 
+const PILLAR_DISPLAY_LABELS = {
+  frontend: "Frontend / UI",
+  design: "UI/UX Design",
+  backend: "Backend / API",
+  database: "Database & Data Storage",
+  aiml: "AI / ML Engineering",
+  data: "Data Science & Analytics",
+  cloud_devops: "Cloud / DevOps",
+  mobile: "Mobile Development",
+  web3: "Web3 / Blockchain",
+};
+
+const FALLBACK_EXPLANATION =
+  "No strong complementary skill combination was available. These participants were grouped using the fallback matching strategy to avoid unnecessary solo teams.";
+
 /**
- * Evaluates an entire proposed team composition
+ * Evaluates an entire proposed team composition.
+ * Never claims skills none of the members possess.
  *
  * @param {Array<Object>} members - Array of normalized participant profiles
  * @param {number} minTeamSize - Hackathon minimum team size
  * @param {number} maxTeamSize - Hackathon maximum team size
  * @param {number} [teamIndex=1] - Sequential index for naming fallback
- * @returns {Object} Team-level score, rationale, explanations, and coverage analysis
+ * @returns {Object} Team-level score, strategy, rationale, and honest coverage analysis
  */
 function evaluateTeamComposition(members, minTeamSize = 2, maxTeamSize = 4, teamIndex = 1) {
   if (!Array.isArray(members) || members.length === 0) {
     return {
       overallScore: 0,
       isValid: false,
+      matchingStrategy: "none",
       reason: "Proposed team has no members",
     };
   }
@@ -51,12 +70,16 @@ function evaluateTeamComposition(members, minTeamSize = 2, maxTeamSize = 4, team
   const pairs = [];
   let pairScoreSum = 0;
   let minPairScore = 100;
+  let complementaryPairCount = 0;
 
   for (let i = 0; i < size; i++) {
     for (let j = i + 1; j < size; j++) {
       const pairResult = calculatePairCompatibility(members[i], members[j]);
       pairs.push(pairResult);
       pairScoreSum += pairResult.score;
+      if (pairResult.isComplementaryPair) {
+        complementaryPairCount += 1;
+      }
       if (pairResult.score < minPairScore) {
         minPairScore = pairResult.score;
       }
@@ -85,27 +108,27 @@ function evaluateTeamComposition(members, minTeamSize = 2, maxTeamSize = 4, team
   let sharedDomainExplanation = "";
 
   if (dominantDomain && maxDomainCount === size) {
-    // 100% Shared Domain
-    domainCohesionBonus = 10;
-    sharedDomainExplanation = `All ${size} members selected the "${dominantDomain}" domain as their top focus. Strong unified domain alignment.`;
-  } else if (dominantDomain && maxDomainCount >= Math.ceil(size / 2)) {
-    // Majority Domain
     domainCohesionBonus = 6;
-    sharedDomainExplanation = `Majority focus in "${dominantDomain}" (${maxDomainCount} of ${size} members). Team members share complementary project interest.`;
+    sharedDomainExplanation = `All ${size} members align on the "${dominantDomain}" domain.`;
+  } else if (dominantDomain && maxDomainCount >= Math.ceil(size / 2)) {
+    domainCohesionBonus = 4;
+    sharedDomainExplanation = `Majority focus in "${dominantDomain}" (${maxDomainCount} of ${size} members).`;
   } else if (dominantDomain) {
     domainCohesionBonus = 2;
-    sharedDomainExplanation = `Cross-domain composition centered around "${dominantDomain}". Useful for multi-disciplinary solutions.`;
+    sharedDomainExplanation = `Cross-domain collaboration spanning ${Object.keys(domainCounts).join(", ")}.`;
   } else {
     domainCohesionBonus = 0;
-    sharedDomainExplanation = "General software development domain. Ready for versatile hackathon challenge categories.";
+    sharedDomainExplanation = "No specific preferred domain selected; grouped based on team compatibility and capacity.";
   }
 
   // 3. Aggregate Skill Coverage Across Architectural Pillars
   const aggregatePillars = {
     frontend: 0,
+    design: 0,
     backend: 0,
     database: 0,
     aiml: 0,
+    data: 0,
     cloud_devops: 0,
     mobile: 0,
     web3: 0,
@@ -113,66 +136,94 @@ function evaluateTeamComposition(members, minTeamSize = 2, maxTeamSize = 4, team
 
   members.forEach((m) => {
     const pc = m.pillarCounts || {};
-    for (const [k, v] of Object.entries(pc)) {
-      if (aggregatePillars[k] !== undefined && v > 0) {
-        aggregatePillars[k] += v;
+    for (const k of SPECIALIZED_PILLARS) {
+      if ((pc[k] || 0) > 0) {
+        aggregatePillars[k] += pc[k];
       }
     }
   });
 
-  const coveredPillarNames = Object.keys(aggregatePillars).filter((k) => aggregatePillars[k] > 0);
+  const coveredPillarNames = SPECIALIZED_PILLARS.filter((k) => aggregatePillars[k] > 0);
   const distinctPillarsCount = coveredPillarNames.length;
+  const membersWithSpecializedSkills = members.filter((m) => m.hasSpecializedSkills).length;
 
   let coverageBonus = 0;
   if (distinctPillarsCount >= 4) {
-    coverageBonus = 10; // Comprehensive stack coverage
+    coverageBonus = 14;
   } else if (distinctPillarsCount === 3) {
-    coverageBonus = 7;
+    coverageBonus = 10;
   } else if (distinctPillarsCount === 2) {
-    coverageBonus = 3;
+    coverageBonus = 6;
+  } else if (distinctPillarsCount === 1 && size >= 2) {
+    coverageBonus = -4;
   } else {
-    // Only 1 pillar across all members: penalize redundancy
-    coverageBonus = -8;
+    coverageBonus = 0;
   }
 
-  // Missing Coverage Diagnostics
-  const missingCoverage = [];
-  if (aggregatePillars.frontend === 0) missingCoverage.push("Frontend / UI");
-  if (aggregatePillars.backend === 0) missingCoverage.push("Backend / API");
-  if (aggregatePillars.database === 0 && aggregatePillars.backend === 0) missingCoverage.push("Database & Data Storage");
+  // Priority 1 vs Priority 2 strategy classification
+  const distinctRoles = [
+    ...new Set(
+      members
+        .map((m) => m.primaryRole)
+        .filter((r) => r && r !== "Participant" && r !== "General Developer")
+    ),
+  ];
+  const isComplementaryTeam =
+    size >= 2 &&
+    (distinctPillarsCount >= 2 || complementaryPairCount >= 1) &&
+    membersWithSpecializedSkills >= 2;
 
-  // Warnings Diagnostic
+  const matchingStrategy = isComplementaryTeam ? "complementary" : "fallback";
+  const strategyLabel = isComplementaryTeam
+    ? "Priority 1: Skill-Complementary Match"
+    : "Priority 2: Intelligent Fallback Match";
+
+  // Honest Missing Coverage Diagnostics — never fabricate skills nobody holds
+  const missingCoverage = [];
+  if (aggregatePillars.frontend === 0 && aggregatePillars.design === 0 && aggregatePillars.mobile === 0) {
+    missingCoverage.push("Frontend / UI");
+  }
+  if (aggregatePillars.backend === 0) {
+    missingCoverage.push("Backend / API");
+  }
+  if (aggregatePillars.database === 0) {
+    missingCoverage.push("Database & Data Storage");
+  }
+
+  // Honest Profile Warnings
   const warnings = [];
   if (members.some((m) => (m.skills || []).length === 0)) {
-    warnings.push("One or more members have not declared technical skills on their profile.");
+    warnings.push("One or more members have not listed technical skills on their profile.");
   }
   if (members.some((m) => m.isInferredDomain)) {
     warnings.push("Preferred domain was derived from profile skills/interests for at least one member.");
   }
   if (members.every((m) => m.experienceLevel === "beginner")) {
-    warnings.push("All team members are beginners; extra mentor attention recommended.");
+    warnings.push("All team members are beginners; mentor support may help.");
   }
   if (!isSizeValid) {
     warnings.push(`Team size (${size}) does not satisfy hackathon configuration (${minTeamSize}-${maxTeamSize}).`);
   }
 
-  // 4. Role Balance & Member Contributions
+  // 4. Honest Member-by-Member Contribution Breakdown
   const memberSummaries = members.map((m) => {
-    return `${m.name} (${m.primaryRole}): contributes ${m.contribution.toLowerCase()}`;
+    const skillText = (m.skills || []).length > 0 ? m.skills.slice(0, 4).join(", ") : "no declared skills";
+    return `${m.name} (${m.primaryRole}): contributes ${m.contribution} [${skillText}]`;
   });
 
-  const complementarySkillsExplanation = `Role distribution: ${members
-    .map((m) => `${m.name} [${m.primaryRole}]`)
-    .join(", ")}. Covered pillars: ${coveredPillarNames.join(", ") || "General development"}.`;
+  const coveredLabels = coveredPillarNames.map((p) => PILLAR_DISPLAY_LABELS[p] || p);
+  const complementarySkillsExplanation = isComplementaryTeam
+    ? `${memberSummaries.join(". ")}. Combined capabilities: ${coveredLabels.join(", ")}.`
+    : `${FALLBACK_EXPLANATION} ${
+        coveredLabels.length > 0
+          ? `Available focus areas: ${coveredLabels.join(", ")}.`
+          : "Members have general or minimal declared technical skills."
+      }`;
 
   // 5. Final Team Compatibility Score (0 to 100)
-  // Balanced combination of average pair score + domain cohesion + coverage bonus
-  // with a small penalty if any individual pair is severely incompatible
   let calculatedScore = avgPairScore + domainCohesionBonus + coverageBonus;
-
-  // Penalize if an outlier pair exists
-  if (minPairScore < 30 && size > 2) {
-    calculatedScore -= 6;
+  if (minPairScore < 30 && size > 2 && isComplementaryTeam) {
+    calculatedScore -= 4;
   }
 
   const overallScore = Math.min(100, Math.max(10, Math.round(calculatedScore)));
@@ -180,25 +231,38 @@ function evaluateTeamComposition(members, minTeamSize = 2, maxTeamSize = 4, team
   // 6. Proposed Team Name Generation
   let teamName = "";
   const templates = DOMAIN_NAME_TEMPLATES[dominantDomain] || [];
-  if (templates.length > 0) {
+  if (templates.length > 0 && isComplementaryTeam) {
     const templateName = templates[(teamIndex - 1) % templates.length];
     teamName = `${templateName} (Team ${teamIndex})`;
   } else {
-    const firstNames = members.map((m) => m.name.split(" ")[0]).join(" & ");
+    const firstNames = members.map((m) => (m.name || "Member").split(" ")[0]).join(" & ");
     teamName = `AI Team ${teamIndex} (${firstNames})`;
   }
 
-  // Overall recommendation text
-  const rationale = [
-    sharedDomainExplanation,
-    complementarySkillsExplanation,
-    missingCoverage.length > 0 ? `Notice: Team lacks dedicated ${missingCoverage.join(", ")}.` : "Full stack coverage achieved.",
-  ]
-    .filter(Boolean)
-    .join(" ");
+  // Overall readable explanation (Priority 1 vs Priority 2)
+  const rationaleParts = [];
+  if (isComplementaryTeam) {
+    rationaleParts.push(memberSummaries.join("; ") + ".");
+    rationaleParts.push(`Together they cover ${coveredLabels.join(" + ")}.`);
+    if (sharedDomainExplanation) rationaleParts.push(sharedDomainExplanation);
+    if (missingCoverage.length > 0) {
+      rationaleParts.push(`Missing skill coverage: ${missingCoverage.join(", ")}.`);
+    } else {
+      rationaleParts.push("Core full-stack coverage achieved.");
+    }
+  } else {
+    rationaleParts.push(FALLBACK_EXPLANATION);
+    if (sharedDomainExplanation) rationaleParts.push(sharedDomainExplanation);
+    if (missingCoverage.length > 0) {
+      rationaleParts.push(`Missing skill coverage: ${missingCoverage.join(", ")}.`);
+    }
+  }
 
   return {
     overallScore,
+    matchingStrategy,
+    strategyLabel,
+    isComplementaryTeam,
     proposedTeamName: teamName,
     teamName,
     dominantDomain: dominantDomain || "General",
@@ -207,16 +271,20 @@ function evaluateTeamComposition(members, minTeamSize = 2, maxTeamSize = 4, team
     size,
     isSizeValid,
     coveredPillars: coveredPillarNames,
+    coveredPillarLabels: coveredLabels,
+    distinctRolesCount: distinctRoles.length,
     missingCoverage,
     warnings,
     sharedDomainExplanation,
     complementarySkillsExplanation,
     memberSummaries,
-    rationale,
+    rationale: rationaleParts.join(" "),
   };
 }
 
 module.exports = {
   DOMAIN_NAME_TEMPLATES,
+  PILLAR_DISPLAY_LABELS,
+  FALLBACK_EXPLANATION,
   evaluateTeamComposition,
 };

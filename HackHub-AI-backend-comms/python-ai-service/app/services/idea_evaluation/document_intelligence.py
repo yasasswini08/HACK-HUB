@@ -45,6 +45,10 @@ class StructuredSlide:
     speakerNotes: str = ""
     extractionConfidence: float = 0.0
     hasDiagrams: bool = False
+    headings: List[str] = field(default_factory=list)
+    tables: List[List[str]] = field(default_factory=list)
+    imageCount: int = 0
+    chartCount: int = 0
 
 
 @dataclass
@@ -122,9 +126,9 @@ class DocumentIntelligenceAgent:
         finally:
             shutil.rmtree(tmp_dir, ignore_errors=True)
 
-    def _inspect_pptx_visuals(self, pptx_bytes: bytes) -> Dict[int, str]:
+    def _inspect_pptx_visuals(self, pptx_bytes: bytes) -> Dict[int, Dict[str, Any]]:
         """Detect charts, diagrams, pictures, or tables per slide in PPTX."""
-        visuals: Dict[int, str] = {}
+        visuals: Dict[int, Dict[str, Any]] = {}
         try:
             from pptx import Presentation
             from pptx.enum.shapes import MSO_SHAPE_TYPE
@@ -151,7 +155,13 @@ class DocumentIntelligenceAgent:
                 if counts["diagrams"] >= 2:
                     parts.append(f"diagram layout ({counts['diagrams']} shapes)")
                 if parts:
-                    visuals[idx] = "Contains " + ", ".join(parts)
+                    visuals[idx] = {
+                        "summary": "Contains " + ", ".join(parts),
+                        "images": counts["images"],
+                        "charts": counts["charts"],
+                        "tables": counts["tables"],
+                        "diagrams": counts["diagrams"],
+                    }
         except Exception:
             pass
         return visuals
@@ -180,15 +190,26 @@ class DocumentIntelligenceAgent:
         pdf_bytes = submission_extractor._decode_bytes(submission, "pdf_bytes", "pdf_bytes_b64")
         visual_map = self._inspect_pptx_visuals(pptx_bytes) if pptx_bytes else {}
 
-        # Group passages cleanly by slide/page number preserving ordering
-        slide_buckets: Dict[int, Dict[str, List[str]]] = {}
+        # Group passages cleanly by slide/page number preserving ordering and headings/tables
+        slide_buckets: Dict[int, Dict[str, Any]] = {}
         general_passages: List[str] = []
 
         for p in ext.passages:
             if p.slide_number:
-                b = slide_buckets.setdefault(p.slide_number, {"text": [], "notes": []})
+                b = slide_buckets.setdefault(
+                    p.slide_number,
+                    {"headings": [], "text": [], "tables": [], "notes": []},
+                )
                 if p.source_type == "speaker_notes":
                     b["notes"].append(p.text)
+                elif p.source_type == "slide_title":
+                    b["headings"].append(p.text)
+                    b["text"].append(p.text)
+                elif p.source_type == "table_cell":
+                    row_cells = [c.strip() for c in p.text.split("|") if c.strip()]
+                    if row_cells:
+                        b["tables"].append(row_cells)
+                    b["text"].append(p.text)
                 else:
                     b["text"].append(p.text)
             else:
@@ -198,7 +219,8 @@ class DocumentIntelligenceAgent:
             for s_num in sorted(slide_buckets.keys()):
                 txt = "\n".join(slide_buckets[s_num]["text"]).strip()
                 notes = "\n".join(slide_buckets[s_num]["notes"]).strip()
-                vis = visual_map.get(s_num, "")
+                vis_info = visual_map.get(s_num) or {}
+                vis = vis_info.get("summary", "") if isinstance(vis_info, dict) else str(vis_info)
                 conf = 0.92 if len(txt) >= 35 else 0.7 if (txt or vis) else 0.25
                 res.slides.append(StructuredSlide(
                     slideNumber=s_num,
@@ -207,6 +229,10 @@ class DocumentIntelligenceAgent:
                     speakerNotes=notes,
                     extractionConfidence=conf,
                     hasDiagrams=bool(vis),
+                    headings=slide_buckets[s_num]["headings"],
+                    tables=slide_buckets[s_num]["tables"],
+                    imageCount=int(vis_info.get("images", 0)) if isinstance(vis_info, dict) else 0,
+                    chartCount=int(vis_info.get("charts", 0)) if isinstance(vis_info, dict) else 0,
                 ))
         elif res.formatType == "pdf" and pdf_bytes and len(ext.full_text.strip()) < 30:
             # Attempt OCR on scanned PDF when available
@@ -236,12 +262,18 @@ class DocumentIntelligenceAgent:
                 idx_counter += 1
                 slide_no = int(re.match(r"\d+", m.group(1)).group(0)) if m else idx_counter
                 body = ch_clean[m.end():].strip() if m else ch_clean
+                vis_info = visual_map.get(slide_no) or {}
+                vis = vis_info.get("summary", "") if isinstance(vis_info, dict) else str(vis_info)
+                first_line = body.splitlines()[0].strip() if body.splitlines() else ""
                 res.slides.append(StructuredSlide(
                     slideNumber=slide_no,
                     text=body,
-                    visualDescription=visual_map.get(slide_no, ""),
+                    visualDescription=vis,
                     extractionConfidence=0.88 if len(body) >= 30 else 0.55,
-                    hasDiagrams=bool(visual_map.get(slide_no)),
+                    hasDiagrams=bool(vis),
+                    headings=[first_line] if first_line and len(first_line.split()) <= 12 else [],
+                    imageCount=int(vis_info.get("images", 0)) if isinstance(vis_info, dict) else 0,
+                    chartCount=int(vis_info.get("charts", 0)) if isinstance(vis_info, dict) else 0,
                 ))
 
         if general_passages and not res.slides:
@@ -258,11 +290,18 @@ class DocumentIntelligenceAgent:
             )
         res.fullText = combined_text
 
-        # Identify which of the 7 expected topics lack coverage
-        lower_full = combined_text.lower()
-        for topic, kws in EXPECTED_TOPIC_KEYWORDS.items():
-            if not any(kw in lower_full for kw in kws):
-                res.missingSections.append(topic)
+        # Semantically verify which of the 7 required presentation topics are genuinely missing/incomplete
+        from app.services.idea_evaluation.requirement_analyzer import requirement_semantic_analyzer
+
+        sem = requirement_semantic_analyzer.analyze(
+            slides=res.slides,
+            full_text=combined_text,
+            problem_statement=None,
+            document_status="processed" if combined_text else "failed",
+        )
+        for req_item in sem["presentationCompleteness"]["requirements"]:
+            if req_item["presenceStatus"] == "Missing" or req_item["completeness"] == "insufficient":
+                res.missingSections.append(req_item["label"])
 
         # Document extraction quality & status
         if ext.extraction_errors and not slide_buckets:

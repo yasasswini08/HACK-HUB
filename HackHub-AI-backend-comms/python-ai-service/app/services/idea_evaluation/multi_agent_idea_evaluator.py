@@ -1,39 +1,49 @@
 """
-HackHub AI — Multi-Agent Round 1 Idea Evaluation Pipeline (Sections 5, 6, 7, 10)
+HackHub AI — Multi-Agent Round 1 Idea Evaluation Pipeline (Stages 1–9)
 
-Implements the 8 specialized evaluation agents inside the existing Python FastAPI AI service:
-  Agent 1: ProblemAnalyzerAgent        -> Problem clarity, relevance, significance, target context
-  Agent 2: InnovationAnalyzerAgent     -> Novelty, differentiation (evidence-verified, not claim-only)
-  Agent 3: TechnicalFeasibilityAgent   -> Architecture, feasibility, stack, design, problem match
-  Agent 4: SolutionQualityAgent        -> Completeness, usability, logical flow, functional approach
-  Agent 5: ImpactAnalyzerAgent         -> Target users, expected impact, scalability, practical value
-  Agent 6: DomainExpertAgent           -> Full-stack Development | Frontend Development | Model Development
-  Agent 7: EvidenceValidatorAgent      -> Slide/page citation verification & anti-hallucination check
-  Agent 8: EvaluationConsensusAgent    -> Rubric normalization (0-10 -> 0-100 deterministic), disagreement,
-                                          measurable confidence calculation, exception routing & report.
+Implements 7 specialized evaluation agents operating over a shared evaluation
+context (exact assigned problem statement, structured slide content, 7-requirement
+semantic mapping, configured rubric, and hackathon domain):
+
+  Agent 1: Document Intelligence Agent
+  Agent 2: Problem Understanding Agent
+  Agent 3: Innovation Analyzer
+  Agent 4: Technical Feasibility Agent
+  Agent 5: Solution Quality Agent
+  Agent 6: Impact Analyzer
+  Agent 7: Consensus & Evidence Verification Agent
+
+Every score is derived strictly from the configured rubric weights using validated
+evidence from the actual extracted presentation — never from heading presence or
+tech buzzwords alone, and never fabricating content on extraction failures.
 """
+import asyncio
+import json
+import logging
 import re
 import time
-import logging
 from dataclasses import dataclass, field, asdict
-from typing import List, Dict, Any, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from app.services.idea_evaluation.document_intelligence import (
-    document_intelligence_agent,
     DocumentIntelligenceResult,
     StructuredSlide,
+    document_intelligence_agent,
+)
+from app.services.idea_evaluation.requirement_analyzer import (
+    SEVEN_REQUIREMENTS,
+    requirement_semantic_analyzer,
 )
 from app.services.idea_evaluation.rubric_scorer import (
-    get_domain_rubric_template,
-    validate_rubric_weights,
     compute_deterministic_normalized_score,
+    get_domain_rubric_template,
 )
 from app.services.llm_provider import llm_provider
 
 logger = logging.getLogger("hackhub.round1_multi_agent")
 
-MODEL_VERSION_DEFAULT = "hackhub-round1-8agent-v1.0"
-PROMPT_VERSION_DEFAULT = "round1-8agent-prompt-v1.0"
+MODEL_VERSION_DEFAULT = "hackhub-round1-7req-v2.0"
+PROMPT_VERSION_DEFAULT = "round1-7req-prompt-v2.0"
 
 
 @dataclass
@@ -57,324 +67,408 @@ class AgentAssessment:
     rawConfidence: float = 0.7
 
 
-# ── Keyword & Evidence Match Helpers ────────────────────────────────
+def _clamp10(val: float) -> float:
+    return round(min(10.0, max(0.0, float(val))), 2)
 
-def _find_best_evidence(
+
+def _evidence_for_slides(
     slides: List[StructuredSlide],
-    keywords: List[str],
+    slide_numbers: List[int],
+    fallback_excerpt: str = "",
     max_items: int = 2,
 ) -> List[SlideEvidence]:
-    hits: List[Tuple[int, StructuredSlide, str]] = []
-    for slide in slides:
-        txt = f"{slide.text} {slide.speakerNotes}".strip()
-        if not txt:
+    by_num = {s.slideNumber: s for s in slides}
+    out: List[SlideEvidence] = []
+    for num in slide_numbers[:max_items]:
+        sl = by_num.get(num)
+        if not sl:
             continue
-        low = txt.lower()
-        score = sum(1 for kw in keywords if kw in low)
-        if score > 0:
-            # Extract most relevant sentence containing keyword
-            sentences = re.split(r"(?<=[.!?])\s+|\n+", txt)
-            best_sent = sentences[0]
-            for s in sentences:
-                s_low = s.lower()
-                if any(kw in s_low for kw in keywords):
-                    best_sent = s.strip()
-                    break
-            hits.append((score, slide, best_sent[:220]))
-    hits.sort(key=lambda x: x[0], reverse=True)
-    return [
-        SlideEvidence(slideNumber=h[1].slideNumber, excerpt=h[2], verified=True)
-        for h in hits[:max_items]
-        if h[2]
-    ]
+        raw = f"{sl.text} {sl.speakerNotes}".strip()
+        snippet = (raw or fallback_excerpt).replace("\n", " ").strip()[:220]
+        if snippet:
+            out.append(SlideEvidence(slideNumber=num, excerpt=snippet, verified=True))
+    return out
 
 
-def _clamp10(val: float) -> float:
-    return round(min(10.0, max(0.0, val)), 2)
-
-
-# ── Agents 1–5: Core Functional Evaluators ───────────────────────────
+# ── Specialized Agents 2–6 (operating on Stage 1–6 Shared Context) ───────────
 
 class ProblemAnalyzerAgent:
-    KEYWORDS = ["problem", "challenge", "pain", "issue", "gap", "why", "delay", "cost", "lack", "manual", "error", "slow"]
+    """Agent 2 — Evaluates Problem Statement clarity and exact Assigned Problem Alignment."""
 
-    def analyze(self, doc: DocumentIntelligenceResult, problem_statement: Optional[Dict[str, Any]]) -> AgentAssessment:
-        slides = doc.slides
-        ev = _find_best_evidence(slides, self.KEYWORDS)
-        txt = doc.fullText.lower()
+    def analyze(
+        self,
+        doc: DocumentIntelligenceResult,
+        semantic: Dict[str, Any],
+        problem_statement: Optional[Dict[str, Any]],
+    ) -> AgentAssessment:
+        req = semantic["sevenRequirements"]["problem_statement"]
+        alignment = semantic["problemAlignment"]
+        ev = _evidence_for_slides(doc.slides, req["slideReferences"], req["extractedExplanation"])
 
-        kw_hits = sum(1 for kw in self.KEYWORDS if kw in txt)
-        has_numbers = bool(re.search(r"\b\d+%|\b\d+\s*(hours?|mins?|days?|users?|patients?|farmers?|ms)\b", txt))
-        has_target = any(w in txt for w in ["user", "student", "hospital", "farmer", "developer", "customer", "citizen"])
+        strengths: List[str] = []
+        weaknesses: List[str] = []
+        missing: List[str] = list(req["missingInformation"])
+        suggestions: List[str] = []
 
-        score = 3.0 + min(3.5, kw_hits * 0.75) + (1.5 if has_numbers else 0.0) + (1.2 if has_target else 0.0)
-        if not ev:
-            score = min(score, 4.0)
-
-        strengths = []
-        weaknesses = []
-        missing = []
-        suggestions = []
-
-        if ev:
-            strengths.append(f"Problem framing identified in Slide {ev[0].slideNumber}: \"{ev[0].excerpt[:100]}\".")
+        if alignment["hasAssignedProblem"] and alignment["unrelatedProposalDetected"]:
+            score = min(2.5, max(0.5, alignment["relevanceScore"] * 9.0))
+            weaknesses.append(
+                f"Submitted proposal does not address the team's assigned problem statement ('{alignment['assignedProblemTitle']}')."
+            )
+            weaknesses.extend(alignment["alignmentGaps"][:2])
+            suggestions.append(
+                f"Re-align problem framing and solution scope directly with '{alignment['assignedProblemTitle']}' objectives and constraints."
+            )
+            reason = (
+                f"Proposal flagged as unrelated to assigned problem ('{alignment['assignedProblemTitle']}'); "
+                f"semantic overlap {int(alignment['relevanceScore'] * 100)}%."
+            )
+            conf = 0.88
+        elif req["presenceStatus"] == "Missing":
+            score = 1.5
+            weaknesses.append("Problem Statement content could not be found in presentation slides.")
+            suggestions.append("Dedicate a clear slide explaining the target problem, affected users, and baseline constraints.")
+            reason = "Problem Statement is missing from extracted presentation content."
+            conf = 0.78
+        elif req["completeness"] == "insufficient":
+            score = 2.6
+            weaknesses.append("Problem Statement heading appears, but actual explanation is vague or placeholder-only.")
+            suggestions.append("Replace generic heading placeholders with concrete problem context, constraints, and failure modes.")
+            reason = "Problem Statement heading exists without substantive explanation."
+            conf = 0.8
         else:
-            weaknesses.append("Problem statement evidence was not clearly identifiable in the uploaded slides.")
-            missing.append("Explicit problem formulation slide detailing user pain points")
-            suggestions.append("Add a dedicated Problem Statement slide quantifying who faces the problem and why current options fail.")
+            comp = float(req["completenessScore"])
+            rel = float(alignment["relevanceScore"]) if alignment["hasAssignedProblem"] else 0.78
+            corr_factor = 1.0 if req["qualityChecks"]["correctness"]["status"] == "sound" else 0.65
+            score = 1.5 + (4.2 * comp + 4.3 * rel) * corr_factor
+            if alignment.get("misunderstoodProblemDetected"):
+                score = min(score, 5.2)
+                weaknesses.extend(alignment["alignmentGaps"][:2])
+                suggestions.append("Explicitly address the stated constraints and acceptance criteria of your assigned problem.")
+            if alignment.get("alignmentStrengths"):
+                strengths.extend(alignment["alignmentStrengths"][:2])
+            if ev:
+                strengths.append(f"Problem framing evidenced on Slide {ev[0].slideNumber}: \"{ev[0].excerpt[:95]}\".")
+            weaknesses.extend(req["specificFindings"][:2])
+            if missing:
+                suggestions.append(missing[0])
+            reason = (
+                f"Problem Statement status: {req['presenceStatus']} ({req['completeness']}); "
+                f"assigned problem alignment: {alignment['overallRelevance']}."
+            )
+            conf = 0.88 if ev and alignment["hasAssignedProblem"] else 0.72
 
-        if has_numbers:
-            strengths.append("Includes quantitative problem indicators or measurable operational pain points.")
-        else:
-            suggestions.append("Strengthen problem urgency with concrete baseline metrics (time/cost/error rate).")
-
-        reason = (
-            f"Evaluated problem clarity, relevance, and target definition ({len(ev)} supporting slide passage(s) found)."
-            if ev
-            else "Insufficient explicit problem framing found in extracted slide text."
-        )
         return AgentAssessment(
-            agentName="Agent 1 — Problem Analyzer",
+            agentName="Agent 2 — Problem Understanding Agent",
             focusArea="problem_understanding",
             scoreOutOf10=_clamp10(score),
             reason=reason,
-            strengths=strengths,
-            weaknesses=weaknesses,
-            missingInfo=missing,
-            suggestions=suggestions,
+            strengths=list(dict.fromkeys(strengths)),
+            weaknesses=list(dict.fromkeys(weaknesses)),
+            missingInfo=list(dict.fromkeys(missing)),
+            suggestions=list(dict.fromkeys(suggestions)),
             evidence=ev,
-            rawConfidence=0.88 if ev and has_target else 0.65 if ev else 0.45,
+            rawConfidence=conf,
         )
 
 
 class InnovationAnalyzerAgent:
-    MECHANISM_KEYWORDS = ["novel", "unique", "different", "unlike", "hybrid", "real-time", "automated", "custom", "pipeline", "algorithm", "graph", "zero-shot", "edge"]
-    BUZZWORDS_ONLY = ["revolutionary", "world first", "best ever", "100% accurate", "ai powered", "blockchain"]
+    """Agent 3 — Evaluates Innovation & Uniqueness mechanisms vs hype claims."""
 
-    def analyze(self, doc: DocumentIntelligenceResult) -> AgentAssessment:
-        slides = doc.slides
-        ev = _find_best_evidence(slides, self.MECHANISM_KEYWORDS)
-        txt = doc.fullText.lower()
+    def analyze(self, doc: DocumentIntelligenceResult, semantic: Dict[str, Any]) -> AgentAssessment:
+        req = semantic["sevenRequirements"]["innovation_uniqueness"]
+        alignment = semantic["problemAlignment"]
+        consistency = semantic["crossRequirementConsistency"]
+        ev = _evidence_for_slides(doc.slides, req["slideReferences"], req["extractedExplanation"])
 
-        mech_hits = sum(1 for kw in self.MECHANISM_KEYWORDS if kw in txt)
-        has_comparison = any(w in txt for w in ["existing", "traditional", "baseline", "competitor", "versus", "vs.", "compared to", "limitation of"])
-        buzz_only = any(b in txt for b in self.BUZZWORDS_ONLY) and mech_hits < 3 and not has_comparison
+        strengths, weaknesses, suggestions = [], [], []
+        missing = list(req["missingInformation"])
 
-        score = 3.0 + min(3.8, mech_hits * 0.7) + (2.0 if has_comparison else 0.0)
-        if buzz_only:
-            score = min(score, 5.2)
+        innov_contrs = [
+            c for c in consistency["contradictions"]
+            if "innovation_uniqueness" in c.get("affectedRequirements", [])
+        ]
 
-        strengths, weaknesses, missing, suggestions = [], [], [], []
-        if ev:
-            strengths.append(f"Differentiation mechanism referenced in Slide {ev[0].slideNumber}: \"{ev[0].excerpt[:100]}\".")
-        if has_comparison:
-            strengths.append("Compares proposed approach against existing baselines or workflows.")
+        if req["presenceStatus"] == "Missing":
+            score = 2.0
+            weaknesses.append("Innovation & Uniqueness explanation is missing from the slides.")
+            suggestions.append("Explain concretely how your approach improves upon existing baselines or workflows.")
+            reason = "No verifiable innovation or differentiation section identified."
+            conf = 0.74
+        elif req["completeness"] == "insufficient":
+            score = 2.8
+            weaknesses.append("Innovation heading found without substantive differentiation or mechanism details.")
+            suggestions.append("Detail the specific workflow, data, or architectural advantage instead of buzzwords.")
+            reason = "Innovation heading lacks supporting mechanism explanation."
+            conf = 0.78
         else:
-            weaknesses.append("Lacks explicit comparison showing how the solution improves over existing alternatives.")
-            suggestions.append("Include a brief comparison matrix highlighting concrete technical differentiators over existing tools.")
-        if buzz_only:
-            weaknesses.append("Relies on high-level novelty claims without detailed algorithmic or architectural differentiation.")
-            missing.append("Technical mechanism substantiating claimed uniqueness")
+            comp = float(req["completenessScore"])
+            corr = req["qualityChecks"]["correctness"]["status"]
+            rel = float(req["qualityChecks"]["relevance"]["score"]) if alignment["hasAssignedProblem"] else 0.75
+            score = 2.4 + comp * 5.2 + rel * 2.2
+            if corr != "sound":
+                score = min(score, 4.8)
+                weaknesses.append(req["qualityChecks"]["correctness"]["detail"])
+                suggestions.append("Replace generic novelty adjectives with measurable comparisons against existing solutions.")
+            if innov_contrs:
+                score = max(1.5, score - 2.2)
+                weaknesses.extend(c["explanation"] for c in innov_contrs)
+            if ev and not weaknesses:
+                strengths.append(f"Differentiation mechanism documented on Slide {ev[0].slideNumber}: \"{ev[0].excerpt[:95]}\".")
+            elif ev and comp >= 0.7:
+                strengths.append(f"Innovation details found on Slide {ev[0].slideNumber}.")
+            if missing and not suggestions:
+                suggestions.append(missing[0])
+            reason = (
+                f"Innovation status: {req['presenceStatus']} ({req['completeness']}); "
+                f"correctness={corr}."
+            )
+            conf = 0.84 if ev and corr == "sound" else 0.68
 
-        reason = (
-            "Novelty and differentiation assessed from concrete mechanism evidence rather than unverified claims."
-        )
         return AgentAssessment(
-            agentName="Agent 2 — Innovation Analyzer",
+            agentName="Agent 3 — Innovation Analyzer",
             focusArea="innovation",
             scoreOutOf10=_clamp10(score),
             reason=reason,
-            strengths=strengths,
-            weaknesses=weaknesses,
-            missingInfo=missing,
-            suggestions=suggestions,
+            strengths=list(dict.fromkeys(strengths)),
+            weaknesses=list(dict.fromkeys(weaknesses)),
+            missingInfo=list(dict.fromkeys(missing)),
+            suggestions=list(dict.fromkeys(suggestions)),
             evidence=ev,
-            rawConfidence=0.85 if ev and has_comparison else 0.65 if ev else 0.45,
+            rawConfidence=conf,
         )
 
 
 class TechnicalFeasibilityAgent:
-    KEYWORDS = ["architecture", "api", "database", "backend", "frontend", "model", "algorithm", "latency", "docker", "fastapi", "react", "node", "python", "mongo", "postgres", "pytorch", "security", "scale"]
+    """Agent 4 — Evaluates Technical Approach, Technology Stack & Practical Feasibility."""
 
-    def analyze(self, doc: DocumentIntelligenceResult) -> AgentAssessment:
-        slides = doc.slides
-        ev = _find_best_evidence(slides, self.KEYWORDS)
-        txt = doc.fullText.lower()
+    def analyze(
+        self,
+        doc: DocumentIntelligenceResult,
+        semantic: Dict[str, Any],
+        domain: str,
+    ) -> AgentAssessment:
+        tech_req = semantic["sevenRequirements"]["technical_approach"]
+        stack_req = semantic["sevenRequirements"]["technology_stack"]
+        feas = semantic["technicalFeasibility"]
+        consistency = semantic["crossRequirementConsistency"]
 
-        tech_hits = sum(1 for kw in self.KEYWORDS if kw in txt)
-        has_diagrams = any(s.hasDiagrams for s in slides)
-        has_stack = "Technology Stack" not in doc.missingSections
+        combined_slides = sorted(set(tech_req["slideReferences"] + stack_req["slideReferences"]))
+        ev = _evidence_for_slides(
+            doc.slides,
+            combined_slides,
+            f"{tech_req['extractedExplanation']} {stack_req['extractedExplanation']}",
+        )
 
-        score = 2.8 + min(4.2, tech_hits * 0.55) + (1.4 if has_stack else 0.0) + (1.0 if has_diagrams else 0.0)
-        if not ev:
-            score = min(score, 3.8)
+        strengths: List[str] = []
+        weaknesses: List[str] = []
+        missing: List[str] = list(dict.fromkeys([*tech_req["missingInformation"], *stack_req["missingInformation"]]))
+        suggestions: List[str] = []
 
-        strengths, weaknesses, missing, suggestions = [], [], [], []
-        if ev:
-            strengths.append(f"Technical components described in Slide {ev[0].slideNumber}: \"{ev[0].excerpt[:100]}\".")
-        if has_diagrams:
-            strengths.append("Presentation includes visual architecture/diagram shapes supporting technical clarity.")
-        if not has_stack:
-            weaknesses.append("Technology stack details were not explicitly specified in extracted slide text.")
-            missing.append("Explicit technology stack (frameworks, storage, runtime, APIs)")
-            suggestions.append("Document exact frameworks, data store, and deployment components in a system architecture slide.")
-        elif tech_hits < 3:
-            weaknesses.append("Limited system design depth around APIs, data flow, or failure constraints.")
-            suggestions.append("Add component data-flow and constraint handling (auth, latency, error recovery).")
+        tech_contrs = [
+            c for c in consistency["contradictions"]
+            if "technical_approach" in c.get("affectedRequirements", [])
+            or "technology_stack" in c.get("affectedRequirements", [])
+        ]
+
+        verdict = feas["verdict"]
+        base_feas = float(feas["feasibilityScore"])
+
+        if verdict == "Technically infeasible":
+            score = min(2.4, max(0.5, base_feas * 10.0))
+            weaknesses.extend(feas["majorRisks"][:3])
+            suggestions.append("Resolve physical/architectural impossibilities and align stack capabilities with realistic latency and runtime limits.")
+        elif verdict == "Not sufficiently justified":
+            score = 2.6
+            weaknesses.extend(feas["majorRisks"][:2])
+            suggestions.append("Provide system component architecture, data flow, and justified technology stack choices.")
+        else:
+            tech_comp = float(tech_req["completenessScore"])
+            stack_comp = float(stack_req["completenessScore"])
+            score = 1.8 + base_feas * 5.0 + tech_comp * 1.8 + stack_comp * 1.4
+            if tech_contrs:
+                score = min(score, 4.8)
+                weaknesses.extend(c["explanation"] for c in tech_contrs[:2])
+                suggestions.append("Resolve inconsistencies between architecture claims and the chosen technology stack.")
+            if any(s.hasDiagrams for s in doc.slides):
+                strengths.append("Includes visual architecture diagrams or tables supporting implementation clarity.")
+            if feas["detectedTechnologies"]:
+                strengths.append(f"Concrete stack identified: {', '.join(feas['detectedTechnologies'][:6])}.")
+            if ev:
+                strengths.append(f"Technical architecture evidenced on Slide {ev[0].slideNumber}.")
+            weaknesses.extend(tech_req["specificFindings"][:2] + stack_req["specificFindings"][:2])
+            if feas["majorRisks"]:
+                weaknesses.extend(feas["majorRisks"][:2])
+            if missing and not suggestions:
+                suggestions.append(missing[0])
+
+        # Domain check integration
+        d_lower = (domain or "").lower()
+        txt_low = doc.fullText.lower()
+        if "model" in d_lower and not any(w in txt_low for w in ["dataset", "train", "validation", "accuracy", "f1", "rmse", "auc", "model"]):
+            weaknesses.append("Model Development domain expects explicit dataset, baseline, and validation metrics.")
+            missing.append("Model training dataset & validation metric specification")
+            score = min(score, 6.0)
+
+        reason = (
+            f"Feasibility assessed as '{verdict}' ({domain}); "
+            f"Technical Approach={tech_req['presenceStatus']}, Tech Stack={stack_req['presenceStatus']}."
+        )
+        conf = 0.88 if ev and not tech_contrs else 0.72 if ev else 0.48
 
         return AgentAssessment(
-            agentName="Agent 3 — Technical Feasibility Analyzer",
+            agentName="Agent 4 — Technical Feasibility Agent",
             focusArea="technical_feasibility",
             scoreOutOf10=_clamp10(score),
-            reason=f"Evaluated technical plausibility, stack suitability, and system design ({tech_hits} technical indicators verified).",
-            strengths=strengths,
-            weaknesses=weaknesses,
-            missingInfo=missing,
-            suggestions=suggestions,
+            reason=reason,
+            strengths=list(dict.fromkeys(strengths)),
+            weaknesses=list(dict.fromkeys(weaknesses)),
+            missingInfo=list(dict.fromkeys(missing)),
+            suggestions=list(dict.fromkeys(suggestions)),
             evidence=ev,
-            rawConfidence=0.88 if ev and tech_hits >= 3 else 0.62 if ev else 0.4,
+            rawConfidence=conf,
         )
 
 
 class SolutionQualityAgent:
-    KEYWORDS = ["solution", "workflow", "feature", "step", "dashboard", "portal", "user flow", "automate", "interface", "detect", "monitor"]
+    """Agent 5 — Evaluates Proposed Solution completeness, workflow & problem-solution fit."""
 
-    def analyze(self, doc: DocumentIntelligenceResult) -> AgentAssessment:
-        slides = doc.slides
-        ev = _find_best_evidence(slides, self.KEYWORDS)
-        txt = doc.fullText.lower()
+    def analyze(self, doc: DocumentIntelligenceResult, semantic: Dict[str, Any]) -> AgentAssessment:
+        req = semantic["sevenRequirements"]["proposed_solution"]
+        alignment = semantic["problemAlignment"]
+        consistency = semantic["crossRequirementConsistency"]
+        ev = _evidence_for_slides(doc.slides, req["slideReferences"], req["extractedExplanation"])
 
-        sol_hits = sum(1 for kw in self.KEYWORDS if kw in txt)
-        flow_present = any(w in txt for w in ["step 1", "workflow", "user flow", "end-to-end", "input", "output", "screen"])
+        strengths, weaknesses, suggestions = [], [], []
+        missing = list(req["missingInformation"])
 
-        score = 3.0 + min(4.0, sol_hits * 0.7) + (1.8 if flow_present else 0.0) + (0.6 if len(slides) >= 3 else 0.0)
-        if not ev:
-            score = min(score, 4.0)
+        sol_contrs = [
+            c for c in consistency["contradictions"]
+            if "proposed_solution" in c.get("affectedRequirements", [])
+        ]
 
-        strengths, weaknesses, missing, suggestions = [], [], [], []
-        if ev:
-            strengths.append(f"Proposed solution described in Slide {ev[0].slideNumber}: \"{ev[0].excerpt[:100]}\".")
-        if flow_present:
-            strengths.append("Outlines coherent end-to-end user or system workflow.")
+        if req["presenceStatus"] == "Missing":
+            score = 1.6
+            weaknesses.append("Proposed Solution description is missing from presentation slides.")
+            suggestions.append("Describe your proposed solution, core features, and how users interact end-to-end.")
+            reason = "Proposed Solution section is missing."
+            conf = 0.78
+        elif req["completeness"] == "insufficient":
+            score = 2.6
+            weaknesses.append("Proposed Solution heading exists without concrete workflow or feature explanation.")
+            suggestions.append("Detail concrete product features and how they solve the stated bottlenecks.")
+            reason = "Proposed Solution heading is hollow or placeholder-only."
+            conf = 0.8
         else:
-            weaknesses.append("Step-by-step user flow or functional completeness could be articulated more clearly.")
-            suggestions.append("Walk judges through a concrete user journey from input to output.")
+            comp = float(req["completenessScore"])
+            rel = float(alignment["relevanceScore"]) if alignment["hasAssignedProblem"] else 0.78
+            # Relevance impacts whether the proposed solution actually solves the team's problem
+            if alignment["hasAssignedProblem"] and alignment["unrelatedProposalDetected"]:
+                score = min(3.2, 1.5 + comp * 2.0)
+                weaknesses.append(f"Solution is well-formed on its own topic but does not address '{alignment['assignedProblemTitle']}'.")
+                suggestions.append("Ensure proposed features directly resolve the assigned hackathon problem requirements.")
+            else:
+                score = 2.0 + comp * 4.5 + rel * 3.2
+            if sol_contrs:
+                score = max(1.8, score - 1.8)
+                weaknesses.extend(c["explanation"] for c in sol_contrs[:2])
+            if ev and score >= 5.0:
+                strengths.append(f"Proposed solution workflow detailed on Slide {ev[0].slideNumber}: \"{ev[0].excerpt[:95]}\".")
+            if missing and not suggestions:
+                suggestions.append(missing[0])
+            reason = (
+                f"Proposed Solution status: {req['presenceStatus']} ({req['completeness']}); "
+                f"problem relevance={alignment['overallRelevance']}."
+            )
+            conf = 0.85 if ev else 0.55
 
         return AgentAssessment(
-            agentName="Agent 4 — Solution Quality Analyzer",
+            agentName="Agent 5 — Solution Quality Agent",
             focusArea="solution_quality",
             scoreOutOf10=_clamp10(score),
-            reason="Assessed solution completeness, functional coherence, usability, and problem-solution fit.",
-            strengths=strengths,
-            weaknesses=weaknesses,
-            missingInfo=missing,
-            suggestions=suggestions,
+            reason=reason,
+            strengths=list(dict.fromkeys(strengths)),
+            weaknesses=list(dict.fromkeys(weaknesses)),
+            missingInfo=list(dict.fromkeys(missing)),
+            suggestions=list(dict.fromkeys(suggestions)),
             evidence=ev,
-            rawConfidence=0.84 if ev and flow_present else 0.64 if ev else 0.45,
+            rawConfidence=conf,
         )
 
 
 class ImpactAnalyzerAgent:
-    KEYWORDS = ["impact", "benefit", "save", "reduce", "improve", "scale", "adoption", "roi", "outcome", "community", "clinical", "efficiency", "revenue"]
+    """Agent 6 — Evaluates Target Users / Impact and Expected Outcome deliverables."""
 
-    def analyze(self, doc: DocumentIntelligenceResult) -> AgentAssessment:
-        slides = doc.slides
-        ev = _find_best_evidence(slides, self.KEYWORDS)
-        txt = doc.fullText.lower()
+    def analyze(self, doc: DocumentIntelligenceResult, semantic: Dict[str, Any]) -> AgentAssessment:
+        impact_req = semantic["sevenRequirements"]["target_users_impact"]
+        outcome_req = semantic["sevenRequirements"]["expected_outcome"]
+        alignment = semantic["problemAlignment"]
 
-        imp_hits = sum(1 for kw in self.KEYWORDS if kw in txt)
-        has_metrics = bool(re.search(r"\b\d+[%x]|\b(reduce|increase|faster|savings?)\b", txt))
+        combined_slides = sorted(set(impact_req["slideReferences"] + outcome_req["slideReferences"]))
+        ev = _evidence_for_slides(
+            doc.slides,
+            combined_slides,
+            f"{impact_req['extractedExplanation']} {outcome_req['extractedExplanation']}",
+        )
 
-        score = 3.0 + min(4.0, imp_hits * 0.75) + (1.8 if has_metrics else 0.0)
-        if not ev:
-            score = min(score, 4.2)
+        strengths, weaknesses, suggestions = [], [], []
+        missing = list(dict.fromkeys([*impact_req["missingInformation"], *outcome_req["missingInformation"]]))
 
-        strengths, weaknesses, missing, suggestions = [], [], [], []
-        if ev:
-            strengths.append(f"Impact and expected value cited in Slide {ev[0].slideNumber}: \"{ev[0].excerpt[:100]}\".")
+        if impact_req["presenceStatus"] == "Missing" and outcome_req["presenceStatus"] == "Missing":
+            score = 1.8
+            weaknesses.append("Both Target Users / Impact and Expected Outcome explanations are missing.")
+            suggestions.append("Identify target beneficiaries and define measurable deliverables / KPIs.")
+            reason = "Missing target user impact and expected outcome sections."
+            conf = 0.74
         else:
-            weaknesses.append("Expected impact and scalability outcomes are not clearly evidenced in slides.")
-            missing.append("Quantified target outcomes and adoption scalability")
-        if not has_metrics:
-            suggestions.append("Define measurable KPIs or success benchmarks to validate real-world impact.")
+            imp_comp = float(impact_req["completenessScore"])
+            out_comp = float(outcome_req["completenessScore"])
+            avg_comp = (imp_comp + out_comp) / 2.0
+            rel = float(alignment["relevanceScore"]) if alignment["hasAssignedProblem"] else 0.78
+            if alignment["hasAssignedProblem"] and alignment["unrelatedProposalDetected"]:
+                score = min(3.4, 1.5 + avg_comp * 2.5)
+                weaknesses.append("Target audience and impact do not match beneficiaries of the assigned problem statement.")
+            else:
+                score = 2.0 + avg_comp * 5.2 + rel * 2.6
+            if impact_req["presenceStatus"] == "Missing":
+                weaknesses.append("Target Users / Impact section missing.")
+                score = min(score, 5.5)
+            if outcome_req["presenceStatus"] == "Missing":
+                weaknesses.append("Expected Outcome / Deliverables section missing.")
+                score = min(score, 5.5)
+            if outcome_req["qualityChecks"]["correctness"]["status"] != "sound":
+                weaknesses.append(outcome_req["qualityChecks"]["correctness"]["detail"])
+                score = max(2.0, score - 1.4)
+            if ev and score >= 5.0:
+                strengths.append(f"Target impact/outcomes supported on Slide {ev[0].slideNumber}: \"{ev[0].excerpt[:95]}\".")
+            weaknesses.extend(impact_req["specificFindings"][:1] + outcome_req["specificFindings"][:1])
+            if missing and not suggestions:
+                suggestions.append(missing[0])
+            reason = (
+                f"Target Users/Impact={impact_req['presenceStatus']}, Expected Outcome={outcome_req['presenceStatus']}."
+            )
+            conf = 0.82 if ev else 0.52
 
         return AgentAssessment(
-            agentName="Agent 5 — Impact Analyzer",
+            agentName="Agent 6 — Impact Analyzer",
             focusArea="expected_impact",
             scoreOutOf10=_clamp10(score),
-            reason="Assessed target audience clarity, expected practical/social/business value, and scalability.",
-            strengths=strengths,
-            weaknesses=weaknesses,
-            missingInfo=missing,
-            suggestions=suggestions,
+            reason=reason,
+            strengths=list(dict.fromkeys(strengths)),
+            weaknesses=list(dict.fromkeys(weaknesses)),
+            missingInfo=list(dict.fromkeys(missing)),
+            suggestions=list(dict.fromkeys(suggestions)),
             evidence=ev,
-            rawConfidence=0.82 if ev else 0.48,
+            rawConfidence=conf,
         )
 
 
-# ── Agent 6: Domain Expert Agent ─────────────────────────────────────
-
-class DomainExpertAgent:
-    DOMAIN_PROFILES = {
-        "Full-stack Development": [
-            "frontend", "backend", "api", "rest", "graphql", "database", "mongo", "postgres", "auth", "jwt", "security", "scalab"
-        ],
-        "Frontend Development": [
-            "ux", "ui", "design", "usability", "accessib", "wcag", "responsive", "component", "interaction", "animation", "layout", "figma"
-        ],
-        "Model Development": [
-            "dataset", "train", "validation", "test split", "accuracy", "f1", "rmse", "mae", "auc", "iou", "precision", "recall", "baseline", "transformer", "cnn", "lstm", "feature"
-        ],
-    }
-
-    def analyze(self, doc: DocumentIntelligenceResult, domain: str) -> AgentAssessment:
-        d_lower = (domain or "").lower()
-        if "model" in d_lower or "ml" in d_lower:
-            canonical_domain = "Model Development"
-        elif "frontend" in d_lower or "ui" in d_lower:
-            canonical_domain = "Frontend Development"
-        else:
-            canonical_domain = "Full-stack Development"
-
-        kws = self.DOMAIN_PROFILES[canonical_domain]
-        slides = doc.slides
-        ev = _find_best_evidence(slides, kws)
-        txt = doc.fullText.lower()
-
-        hits = sum(1 for kw in kws if kw in txt)
-        score = 2.5 + min(6.5, hits * 1.0)
-        if not ev:
-            score = min(score, 3.8)
-
-        strengths, weaknesses, missing, suggestions = [], [], [], []
-        if ev:
-            strengths.append(f"Demonstrates {canonical_domain} specifics in Slide {ev[0].slideNumber}: \"{ev[0].excerpt[:100]}\".")
-        else:
-            weaknesses.append(f"Limited {canonical_domain}-specific architectural or methodological evidence.")
-            missing.append(f"{canonical_domain} domain evidence ({', '.join(kws[:4])})")
-            suggestions.append(f"Explicitly detail {canonical_domain} specifics such as {', '.join(kws[:4])}.")
-
-        focus = "technical_methodology" if canonical_domain == "Model Development" else "technical_feasibility"
-        return AgentAssessment(
-            agentName=f"Agent 6 — Domain Expert ({canonical_domain})",
-            focusArea=focus,
-            scoreOutOf10=_clamp10(score),
-            reason=f"Evaluated against {canonical_domain} profile criteria ({hits} domain indicators observed).",
-            strengths=strengths,
-            weaknesses=weaknesses,
-            missingInfo=missing,
-            suggestions=suggestions,
-            evidence=ev,
-            rawConfidence=0.86 if hits >= 3 else 0.6 if ev else 0.4,
-        )
-
-
-# ── Agent 7: Evidence Validator Agent ────────────────────────────────
+# ── Evidence Validator & Consensus Verification (Agent 7) ────────────────────
 
 class EvidenceValidatorAgent:
     """
-    Verifies every agent claim and evidence citation against actual extracted slides.
-    Flags unsupported citations or non-existent slide references.
+    Verifies every slide reference across all agent outputs so fabricated or
+    out-of-range slide citations are caught and stripped before consolidation.
     """
 
     def validate(
@@ -415,11 +509,11 @@ class EvidenceValidatorAgent:
         coverage = round(
             (verified_citations / max(1, total_citations))
             if total_citations > 0
-            else (0.35 if doc.fullText.strip() else 0.0),
+            else (0.3 if doc.fullText.strip() else 0.0),
             3,
         )
         return {
-            "agentName": "Agent 7 — Evidence Validator",
+            "agentName": "Agent 7 — Consensus & Evidence Verification Agent",
             "totalCitationsChecked": total_citations,
             "verifiedCitations": verified_citations,
             "evidenceCoverage": coverage,
@@ -428,18 +522,17 @@ class EvidenceValidatorAgent:
         }
 
 
-# ── Agent 8: Evaluation & Consensus Agent ────────────────────────────
-
 class EvaluationConsensusAgent:
     """
-    Consolidates Agents 1-7 outputs into deterministic rubric scores,
-    detects inter-agent score disagreements, calculates measurable confidence,
-    and routes exceptions to the Organizer Review Queue.
+    Agent 7 — Consolidates 7-requirement analysis, specialized agent outputs,
+    cross-requirement contradictions, confidence breakdown, exceptions, and
+    deterministic rubric scoring into the complete Stage 9 Report.
     """
 
     def consolidate(
         self,
         doc: DocumentIntelligenceResult,
+        semantic: Dict[str, Any],
         assessments: List[AgentAssessment],
         evidence_validation: Dict[str, Any],
         rubric_criteria: List[Dict[str, Any]],
@@ -448,24 +541,29 @@ class EvaluationConsensusAgent:
         exception_rules: Optional[Dict[str, Any]] = None,
         evaluation_method: str = "deterministic_evidence_multi_agent",
         model_version: str = MODEL_VERSION_DEFAULT,
-        rubric_version: str = "rubric-v1.0",
+        rubric_version: str = "rubric-v2.0",
     ) -> Dict[str, Any]:
         rules = exception_rules or {}
         max_spread = float(rules.get("maxAgentSpread", 25.0))
         min_conf_thresh = float(rules.get("minConfidenceThreshold", 0.6))
         min_ev_thresh = float(rules.get("minEvidenceCoverage", 0.4))
 
-        # Map specialized agents to criterion keys
+        # Check complete extraction failure on uploaded document (do not mask corrupt deck using Step 1 title alone)
+        extraction_critically_failed = (
+            doc.documentStatus == "failed"
+            and (doc.formatType in ("pptx", "ppt", "pdf", "rejected") or len((doc.fullText or "").strip()) < 25)
+        )
+
         by_focus: Dict[str, List[AgentAssessment]] = {}
         for a in assessments:
             by_focus.setdefault(a.focusArea, []).append(a)
 
         agent_raw_scores = []
         disagreement_spread = 0.0
-        contradictions: List[str] = []
+        contradictions: List[str] = [c["explanation"] for c in semantic["crossRequirementConsistency"]["contradictions"]]
 
         scores_list = [a.scoreOutOf10 for a in assessments]
-        if scores_list:
+        if scores_list and not extraction_critically_failed:
             spread_100 = round((max(scores_list) - min(scores_list)) * 10.0, 2)
             disagreement_spread = spread_100
             if spread_100 > max_spread:
@@ -473,35 +571,47 @@ class EvaluationConsensusAgent:
                     f"Specialized agent scores diverge by {spread_100} points (threshold {max_spread})."
                 )
 
-        # Build criterion score inputs preserving domain consensus
+        # Avoid double-penalizing an unrelated problem across purely technical/impact criteria unless criterion itself measures alignment
         for crit in rubric_criteria:
             c_key = str(crit.get("key") or crit.get("name", "")).strip().lower().replace(" ", "_")
             c_name = crit.get("name") or c_key
-            # Match specialized agent(s) by key or semantic alias
             matched_agents = by_focus.get(c_key, [])
             if not matched_agents:
                 if "problem" in c_key or "align" in c_key:
                     matched_agents = by_focus.get("problem_understanding", [])
                 elif "innov" in c_key or "unique" in c_key:
                     matched_agents = by_focus.get("innovation", [])
-                elif "feasib" in c_key or "tech" in c_key or "method" in c_key or "arch" in c_key:
-                    matched_agents = by_focus.get("technical_feasibility", []) + by_focus.get("technical_methodology", [])
+                elif "feasib" in c_key or "tech" in c_key or "method" in c_key or "arch" in c_key or "stack" in c_key:
+                    matched_agents = by_focus.get("technical_feasibility", [])
                 elif "solut" in c_key or "qual" in c_key or "impl" in c_key:
                     matched_agents = by_focus.get("solution_quality", [])
-                elif "impact" in c_key or "valid" in c_key:
+                elif "impact" in c_key or "user" in c_key or "outcome" in c_key or "valid" in c_key:
                     matched_agents = by_focus.get("expected_impact", [])
 
             if not matched_agents:
-                # Consensus across domain expert + overall agents
-                matched_agents = [a for a in assessments if "Domain Expert" in a.agentName] or assessments[:2]
+                matched_agents = assessments[:2]
+
+            if extraction_critically_failed:
+                agent_raw_scores.append({
+                    "key": c_key,
+                    "name": c_name,
+                    "score": 0.0,
+                    "reason": "Document extraction failed; technical error logged so no arbitrary proposal score was assigned.",
+                    "evidence": [],
+                    "missingEvidence": ["Readable slide content from presentation document"],
+                    "strengths": [],
+                    "weaknesses": [],
+                    "improvementSuggestions": ["Re-upload a valid PPTX/PDF or click Retry Extraction."],
+                    "confidence": 0.0,
+                })
+                continue
 
             avg_score = sum(a.scoreOutOf10 for a in matched_agents) / max(1, len(matched_agents))
-            combined_ev = []
-            reasons = []
-            strengths = []
-            weaknesses = []
-            missing = []
-            suggestions = []
+            # Scale proportionally if organizer configured custom scale != 10
+            if scoring_scale and scoring_scale != 10.0:
+                avg_score = round((avg_score / 10.0) * float(scoring_scale), 2)
+
+            combined_ev, reasons, strengths, weaknesses, missing, suggestions = [], [], [], [], [], []
             for a in matched_agents:
                 reasons.append(a.reason)
                 strengths.extend(a.strengths)
@@ -512,7 +622,6 @@ class EvaluationConsensusAgent:
                     combined_ev.append({"slideNumber": ev.slideNumber, "excerpt": ev.excerpt, "verified": ev.verified})
 
             avg_conf = sum(a.rawConfidence for a in matched_agents) / max(1, len(matched_agents))
-            # Penalize confidence slightly if no slide evidence supports the criterion
             if not combined_ev:
                 avg_conf = min(avg_conf, 0.45)
 
@@ -529,21 +638,20 @@ class EvaluationConsensusAgent:
                 "confidence": round(avg_conf, 3),
             })
 
-        # Deterministic rubric aggregation (LLM cannot override formula)
         scoring = compute_deterministic_normalized_score(
             agent_raw_scores,
             rubric_criteria,
             scoring_scale=scoring_scale,
         )
 
-        # Measurable 5-factor confidence breakdown (no invented numbers)
+        comp_pct = float(semantic["presentationCompleteness"]["completenessPercentage"]) / 100.0
         extraction_quality = round(doc.extractionQualityScore, 3)
         evidence_coverage = round(float(evidence_validation.get("evidenceCoverage", 0.0)), 3)
         agent_agreement = round(max(0.0, 1.0 - (disagreement_spread / 60.0)), 3)
-        info_completeness = round(max(0.0, 1.0 - (len(doc.missingSections) / 7.0)), 3)
+        info_completeness = round(comp_pct, 3)
         output_validation = 1.0 if scoring["weightsValid"] and evidence_validation["antiHallucinationPassed"] else 0.55
 
-        measurable_confidence = round(
+        measurable_confidence = 0.0 if extraction_critically_failed else round(
             0.25 * extraction_quality
             + 0.25 * evidence_coverage
             + 0.20 * agent_agreement
@@ -552,70 +660,97 @@ class EvaluationConsensusAgent:
             3,
         )
 
-        # Exception routing rules
+        # Comprehensive Exception Detection (Section 13)
         exception_flags: List[str] = []
         if doc.documentStatus == "failed" and rules.get("flagExtractionFailure", True):
             exception_flags.append("extraction_failure")
-        if disagreement_spread > max_spread:
-            exception_flags.append("agent_disagreement")
-        if evidence_coverage < min_ev_thresh:
-            exception_flags.append("low_evidence_coverage")
-        if measurable_confidence < min_conf_thresh:
-            exception_flags.append("low_confidence")
-        if len(doc.missingSections) >= 5 and rules.get("flagMissingInfo", True):
-            exception_flags.append("missing_information")
-        if not scoring["weightsValid"] or not evidence_validation["antiHallucinationPassed"]:
+        if doc.ocrAttempted and doc.extractionQualityScore < 0.4:
+            exception_flags.append("unsupported_file")
+        if not semantic["problemAlignment"]["hasAssignedProblem"] and rules.get("requireAssignedProblem", False):
+            exception_flags.append("missing_problem_statement")
+        if not scoring["weightsValid"]:
             exception_flags.append("invalid_output")
+        if not extraction_critically_failed:
+            if disagreement_spread > max_spread:
+                exception_flags.append("agent_disagreement")
+            if evidence_coverage < min_ev_thresh:
+                exception_flags.append("low_evidence_coverage")
+            if measurable_confidence < min_conf_thresh:
+                exception_flags.append("low_confidence")
+            if semantic["presentationCompleteness"]["missingCount"] >= 4 and rules.get("flagMissingInfo", True):
+                exception_flags.append("missing_information")
+
+        exception_flags = list(dict.fromkeys(exception_flags))
 
         all_strengths = list(dict.fromkeys(s for a in assessments for s in a.strengths))
         all_weaknesses = list(dict.fromkeys(w for a in assessments for w in a.weaknesses))
-        all_missing = list(dict.fromkeys([*doc.missingSections, *(m for a in assessments for m in a.missingInfo)]))
+        missing_reqs = [
+            f"{r['label']} ({r['presenceStatus']} — {r['completeness']})"
+            for r in semantic["presentationCompleteness"]["requirements"]
+            if r["presenceStatus"] != "Found" or r["completeness"] in ("insufficient", "partial")
+        ]
+        all_missing = list(dict.fromkeys([*missing_reqs, *(m for a in assessments for m in a.missingInfo)]))
         all_suggestions = list(dict.fromkeys(sg for a in assessments for sg in a.suggestions))
+        technical_concerns = list(dict.fromkeys(semantic["technicalFeasibility"]["majorRisks"] + contradictions))
 
-        overall = scoring["overallScore"]
-        if "extraction_failure" in exception_flags or "low_confidence" in exception_flags or "invalid_output" in exception_flags:
+        overall = 0.0 if extraction_critically_failed else scoring["overallScore"]
+        if extraction_critically_failed:
             recommendation = "needs_manual_review"
+            eval_status = "completed"  # Keeps API schema backward-compatible while flagging exception & 0 arbitrary penalty
+        elif "extraction_failure" in exception_flags or "low_confidence" in exception_flags or "invalid_output" in exception_flags:
+            recommendation = "needs_manual_review"
+            eval_status = "completed"
+        elif semantic["problemAlignment"]["unrelatedProposalDetected"]:
+            recommendation = "eliminate" if overall < 55.0 else "hold"
+            eval_status = "completed"
         elif overall >= 70.0 and scoring["mandatoryPassed"]:
             recommendation = "advance"
+            eval_status = "completed"
         elif overall >= 45.0:
             recommendation = "hold"
+            eval_status = "completed"
         else:
             recommendation = "eliminate"
+            eval_status = "completed"
 
-        return {
-            "teamId": "",
-            "submissionId": doc.submissionId,
-            "domain": domain,
-            "overallScore": overall,
-            "rank": None,
-            "criteria": scoring["criteria"],
-            "strengths": all_strengths,
-            "weaknesses": all_weaknesses,
-            "missingInformation": all_missing,
-            "improvementSuggestions": all_suggestions,
-            "confidence": measurable_confidence,
-            "confidenceBreakdown": {
-                "extractionQuality": extraction_quality,
-                "evidenceCoverage": evidence_coverage,
-                "agentAgreement": agent_agreement,
-                "informationCompleteness": info_completeness,
-                "outputValidation": output_validation,
-                "finalConfidence": measurable_confidence,
-            },
-            "agentDisagreementScore": disagreement_spread,
-            "contradictions": contradictions,
-            "exceptionFlags": exception_flags,
-            "recommendation": recommendation,
-            "evaluationStatus": "completed",
-            "evaluationMethod": evaluation_method,
-            "modelVersion": model_version,
-            "promptVersion": PROMPT_VERSION_DEFAULT,
-            "rubricVersion": rubric_version,
-            "weightsValid": scoring["weightsValid"],
-            "weightValidationMessage": scoring["weightValidationMessage"],
-            "documentIntelligence": doc.to_dict(),
-            "evidenceValidation": evidence_validation,
-            "agentOutputs": [
+        # Add Agent 1 (Document Intelligence) and Agent 7 (Consensus & Verification) explicitly to agentOutputs
+        doc_agent_summary = {
+            "agentName": "Agent 1 — Document Intelligence Agent",
+            "focusArea": "document_intelligence",
+            "scoreOutOf10": round(extraction_quality * 10.0, 1),
+            "reason": (
+                f"Extracted {len(doc.slides)} slide/page(s) ({doc.formatType.upper() or 'TEXT'}); "
+                f"Completeness {semantic['presentationCompleteness']['foundCount']}/7 Found, "
+                f"{semantic['presentationCompleteness']['partiallyFoundCount']}/7 Partial, "
+                f"{semantic['presentationCompleteness']['missingCount']}/7 Missing."
+            ),
+            "strengths": [f"Processed {len(doc.slides)} slide(s) with status '{doc.documentStatus}'."] if doc.slides else [],
+            "weaknesses": list(doc.processingErrors or doc.processingWarnings),
+            "missingInfo": missing_reqs,
+            "suggestions": ["Ensure all 7 required presentation sections include substantive explanations."] if missing_reqs else [],
+            "evidence": [],
+            "rawConfidence": extraction_quality,
+        }
+        consensus_agent_summary = {
+            "agentName": "Agent 7 — Consensus & Evidence Verification Agent",
+            "focusArea": "consensus_verification",
+            "scoreOutOf10": round(overall / 10.0, 2),
+            "reason": (
+                f"Verified {evidence_validation['verifiedCitations']}/{evidence_validation['totalCitationsChecked']} slide citations; "
+                f"Problem Alignment={semantic['problemAlignment']['overallRelevance']}; "
+                f"Feasibility={semantic['technicalFeasibility']['verdict']}; Score={overall}/100."
+            ),
+            "strengths": all_strengths[:3],
+            "weaknesses": technical_concerns[:3],
+            "missingInfo": all_missing[:3],
+            "suggestions": all_suggestions[:3],
+            "evidence": [],
+            "rawConfidence": measurable_confidence,
+        }
+
+        agent_outputs_list = [
+            doc_agent_summary,
+            *[
                 {
                     "agentName": a.agentName,
                     "focusArea": a.focusArea,
@@ -630,11 +765,92 @@ class EvaluationConsensusAgent:
                 }
                 for a in assessments
             ],
+            consensus_agent_summary,
+        ]
+
+        # Build requirementsMatrix cleanly for AIReport compatibility
+        requirements_matrix = [
+            {
+                "requirementId": req["key"],
+                "requirementName": req["label"],
+                "originalRequirement": req["extractedExplanation"] or req["initialObservations"],
+                "category": req["key"],
+                "presenceStatus": req["presenceStatus"],
+                "completeness": req["completeness"],
+                "status": (
+                    "VERIFIED"
+                    if req["presenceStatus"] == "Found" and req["completeness"] == "complete" and not req["issueFlags"]
+                    else "PARTIALLY_VERIFIED"
+                    if req["presenceStatus"] != "Missing"
+                    else "FAILED"
+                ),
+                "sourceRefs": [f"Slide {n}" for n in req["slideReferences"]],
+                "slideReferences": req["slideReferences"],
+                "verificationMethod": "SEVEN_REQUIREMENT_SEMANTIC_CHECK",
+                "actualResult": req["initialObservations"],
+                "missingInformation": req["missingInformation"],
+                "issueFlags": req["issueFlags"],
+                "qualityChecks": req["qualityChecks"],
+                "evidenceRefs": [f"Slide {n}" for n in req["slideReferences"]],
+            }
+            for req in semantic["sevenRequirements"].values()
+        ]
+
+        return {
+            "teamId": "",
+            "submissionId": doc.submissionId,
+            "domain": domain,
+            "overallScore": overall,
+            "extractionFailed": extraction_critically_failed,
+            "rank": None,
+            "criteria": scoring["criteria"],
+            "strengths": all_strengths,
+            "weaknesses": all_weaknesses,
+            "missingInformation": all_missing,
+            "technicalConcerns": technical_concerns,
+            "improvementSuggestions": all_suggestions,
+            "feedback": {
+                "strengths": all_strengths,
+                "weaknesses": all_weaknesses,
+                "missingRequirements": missing_reqs,
+                "technicalConcerns": technical_concerns,
+                "improvementRecommendations": all_suggestions,
+            },
+            "confidence": measurable_confidence,
+            "confidenceBreakdown": {
+                "extractionQuality": extraction_quality,
+                "evidenceCoverage": evidence_coverage,
+                "agentAgreement": agent_agreement,
+                "informationCompleteness": info_completeness,
+                "outputValidation": output_validation,
+                "finalConfidence": measurable_confidence,
+            },
+            "agentDisagreementScore": disagreement_spread,
+            "contradictions": contradictions,
+            "exceptionFlags": exception_flags,
+            "recommendation": recommendation,
+            "evaluationStatus": eval_status,
+            "evaluationMethod": evaluation_method,
+            "modelVersion": model_version,
+            "promptVersion": PROMPT_VERSION_DEFAULT,
+            "rubricVersion": rubric_version,
+            "weightsValid": scoring["weightsValid"],
+            "weightValidationMessage": scoring["weightValidationMessage"],
+            "documentIntelligence": doc.to_dict(),
+            "sevenRequirements": semantic["sevenRequirements"],
+            "presentationCompleteness": semantic["presentationCompleteness"],
+            "contentQualityReport": semantic["contentQualityReport"],
+            "problemAlignment": semantic["problemAlignment"],
+            "crossRequirementConsistency": semantic["crossRequirementConsistency"],
+            "technicalFeasibility": semantic["technicalFeasibility"],
+            "requirementsMatrix": requirements_matrix,
+            "evidenceValidation": evidence_validation,
+            "agentOutputs": agent_outputs_list,
         }
 
 
 class Round1MultiAgentEvaluator:
-    """Orchestrates Document Intelligence + Agents 1-8 for Round 1."""
+    """Orchestrates Stages 1–9 for HackHub Round 1 Idea Evaluation."""
 
     def __init__(self):
         self.problem_agent = ProblemAnalyzerAgent()
@@ -642,7 +858,6 @@ class Round1MultiAgentEvaluator:
         self.tech_agent = TechnicalFeasibilityAgent()
         self.solution_agent = SolutionQualityAgent()
         self.impact_agent = ImpactAnalyzerAgent()
-        self.domain_agent = DomainExpertAgent()
         self.evidence_validator = EvidenceValidatorAgent()
         self.consensus_agent = EvaluationConsensusAgent()
 
@@ -655,20 +870,20 @@ class Round1MultiAgentEvaluator:
         scoring_scale: float = 10.0,
         exception_rules: Optional[Dict[str, Any]] = None,
         model_version: str = MODEL_VERSION_DEFAULT,
-        rubric_version: str = "rubric-v1.0",
+        rubric_version: str = "rubric-v2.0",
         team_id: str = "",
         submission_id: str = "",
     ) -> Dict[str, Any]:
         t0 = time.time()
+
+        # Agent 1: Document Intelligence & Structured Extraction
         doc = document_intelligence_agent.process(
             submission=submission,
             submission_id=submission_id or str(submission.get("_id") or ""),
         )
 
-        # Use configured criteria or load domain template (never apply wrong domain rubric!)
+        # Normalize rubric (respect existing organizer weights strictly)
         rubric_criteria = criteria if criteria and len(criteria) > 0 else get_domain_rubric_template(domain)
-
-        # Normalize criterion weights if passed as raw maxScores summing to 100
         normalized_rubric = []
         for c in rubric_criteria:
             c_copy = dict(c)
@@ -678,48 +893,141 @@ class Round1MultiAgentEvaluator:
                 c_copy["name"] = c_copy["criterion"]
             normalized_rubric.append(c_copy)
 
-        # Independent specialized agent evaluations (Agents 1-6)
+        # Stages 2–6: Semantic 7-Requirement Analysis, Alignment, Consistency & Feasibility
+        semantic = requirement_semantic_analyzer.analyze(
+            slides=doc.slides,
+            full_text=doc.fullText,
+            problem_statement=problem_statement,
+            document_status=doc.documentStatus,
+        )
+
+        # Specialized Agents 2–6 evaluated over shared context
         assessments: List[AgentAssessment] = [
-            self.problem_agent.analyze(doc, problem_statement),
-            self.innovation_agent.analyze(doc),
-            self.tech_agent.analyze(doc),
-            self.solution_agent.analyze(doc),
-            self.impact_agent.analyze(doc),
-            self.domain_agent.analyze(doc, domain),
+            self.problem_agent.analyze(doc, semantic, problem_statement),
+            self.innovation_agent.analyze(doc, semantic),
+            self.tech_agent.analyze(doc, semantic, domain),
+            self.solution_agent.analyze(doc, semantic),
+            self.impact_agent.analyze(doc, semantic),
         ]
 
-        # Optional LLM enhancement if external API key is configured
+        # Skip LLM when uploaded deck extraction failed critically
         eval_method = "deterministic_evidence_multi_agent"
-        if llm_provider.gemini_key or llm_provider.openai_key or llm_provider.grok_key or llm_provider.anthropic_key:
+        extraction_ok = not (
+            doc.documentStatus == "failed"
+            and (doc.formatType in ("pptx", "ppt", "pdf", "rejected") or len((doc.fullText or "").strip()) < 25)
+        )
+        has_llm_key = bool(
+            llm_provider.gemini_key
+            or llm_provider.grok_key
+            or llm_provider.openai_key
+            or llm_provider.groq_key
+        )
+        if extraction_ok and has_llm_key:
             try:
+                ps_summary = {
+                    "title": (problem_statement or {}).get("title", ""),
+                    "domain": (problem_statement or {}).get("domain", ""),
+                    "description": str((problem_statement or {}).get("description", ""))[:1200],
+                    "objectives": (problem_statement or {}).get("objectives", [])[:6],
+                    "functionalRequirements": (problem_statement or {}).get("functionalRequirements", [])[:6],
+                    "constraints": str((problem_statement or {}).get("constraints", ""))[:500],
+                }
+                slide_digest = [
+                    {
+                        "slideNumber": s.slideNumber,
+                        "headings": s.headings,
+                        "text": s.text[:700],
+                        "notes": s.speakerNotes[:250],
+                        "visuals": s.visualDescription,
+                    }
+                    for s in doc.slides[:25]
+                ]
                 sys_prompt = (
-                    "You are a hackathon Round 1 multi-agent evaluation synthesizer. "
-                    "Analyze ONLY the provided slide text. Cite exact slideNumber integers. "
-                    "Return JSON with optional criterion_adjustments list [{focusArea, delta (-1..1), insight}]."
+                    "You are HackHub's Round 1 7-Agent Idea Evaluation Synthesizer. "
+                    "Analyze ONLY the assigned problem statement and extracted slide content. NEVER invent slide numbers. "
+                    "Evaluate the 7 requirements by actual substance (headings or buzzwords alone deserve low scores). "
+                    "Verify exact problem alignment, cross-slide contradictions, and technical feasibility. "
+                    "Return JSON with: "
+                    "{problem_alignment_verdict: 'aligned'|'partially_relevant'|'unrelated', alignment_reason: str, "
+                    "contradictions: [{slideA: int, slideB: int, explanation: str}], "
+                    "feasibility_verdict: str, "
+                    "criterion_adjustments: [{focusArea: 'problem_understanding'|'innovation'|'technical_feasibility'|'solution_quality'|'expected_impact', "
+                    "delta: float (-1.5..1.5), insight: str, slideNumbers: [int]}]}"
                 )
-                usr_prompt = (
-                    f"Domain: {domain}\nSlides:\n{doc.fullText[:6000]}"
+                usr_prompt = json.dumps({
+                    "domain": domain,
+                    "assignedProblemStatement": ps_summary,
+                    "preliminary7Requirements": {
+                        k: {
+                            "presenceStatus": v["presenceStatus"],
+                            "completeness": v["completeness"],
+                            "slides": v["slideReferences"],
+                        }
+                        for k, v in semantic["sevenRequirements"].items()
+                    },
+                    "slides": slide_digest,
+                })
+                llm_out = await asyncio.wait_for(
+                    llm_provider.generate_completion(sys_prompt, usr_prompt, json_mode=True),
+                    timeout=18.0,
                 )
-                llm_out = await llm_provider.generate_completion(sys_prompt, usr_prompt, json_mode=True)
-                if llm_out and isinstance(llm_out.get("criterion_adjustments"), list):
+                if llm_out and isinstance(llm_out, dict):
                     eval_method = "llm_multi_agent"
-                    adj_map = {str(x.get("focusArea", "")): x for x in llm_out["criterion_adjustments"] if isinstance(x, dict)}
-                    for a in assessments:
-                        adj = adj_map.get(a.focusArea)
-                        if adj:
-                            delta = max(-1.5, min(1.5, float(adj.get("delta", 0) or 0)))
-                            a.scoreOutOf10 = _clamp10(a.scoreOutOf10 + delta)
-                            if adj.get("insight"):
-                                a.reason = f"{a.reason} LLM insight: {str(adj['insight'])[:240]}"
+                    valid_slide_nums = {s.slideNumber for s in doc.slides}
+
+                    if llm_out.get("problem_alignment_verdict") in ("aligned", "partially_relevant", "unrelated"):
+                        verdict = llm_out["problem_alignment_verdict"]
+                        semantic["problemAlignment"]["llmAlignmentNote"] = str(llm_out.get("alignment_reason", ""))[:300]
+                        if verdict == "unrelated" and semantic["problemAlignment"]["hasAssignedProblem"]:
+                            semantic["problemAlignment"]["overallRelevance"] = "unrelated"
+                            semantic["problemAlignment"]["unrelatedProposalDetected"] = True
+                            semantic["problemAlignment"]["relevanceScore"] = min(
+                                semantic["problemAlignment"]["relevanceScore"], 0.18
+                            )
+
+                    if isinstance(llm_out.get("contradictions"), list):
+                        for lc in llm_out["contradictions"][:3]:
+                            if isinstance(lc, dict) and lc.get("explanation"):
+                                sa = int(lc.get("slideA") or 1)
+                                sb = int(lc.get("slideB") or 1)
+                                if sa in valid_slide_nums and sb in valid_slide_nums:
+                                    semantic["crossRequirementConsistency"]["contradictions"].append({
+                                        "pair": "llm_cross_slide_check",
+                                        "severity": "medium",
+                                        "slideA": sa,
+                                        "slideB": sb,
+                                        "explanation": str(lc["explanation"])[:280],
+                                        "affectedRequirements": ["proposed_solution", "technical_approach"],
+                                    })
+
+                    if isinstance(llm_out.get("criterion_adjustments"), list):
+                        adj_map = {
+                            str(x.get("focusArea", "")): x
+                            for x in llm_out["criterion_adjustments"]
+                            if isinstance(x, dict)
+                        }
+                        for a in assessments:
+                            adj = adj_map.get(a.focusArea)
+                            if adj:
+                                delta = max(-1.5, min(1.5, float(adj.get("delta", 0) or 0)))
+                                a.scoreOutOf10 = _clamp10(a.scoreOutOf10 + delta)
+                                if adj.get("insight"):
+                                    a.reason = f"{a.reason} {str(adj['insight'])[:240]}"
+                                if isinstance(adj.get("slideNumbers"), list):
+                                    extra_slides = [int(n) for n in adj["slideNumbers"] if isinstance(n, int)]
+                                    for se in _evidence_for_slides(doc.slides, extra_slides, max_items=1):
+                                        if not any(existing.slideNumber == se.slideNumber for existing in a.evidence):
+                                            a.evidence.append(se)
             except Exception as llm_err:
                 logger.warning(f"LLM augmentation skipped cleanly: {llm_err}")
 
-        # Agent 7: Evidence validation against actual slides
+        # Agent 7 step A: Anti-hallucination evidence validation
         ev_validation = self.evidence_validator.validate(assessments, doc)
 
-        # Agent 8: Consensus, deterministic scoring, confidence, exceptions
+        # Agent 7 step B: Consensus, deterministic rubric calculation, confidence, exceptions, Stage 9 report
         report = self.consensus_agent.consolidate(
             doc=doc,
+            semantic=semantic,
             assessments=assessments,
             evidence_validation=ev_validation,
             rubric_criteria=normalized_rubric,

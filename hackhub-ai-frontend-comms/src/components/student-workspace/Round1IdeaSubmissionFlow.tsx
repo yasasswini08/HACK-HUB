@@ -32,6 +32,7 @@ import { Label } from "@/components/ui/Label";
 import { Badge } from "@/components/ui/Badge";
 import { Select } from "@/components/ui/Select";
 import { Dialog } from "@/components/ui/Dialog";
+import { PresentationPreviewModal, type PreviewFileTarget } from "./PresentationPreviewModal";
 import { cn } from "@/lib/utils";
 import { submissionsApi } from "@/api/submissions";
 import {
@@ -131,20 +132,7 @@ export function Round1IdeaSubmissionFlow({
   const [resubmitEditMode, setResubmitEditMode] = useState(false);
 
   const [previewOpen, setPreviewOpen] = useState(false);
-  const [previewLoading, setPreviewLoading] = useState(false);
-  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
-  const [previewMeta, setPreviewMeta] = useState<{
-    fileId: string;
-    name: string;
-    mimeType: string;
-    fileType?: string;
-    sizeBytes?: number;
-    uploadedAt?: string | null;
-    uploadedByName?: string | null;
-    documentVersion?: number | null;
-    extractedText?: string;
-    warnings?: string[];
-  } | null>(null);
+  const [previewMeta, setPreviewMeta] = useState<PreviewFileTarget | null>(null);
 
   const presInputRef = useRef<HTMLInputElement>(null);
   const supInputRef = useRef<HTMLInputElement>(null);
@@ -365,11 +353,11 @@ export function Round1IdeaSubmissionFlow({
     }
   };
 
-  const handlePreviewFile = async (
+  const handlePreviewFile = (
     fileId: string,
     name: string,
     mimeType: string,
-    extractedText?: string,
+    _extractedText?: string,
     warnings?: string[],
     meta?: {
       fileType?: string;
@@ -379,8 +367,6 @@ export function Round1IdeaSubmissionFlow({
       documentVersion?: number | null;
     }
   ) => {
-    if (previewUrl) URL.revokeObjectURL(previewUrl);
-    setPreviewUrl(null);
     setPreviewMeta({
       fileId,
       name,
@@ -390,20 +376,9 @@ export function Round1IdeaSubmissionFlow({
       uploadedAt: meta?.uploadedAt,
       uploadedByName: meta?.uploadedByName,
       documentVersion: meta?.documentVersion,
-      extractedText,
       warnings,
     });
     setPreviewOpen(true);
-    setPreviewLoading(true);
-    try {
-      const blob = await submissionsApi.fetchSubmissionFileBlob(hackathonId, fileId, "preview");
-      const url = URL.createObjectURL(blob);
-      setPreviewUrl(url);
-    } catch (err) {
-      toast(err instanceof Error ? err.message : "Failed to load preview", "error");
-    } finally {
-      setPreviewLoading(false);
-    }
   };
 
   const handleDownloadFile = async (fileId: string, name: string) => {
@@ -620,7 +595,27 @@ export function Round1IdeaSubmissionFlow({
 
           {presentationFile?.fileId && (
             <div className="rounded-xl border border-emerald-300 bg-white p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs">
-              <div className="flex items-center gap-2.5 min-w-0">
+              <button
+                type="button"
+                onClick={() =>
+                  handlePreviewFile(
+                    presentationFile.fileId,
+                    presentationFile.originalName,
+                    presentationFile.mimeType,
+                    presentationFile.extraction?.extractedText,
+                    presentationFile.extraction?.warnings,
+                    {
+                      fileType: presentationFile.fileType,
+                      sizeBytes: presentationFile.sizeBytes,
+                      uploadedAt: presentationFile.uploadedAt,
+                      uploadedByName: (presentationFile as any).uploadedByName,
+                      documentVersion: (presentationFile as any).documentVersion || currentRoundVersion,
+                    }
+                  )
+                }
+                title="Click to preview slides inline"
+                className="flex items-center gap-2.5 min-w-0 flex-1 text-left cursor-pointer hover:opacity-85 transition-opacity"
+              >
                 <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-emerald-400 bg-emerald-50 text-emerald-700 font-extrabold text-[10px] uppercase">
                   {presentationFile.fileType || "DECK"}
                 </div>
@@ -639,7 +634,7 @@ export function Round1IdeaSubmissionFlow({
                       : ""}
                   </p>
                 </div>
-              </div>
+              </button>
               <div className="flex items-center gap-1.5 shrink-0">
                 <Button
                   type="button"
@@ -823,7 +818,27 @@ export function Round1IdeaSubmissionFlow({
 
           {presentationFile?.fileId && (
             <div className="rounded-xl border border-emerald-300 bg-white p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
-              <div className="min-w-0">
+              <button
+                type="button"
+                onClick={() =>
+                  handlePreviewFile(
+                    presentationFile.fileId,
+                    presentationFile.originalName,
+                    presentationFile.mimeType,
+                    presentationFile.extraction?.extractedText,
+                    presentationFile.extraction?.warnings,
+                    {
+                      fileType: presentationFile.fileType,
+                      sizeBytes: presentationFile.sizeBytes,
+                      uploadedAt: presentationFile.uploadedAt,
+                      uploadedByName: (presentationFile as any).uploadedByName,
+                      documentVersion: (presentationFile as any).documentVersion || currentRoundVersion,
+                    }
+                  )
+                }
+                title="Click to preview slides inline"
+                className="min-w-0 flex-1 text-left cursor-pointer hover:opacity-85 transition-opacity"
+              >
                 <p className="text-[10px] font-bold uppercase tracking-wider text-emerald-700">
                   Team Presentation File (v{(presentationFile as any).documentVersion || currentRoundVersion})
                 </p>
@@ -831,7 +846,7 @@ export function Round1IdeaSubmissionFlow({
                   {presentationFile.originalName} ({presentationFile.fileType?.toUpperCase()} ·{" "}
                   {formatFileSize(presentationFile.sizeBytes)})
                 </p>
-              </div>
+              </button>
               <div className="flex items-center gap-1.5 shrink-0">
                 <Button
                   type="button"
@@ -936,7 +951,28 @@ export function Round1IdeaSubmissionFlow({
             {presentationFile?.fileId ? (
               <div className="rounded-xl border-2 border-emerald-400 bg-emerald-50/50 p-4 space-y-3">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <div className="flex items-start gap-3 min-w-0">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handlePreviewFile(
+                        presentationFile.fileId,
+                        presentationFile.originalName,
+                        presentationFile.mimeType,
+                        presentationFile.extraction?.extractedText,
+                        presentationFile.extraction?.warnings,
+                        {
+                          fileType: presentationFile.fileType,
+                          sizeBytes: presentationFile.sizeBytes,
+                          uploadedAt: presentationFile.uploadedAt,
+                          uploadedByName: (presentationFile as any).uploadedByName,
+                          documentVersion:
+                            (presentationFile as any).documentVersion || currentRoundVersion,
+                        }
+                      )
+                    }
+                    title="Click to preview slides inline"
+                    className="flex items-start gap-3 min-w-0 flex-1 text-left cursor-pointer hover:opacity-85 transition-opacity"
+                  >
                     <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border-2 border-emerald-500 bg-white text-emerald-700 font-extrabold text-xs uppercase">
                       {presentationFile.fileType || "DECK"}
                     </div>
@@ -953,17 +989,10 @@ export function Round1IdeaSubmissionFlow({
                         {presentationFile.uploadedAt
                           ? ` · ${new Date(presentationFile.uploadedAt).toLocaleString()}`
                           : ""}{" "}
-                        ·{" "}
-                        {presentationFile.extraction?.status === "completed"
-                          ? `AI text extracted (${presentationFile.extraction.pageCount} slide/pages)`
-                          : presentationFile.extraction?.status === "unsupported_ocr"
-                          ? "Original stored (scanned/OCR unavailable)"
-                          : presentationFile.extraction?.status === "partial"
-                          ? `Partial extraction (${presentationFile.extraction.pageCount} slide/pages) · Original preserved`
-                          : "Original stored securely"}
+                        · Click to preview slides inline
                       </p>
                     </div>
-                  </div>
+                  </button>
 
                   <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                     <Button
@@ -1176,7 +1205,27 @@ export function Round1IdeaSubmissionFlow({
                     key={doc.fileId}
                     className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs"
                   >
-                    <div className="flex items-center gap-2 min-w-0">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handlePreviewFile(
+                          doc.fileId,
+                          doc.originalName,
+                          doc.mimeType,
+                          undefined,
+                          undefined,
+                          {
+                            fileType: (doc as any).fileType,
+                            sizeBytes: doc.sizeBytes,
+                            uploadedAt: doc.uploadedAt,
+                            uploadedByName: (doc as any).uploadedByName,
+                            documentVersion: (doc as any).documentVersion || 1,
+                          }
+                        )
+                      }
+                      title="Click to preview document inline"
+                      className="flex items-center gap-2 min-w-0 flex-1 text-left cursor-pointer hover:opacity-85 transition-opacity"
+                    >
                       <FileText className="h-4 w-4 text-slate-500 shrink-0" />
                       <div className="min-w-0">
                         <p className="font-bold text-[var(--hackhub-ink)] truncate">{doc.originalName}</p>
@@ -1184,7 +1233,7 @@ export function Round1IdeaSubmissionFlow({
                           {CATEGORY_LABELS[doc.category] || "Document"} · {formatFileSize(doc.sizeBytes)}
                         </p>
                       </div>
-                    </div>
+                    </button>
                     <div className="flex items-center gap-1 shrink-0">
                       <Button
                         type="button"
@@ -1198,9 +1247,11 @@ export function Round1IdeaSubmissionFlow({
                             undefined,
                             undefined,
                             {
+                              fileType: (doc as any).fileType,
                               sizeBytes: doc.sizeBytes,
                               uploadedAt: doc.uploadedAt,
                               uploadedByName: (doc as any).uploadedByName,
+                              documentVersion: (doc as any).documentVersion || 1,
                             }
                           )
                         }
@@ -1706,98 +1757,14 @@ export function Round1IdeaSubmissionFlow({
         </div>
       </Dialog>
 
-      {/* Presentation Preview Modal */}
-      <Dialog
+      {/* Enhanced Inline Presentation Preview Modal */}
+      <PresentationPreviewModal
         open={previewOpen}
-        onClose={() => {
-          setPreviewOpen(false);
-          if (previewUrl) URL.revokeObjectURL(previewUrl);
-          setPreviewUrl(null);
-        }}
-        title={previewMeta?.name || "Original Submission Document"}
-        description="View or download the original team submission document."
-      >
-        <div className="space-y-3 pt-2 max-h-[75vh] overflow-y-auto">
-          {previewMeta && (
-            <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs">
-              <div className="min-w-0 space-y-0.5">
-                <p className="font-extrabold text-[var(--hackhub-ink)] truncate">
-                  {previewMeta.name}
-                </p>
-                <p className="text-[11px] text-slate-500 font-mono">
-                  {(previewMeta.fileType || previewMeta.mimeType || "DOCUMENT").toUpperCase()}
-                  {previewMeta.sizeBytes ? ` · ${formatFileSize(previewMeta.sizeBytes)}` : ""}
-                  {previewMeta.documentVersion ? ` · v${previewMeta.documentVersion}` : ""}
-                  {previewMeta.uploadedByName ? ` · Uploaded by ${previewMeta.uploadedByName}` : ""}
-                  {previewMeta.uploadedAt
-                    ? ` · ${new Date(previewMeta.uploadedAt).toLocaleString()}`
-                    : ""}
-                </p>
-              </div>
-              {previewMeta.fileId && (
-                <Button
-                  type="button"
-                  size="sm"
-                  onClick={() => handleDownloadFile(previewMeta.fileId, previewMeta.name)}
-                  className="bg-[#FF6534] hover:bg-[#E55729] text-white font-bold text-xs shrink-0"
-                >
-                  <Download className="h-3.5 w-3.5 mr-1.5" /> Download Original
-                </Button>
-              )}
-            </div>
-          )}
-
-          {previewLoading ? (
-            <div className="py-10 flex justify-center">
-              <Loader2 className="h-6 w-6 animate-spin text-slate-500" />
-            </div>
-          ) : previewMeta?.mimeType === "application/pdf" && previewUrl ? (
-            <iframe
-              src={previewUrl}
-              title={previewMeta.name}
-              className="w-full h-[55vh] rounded-xl border border-slate-200"
-            />
-          ) : previewMeta?.mimeType?.startsWith("image/") && previewUrl ? (
-            <div className="rounded-xl border border-slate-200 bg-white p-2 flex justify-center">
-              <img
-                src={previewUrl}
-                alt={previewMeta.name}
-                className="max-h-[55vh] rounded-lg object-contain"
-              />
-            </div>
-          ) : (
-            <div className="space-y-3">
-              <div className="rounded-xl border-2 border-blue-200 bg-blue-50/70 p-4 text-xs text-blue-950 space-y-2">
-                <div className="flex items-start gap-2.5">
-                  <Presentation className="h-5 w-5 text-blue-600 shrink-0 mt-0.5" />
-                  <div className="space-y-1">
-                    <p className="font-extrabold">
-                      Original Presentation File Ready for Download
-                    </p>
-                    <p className="leading-relaxed text-blue-900">
-                      Browsers cannot natively render binary{" "}
-                      <strong>.{(previewMeta?.fileType || "ppt/pptx").toLowerCase()}</strong>{" "}
-                      slide decks inline. Use <strong>Download Original</strong> above to view the
-                      authentic uploaded slides, diagrams, and formatting locally.
-                    </p>
-                  </div>
-                </div>
-              </div>
-
-              {previewMeta?.extractedText && (
-                <details className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs">
-                  <summary className="cursor-pointer font-bold text-slate-700">
-                    View AI-Extracted Text (Stored Separately for Evaluation Only)
-                  </summary>
-                  <div className="mt-2 pt-2 border-t border-slate-200 font-mono whitespace-pre-wrap text-slate-700 max-h-[35vh] overflow-y-auto">
-                    {previewMeta.extractedText}
-                  </div>
-                </details>
-              )}
-            </div>
-          )}
-        </div>
-      </Dialog>
+        onClose={() => setPreviewOpen(false)}
+        hackathonId={hackathonId}
+        file={previewMeta}
+        onDownloadOriginal={handleDownloadFile}
+      />
     </div>
   );
 }

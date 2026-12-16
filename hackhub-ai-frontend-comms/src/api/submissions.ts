@@ -163,6 +163,51 @@ export const submissionsApi = {
       })
       .then((r) => r.data),
 
+  // Authorized inline presentation preview manifest & rendered slide asset fetches
+  fetchSubmissionFilePreviewManifest: (hackathonId: string, fileId: string) =>
+    apiClient
+      .get<{
+        success: boolean;
+        preview: {
+          fileId: string;
+          originalName: string;
+          fileType: string;
+          mimeType: string;
+          sizeBytes: number;
+          documentVersion: number;
+          uploadedBy: string | null;
+          uploadedByName: string;
+          uploadedAt: string | null;
+          status: "ready" | "unsupported_format" | "failed" | "processing";
+          format: "svg_slides" | "pdf" | "image" | string;
+          renderer: string;
+          rendererVersion: string;
+          slideCount: number;
+          width: number;
+          height: number;
+          slides: Array<{
+            slideNumber: number;
+            title: string;
+            hasNotes: boolean;
+          }>;
+          warnings: string[];
+          errorMessage: string;
+          generatedAt: string | null;
+        };
+      }>(`/submissions/${hackathonId}/files/${fileId}/preview`)
+      .then((r) => r.data.preview),
+
+  fetchSubmissionFilePreviewSlideBlob: (
+    hackathonId: string,
+    fileId: string,
+    slideNumber: number
+  ) =>
+    apiClient
+      .get<Blob>(`/submissions/${hackathonId}/files/${fileId}/preview/slides/${slideNumber}`, {
+        responseType: "blob",
+      })
+      .then((r) => r.data),
+
   // Delegated Access Management
   getAccessRoster: (hackathonId: string, roundNumber = 1) =>
     apiClient

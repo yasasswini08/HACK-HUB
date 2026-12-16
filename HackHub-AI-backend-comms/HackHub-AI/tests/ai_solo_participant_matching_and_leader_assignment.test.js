@@ -171,9 +171,13 @@ async function runTestSuite() {
   testAssert(pairXY.score > pairYZ.score, `X-Y score strictly exceeds Y-Z score`);
   testAssert(pairXY.score <= 100 && pairXY.score >= 0, "Score strictly within [0, 100] range");
 
-  // 7. Unrelated domains penalized
+  // 7. Complementary priority + domain weights
   testAssert(pairXZ.breakdown.domainAlignment <= 20, "Unrelated domains receive reduced domain alignment score");
-  testAssert(pairXY.breakdown.domainAlignment === 40, "Identical preferred domain receives full 40 points");
+  testAssert(pairXY.breakdown.domainAlignment === 25, "Identical preferred domain receives full 25 points");
+  testAssert(
+    pairXY.breakdown.complementarySkills > pairXY.breakdown.domainAlignment,
+    "Skill complementarity outweighs domain alignment under Priority 1"
+  );
 
   // =================================================================
   // SUITE 3: TEAM-SIZE RULES & PARTITIONING CONSTRAINTS
@@ -194,12 +198,26 @@ async function runTestSuite() {
   testAssert(JSON.stringify(findOptimalTeamSizes(3, 3, 5)) === "[3]", "3 participants form team of 3 when min is 3");
   testAssert(JSON.stringify(findOptimalTeamSizes(8, 3, 5)) === "[4,4]", "8 participants partition into two teams of 4 under 3-5 limit");
 
-  // 10. Grouping optimizer: Z remains unassigned if incompatible
+  // 10. Grouping optimizer avoids unnecessary solo isolation & handles strict constraints cleanly
   const groupRes = formOptimalTeams([partX, partY, partZ], { minTeamSize: 2, maxTeamSize: 4 });
-  testAssert(groupRes.proposals.length === 1, "Exactly 1 team proposed from [X, Y, Z]");
-  testAssert(groupRes.unmatched.length === 1, "Exactly 1 participant remains unmatched");
-  testAssert(groupRes.unmatched[0]._id === partZ._id, "Participant Z remains unassigned rather than forced into invalid team");
-  testAssert(groupRes.unmatched[0].reason.length > 0, "Unmatched participant receives clear, explainable reason");
+  testAssert(groupRes.proposals.length === 1, "All 3 complementary participants grouped into 1 valid team without isolating Z");
+  testAssert(groupRes.proposals[0].members.length === 3, "Proposed team holds all 3 members within capacity 4");
+  testAssert(groupRes.unmatched.length === 0, "Zero participants unnecessarily left solo");
+
+  const partW = normalizeParticipant({
+    preferredDomain: "FinTech",
+    skills: ["Docker", "AWS"],
+    experienceLevel: "beginner",
+    student: { _id: new mongoose.Types.ObjectId(), name: "Participant W", email: "w@example.com" },
+  });
+
+  const impossibleRemainderRes = formOptimalTeams([partX, partY, partZ, partW], {
+    minTeamSize: 3,
+    maxTeamSize: 3,
+  });
+  testAssert(impossibleRemainderRes.proposals.length === 1, "Strict 3-3 size forms 1 team of 3 from 4 participants");
+  testAssert(impossibleRemainderRes.unmatched.length === 1, "1 leftover participant remains unmatched when no slot exists");
+  testAssert(impossibleRemainderRes.unmatched[0].reason.length > 0, "Unmatched participant receives clear, explainable reason");
 
   // =================================================================
   // SUITE 4: DATABASE INTEGRATION & SECTION 16 LEADER ASSIGNMENT
@@ -287,7 +305,10 @@ async function runTestSuite() {
     const proposalRes = await generateAiTeamProposals(hackathon._id.toString());
     testAssert(proposalRes.success === true, "generateAiTeamProposals returned success: true");
     testAssert(proposalRes.proposedTeamsCount >= 1, "Proposed at least 1 candidate team from database");
-    testAssert(proposalRes.unmatchedCount >= 1, "Participant with incompatible domain (Student 4) correctly routed to unmatched");
+    testAssert(
+      proposalRes.matchedParticipantsCount === 4 && proposalRes.unmatchedCount === 0,
+      "All 4 complementary participants grouped without leaving Student 4 isolated"
+    );
 
     const proposedTeam = proposalRes.proposals[0];
     testAssert(proposedTeam.members.length >= 2 && proposedTeam.members.length <= 4, "Proposed team satisfies hackathon size constraints");

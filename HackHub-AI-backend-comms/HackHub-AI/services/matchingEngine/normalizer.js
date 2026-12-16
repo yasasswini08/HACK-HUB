@@ -3,6 +3,7 @@
 // =============================================
 // Handles domain and skill normalization, alias resolution,
 // deduplication, and safe fallback handling for participant profiles.
+// Never invents skills when profile data is missing.
 // =============================================
 
 // Canonical Domain Mapping with Aliases
@@ -38,6 +39,7 @@ const DOMAIN_ALIASES = {
   "computer vision": "AI/ML",
   "generative ai": "AI/ML",
   genai: "AI/ML",
+  "ai products": "AI/ML",
 
   // EdTech
   edtech: "EdTech",
@@ -109,6 +111,7 @@ const DOMAIN_ALIASES = {
   "developer tools": "DevTools",
   infrastructure: "DevTools",
   devops: "DevTools",
+  cloud: "DevTools",
 
   // Enterprise SaaS
   "enterprise saas": "Enterprise SaaS",
@@ -116,6 +119,10 @@ const DOMAIN_ALIASES = {
   enterprise: "Enterprise SaaS",
   b2b: "Enterprise SaaS",
   "business software": "Enterprise SaaS",
+
+  // Web Development
+  "web development": "Web Development",
+  "web dev": "Web Development",
 
   // Mobile
   mobile: "Mobile",
@@ -135,14 +142,39 @@ const SKILL_ALIASES = {
   ts: "TypeScript",
   typescript: "TypeScript",
 
-  // Python
+  // Python & Python Backend
   py: "Python",
   python: "Python",
   python3: "Python",
+  "python backend": "Python Development",
+  "python development": "Python Development",
+  "python dev": "Python Development",
+  "python web": "Python Development",
 
-  // AI & ML
+  // Web / Role Specializations
+  "web dev": "Web Development",
+  "web development": "Web Development",
+  "frontend dev": "Frontend Development",
+  "frontend development": "Frontend Development",
+  "front-end development": "Frontend Development",
+  "backend dev": "Backend Development",
+  "backend development": "Backend Development",
+  "back-end development": "Backend Development",
+  "api dev": "API Development",
+  "api development": "API Development",
+  "database dev": "Database Development",
+  "database development": "Database Development",
+  "fullstack": "Full-Stack Development",
+  "full stack": "Full-Stack Development",
+  "full-stack": "Full-Stack Development",
+  "full-stack development": "Full-Stack Development",
+  "full stack development": "Full-Stack Development",
+  "general programming": "General Programming",
+
+  // AI, ML & Data Science
   ml: "Machine Learning",
   "machine learning": "Machine Learning",
+  "ml engineering": "Machine Learning",
   ai: "Artificial Intelligence",
   "artificial intelligence": "Artificial Intelligence",
   dl: "Deep Learning",
@@ -154,13 +186,19 @@ const SKILL_ALIASES = {
   scikit: "Scikit-Learn",
   "scikit-learn": "Scikit-Learn",
   sklearn: "Scikit-Learn",
-  pandas: "Pandas",
-  numpy: "NumPy",
   nlp: "NLP",
   cv: "Computer Vision",
   "computer vision": "Computer Vision",
   llm: "LLMs",
   llms: "LLMs",
+  "data science": "Data Science",
+  datascience: "Data Science",
+  "data analytics": "Data Analytics",
+  "data engineering": "Data Engineering",
+  pandas: "Pandas",
+  numpy: "NumPy",
+  tableau: "Tableau",
+  "power bi": "Power BI",
 
   // Frontend Frameworks & Libraries
   react: "React",
@@ -211,6 +249,8 @@ const SKILL_ALIASES = {
   supabase: "Supabase",
   firebase: "Firebase",
   dynamodb: "DynamoDB",
+  sqlite: "SQLite",
+  prisma: "Prisma",
 
   // Cloud & DevOps & Tools
   docker: "Docker",
@@ -226,8 +266,12 @@ const SKILL_ALIASES = {
   linux: "Linux",
   "ci/cd": "CI/CD",
   cicd: "CI/CD",
+  devops: "DevOps",
+  "dev ops": "DevOps",
+  "cloud computing": "Cloud Computing",
+  terraform: "Terraform",
 
-  // Version Control & Platforms — DISTINCT!
+  // Version Control & Platforms — STRICTLY DISTINCT!
   git: "Git",
   github: "GitHub",
   gitlab: "GitLab",
@@ -260,6 +304,11 @@ const SKILL_ALIASES = {
   ux: "UX Design",
   "ui/ux": "UI/UX",
   "ui / ux": "UI/UX",
+  "ui/ux design": "UI/UX",
+  "ui ux": "UI/UX",
+  "product design": "Product Design",
+  wireframing: "Wireframing",
+  prototyping: "Prototyping",
 
   // API
   rest: "REST APIs",
@@ -267,6 +316,18 @@ const SKILL_ALIASES = {
   "rest apis": "REST APIs",
   graphql: "GraphQL",
 };
+
+const SPECIALIZED_PILLARS = [
+  "frontend",
+  "design",
+  "backend",
+  "database",
+  "aiml",
+  "data",
+  "cloud_devops",
+  "mobile",
+  "web3",
+];
 
 /**
  * Normalizes a domain string to a canonical domain name
@@ -334,51 +395,90 @@ function normalizeSkills(skillsList) {
 }
 
 /**
- * Categorize a normalized skill into architectural pillars
+ * Categorize a normalized skill into architectural/role pillars.
+ * Distinguishes Frontend vs UI/UX Design and Data Science vs ML Engineering
+ * so complementary specialists (e.g. UI/UX + Frontend, Data Scientist + ML Engineer)
+ * pair naturally without hardcoding team combinations.
  */
 function categorizeSkill(skill) {
   const s = String(skill || "").toLowerCase().trim();
+  if (!s) return "general";
 
-  // Frontend & UI
-  if (/^(react|vue|angular|svelte|html|css|tailwind css|next\.js|ui design|ux design|ui\/ux|figma)$/i.test(s) ||
-      /frontend|client|ui|ux|responsive/i.test(s)) {
+  // UI/UX & Product Design
+  if (
+    /^(figma|ui design|ux design|ui\/ux|product design|wireframing|prototyping)$/i.test(s) ||
+    /\b(ui\/ux|ux|ui design|figma|wirefram|prototyp|product design)\b/i.test(s)
+  ) {
+    return "design";
+  }
+
+  // Frontend & Web UI
+  if (
+    /^(react|vue|angular|svelte|html|css|tailwind css|next\.js|frontend development|web development)$/i.test(s) ||
+    /\b(frontend|front-end|web dev|web development|client-side|responsive)\b/i.test(s)
+  ) {
     return "frontend";
   }
 
-  // Backend & APIs
-  if (/^(node\.js|express\.js|fastapi|django|flask|spring boot|nestjs|go|rust|ruby|php|rest apis|graphql|java)$/i.test(s) ||
-      /backend|api|server|microservice/i.test(s)) {
-    return "backend";
-  }
-
   // Database & Storage
-  if (/^(mongodb|postgresql|mysql|redis|sql|nosql|supabase|firebase|dynamodb)$/i.test(s) ||
-      /database|db|postgres|datastore/i.test(s)) {
+  if (
+    /^(mongodb|postgresql|mysql|redis|sql|nosql|supabase|firebase|dynamodb|sqlite|prisma|database development)$/i.test(s) ||
+    /\b(database|db|postgres|datastore|data modeling)\b/i.test(s)
+  ) {
     return "database";
   }
 
+  // Backend & APIs
+  if (
+    /^(node\.js|express\.js|fastapi|django|flask|spring boot|nestjs|go|rust|ruby|php|rest apis|graphql|java|backend development|api development|python development)$/i.test(s) ||
+    /\b(backend|back-end|api development|rest api|server-side|microservice|python backend)\b/i.test(s)
+  ) {
+    return "backend";
+  }
+
+  // Data Science & Analytics (distinct from ML model engineering)
+  if (
+    /^(data science|data analytics|data engineering|pandas|numpy|tableau|power bi)$/i.test(s) ||
+    /\b(data scien|analytics|data engineer|visualization)\b/i.test(s)
+  ) {
+    return "data";
+  }
+
   // AI & Machine Learning
-  if (/^(machine learning|artificial intelligence|deep learning|pytorch|tensorflow|keras|scikit-learn|pandas|numpy|nlp|computer vision|llms)$/i.test(s) ||
-      /ai|ml|data science|vision|neural/i.test(s)) {
+  if (
+    /^(machine learning|artificial intelligence|deep learning|pytorch|tensorflow|keras|scikit-learn|nlp|computer vision|llms)$/i.test(s) ||
+    /\b(machine learning|deep learning|artificial intelligence|neural|computer vision|llm)\b/i.test(s)
+  ) {
     return "aiml";
   }
 
   // Cloud, DevOps & Infrastructure
-  if (/^(docker|kubernetes|aws|google cloud|azure|linux|ci\/cd|git|github|gitlab)$/i.test(s) ||
-      /cloud|devops|infra|k8s/i.test(s)) {
+  if (
+    /^(docker|kubernetes|aws|google cloud|azure|linux|ci\/cd|devops|cloud computing|terraform|git|github|gitlab)$/i.test(s) ||
+    /\b(cloud|devops|infra|k8s|container|terraform|ci\/cd)\b/i.test(s)
+  ) {
     return "cloud_devops";
   }
 
   // Mobile
-  if (/^(flutter|react native|swift|kotlin|dart|android|ios)$/i.test(s) ||
-      /mobile|app dev/i.test(s)) {
+  if (
+    /^(flutter|react native|swift|kotlin|dart|android|ios)$/i.test(s) ||
+    /\b(mobile|app dev|android|ios)\b/i.test(s)
+  ) {
     return "mobile";
   }
 
   // Web3 / Blockchain
-  if (/^(solidity|smart contracts)$/i.test(s) ||
-      /blockchain|web3|ethereum/i.test(s)) {
+  if (
+    /^(solidity|smart contracts)$/i.test(s) ||
+    /\b(blockchain|web3|ethereum|smart contract)\b/i.test(s)
+  ) {
     return "web3";
+  }
+
+  // Full-stack explicit marker
+  if (/full-?stack/i.test(s)) {
+    return "fullstack";
   }
 
   return "general";
@@ -389,7 +489,6 @@ function categorizeSkill(skill) {
  * when a participant hasn't specified a preferredDomain.
  */
 function inferDomainFromProfile(skills, technologyPreferences, domainInterests) {
-  // First check if domainInterests has an explicit valid domain
   if (Array.isArray(domainInterests) && domainInterests.length > 0) {
     for (const d of domainInterests) {
       const normalized = normalizeDomain(d);
@@ -397,10 +496,11 @@ function inferDomainFromProfile(skills, technologyPreferences, domainInterests) 
     }
   }
 
-  // Check technical signals from skills
-  const skillsText = [...(skills || []), ...(technologyPreferences || [])].map((s) => String(s).toLowerCase()).join(" ");
+  const skillsText = [...(skills || []), ...(technologyPreferences || [])]
+    .map((s) => String(s).toLowerCase())
+    .join(" ");
 
-  if (/pytorch|tensorflow|machine learning|deep learning|nlp|vision|scikit|pandas|llm/i.test(skillsText)) {
+  if (/pytorch|tensorflow|machine learning|deep learning|nlp|vision|scikit|pandas|llm|data science/i.test(skillsText)) {
     return { domain: "AI/ML", isInferred: true, source: "skills" };
   }
   if (/solidity|blockchain|smart contracts|ethereum|web3/i.test(skillsText)) {
@@ -426,34 +526,51 @@ function inferDomainFromProfile(skills, technologyPreferences, domainInterests) 
 }
 
 /**
- * Normalizes participant profile data from Registration and User models
+ * Normalizes participant profile data from Registration and User models.
+ * Never fabricates skills when profile fields are missing.
  */
 function normalizeParticipant(registration, user = {}) {
-  const student = (registration && registration.student && typeof registration.student === "object")
-    ? registration.student
-    : user || {};
+  const student =
+    registration && registration.student && typeof registration.student === "object"
+      ? registration.student
+      : user || {};
 
-  // Raw skills combined from Registration and User
-  const rawSkills = [
+  // Combine real declared primary/secondary skills & tech preferences without inventing any
+  const primarySkills = normalizeSkills([
     ...(Array.isArray(registration?.skills) ? registration.skills : []),
     ...(Array.isArray(student?.skills) ? student.skills : []),
+  ]);
+
+  const secondarySkills = normalizeSkills([
+    ...(Array.isArray(registration?.secondarySkills) ? registration.secondarySkills : []),
+    ...(Array.isArray(student?.secondarySkills) ? student.secondarySkills : []),
     ...(Array.isArray(registration?.technologyPreferences) ? registration.technologyPreferences : []),
     ...(Array.isArray(student?.technologyPreferences) ? student.technologyPreferences : []),
-  ];
-  const skills = normalizeSkills(rawSkills);
+    ...(Array.isArray(student?.knownTechnologies) ? student.knownTechnologies : []),
+    ...(Array.isArray(student?.customTechnologies) ? student.customTechnologies : []),
+  ]);
+
+  const skills = normalizeSkills([...primarySkills, ...secondarySkills]);
 
   // Preferred Domain
-  let preferredDomain = normalizeDomain(registration?.preferredDomain || student?.preferredDomain || "");
+  const firstUserDomain = Array.isArray(student?.preferredDomains) ? student.preferredDomains[0] : "";
+  const firstCustomDomain = Array.isArray(student?.customDomains) ? student.customDomains[0] : "";
+  let preferredDomain = normalizeDomain(
+    registration?.preferredDomain || student?.preferredDomain || firstUserDomain || firstCustomDomain || ""
+  );
   let isInferredDomain = false;
-  let domainInferenceSource = "declared";
+  let domainInferenceSource = preferredDomain ? "declared" : "none";
+
+  const rawInterests = [
+    ...(Array.isArray(registration?.domainInterests) ? registration.domainInterests : []),
+    ...(Array.isArray(student?.domainInterests) ? student.domainInterests : []),
+    ...(Array.isArray(student?.preferredDomains) ? student.preferredDomains : []),
+    ...(Array.isArray(student?.customDomains) ? student.customDomains : []),
+    ...(Array.isArray(student?.interests) ? student.interests : []),
+  ];
 
   if (!preferredDomain) {
-    const rawInterests = [
-      ...(Array.isArray(registration?.domainInterests) ? registration.domainInterests : []),
-      ...(Array.isArray(student?.domainInterests) ? student.domainInterests : []),
-      ...(Array.isArray(student?.interests) ? student.interests : []),
-    ];
-    const inferred = inferDomainFromProfile(skills, registration?.technologyPreferences, rawInterests);
+    const inferred = inferDomainFromProfile(skills, secondarySkills, rawInterests);
     if (inferred.domain) {
       preferredDomain = inferred.domain;
       isInferredDomain = true;
@@ -463,23 +580,17 @@ function normalizeParticipant(registration, user = {}) {
 
   // Domain interests
   const domainInterests = [
-    ...new Set(
-      [
-        ...(Array.isArray(registration?.domainInterests) ? registration.domainInterests : []),
-        ...(Array.isArray(student?.domainInterests) ? student.domainInterests : []),
-        ...(Array.isArray(student?.interests) ? student.interests : []),
-      ]
-        .map(normalizeDomain)
-        .filter(Boolean)
-    ),
+    ...new Set(rawInterests.map(normalizeDomain).filter(Boolean)),
   ];
 
-  // Pillar counts
+  // Pillar counts across declared skills
   const pillarCounts = {
     frontend: 0,
+    design: 0,
     backend: 0,
     database: 0,
     aiml: 0,
+    data: 0,
     cloud_devops: 0,
     mobile: 0,
     web3: 0,
@@ -488,38 +599,67 @@ function normalizeParticipant(registration, user = {}) {
 
   skills.forEach((skill) => {
     const pillar = categorizeSkill(skill);
-    pillarCounts[pillar] = (pillarCounts[pillar] || 0) + 1;
+    if (pillar === "fullstack") {
+      pillarCounts.frontend += 1;
+      pillarCounts.backend += 1;
+    } else {
+      pillarCounts[pillar] = (pillarCounts[pillar] || 0) + 1;
+    }
   });
 
-  // Determine Primary Role and Contribution
-  let primaryRole = "Full-Stack Developer";
-  let contribution = "Full-stack development and end-to-end implementation";
+  const activeSpecializedPillars = SPECIALIZED_PILLARS.filter((p) => (pillarCounts[p] || 0) > 0);
+  const specializedSkillCount = activeSpecializedPillars.reduce((acc, p) => acc + pillarCounts[p], 0);
+  const hasSpecializedSkills = activeSpecializedPillars.length > 0;
 
-  if (pillarCounts.aiml > 0 && pillarCounts.aiml >= pillarCounts.frontend && pillarCounts.aiml >= pillarCounts.backend) {
-    primaryRole = "AI / ML Engineer";
-    contribution = "Model architectures, AI pipelines, and algorithmic reasoning";
-  } else if (pillarCounts.frontend > 0 && pillarCounts.frontend >= pillarCounts.backend) {
-    primaryRole = "Frontend & UI Developer";
-    contribution = "Responsive interface architecture, client state, and user experience";
-  } else if (pillarCounts.backend > 0 && pillarCounts.backend >= pillarCounts.frontend) {
-    primaryRole = "Backend & API Engineer";
-    contribution = "API design, backend logic, and server-side architecture";
-  } else if (pillarCounts.database > 0 && pillarCounts.database >= pillarCounts.frontend) {
-    primaryRole = "Database Architect";
-    contribution = "Data schemas, indexing, and persistent storage management";
-  } else if (pillarCounts.cloud_devops > 0) {
-    primaryRole = "Cloud & DevOps Engineer";
-    contribution = "Containerization, deployment infrastructure, and CI/CD automation";
-  } else if (pillarCounts.mobile > 0) {
-    primaryRole = "Mobile App Developer";
-    contribution = "Cross-platform mobile client architecture and native integration";
-  } else if (pillarCounts.web3 > 0) {
-    primaryRole = "Web3 & Blockchain Engineer";
-    contribution = "Smart contract implementation and decentralized protocols";
+  // Preferred role & collaboration preference if supplied
+  const preferredRole = String(registration?.preferredRole || student?.preferredRole || "").trim();
+  const collaborationPreferences = String(
+    registration?.collaborationPreferences || student?.collaborationPreferences || ""
+  ).trim();
+
+  // Determine Primary Role and Contribution from real skills (without inventing claims)
+  let primaryRole = "Participant";
+  let contribution = "General collaboration (profile skills not yet specified)";
+
+  if (preferredRole) {
+    primaryRole = preferredRole;
   }
 
-  // Experience level
-  const rawExp = String(registration?.experienceLevel || student?.experienceLevel || "beginner").toLowerCase();
+  const rankedPillars = activeSpecializedPillars
+    .map((p) => ({ pillar: p, count: pillarCounts[p] }))
+    .sort((a, b) => b.count - a.count);
+
+  if (pillarCounts.frontend > 0 && pillarCounts.backend > 0) {
+    if (!preferredRole) primaryRole = "Full-Stack Developer";
+    contribution = `Frontend & backend development (${skills.slice(0, 4).join(", ")})`;
+  } else if (rankedPillars.length > 0) {
+    const topPillar = rankedPillars[0].pillar;
+    const roleMap = {
+      aiml: ["AI / ML Engineer", "Machine learning & model pipelines"],
+      data: ["Data Scientist", "Data science & analytics pipelines"],
+      frontend: ["Frontend Developer", "Frontend & user interface implementation"],
+      design: ["UI/UX Designer", "Interface design & user experience"],
+      backend: ["Backend Developer", "Server-side logic & API development"],
+      database: ["Database Specialist", "Database schemas & data storage"],
+      cloud_devops: ["Cloud / DevOps Engineer", "Cloud infrastructure & deployment workflows"],
+      mobile: ["Mobile Developer", "Mobile application development"],
+      web3: ["Blockchain Developer", "Smart contracts & decentralized logic"],
+    };
+    const [defaultRole, baseContribution] = roleMap[topPillar] || [
+      "Developer",
+      "Technical implementation",
+    ];
+    if (!preferredRole) primaryRole = defaultRole;
+    contribution = skills.length > 0 ? `${baseContribution} (${skills.slice(0, 4).join(", ")})` : baseContribution;
+  } else if (skills.length > 0) {
+    if (!preferredRole) primaryRole = "General Developer";
+    contribution = `General programming (${skills.slice(0, 4).join(", ")})`;
+  }
+
+  // Experience level / technical proficiency
+  const rawExp = String(
+    registration?.experienceLevel || student?.experienceLevel || student?.technicalProficiency || "beginner"
+  ).toLowerCase();
   const experienceLevel = ["advanced", "intermediate", "beginner"].includes(rawExp) ? rawExp : "beginner";
 
   const userId = student._id ? student._id.toString() : String(student || registration?.student || "");
@@ -534,17 +674,26 @@ function normalizeParticipant(registration, user = {}) {
     isInferredDomain,
     domainInferenceSource,
     domainInterests,
+    primarySkills,
+    secondarySkills,
     skills,
     pillarCounts,
+    activeSpecializedPillars,
+    specializedSkillCount,
+    hasSpecializedSkills,
     primaryRole,
+    preferredRole: preferredRole || primaryRole,
+    collaborationPreferences,
     contribution,
     experienceLevel,
+    teamFormationMode: registration?.teamFormationMode || null,
   };
 }
 
 module.exports = {
   DOMAIN_ALIASES,
   SKILL_ALIASES,
+  SPECIALIZED_PILLARS,
   normalizeDomain,
   normalizeSkill,
   normalizeSkills,

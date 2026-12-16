@@ -69,6 +69,8 @@ const syncEvaluationExceptions = async ({
         "extraction_failure",
         "unsupported_file",
         "missing_information",
+        "missing_problem_statement",
+        "missing_rubric",
         "agent_disagreement",
         "invalid_output",
         "suspected_duplicate",
@@ -78,7 +80,11 @@ const syncEvaluationExceptions = async ({
       ];
       const exceptionType = validTypes.includes(flag) ? flag : "invalid_output";
       const severity =
-        exceptionType === "extraction_failure" || exceptionType === "ai_service_failure" || exceptionType === "invalid_output"
+        exceptionType === "extraction_failure" ||
+        exceptionType === "ai_service_failure" ||
+        exceptionType === "invalid_output" ||
+        exceptionType === "missing_problem_statement" ||
+        exceptionType === "missing_rubric"
           ? "high"
           : exceptionType === "agent_disagreement" || exceptionType === "suspected_duplicate"
             ? "medium"
@@ -560,21 +566,40 @@ const deriveRecommendation = (criterionScores, evaluationCriteria) => {
 const runEvaluationForTeam = async (team, submission, reviewRound) => {
   const startTime = Date.now();
 
-  // 1. Resolve Problem Statement
+  // 1. Resolve Exact Team Assigned Problem Statement
   let problemStatement = null;
+  let missingAssignedProblem = false;
+  let hasProblemPool = false;
   try {
+    const hackathonDoc = await Hackathon.findById(reviewRound.hackathon);
+    const canQueryProblemModel =
+      mongoose.connection.readyState === 1 || ProblemStatement.exists !== mongoose.Model.exists;
+    const poolExists = canQueryProblemModel
+      ? await ProblemStatement.exists({ hackathons: reviewRound.hackathon, status: "active" })
+      : null;
+    hasProblemPool = Boolean(
+      poolExists ||
+      hackathonDoc?.problemAllocationStatus === "confirmed" ||
+      (Array.isArray(hackathonDoc?.problemStatements) && hackathonDoc.problemStatements.length > 0)
+    );
+
     if (team.assignedProblem) {
-      problemStatement = await ProblemStatement.findById(team.assignedProblem);
+      if (typeof team.assignedProblem === "object" && team.assignedProblem.title) {
+        problemStatement = team.assignedProblem;
+      } else if (mongoose.connection.readyState === 1 || ProblemStatement.findById !== mongoose.Model.findById) {
+        problemStatement = await ProblemStatement.findById(team.assignedProblem);
+      }
     }
+
     if (!problemStatement) {
-      const hackathonDoc = await Hackathon.findById(reviewRound.hackathon);
-      if (hackathonDoc?.problemStatements?.length > 0) {
-        problemStatement = await ProblemStatement.findById(hackathonDoc.problemStatements[0]);
+      if (hasProblemPool) {
+        // Never substitute a wrong/arbitrary problem when this hackathon allocates problem statements per team
+        missingAssignedProblem = true;
       } else if (hackathonDoc?.problemStatement) {
         problemStatement = {
-          title: hackathonDoc.name || "Hackathon Challenge",
+          title: hackathonDoc.name || hackathonDoc.title || "Hackathon Challenge",
           description: hackathonDoc.problemStatement,
-          domain: "general",
+          domain: hackathonDoc.hackathonType || "general",
         };
       }
     }
@@ -672,14 +697,26 @@ const runEvaluationForTeam = async (team, submission, reviewRound) => {
       presentationExtractedText,
       presentationFileName: activePresFile?.originalName || "",
       presentationExtractionStatus: activePresFile?.extraction?.status || "",
+      presentationExtractionErrors: activePresFile?.extraction?.errors || [],
       ...(presentationFormat === "pptx" && presentationBytesBase64 ? { pptx_bytes_b64: presentationBytesBase64 } : {}),
       ...(presentationFormat === "pdf" && presentationBytesBase64 ? { pdf_bytes_b64: presentationBytesBase64 } : {}),
       ...(presentationFormat === "ppt" && presentationBytesBase64 ? { ppt_bytes_b64: presentationBytesBase64 } : {}),
     };
 
-    // Resolve evaluation criteria: prioritize problem-statement-specific criteria if defined, else round criteria
-    const hasProblemCriteria = problemStatement && Array.isArray(problemStatement.evaluationCriteria) && problemStatement.evaluationCriteria.length > 0;
-    const rawCriteria = hasProblemCriteria ? problemStatement.evaluationCriteria : (reviewRound.evaluationCriteria || []);
+    // Resolve evaluation criteria: for Round 1 Idea Evaluation strictly preserve organizer-configured round rubric first
+    const roundCriteriaList = Array.isArray(reviewRound.evaluationCriteria) ? reviewRound.evaluationCriteria : [];
+    const problemCriteriaList =
+      problemStatement && Array.isArray(problemStatement.evaluationCriteria)
+        ? problemStatement.evaluationCriteria
+        : [];
+    const rawCriteria =
+      evaluationType === "idea"
+        ? roundCriteriaList.length > 0
+          ? roundCriteriaList
+          : problemCriteriaList
+        : problemCriteriaList.length > 0
+          ? problemCriteriaList
+          : roundCriteriaList;
 
     const criteriaPayload = rawCriteria.map((c) => ({
       key: c.key || (c.criterion ? c.criterion.toLowerCase().replace(/[^a-z0-9]+/g, "_") : (c.name ? c.name.toLowerCase().replace(/[^a-z0-9]+/g, "_") : "criterion")),
@@ -692,12 +729,25 @@ const runEvaluationForTeam = async (team, submission, reviewRound) => {
 
     const problemPayload = problemStatement ? {
       _id: String(problemStatement._id || ""),
+      code: problemStatement.code || "",
       title: problemStatement.title,
-      description: problemStatement.description,
+      summary: problemStatement.summary || "",
+      description: problemStatement.description || "",
       domain: problemStatement.domain || "general",
+      category: problemStatement.category || "",
+      difficulty: problemStatement.difficulty || "",
+      targetAudience: problemStatement.targetAudience || "",
+      objectives: Array.isArray(problemStatement.objectives) ? problemStatement.objectives : [],
+      functionalRequirements: Array.isArray(problemStatement.functionalRequirements) ? problemStatement.functionalRequirements : [],
+      constraints: problemStatement.constraints || "",
+      expectedOutcome: problemStatement.expectedOutcome || "",
+      acceptanceCriteria: Array.isArray(problemStatement.acceptanceCriteria) ? problemStatement.acceptanceCriteria : [],
+      requiredSkills: Array.isArray(problemStatement.requiredSkills) ? problemStatement.requiredSkills : [],
+      recommendedTechnologies: Array.isArray(problemStatement.recommendedTechnologies) ? problemStatement.recommendedTechnologies : [],
+      tags: Array.isArray(problemStatement.tags) ? problemStatement.tags : [],
     } : null;
 
-    // ── Round 1 Specialized 8-Agent Idea Evaluation Pipeline ──
+    // ── Round 1 Specialized 7-Agent Idea Evaluation Pipeline ──
     if (evaluationType === "idea") {
       try {
         const deployedModel = await ModelVersion.findOne({
@@ -716,19 +766,31 @@ const runEvaluationForTeam = async (team, submission, reviewRound) => {
           minimumQualifyingScore: Number(c.passingScore || 0),
         }));
 
+        const resolvedScale =
+          typeof reviewRound.scoringScale === "number"
+            ? reviewRound.scoringScale
+            : Number(reviewRound.scoringScale?.max || 10);
+
+        const r1ExceptionRules = {
+          ...(reviewRound.exceptionRules?.toObject
+            ? reviewRound.exceptionRules.toObject()
+            : reviewRound.exceptionRules || {}),
+          requireAssignedProblem: hasProblemPool,
+        };
+
         const r1Resp = await pythonAiClient.runRound1MultiAgentEvaluation({
           hackathonId: String(reviewRound.hackathon),
           roundId: String(reviewRound._id),
           teamId: String(team._id),
           submissionId: String(submission._id),
           domain: resolvedDomain,
-          scoringScale: reviewRound.scoringScale?.max || 10,
-          modelVersion: deployedModel?.modelVersion || "hackhub-round1-8agent-v1.0",
-          rubricVersion: reviewRound.rubricVersion || deployedModel?.rubricVersion || "rubric-v1.0",
+          scoringScale: resolvedScale,
+          modelVersion: deployedModel?.modelVersion || "hackhub-round1-7req-v2.0",
+          rubricVersion: reviewRound.rubricVersion || deployedModel?.rubricVersion || "rubric-v2.0",
           problemStatement: problemPayload,
           submission: submissionPayload,
           criteria: r1CriteriaPayload.length > 0 ? r1CriteriaPayload : null,
-          exceptionRules: reviewRound.exceptionRules || null,
+          exceptionRules: r1ExceptionRules,
         });
 
         if (r1Resp && r1Resp.success && r1Resp.evaluation) {
@@ -751,60 +813,89 @@ const runEvaluationForTeam = async (team, submission, reviewRound) => {
             verifiedCapabilities: ev.strengths || [],
             majorGaps: ev.weaknesses || [],
             unverifiedClaims: ev.contradictions || [],
-            overallLimitations: (ev.missingInformation || []).slice(0, 5),
+            overallLimitations: (ev.missingInformation || []).slice(0, 7),
           };
 
-          const overallFeedback = [
-            `Round 1 Multi-Agent Evaluation (${ev.domain || resolvedDomain}): ${ev.overallScore}/100.`,
-            `${(ev.strengths || []).length} strength(s), ${(ev.weaknesses || []).length} weakness(es).`,
-            ev.exceptionFlags?.length ? `Exceptions flagged: ${ev.exceptionFlags.join(", ")}.` : "No evaluation exceptions flagged.",
-          ].join(" ");
+          const combinedExceptionFlags = Array.from(
+            new Set([
+              ...(Array.isArray(ev.exceptionFlags) ? ev.exceptionFlags : []),
+              ...(missingAssignedProblem ? ["missing_problem_statement"] : []),
+              ...(r1CriteriaPayload.length === 0 ? ["missing_rubric"] : []),
+            ])
+          );
+
+          const isExtractionFailure = Boolean(ev.extractionFailed);
+          const overallFeedback = isExtractionFailure
+            ? `Document extraction failed (${(ev.documentIntelligence?.processingErrors || []).join("; ") || "unreadable presentation"}). Technical exception logged for Organizer review and Retry Extraction without issuing an arbitrary proposal score.`
+            : [
+                `Round 1 Multi-Agent Evaluation (${ev.domain || resolvedDomain}): ${ev.overallScore}/100.`,
+                `Problem Alignment: ${ev.problemAlignment?.overallRelevance || "assessed"}.`,
+                `Technical Feasibility: ${ev.technicalFeasibility?.verdict || "assessed"}.`,
+                `${(ev.strengths || []).length} strength(s), ${(ev.weaknesses || []).length} weakness(es).`,
+                combinedExceptionFlags.length
+                  ? `Exceptions flagged: ${combinedExceptionFlags.join(", ")}.`
+                  : "No evaluation exceptions flagged.",
+              ].join(" ");
 
           return {
             criterionScores,
             totalScore: ev.overallScore,
-            recommendation: normalizeRecommendation(ev.recommendation),
+            statusOverride: isExtractionFailure ? "failed" : undefined,
+            recommendation: isExtractionFailure ? "needs_manual_review" : normalizeRecommendation(ev.recommendation),
             overallFeedback,
-            evaluationPrompt: `Round 1 8-Agent Evaluation (${ev.promptVersion || "idea-eval-v2.0"})`,
-            providerResponseId: `round1-8agent-${submission._id}-${Date.now()}`,
+            evaluationPrompt: `Round 1 7-Agent Evaluation (${ev.promptVersion || "round1-7req-prompt-v2.0"})`,
+            providerResponseId: `round1-7agent-${submission._id}-${Date.now()}`,
             generationTimeMs: Date.now() - startTime,
             retryCount: 0,
             validationModeUsed: reviewRound.validationMode || "evaluate_all",
-            failedCriterion: null,
-            failureReason: null,
-            howToFix: null,
+            failedCriterion: isExtractionFailure ? "document_extraction" : null,
+            failureReason: isExtractionFailure
+              ? (ev.documentIntelligence?.processingErrors || []).join("; ") ||
+                "Presentation document could not be extracted."
+              : null,
+            howToFix: isExtractionFailure
+              ? "Click Retry Extraction or ask the team to re-upload a non-corrupted PPTX/PDF deck."
+              : null,
             conflicts: ev.contradictions || [],
-            overallConfidence: normalizeConfidence(ev.confidence, 0.75),
+            overallConfidence: normalizeConfidence(ev.confidence, isExtractionFailure ? 0 : 0.75),
             evaluationTarget: {
               commitSha: targetCommitSha || "",
               repositoryUrl: submission.githubLink || "",
-              environment: "HackHub Round 1 8-Agent Evaluator",
+              environment: "HackHub Round 1 7-Agent Evaluator",
             },
             executiveSummary,
-            requirementsMatrix: [],
+            requirementsMatrix: ev.requirementsMatrix || [],
             buildAndExecution: { overallStatus: "NOT_RUN" },
             algorithmAndModel: {},
             originality: { similarityPercentage: 0, riskLevel: "LOW" },
-            findings: (ev.exceptionFlags || []).map((flag, idx) => ({
+            findings: combinedExceptionFlags.map((flag, idx) => ({
               id: `R1-EXC-${idx + 1}`,
-              severity: flag === "extraction_failure" ? "HIGH" : "MEDIUM",
+              severity: flag === "extraction_failure" || flag === "missing_problem_statement" ? "HIGH" : "MEDIUM",
               title: flag.replace(/_/g, " "),
               description: `Flagged by Evaluation & Consensus Agent: ${flag}`,
-              supportingEvidence: "Confidence / Evidence validator check",
+              supportingEvidence: "7-Requirement / Evidence Validator check",
               impact: "Requires Organizer Exception Queue review",
-              recommendedReview: "Inspect slide evidence and re-run if needed",
+              recommendedReview: "Inspect slide evidence and problem alignment or retry extraction",
             })),
             reproducibility: {},
             limitations: ev.documentIntelligence?.processingWarnings || [],
             domain: ev.domain || resolvedDomain,
-            rubricVersion: ev.rubricVersion || reviewRound.rubricVersion || "rubric-v1.0",
-            modelVersion: ev.modelVersion || deployedModel?.modelVersion || "hackhub-round1-8agent-v1.0",
+            rubricVersion: ev.rubricVersion || reviewRound.rubricVersion || "rubric-v2.0",
+            modelVersion: ev.modelVersion || deployedModel?.modelVersion || "hackhub-round1-7req-v2.0",
             agentOutputs: ev.agentOutputs || [],
             confidenceBreakdown: ev.confidenceBreakdown || {},
             agentDisagreementScore: ev.agentDisagreementScore || 0,
             missingInformation: ev.missingInformation || [],
             improvementSuggestions: ev.improvementSuggestions || [],
-            exceptionFlags: ev.exceptionFlags || [],
+            exceptionFlags: combinedExceptionFlags,
+            assignedProblemSnapshot: problemPayload,
+            sevenRequirements: ev.sevenRequirements || null,
+            presentationCompleteness: ev.presentationCompleteness || null,
+            contentQualityReport: ev.contentQualityReport || null,
+            problemAlignment: ev.problemAlignment || null,
+            crossRequirementConsistency: ev.crossRequirementConsistency || null,
+            technicalFeasibility: ev.technicalFeasibility || null,
+            technicalConcerns: ev.technicalConcerns || [],
             multiAgentReport: {
               jobId: `r1-${submission._id}-${Date.now()}`,
               applicableAgents: (ev.agentOutputs || []).map((a) => a.agentName),
@@ -1373,12 +1464,14 @@ const generateAIReport = async (hackathonId, teamId, judgeId, options = {}) => {
   const hasFailedCriterion = normalizedCriterionScores.some(
     (c) => c.confidence === 0.0
   );
-  if (hasFailedCriterion) {
+  if (evaluationResult.statusOverride) {
+    finalStatus = evaluationResult.statusOverride;
+  } else if (hasFailedCriterion) {
     finalStatus = "failed";
   }
 
   // ──────────────────────────────────────────
-  // Persist the completed report
+  // Persist the completed (or failed extraction) report
   // ──────────────────────────────────────────
   const completedReport = await AIReport.findByIdAndUpdate(
     report._id,
@@ -1411,14 +1504,22 @@ const generateAIReport = async (hackathonId, teamId, judgeId, options = {}) => {
         limitations: evaluationResult.limitations || [],
         multiAgentReport: evaluationResult.multiAgentReport || null,
         domain: evaluationResult.domain || reviewRound.evaluationDomain || "Full-stack Development",
-        rubricVersion: evaluationResult.rubricVersion || reviewRound.rubricVersion || "rubric-v1.0",
-        modelVersion: evaluationResult.modelVersion || "hackhub-round1-8agent-v1.0",
+        rubricVersion: evaluationResult.rubricVersion || reviewRound.rubricVersion || "rubric-v2.0",
+        modelVersion: evaluationResult.modelVersion || "hackhub-round1-7req-v2.0",
         agentOutputs: evaluationResult.agentOutputs || [],
         confidenceBreakdown: evaluationResult.confidenceBreakdown || {},
         agentDisagreementScore: evaluationResult.agentDisagreementScore || 0,
         missingInformation: evaluationResult.missingInformation || [],
         improvementSuggestions: evaluationResult.improvementSuggestions || [],
         exceptionFlags: evaluationResult.exceptionFlags || [],
+        assignedProblemSnapshot: evaluationResult.assignedProblemSnapshot || null,
+        sevenRequirements: evaluationResult.sevenRequirements || null,
+        presentationCompleteness: evaluationResult.presentationCompleteness || null,
+        contentQualityReport: evaluationResult.contentQualityReport || null,
+        problemAlignment: evaluationResult.problemAlignment || null,
+        crossRequirementConsistency: evaluationResult.crossRequirementConsistency || null,
+        technicalFeasibility: evaluationResult.technicalFeasibility || null,
+        technicalConcerns: evaluationResult.technicalConcerns || [],
       },
     },
     { new: true, runValidators: true }
