@@ -111,6 +111,42 @@ function extractPptxBuffer(buffer) {
   let notesIncluded = false;
 
   try {
+    if (!buffer || buffer.length === 0) {
+      errors.push("Uploaded PPTX file is empty (0 bytes).");
+      return {
+        status: "failed",
+        pageCount: 0,
+        charCount: 0,
+        slideTitles: [],
+        extractedText: "",
+        extractedPreview: "",
+        notesIncluded: false,
+        ocrRequired: false,
+        ocrAttempted: false,
+        warnings: ["Original PPTX preserved for human judge review despite extraction failure."],
+        errors,
+        processedAt: new Date(),
+      };
+    }
+
+    if (buffer.length >= 4 && buffer[0] === 0xd0 && buffer[1] === 0xcf && buffer[2] === 0x11 && buffer[3] === 0xe0) {
+      errors.push("Uploaded PPTX appears password-protected or encrypted (OLE2 container).");
+      return {
+        status: "failed",
+        pageCount: 0,
+        charCount: 0,
+        slideTitles: [],
+        extractedText: "",
+        extractedPreview: "",
+        notesIncluded: false,
+        ocrRequired: false,
+        ocrAttempted: false,
+        warnings: ["Password-protected or encrypted PPTX cannot be extracted automatically."],
+        errors,
+        processedAt: new Date(),
+      };
+    }
+
     const slideEntries = sortNumberedEntries(
       readZipXmlEntries(buffer, (name) => /^ppt\/slides\/slide\d+\.xml$/i.test(name))
     );
@@ -442,11 +478,14 @@ const TOPIC_KEYWORDS = {
 
 function enrichStructuredExtraction(result) {
   const txt = String(result.extractedText || "");
+  const isFailed = result.status === "failed" || !txt.trim();
   const low = txt.toLowerCase();
   const missingSections = [];
-  for (const [topic, kws] of Object.entries(TOPIC_KEYWORDS)) {
-    if (!kws.some((kw) => low.includes(kw))) {
-      missingSections.push(topic);
+  if (!isFailed) {
+    for (const [topic, kws] of Object.entries(TOPIC_KEYWORDS)) {
+      if (!kws.some((kw) => low.includes(kw))) {
+        missingSections.push(topic);
+      }
     }
   }
 
@@ -490,7 +529,7 @@ async function processPresentationDocument(fileType, buffer) {
     charCount: 0,
     slideTitles: [],
     slides: [],
-    missingSections: Object.keys(TOPIC_KEYWORDS),
+    missingSections: [],
     extractionVersion: "doc-intel-v2.0",
     extractedText: "",
     extractedPreview: "",

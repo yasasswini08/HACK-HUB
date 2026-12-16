@@ -659,10 +659,13 @@ async function main() {
       assert.strictEqual(r2.problemAlignment.unrelatedProposalDetected, true);
       assert.ok(r2.overallScore < r1.overallScore - 20);
 
-      // Team 3 had corrupt PPTX -> marked failed with extraction_failure exception & 0 arbitrary qualification
+      // Team 3 had corrupt PPTX -> marked failed with extraction_failure exception & Not Assessed requirements (never Missing!)
       assert.strictEqual(r3.evaluationStatus, "failed");
       assert.ok(r3.exceptionFlags.includes("extraction_failure"));
       assert.strictEqual(r3.overallScore, null);
+      assert.strictEqual(r3.presentationCompleteness.missingCount, 0);
+      assert.strictEqual(r3.presentationCompleteness.notAssessedCount, 7);
+      assert.ok(Object.values(r3.sevenRequirements).every((req) => req.presenceStatus === "Not Assessed"));
     });
 
     await runTest("5. Duplicate active batch check blocks concurrent batch start (409)", async () => {

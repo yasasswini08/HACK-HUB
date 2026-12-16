@@ -334,6 +334,131 @@ class RequirementSemanticAnalyzer:
         (r"\bno backend or storage\b.*\bmulti-tenant\b|\bzero storage\b", "Claims stateful multi-user data persistence with zero storage architecture."),
     ]
 
+    def build_not_assessed_result(
+        self,
+        problem_statement: Optional[Dict[str, Any]] = None,
+        failure_reason: str = "Document extraction failed before requirement analysis could run.",
+    ) -> Dict[str, Any]:
+        """Return explicit Not Assessed status for all 7 requirements when document extraction fails."""
+        problem_profile = self._build_problem_profile(problem_statement)
+        reason_text = (failure_reason or "Document extraction failed before requirement analysis could run.").strip()
+
+        requirements_report: Dict[str, Dict[str, Any]] = {}
+        completeness_items: List[Dict[str, Any]] = []
+        quality_items: List[Dict[str, Any]] = []
+
+        for req_key, req_label in SEVEN_REQUIREMENTS:
+            obs = f"Not Assessed — {reason_text}"
+            req_entry = {
+                "key": req_key,
+                "label": req_label,
+                "presenceStatus": "Not Assessed",
+                "completeness": "not_assessed",
+                "completenessScore": 0.0,
+                "extractedExplanation": "",
+                "slideReferences": [],
+                "missingInformation": [],
+                "initialObservations": obs,
+                "qualityChecks": {
+                    "existence": {"status": "not_assessed", "detail": obs},
+                    "completeness": {"status": "not_assessed", "score": 0.0, "detail": obs},
+                    "correctness": {"status": "not_assessed", "detail": obs},
+                    "relevance": {"status": "not_assessed", "score": 0.0, "detail": obs},
+                    "consistency": {"status": "not_assessed", "detail": obs},
+                    "evidence": {"status": "not_assessed", "detail": obs},
+                },
+                "issueFlags": [],
+                "specificFindings": [],
+                "overallQualityScore": 0.0,
+            }
+            requirements_report[req_key] = req_entry
+            completeness_items.append({
+                "key": req_key,
+                "label": req_label,
+                "presenceStatus": "Not Assessed",
+                "completeness": "not_assessed",
+                "completenessScore": 0.0,
+                "slideReferences": [],
+                "extractedExplanation": "",
+                "missingInformation": [],
+                "initialObservations": obs,
+            })
+            quality_items.append({
+                "key": req_key,
+                "label": req_label,
+                "qualityChecks": req_entry["qualityChecks"],
+                "issueFlags": [],
+                "overallQualityScore": 0.0,
+                "specificFindings": [],
+                "slideReferences": [],
+            })
+
+        pair_definitions = [
+            ("problem_vs_solution", "Problem Statement ↔ Proposed Solution"),
+            ("solution_vs_technical_approach", "Proposed Solution ↔ Technical Approach"),
+            ("technical_approach_vs_tech_stack", "Technical Approach ↔ Technology Stack"),
+            ("target_users_vs_impact", "Target Users ↔ Expected Impact"),
+            ("solution_vs_expected_outcome", "Proposed Solution ↔ Expected Outcome"),
+            ("innovation_vs_implementation", "Innovation Claims ↔ Actual Proposed Implementation"),
+        ]
+
+        return {
+            "sevenRequirements": requirements_report,
+            "presentationCompleteness": {
+                "foundCount": 0,
+                "partiallyFoundCount": 0,
+                "missingCount": 0,
+                "notAssessedCount": 7,
+                "completenessPercentage": 0.0,
+                "requirements": completeness_items,
+            },
+            "contentQualityReport": {
+                "requirements": quality_items,
+            },
+            "problemAlignment": {
+                "hasAssignedProblem": bool(problem_profile.get("hasAssignedProblem")),
+                "assignedProblemTitle": problem_profile.get("title", ""),
+                "assignedProblemCode": problem_profile.get("code", ""),
+                "assignedProblemDomain": problem_profile.get("domain", ""),
+                "overallRelevance": "not_assessed",
+                "relevanceScore": 0.0,
+                "unrelatedProposalDetected": False,
+                "misunderstoodProblemDetected": False,
+                "addressedRequirements": [],
+                "missedRequirements": [],
+                "misalignedSections": [],
+                "unrelatedSections": [],
+                "alignmentStrengths": [],
+                "alignmentGaps": [f"Not Assessed: {reason_text}"],
+                "supportingEvidence": [],
+            },
+            "crossRequirementConsistency": {
+                "overallConsistency": "not_assessed",
+                "contradictionCount": 0,
+                "pairChecks": [
+                    {
+                        "pair": p_key,
+                        "label": p_label,
+                        "status": "not_assessed",
+                        "detail": f"Not Assessed — {reason_text}",
+                    }
+                    for p_key, p_label in pair_definitions
+                ],
+                "contradictions": [],
+                "unsupportedClaims": [],
+            },
+            "technicalFeasibility": {
+                "verdict": "Not Assessed",
+                "feasibilityScore": 0.0,
+                "architectureClarity": "not_assessed",
+                "technologyCompatibility": "not_assessed",
+                "detectedTechnologies": [],
+                "securityPrivacyConsidered": False,
+                "scalabilityConsidered": False,
+                "majorRisks": [],
+            },
+        }
+
     def analyze(
         self,
         slides: List[Any],
@@ -341,6 +466,12 @@ class RequirementSemanticAnalyzer:
         problem_statement: Optional[Dict[str, Any]] = None,
         document_status: str = "processed",
     ) -> Dict[str, Any]:
+        if document_status == "failed" or (not slides and not (full_text or "").strip()):
+            return self.build_not_assessed_result(
+                problem_statement=problem_statement,
+                failure_reason="Document text extraction failed or yielded no readable slides.",
+            )
+
         segments = _segment_slides_into_sections(slides)
         if not segments and (full_text or "").strip():
             # Fallback segment if no structured slides exist (e.g. text-only pitch)
@@ -460,6 +591,7 @@ class RequirementSemanticAnalyzer:
                 "foundCount": found_count,
                 "partiallyFoundCount": partial_count,
                 "missingCount": missing_count,
+                "notAssessedCount": 0,
                 "completenessPercentage": round(
                     (sum(item["completenessScore"] for item in completeness_items) / 7.0) * 100.0, 1
                 ),

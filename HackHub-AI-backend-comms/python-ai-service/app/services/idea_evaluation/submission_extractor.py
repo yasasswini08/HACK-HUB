@@ -10,8 +10,10 @@ Accepted formats:
 Extraction failures are recorded explicitly and never auto-reject submissions.
 """
 import io
+import os
 import re
 import zlib
+import zipfile
 import base64
 import logging
 import hashlib
@@ -19,6 +21,14 @@ from typing import Dict, List, Any, Optional, Tuple
 from dataclasses import dataclass, field
 
 logger = logging.getLogger(__name__)
+
+SUPPORTED_DECK_FORMATS = {"pptx", "ppt", "pdf"}
+UNSUPPORTED_DECK_EXTENSIONS = {
+    ".docx", ".doc", ".txt", ".md", ".rtf", ".odt", ".odp", ".key",
+    ".pages", ".csv", ".xlsx", ".xls", ".zip", ".rar", ".7z",
+    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg",
+    ".mp4", ".mov", ".avi", ".json", ".xml", ".html", ".htm",
+}
 
 
 @dataclass
@@ -47,6 +57,7 @@ class ExtractionResult:
     total_chars: int = 0
     # Extraction status
     success: bool = True
+    extraction_status: str = "completed"  # "completed" | "partial" | "empty" | "corrupted" | "malformed" | "password_protected" | "unsupported" | "dependency_missing" | "failed"
     extraction_errors: List[str] = field(default_factory=list)
     extraction_warnings: List[str] = field(default_factory=list)
     # Content hash for reproducibility
@@ -103,6 +114,19 @@ class SubmissionExtractor:
             result = self._extract_ppt(submission, result)
         elif fmt == "pdf":
             result = self._extract_pdf(submission, result)
+        elif fmt == "unsupported":
+            bad_name = (
+                submission.get("presentationFileName")
+                or submission_format
+                or submission.get("presentationFormat")
+                or "unknown"
+            )
+            result.format_type = "unsupported"
+            result.success = False
+            result.extraction_status = "unsupported"
+            result.extraction_errors.append(
+                f"Unsupported presentation format ({bad_name}). Upload a valid .pptx, .ppt, or .pdf presentation."
+            )
         else:
             result = self._extract_text_pitch(submission, result)
 
@@ -119,7 +143,7 @@ class SubmissionExtractor:
         """Detect submission format from hint, uploaded file metadata, extension, or content."""
         fmt_hint = hint or submission.get("presentationFormat")
         if fmt_hint:
-            hint_lower = str(fmt_hint).lower().strip()
+            hint_lower = str(fmt_hint).lower().strip().lstrip(".")
             if hint_lower in ("pptx", "powerpoint"):
                 return "pptx"
             if hint_lower == "ppt":
@@ -128,21 +152,27 @@ class SubmissionExtractor:
                 return "pdf"
             if hint_lower in ("text", "pitch", "text_pitch"):
                 return "text"
+            if hint_lower:
+                return "unsupported"
 
-        if submission.get("pptx_bytes") or submission.get("pptx_bytes_b64"):
+        if "pptx_bytes" in submission or "pptx_bytes_b64" in submission:
             return "pptx"
-        if submission.get("pdf_bytes") or submission.get("pdf_bytes_b64"):
+        if "pdf_bytes" in submission or "pdf_bytes_b64" in submission:
             return "pdf"
-        if submission.get("ppt_bytes") or submission.get("ppt_bytes_b64"):
+        if "ppt_bytes" in submission or "ppt_bytes_b64" in submission:
             return "ppt"
 
-        fname = (submission.get("presentationFileName") or "").lower()
-        if fname.endswith(".pptx"):
-            return "pptx"
-        if fname.endswith(".ppt"):
-            return "ppt"
-        if fname.endswith(".pdf"):
-            return "pdf"
+        fname = (submission.get("presentationFileName") or "").lower().strip()
+        if fname:
+            if fname.endswith(".pptx"):
+                return "pptx"
+            if fname.endswith(".ppt"):
+                return "ppt"
+            if fname.endswith(".pdf"):
+                return "pdf"
+            _, ext = os.path.splitext(fname)
+            if ext in UNSUPPORTED_DECK_EXTENSIONS or (ext and ext not in {".pptx", ".ppt", ".pdf"}):
+                return "unsupported"
 
         # Check attachments for file extensions
         attachments = submission.get("attachments", [])
@@ -172,9 +202,12 @@ class SubmissionExtractor:
         if isinstance(raw, (bytes, bytearray)):
             return bytes(raw)
         b64 = submission.get(b64_key)
-        if isinstance(b64, str) and b64.strip():
+        if isinstance(b64, str):
+            stripped = b64.strip()
+            if stripped == "":
+                return b""
             try:
-                return base64.b64decode(b64)
+                return base64.b64decode(stripped, validate=True)
             except Exception:
                 return None
         return None
@@ -182,15 +215,48 @@ class SubmissionExtractor:
     def _extract_pptx(
         self, submission: Dict[str, Any], result: ExtractionResult
     ) -> ExtractionResult:
-        """Extract text content from a PowerPoint (.pptx) file."""
+        """Extract text content cleanly in slide order from a PowerPoint (.pptx) file."""
         result.format_type = "pptx"
+        has_raw_field = (
+            submission.get("pptx_bytes") is not None
+            or submission.get("pptx_bytes_b64") is not None
+        )
         pptx_bytes = self._decode_bytes(submission, "pptx_bytes", "pptx_bytes_b64")
         pre_extracted = (submission.get("presentationExtractedText") or "").strip()
+        pre_status = str(submission.get("presentationExtractionStatus") or "").lower().strip()
+        pre_errors = submission.get("presentationExtractionErrors") or []
 
-        if not pptx_bytes:
+        if has_raw_field and pptx_bytes is None:
+            result.success = False
+            result.extraction_status = "corrupted"
+            result.extraction_errors.append(
+                "PPTX payload could not be decoded (corrupted or invalid binary upload)."
+            )
+            return result
+
+        if pptx_bytes is not None and len(pptx_bytes) == 0:
+            result.success = False
+            result.extraction_status = "empty"
+            result.extraction_errors.append(
+                "Uploaded PPTX file is empty (0 bytes)."
+            )
+            return result
+
+        if pptx_bytes is None:
+            if pre_status in ("failed", "corrupted", "malformed", "password_protected", "empty", "unsupported"):
+                result.success = False
+                result.extraction_status = pre_status
+                if isinstance(pre_errors, list) and pre_errors:
+                    result.extraction_errors.extend(str(e) for e in pre_errors if e)
+                else:
+                    result.extraction_errors.append(
+                        f"Presentation document could not be extracted (status: {pre_status})."
+                    )
+                return result
             if pre_extracted:
                 result.full_text = pre_extracted[:self.MAX_TEXT_LENGTH]
                 result.total_chars = len(result.full_text)
+                result.extraction_status = "completed"
                 result.passages.append(ExtractedPassage(
                     text=result.full_text,
                     source_type="slide_body",
@@ -198,22 +264,86 @@ class SubmissionExtractor:
                 ))
                 self._add_supplementary_text(submission, result)
                 return result
-            # No raw bytes available — fall back to text pitch with warning
+            # No raw bytes & no uploaded PPTX failure flag — fall back to text pitch with warning
             result.extraction_warnings.append(
                 "PPTX file bytes not available for direct extraction. "
                 "Using presentation link and text description instead."
             )
+            result.extraction_status = "partial"
             return self._extract_text_pitch(submission, result)
+
+        # Verify magic signatures & container integrity before parsing
+        if pptx_bytes.startswith(b"\xd0\xcf\x11\xe0"):
+            result.success = False
+            result.extraction_status = "password_protected"
+            result.extraction_errors.append(
+                "Uploaded PPTX file appears to be password-protected or encrypted (OLE2 container). Remove encryption and re-upload."
+            )
+            return result
+
+        if pptx_bytes.lstrip().startswith(b"%PDF-"):
+            result.success = False
+            result.extraction_status = "unsupported"
+            result.extraction_errors.append(
+                "Uploaded file contains PDF data despite a .pptx extension/format."
+            )
+            return result
 
         try:
             from pptx import Presentation
-            from pptx.util import Inches
+            from pptx.enum.shapes import MSO_SHAPE_TYPE
         except ImportError:
             result.extraction_errors.append(
                 "python-pptx library not installed. Cannot extract PPT content."
             )
             result.success = False
+            result.extraction_status = "dependency_missing"
             return result
+
+        # Inspect ZIP / OOXML structure first to classify corrupted vs malformed files explicitly
+        try:
+            if not zipfile.is_zipfile(io.BytesIO(pptx_bytes)):
+                result.success = False
+                result.extraction_status = "corrupted"
+                result.extraction_errors.append(
+                    "Uploaded PPTX file is corrupted (not a valid OOXML ZIP archive)."
+                )
+                return result
+            with zipfile.ZipFile(io.BytesIO(pptx_bytes), "r") as zf:
+                names = set(zf.namelist())
+                if "[Content_Types].xml" not in names or "ppt/presentation.xml" not in names:
+                    result.success = False
+                    result.extraction_status = "malformed"
+                    result.extraction_errors.append(
+                        "Uploaded PPTX archive is malformed (missing [Content_Types].xml or ppt/presentation.xml)."
+                    )
+                    return result
+        except zipfile.BadZipFile:
+            result.success = False
+            result.extraction_status = "corrupted"
+            result.extraction_errors.append(
+                "Uploaded PPTX ZIP container is corrupted and could not be opened."
+            )
+            return result
+        except Exception as zerr:
+            err_msg = str(zerr)
+            result.success = False
+            result.extraction_status = (
+                "password_protected"
+                if any(w in err_msg.lower() for w in ("encrypt", "password"))
+                else "corrupted"
+            )
+            result.extraction_errors.append(f"PPTX container validation failed: {err_msg}")
+            return result
+
+        def _iter_shapes(shape_collection):
+            for shp in shape_collection:
+                yield shp
+                try:
+                    if shp.shape_type == MSO_SHAPE_TYPE.GROUP and hasattr(shp, "shapes"):
+                        yield from _iter_shapes(shp.shapes)
+                except Exception:
+                    pass
 
         try:
             prs = Presentation(io.BytesIO(pptx_bytes))
@@ -236,18 +366,19 @@ class SubmissionExtractor:
                 except Exception:
                     title_shape = None
 
-                # Extract shapes (text boxes, titles, content placeholders, tables)
-                for shape in slide.shapes:
+                # Extract shapes in visual/slide order (text boxes, titles, placeholders, groups, tables, chart titles)
+                for shape in _iter_shapes(slide.shapes):
                     if shape.has_text_frame:
                         is_title_shape = False
                         if title_shape is not None and shape == title_shape:
                             is_title_shape = True
-                        elif (
-                            hasattr(shape, "placeholder_format")
-                            and shape.placeholder_format is not None
-                            and shape.placeholder_format.idx == 0
-                        ):
-                            is_title_shape = True
+                        elif getattr(shape, "is_placeholder", False):
+                            try:
+                                pf = shape.placeholder_format
+                                if pf is not None and pf.idx == 0:
+                                    is_title_shape = True
+                            except ValueError:
+                                is_title_shape = False
 
                         for p_idx, paragraph in enumerate(shape.text_frame.paragraphs):
                             para_text = paragraph.text.strip()
@@ -261,10 +392,19 @@ class SubmissionExtractor:
                                 ))
                                 slide_texts.append(para_text)
 
-                    # Extract table content preserving row groupings
+                    # Extract table content preserving row groupings & avoiding duplicate merged cells
                     if shape.has_table:
                         for row in shape.table.rows:
-                            row_cells = [cell.text.strip() for cell in row.cells if cell.text.strip()]
+                            seen_tcs = set()
+                            row_cells = []
+                            for cell in row.cells:
+                                tc_id = id(getattr(cell, "_tc", cell))
+                                if tc_id in seen_tcs:
+                                    continue
+                                seen_tcs.add(tc_id)
+                                c_txt = cell.text.strip()
+                                if c_txt:
+                                    row_cells.append(c_txt)
                             if row_cells:
                                 row_line = " | ".join(row_cells)
                                 result.passages.append(ExtractedPassage(
@@ -275,17 +415,37 @@ class SubmissionExtractor:
                                 ))
                                 slide_texts.append(row_line)
 
+                    # Extract chart title / categories if chart has text
+                    if getattr(shape, "has_chart", False):
+                        try:
+                            ch = shape.chart
+                            if getattr(ch, "has_title", False) and ch.chart_title.has_text_frame:
+                                ctitle = ch.chart_title.text_frame.text.strip()
+                                if ctitle:
+                                    result.passages.append(ExtractedPassage(
+                                        text=ctitle,
+                                        source_type="slide_body",
+                                        slide_number=slide_num,
+                                        location_label=f"Slide {slide_num} (chart)",
+                                    ))
+                                    slide_texts.append(ctitle)
+                        except Exception:
+                            pass
+
                 # Extract speaker notes
-                if slide.has_notes_slide and slide.notes_slide.notes_text_frame:
-                    notes_text = slide.notes_slide.notes_text_frame.text.strip()
-                    if notes_text:
-                        result.passages.append(ExtractedPassage(
-                            text=notes_text,
-                            source_type="speaker_notes",
-                            slide_number=slide_num,
-                            location_label=f"Slide {slide_num} (notes)",
-                        ))
-                        slide_texts.append(notes_text)
+                try:
+                    if slide.has_notes_slide and slide.notes_slide.notes_text_frame:
+                        notes_text = slide.notes_slide.notes_text_frame.text.strip()
+                        if notes_text:
+                            result.passages.append(ExtractedPassage(
+                                text=notes_text,
+                                source_type="speaker_notes",
+                                slide_number=slide_num,
+                                location_label=f"Slide {slide_num} (notes)",
+                            ))
+                            slide_texts.append(notes_text)
+                except Exception:
+                    pass
 
                 if slide_texts:
                     all_text_parts.append(
@@ -293,23 +453,32 @@ class SubmissionExtractor:
                     )
 
             result.slide_count = slide_num
-            result.full_text = "\n\n".join(all_text_parts)
+            result.full_text = "\n\n".join(all_text_parts)[:self.MAX_TEXT_LENGTH]
             result.total_chars = len(result.full_text)
 
-            if result.total_chars == 0:
-                result.extraction_warnings.append(
-                    "PPT file was parsed but no text content was found. "
-                    "The presentation may contain only images or diagrams."
+            if result.slide_count == 0 or result.total_chars == 0:
+                result.success = False
+                result.extraction_status = "empty"
+                result.extraction_errors.append(
+                    "Uploaded PPTX presentation contains no slides or no extractable text content."
                 )
+                return result
+
+            result.extraction_status = "completed"
 
         except Exception as e:
-            logger.error(f"PPT extraction error: {e}")
-            result.extraction_errors.append(f"PPT extraction failed: {str(e)}")
+            err_msg = str(e)
+            logger.error(f"PPTX extraction error: {err_msg}")
+            result.extraction_status = (
+                "password_protected"
+                if any(w in err_msg.lower() for w in ("encrypt", "password"))
+                else "corrupted"
+            )
+            result.extraction_errors.append(f"PPTX extraction failed: {err_msg}")
             result.success = False
-            # Fall back to text pitch
-            return self._extract_text_pitch(submission, result)
+            return result
 
-        # Also include description and title if not already captured
+        # Only after genuine slide text is extracted, include supplementary submission context cleanly
         self._add_supplementary_text(submission, result)
         return result
 
@@ -394,6 +563,7 @@ class SubmissionExtractor:
 
         latin = pdf_bytes.decode("latin1", errors="ignore")
         if re.search(r"/Encrypt\b", latin):
+            result.extraction_status = "password_protected"
             result.extraction_warnings.append(
                 "Uploaded PDF is password-protected or encrypted. Extraction skipped; original file preserved for judge review."
             )

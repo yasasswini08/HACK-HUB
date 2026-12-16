@@ -687,7 +687,7 @@ class EvaluationConsensusAgent:
         missing_reqs = [
             f"{r['label']} ({r['presenceStatus']} — {r['completeness']})"
             for r in semantic["presentationCompleteness"]["requirements"]
-            if r["presenceStatus"] != "Found" or r["completeness"] in ("insufficient", "partial")
+            if r["presenceStatus"] not in ("Found", "Not Assessed") or r["completeness"] in ("insufficient", "partial")
         ]
         all_missing = list(dict.fromkeys([*missing_reqs, *(m for a in assessments for m in a.missingInfo)]))
         all_suggestions = list(dict.fromkeys(sg for a in assessments for sg in a.suggestions))
@@ -696,7 +696,7 @@ class EvaluationConsensusAgent:
         overall = 0.0 if extraction_critically_failed else scoring["overallScore"]
         if extraction_critically_failed:
             recommendation = "needs_manual_review"
-            eval_status = "completed"  # Keeps API schema backward-compatible while flagging exception & 0 arbitrary penalty
+            eval_status = "failed"
         elif "extraction_failure" in exception_flags or "low_confidence" in exception_flags or "invalid_output" in exception_flags:
             recommendation = "needs_manual_review"
             eval_status = "completed"
@@ -778,7 +778,9 @@ class EvaluationConsensusAgent:
                 "presenceStatus": req["presenceStatus"],
                 "completeness": req["completeness"],
                 "status": (
-                    "VERIFIED"
+                    "NOT_ASSESSED"
+                    if req["presenceStatus"] == "Not Assessed"
+                    else "VERIFIED"
                     if req["presenceStatus"] == "Found" and req["completeness"] == "complete" and not req["issueFlags"]
                     else "PARTIALLY_VERIFIED"
                     if req["presenceStatus"] != "Missing"
@@ -876,7 +878,7 @@ class Round1MultiAgentEvaluator:
     ) -> Dict[str, Any]:
         t0 = time.time()
 
-        # Agent 1: Document Intelligence & Structured Extraction
+        # Agent 1: Document Intelligence & Structured Extraction + Strict Validation Gate
         doc = document_intelligence_agent.process(
             submission=submission,
             submission_id=submission_id or str(submission.get("_id") or ""),
@@ -892,6 +894,193 @@ class Round1MultiAgentEvaluator:
             if not c_copy.get("name") and c_copy.get("criterion"):
                 c_copy["name"] = c_copy["criterion"]
             normalized_rubric.append(c_copy)
+
+        invalid_extraction_statuses = {
+            "corrupted",
+            "malformed",
+            "password_protected",
+            "empty",
+            "unsupported",
+            "dependency_missing",
+            "failed",
+        }
+        extraction_valid = (
+            doc.documentStatus != "failed"
+            and doc.extractionStatus not in invalid_extraction_statuses
+            and bool((doc.fullText or "").strip())
+        )
+
+        # Gate downstream AI agents strictly behind successful extraction & validation
+        if not extraction_valid:
+            failure_reason = "; ".join(doc.processingErrors or doc.processingWarnings or []) or (
+                f"Presentation extraction failed (status={doc.extractionStatus})."
+            )
+            semantic = requirement_semantic_analyzer.build_not_assessed_result(
+                problem_statement=problem_statement,
+                failure_reason=failure_reason,
+            )
+            criterion_rows = []
+            for c_row in normalized_rubric:
+                c_key = str(c_row.get("key") or c_row.get("name", "")).strip().lower().replace(" ", "_")
+                criterion_rows.append({
+                    "key": c_key,
+                    "name": c_row.get("name") or c_key,
+                    "weight": float(c_row.get("weight", 20)),
+                    "score": 0.0,
+                    "weightedScore": 0.0,
+                    "confidence": 0.0,
+                    "reason": f"Not Assessed — presentation extraction failed ({failure_reason}).",
+                    "evidence": [],
+                    "missingEvidence": [],
+                    "strengths": [],
+                    "weaknesses": [],
+                    "improvementSuggestions": ["Re-upload a readable, unencrypted PPTX/PDF presentation and click Retry Extraction."],
+                    "status": "not_assessed",
+                })
+            scoring_blocked = compute_deterministic_normalized_score(
+                [
+                    {
+                        "key": cr["key"],
+                        "name": cr["name"],
+                        "score": 0.0,
+                        "reason": cr["reason"],
+                        "evidence": [],
+                        "missingEvidence": [],
+                        "strengths": [],
+                        "weaknesses": [],
+                        "improvementSuggestions": cr["improvementSuggestions"],
+                        "confidence": 0.0,
+                    }
+                    for cr in criterion_rows
+                ],
+                normalized_rubric,
+                scoring_scale=scoring_scale,
+            )
+            exception_flags = ["extraction_failure"]
+            if doc.extractionStatus == "unsupported":
+                exception_flags.append("unsupported_file")
+            if not semantic["problemAlignment"]["hasAssignedProblem"] and (exception_rules or {}).get("requireAssignedProblem", False):
+                exception_flags.append("missing_problem_statement")
+            if not scoring_blocked["weightsValid"]:
+                exception_flags.append("invalid_output")
+
+            requirements_matrix = [
+                {
+                    "requirementId": req["key"],
+                    "requirementName": req["label"],
+                    "originalRequirement": req["initialObservations"],
+                    "category": req["key"],
+                    "presenceStatus": "Not Assessed",
+                    "completeness": "not_assessed",
+                    "status": "NOT_ASSESSED",
+                    "sourceRefs": [],
+                    "slideReferences": [],
+                    "verificationMethod": "EXTRACTION_GATE_BLOCKED",
+                    "actualResult": req["initialObservations"],
+                    "missingInformation": [],
+                    "issueFlags": [],
+                    "qualityChecks": req["qualityChecks"],
+                    "evidenceRefs": [],
+                }
+                for req in semantic["sevenRequirements"].values()
+            ]
+            gated_agents = [
+                {
+                    "agentName": "Agent 1 — Document Intelligence Agent",
+                    "focusArea": "document_intelligence",
+                    "scoreOutOf10": 0.0,
+                    "reason": f"Extraction blocked downstream evaluation ({doc.extractionStatus}): {failure_reason}",
+                    "strengths": [],
+                    "weaknesses": [failure_reason],
+                    "missingInfo": [],
+                    "suggestions": ["Upload an uncorrupted, unencrypted .pptx/.pdf presentation with selectable text and retry extraction."],
+                    "evidence": [],
+                    "rawConfidence": 0.0,
+                    "status": "failed",
+                },
+                {
+                    "agentName": "Agent 7 — Consensus & Evidence Verification Agent",
+                    "focusArea": "consensus_verification",
+                    "scoreOutOf10": 0.0,
+                    "reason": "Downstream AI Agents (Agents 2–6) were NOT started because presentation extraction failed validation. All 7 requirements marked Not Assessed; no misleading proposal score issued.",
+                    "strengths": [],
+                    "weaknesses": [],
+                    "missingInfo": [],
+                    "suggestions": ["Retry extraction or re-upload valid deck before running Round 1 AI agents."],
+                    "evidence": [],
+                    "rawConfidence": 0.0,
+                    "status": "blocked_by_extraction_failure",
+                },
+            ]
+            return {
+                "teamId": team_id or str(submission.get("team_id") or ""),
+                "submissionId": doc.submissionId,
+                "domain": domain,
+                "overallScore": 0.0,
+                "isScored": False,
+                "extractionFailed": True,
+                "extractionStatus": doc.extractionStatus,
+                "agentsExecuted": False,
+                "rank": None,
+                "criteria": [
+                    {**cr, "reason": f"Not Assessed — {failure_reason}"}
+                    for cr in scoring_blocked["criteria"]
+                ],
+                "strengths": [],
+                "weaknesses": [failure_reason],
+                "missingInformation": [],
+                "technicalConcerns": [],
+                "improvementSuggestions": [
+                    "Upload a valid, unencrypted PPTX/PDF deck with extractable text slides and click Retry Extraction."
+                ],
+                "feedback": {
+                    "strengths": [],
+                    "weaknesses": [failure_reason],
+                    "missingRequirements": [],
+                    "technicalConcerns": [],
+                    "improvementRecommendations": [
+                        "Upload a valid, unencrypted PPTX/PDF deck with extractable text slides and click Retry Extraction."
+                    ],
+                },
+                "confidence": 0.0,
+                "confidenceBreakdown": {
+                    "extractionQuality": 0.0,
+                    "evidenceCoverage": 0.0,
+                    "agentAgreement": 0.0,
+                    "informationCompleteness": 0.0,
+                    "outputValidation": 1.0 if scoring_blocked["weightsValid"] else 0.0,
+                    "finalConfidence": 0.0,
+                },
+                "agentDisagreementScore": 0.0,
+                "contradictions": [],
+                "exceptionFlags": list(dict.fromkeys(exception_flags)),
+                "recommendation": "needs_manual_review",
+                "evaluationStatus": "failed",
+                "evaluationMethod": "extraction_gate_blocked",
+                "modelVersion": model_version,
+                "promptVersion": PROMPT_VERSION_DEFAULT,
+                "rubricVersion": rubric_version,
+                "weightsValid": scoring_blocked["weightsValid"],
+                "weightValidationMessage": scoring_blocked["weightValidationMessage"],
+                "documentIntelligence": doc.to_dict(),
+                "sevenRequirements": semantic["sevenRequirements"],
+                "presentationCompleteness": semantic["presentationCompleteness"],
+                "contentQualityReport": semantic["contentQualityReport"],
+                "problemAlignment": semantic["problemAlignment"],
+                "crossRequirementConsistency": semantic["crossRequirementConsistency"],
+                "technicalFeasibility": semantic["technicalFeasibility"],
+                "requirementsMatrix": requirements_matrix,
+                "evidenceValidation": {
+                    "agentName": "Agent 7 — Consensus & Evidence Verification Agent",
+                    "totalCitationsChecked": 0,
+                    "verifiedCitations": 0,
+                    "evidenceCoverage": 0.0,
+                    "unsupportedClaims": [],
+                    "antiHallucinationPassed": True,
+                },
+                "agentOutputs": gated_agents,
+                "executionTimeMs": int((time.time() - t0) * 1000),
+            }
 
         # Stages 2–6: Semantic 7-Requirement Analysis, Alignment, Consistency & Feasibility
         semantic = requirement_semantic_analyzer.analyze(
@@ -910,12 +1099,9 @@ class Round1MultiAgentEvaluator:
             self.impact_agent.analyze(doc, semantic),
         ]
 
-        # Skip LLM when uploaded deck extraction failed critically
+        # LLM augmentation only runs after verified extraction
         eval_method = "deterministic_evidence_multi_agent"
-        extraction_ok = not (
-            doc.documentStatus == "failed"
-            and (doc.formatType in ("pptx", "ppt", "pdf", "rejected") or len((doc.fullText or "").strip()) < 25)
-        )
+        extraction_ok = extraction_valid
         has_llm_key = bool(
             llm_provider.gemini_key
             or llm_provider.grok_key

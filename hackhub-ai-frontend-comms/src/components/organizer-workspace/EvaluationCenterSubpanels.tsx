@@ -1003,7 +1003,9 @@ export function EvaluationCenterAndExceptionsPanel({
                       </Badge>
                       {compSummary && (
                         <p className="text-[10px] font-bold text-slate-600">
-                          {compSummary.foundCount}/7 Found · {compSummary.partiallyFoundCount} Partial · {compSummary.missingCount} Missing
+                          {compSummary.notAssessedCount === 7 || row.documentStatus === "failed"
+                            ? "7/7 Not Assessed (extraction failed)"
+                            : `${compSummary.foundCount}/7 Found · ${compSummary.partiallyFoundCount} Partial · ${compSummary.missingCount} Missing`}
                         </p>
                       )}
                     </td>

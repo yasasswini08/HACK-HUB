@@ -1544,18 +1544,24 @@ const generateAIReport = async (hackathonId, teamId, judgeId, options = {}) => {
 
   if (evalJob) {
     try {
-      await evalJob.markCompleted(
-        {
-          totalScore: completedReport.totalScore,
-          percentage: completedReport.multiAgentReport?.percentage || null,
-          recommendation: completedReport.recommendation,
-          overallConfidence: completedReport.overallConfidence,
-          keyStrengthsCount: completedReport.executiveSummary?.verifiedCapabilities?.length || 0,
-          criticalWeaknessesCount: completedReport.executiveSummary?.majorGaps?.length || 0,
-        },
-        completedReport._id,
-        completedReport.generationTimeMs
-      );
+      if (finalStatus === "failed") {
+        await evalJob.markFailed(
+          new Error(completedReport.failureReason || "Document extraction or AI evaluation failed.")
+        );
+      } else {
+        await evalJob.markCompleted(
+          {
+            totalScore: completedReport.totalScore,
+            percentage: completedReport.multiAgentReport?.percentage || null,
+            recommendation: completedReport.recommendation,
+            overallConfidence: completedReport.overallConfidence,
+            keyStrengthsCount: completedReport.executiveSummary?.verifiedCapabilities?.length || 0,
+            criticalWeaknessesCount: completedReport.executiveSummary?.majorGaps?.length || 0,
+          },
+          completedReport._id,
+          completedReport.generationTimeMs
+        );
+      }
     } catch (jErr) {
       console.warn(`[aiEvaluationService] EvaluationJob complete note: ${jErr.message}`);
     }
@@ -1986,18 +1992,24 @@ const regenerateAIReport = async (hackathonId, teamId, judgeId, options = {}) =>
 
   if (evalJob) {
     try {
-      await evalJob.markCompleted(
-        {
-          totalScore: completedReport.totalScore,
-          percentage: completedReport.multiAgentReport?.percentage || null,
-          recommendation: completedReport.recommendation,
-          overallConfidence: completedReport.overallConfidence,
-          keyStrengthsCount: completedReport.executiveSummary?.verifiedCapabilities?.length || 0,
-          criticalWeaknessesCount: completedReport.executiveSummary?.majorGaps?.length || 0,
-        },
-        completedReport._id,
-        completedReport.generationTimeMs
-      );
+      if (finalStatus === "failed") {
+        await evalJob.markFailed(
+          new Error(completedReport.failureReason || "Document extraction or AI evaluation failed.")
+        );
+      } else {
+        await evalJob.markCompleted(
+          {
+            totalScore: completedReport.totalScore,
+            percentage: completedReport.multiAgentReport?.percentage || null,
+            recommendation: completedReport.recommendation,
+            overallConfidence: completedReport.overallConfidence,
+            keyStrengthsCount: completedReport.executiveSummary?.verifiedCapabilities?.length || 0,
+            criticalWeaknessesCount: completedReport.executiveSummary?.majorGaps?.length || 0,
+          },
+          completedReport._id,
+          completedReport.generationTimeMs
+        );
+      }
     } catch (jErr) {
       console.warn(`[aiEvaluationService] EvaluationJob complete note: ${jErr.message}`);
     }

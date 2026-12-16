@@ -55,6 +55,7 @@ class StructuredSlide:
 class DocumentIntelligenceResult:
     submissionId: str = ""
     documentStatus: str = "processed"  # "processed" | "partial" | "failed"
+    extractionStatus: str = "completed"  # "completed" | "partial" | "empty" | "corrupted" | "malformed" | "password_protected" | "unsupported" | "dependency_missing" | "failed"
     formatType: str = ""
     slides: List[StructuredSlide] = field(default_factory=list)
     fullText: str = ""
@@ -71,6 +72,7 @@ class DocumentIntelligenceResult:
         return {
             "submissionId": self.submissionId,
             "documentStatus": self.documentStatus,
+            "extractionStatus": self.extractionStatus,
             "formatType": self.formatType,
             "slides": [asdict(s) for s in self.slides],
             "fullText": self.fullText,
@@ -179,15 +181,46 @@ class DocumentIntelligenceAgent:
 
         ext: ExtractionResult = submission_extractor.extract(submission, submission_format=submission_format)
         res.formatType = ext.format_type
+        res.extractionStatus = ext.extraction_status or ("completed" if ext.success else "failed")
         res.processingWarnings.extend(ext.extraction_warnings)
         res.processingErrors.extend(ext.extraction_errors)
 
-        if not ext.success and ext.format_type == "rejected":
+        if not ext.success or ext.format_type in ("rejected", "unsupported"):
             res.documentStatus = "failed"
+            res.extractionQualityScore = 0.0
+            res.missingSections = []
+            res.metadata = {
+                "slideCount": int(ext.slide_count or 0),
+                "charCount": 0,
+                "projectTitle": submission.get("title") or ext.project_title or "",
+                "contentHash": ext.content_hash,
+                "missingTopicCount": 0,
+                "extractionStatus": res.extractionStatus,
+            }
             return res
 
         pptx_bytes = submission_extractor._decode_bytes(submission, "pptx_bytes", "pptx_bytes_b64")
         pdf_bytes = submission_extractor._decode_bytes(submission, "pdf_bytes", "pdf_bytes_b64")
+        if res.extractionStatus == "password_protected" and res.formatType == "pdf" and not [
+            p for p in ext.passages if p.slide_number
+        ]:
+            res.documentStatus = "failed"
+            res.extractionQualityScore = 0.0
+            res.missingSections = []
+            res.processingErrors.extend(
+                [w for w in res.processingWarnings if "encrypted" in w.lower() or "password" in w.lower()]
+                or ["Uploaded PDF is password-protected or encrypted and could not be extracted."]
+            )
+            res.metadata = {
+                "slideCount": 0,
+                "charCount": 0,
+                "projectTitle": submission.get("title") or ext.project_title or "",
+                "contentHash": ext.content_hash,
+                "missingTopicCount": 0,
+                "extractionStatus": "password_protected",
+            }
+            return res
+
         visual_map = self._inspect_pptx_visuals(pptx_bytes) if pptx_bytes else {}
 
         # Group passages cleanly by slide/page number preserving ordering and headings/tables
@@ -290,6 +323,23 @@ class DocumentIntelligenceAgent:
             )
         res.fullText = combined_text
 
+        # Document extraction quality & status
+        if (ext.extraction_errors and not slide_buckets) or not combined_text:
+            res.documentStatus = "failed"
+            if res.extractionStatus == "completed":
+                res.extractionStatus = "empty" if not combined_text else "failed"
+            res.extractionQualityScore = 0.0
+            res.missingSections = []
+            res.metadata = {
+                "slideCount": len(res.slides),
+                "charCount": len(combined_text),
+                "projectTitle": submission.get("title") or ext.project_title or "",
+                "contentHash": ext.content_hash,
+                "missingTopicCount": 0,
+                "extractionStatus": res.extractionStatus,
+            }
+            return res
+
         # Semantically verify which of the 7 required presentation topics are genuinely missing/incomplete
         from app.services.idea_evaluation.requirement_analyzer import requirement_semantic_analyzer
 
@@ -297,18 +347,15 @@ class DocumentIntelligenceAgent:
             slides=res.slides,
             full_text=combined_text,
             problem_statement=None,
-            document_status="processed" if combined_text else "failed",
+            document_status="processed",
         )
         for req_item in sem["presentationCompleteness"]["requirements"]:
-            if req_item["presenceStatus"] == "Missing" or req_item["completeness"] == "insufficient":
-                res.missingSections.append(req_item["label"])
+            if req_item["presenceStatus"] in ("Missing", "Partially Found") or req_item["completeness"] == "insufficient":
+                if req_item["presenceStatus"] == "Missing" or req_item["completeness"] == "insufficient":
+                    res.missingSections.append(req_item["label"])
 
-        # Document extraction quality & status
-        if ext.extraction_errors and not slide_buckets:
-            res.documentStatus = "failed"
-            res.extractionQualityScore = 0.1
-        elif len(combined_text) < 50 or ext.extraction_warnings:
-            res.documentStatus = "partial" if combined_text else "partial"
+        if len(combined_text) < 50 or ext.extraction_warnings:
+            res.documentStatus = "partial"
             res.extractionQualityScore = round(
                 sum(s.extractionConfidence for s in res.slides) / max(1, len(res.slides)),
                 3,
@@ -326,6 +373,7 @@ class DocumentIntelligenceAgent:
             "projectTitle": submission.get("title") or ext.project_title or "",
             "contentHash": ext.content_hash,
             "missingTopicCount": len(res.missingSections),
+            "extractionStatus": res.extractionStatus,
         }
         return res
 

@@ -42,22 +42,25 @@ const ISSUE_FLAG_LABELS: Record<string, string> = {
   content_technically_infeasible: "Technically Infeasible",
 };
 
-function presenceTone(status?: string): "success" | "warning" | "danger" {
+function presenceTone(status?: string): "success" | "warning" | "danger" | "muted" {
   if (status === "Found") return "success";
   if (status === "Partially Found") return "warning";
+  if (status === "Not Assessed") return "muted";
   return "danger";
 }
 
-function relevanceTone(verdict?: string): "success" | "warning" | "danger" {
+function relevanceTone(verdict?: string): "success" | "warning" | "danger" | "muted" {
   if (verdict === "aligned" || verdict === "high") return "success";
+  if (verdict === "not_assessed") return "muted";
   if (verdict === "partially_relevant" || verdict === "partial" || verdict === "missing_problem_context") {
     return "warning";
   }
   return "danger";
 }
 
-function feasibilityTone(verdict?: string): "success" | "warning" | "danger" {
+function feasibilityTone(verdict?: string): "success" | "warning" | "danger" | "muted" {
   if (verdict === "Feasible") return "success";
+  if (verdict === "Not Assessed") return "muted";
   if (verdict === "Feasible with limitations" || verdict === "Partially feasible") return "warning";
   return "danger";
 }
@@ -96,9 +99,19 @@ export function Round1AIReportModal({
   const consistency = row.crossRequirementConsistency;
   const feasibility = row.technicalFeasibility;
 
+  const notAssessedAll = Boolean(
+    completeness?.notAssessedCount === 7 ||
+      (sevenReqs.length > 0 && sevenReqs.every((r) => r.presenceStatus === "Not Assessed"))
+  );
+
   const tabs: Array<{ id: ReportTab; label: string }> = [
     { id: "overview", label: "Submission & Problem Alignment" },
-    { id: "requirements", label: `7 Requirements (${completeness ? `${completeness.foundCount}/7` : sevenReqs.length})` },
+    {
+      id: "requirements",
+      label: notAssessedAll
+        ? "7 Requirements (Not Assessed)"
+        : `7 Requirements (${completeness ? `${completeness.foundCount}/7` : sevenReqs.length})`,
+    },
     { id: "feasibility", label: "Consistency & Feasibility" },
     { id: "agents", label: "Multi-Agent & Rubric Scoring" },
     { id: "feedback", label: "Actionable Feedback" },
@@ -406,19 +419,31 @@ export function Round1AIReportModal({
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                   <div className="rounded-xl border border-slate-200 bg-white p-3">
                     <p className="text-[10px] font-bold uppercase text-slate-500">Found Complete</p>
-                    <p className="text-base font-extrabold text-emerald-700">{completeness.foundCount} / 7</p>
+                    <p className="text-base font-extrabold text-emerald-700">
+                      {notAssessedAll ? "—" : `${completeness.foundCount} / 7`}
+                    </p>
                   </div>
                   <div className="rounded-xl border border-slate-200 bg-white p-3">
                     <p className="text-[10px] font-bold uppercase text-slate-500">Partially Found</p>
-                    <p className="text-base font-extrabold text-amber-700">{completeness.partiallyFoundCount} / 7</p>
+                    <p className="text-base font-extrabold text-amber-700">
+                      {notAssessedAll ? "—" : `${completeness.partiallyFoundCount} / 7`}
+                    </p>
                   </div>
                   <div className="rounded-xl border border-slate-200 bg-white p-3">
-                    <p className="text-[10px] font-bold uppercase text-slate-500">Missing</p>
-                    <p className="text-base font-extrabold text-rose-700">{completeness.missingCount} / 7</p>
+                    <p className="text-[10px] font-bold uppercase text-slate-500">
+                      {notAssessedAll ? "Not Assessed" : "Missing"}
+                    </p>
+                    <p className={cn("text-base font-extrabold", notAssessedAll ? "text-slate-600" : "text-rose-700")}>
+                      {notAssessedAll
+                        ? `${completeness.notAssessedCount ?? 7} / 7`
+                        : `${completeness.missingCount} / 7`}
+                    </p>
                   </div>
                   <div className="rounded-xl border border-slate-200 bg-white p-3">
                     <p className="text-[10px] font-bold uppercase text-slate-500">Completeness Depth</p>
-                    <p className="text-base font-extrabold text-[#1F2937]">{completeness.completenessPercentage}%</p>
+                    <p className="text-base font-extrabold text-[#1F2937]">
+                      {notAssessedAll ? "Not Assessed" : `${completeness.completenessPercentage}%`}
+                    </p>
                   </div>
                 </div>
               )}
@@ -454,6 +479,10 @@ export function Round1AIReportModal({
                       {req.extractedExplanation ? (
                         <p className="text-slate-700 bg-slate-50 p-2.5 rounded-lg border border-slate-200 leading-relaxed">
                           <strong className="text-slate-900">Extracted Evidence:</strong> {req.extractedExplanation}
+                        </p>
+                      ) : req.presenceStatus === "Not Assessed" ? (
+                        <p className="text-slate-700 bg-slate-50 p-2 rounded-lg border border-slate-200">
+                          {req.initialObservations}
                         </p>
                       ) : (
                         <p className="text-rose-700 bg-rose-50/70 p-2 rounded-lg border border-rose-200">

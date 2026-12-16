@@ -71,6 +71,7 @@ export interface PresentationCompletenessSummary {
   foundCount: number;
   partiallyFoundCount: number;
   missingCount: number;
+  notAssessedCount?: number;
   completenessPercentage: number;
   requirements: Array<{
     key: string;
