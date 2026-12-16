@@ -36,6 +36,10 @@ export interface SubmissionDraftPayload {
   title?: string;
   description?: string;
   githubLink?: string;
+  branch?: string;
+  commitSha?: string;
+  setupInstructions?: string;
+  envDocs?: string;
   demoLink?: string;
   presentationLink?: string;
   videoLink?: string;
@@ -65,7 +69,22 @@ export const submissionsApi = {
       .then((r) => r.data),
 
   // POST /api/submissions/submit/:hackathonId — lock in final submission
-  submit: (hackathonId: string, data?: { roundNumber?: number; roundId?: string }) =>
+  submit: (
+    hackathonId: string,
+    data?: {
+      roundNumber?: number;
+      roundId?: string;
+      title?: string;
+      description?: string;
+      githubLink?: string;
+      branch?: string;
+      commitSha?: string;
+      demoLink?: string;
+      setupInstructions?: string;
+      envDocs?: string;
+      techStack?: string[] | string;
+    }
+  ) =>
     apiClient
       .post<{
         success: boolean;

@@ -17,7 +17,19 @@ const Submission = require("../models/Submission");
 const Hackathon = require("../models/Hackathon");
 const ReviewRound = require("../models/ReviewRound");
 const JudgeAssignment = require("../models/JudgeAssignment");
+const Team = require("../models/Team");
+const githubOAuthService = require("./githubOAuthService");
+const { hasMentorOrCOIConflict } = require("./roundRoleService");
 const pythonAiClient = require("./pythonAiClient");
+
+const TERMINAL_STATUSES = [
+  "COMPLETED",
+  "PARTIAL_SUCCESS",
+  "FAILED",
+  "TIMED_OUT",
+  "CANCELLED",
+  "UNSUPPORTED",
+];
 
 const ACTIVE_STATUSES = [
   "QUEUED",
@@ -54,6 +66,15 @@ async function verifyJudgeExecutionAccess(hackathonId, teamId, userId, userRole)
     return { hackathon, authorizedRole: userRole };
   }
 
+  if (teamId) {
+    const coi = await hasMentorOrCOIConflict(hackathonId, userId, teamId);
+    if (coi) {
+      const err = new Error("Forbidden: conflict of interest (assigned Round 1 mentor cannot evaluate this team's execution).");
+      err.statusCode = 403;
+      throw err;
+    }
+  }
+
   // Verify judge assignment
   const isAssigned = (hackathon.assignedJudges || []).some(
     (jId) => jId.toString() === userId.toString()
@@ -77,6 +98,29 @@ async function verifyJudgeExecutionAccess(hackathonId, teamId, userId, userRole)
   return { hackathon, authorizedRole: "judge" };
 }
 
+async function reapStaleExecutionJobs(submissionId, roundNumber = null) {
+  if (typeof ExecutionJob.updateMany !== "function") return;
+  const cutoff = new Date(Date.now() - 10 * 60 * 1000);
+  try {
+    await ExecutionJob.updateMany(
+      {
+        submission: submissionId,
+        ...(roundNumber != null ? { roundNumber } : {}),
+        status: { $in: ACTIVE_STATUSES },
+        updatedAt: { $lt: cutoff },
+      },
+      {
+        $set: {
+          status: "TIMED_OUT",
+          progressStage: "TIMED_OUT",
+          failureReason: "Execution timed out waiting for worker response.",
+          completedAt: new Date(),
+        },
+      }
+    );
+  } catch (_) {}
+}
+
 /**
  * Initiates an isolated code execution job for a submission.
  */
@@ -84,7 +128,7 @@ async function startExecution(submissionId, requestingUser, options = {}) {
   const userId = requestingUser._id;
   const userRole = requestingUser.role;
 
-  const submission = await Submission.findById(submissionId).populate("team", "_id teamName teamNumber");
+  const submission = await Submission.findById(submissionId).populate("team", "_id teamName teamNumber leader members");
   if (!submission) {
     const err = new Error("Submission not found");
     err.statusCode = 404;
@@ -96,9 +140,13 @@ async function startExecution(submissionId, requestingUser, options = {}) {
 
   await verifyJudgeExecutionAccess(hackathonId, teamId, userId, userRole);
 
-  // Concurrency check: Do not allow multiple concurrent executions for the same submission
+  const roundNumber = Number(options.roundNumber || submission.roundNumber || 2);
+  await reapStaleExecutionJobs(submissionId, roundNumber);
+
+  // Concurrency check: Do not allow multiple concurrent executions for the same submission/round
   const existingRunning = await ExecutionJob.findOne({
     submission: submissionId,
+    roundNumber,
     status: { $in: ACTIVE_STATUSES },
   });
 
@@ -108,8 +156,11 @@ async function startExecution(submissionId, requestingUser, options = {}) {
     throw err;
   }
 
-  // Determine active round
-  const roundNumber = options.roundNumber || submission.roundNumber || 2;
+  if (options.idempotencyKey) {
+    const existingByIdem = await ExecutionJob.findOne({ idempotencyKey: options.idempotencyKey });
+    if (existingByIdem) return existingByIdem;
+  }
+
   let reviewRound = await ReviewRound.findOne({
     hackathon: hackathonId,
     roundNumber,
@@ -120,22 +171,17 @@ async function startExecution(submissionId, requestingUser, options = {}) {
       await ReviewRound.findOne({ hackathon: hackathonId }).sort({ roundNumber: 1 });
   }
 
-  // Extract source code delivery information
-  let sourceUrl = submission.githubLink || "";
-  let sourceType = "github";
-
-  // Check roundSubmissions array for round-specific GitHub link
-  if (submission.roundSubmissions && submission.roundSubmissions.length > 0) {
-    const roundSub = submission.roundSubmissions.find((r) => r.roundNumber === roundNumber);
-    if (roundSub && roundSub.githubLink) {
-      sourceUrl = roundSub.githubLink;
-    }
-  }
-
-  if (!sourceUrl && submission.demoLink) {
-    sourceUrl = submission.demoLink;
-    sourceType = "github";
-  }
+  // Extract round-specific GitHub source delivery information (never fabricate demoLink as GitHub repo!)
+  const roundSub = (submission.roundSubmissions || []).find((r) => Number(r.roundNumber) === roundNumber);
+  const sourceUrl = String(
+    options.sourceUrl ||
+      roundSub?.githubLink ||
+      (roundNumber === 1 || !submission.roundSubmissions?.length ? submission.githubLink : "") ||
+      ""
+  ).trim();
+  const sourceBranch = String(options.branch || roundSub?.branch || "").trim();
+  const targetCommitSha = String(options.commitSha || roundSub?.commitSha || "").trim();
+  const sourceType = "github";
 
   if (!sourceUrl && (!options.files || options.files.length === 0)) {
     const err = new Error("This submission does not contain a GitHub repository URL or downloadable source files to execute.");
@@ -143,7 +189,7 @@ async function startExecution(submissionId, requestingUser, options = {}) {
     throw err;
   }
 
-  const prevAttemptsCount = await ExecutionJob.countDocuments({ submission: submissionId });
+  const prevAttemptsCount = await ExecutionJob.countDocuments({ submission: submissionId, roundNumber });
   const jobId = `exec_${Date.now()}_${crypto.randomBytes(4).toString("hex")}`;
 
   const executionJob = await ExecutionJob.create({
@@ -153,9 +199,15 @@ async function startExecution(submissionId, requestingUser, options = {}) {
     roundNumber,
     submission: submissionId,
     team: teamId,
-    judge: userId,
+    judge: userRole === "judge" ? userId : null,
+    triggerSource: options.triggerSource || (userRole === "organizer" ? "organizer_batch" : "judge"),
+    evaluationBatch: options.evaluationBatchId || null,
+    ...(options.idempotencyKey ? { idempotencyKey: options.idempotencyKey } : {}),
     sourceType,
     sourceUrl,
+    sourceBranch,
+    targetCommitSha,
+    sourceRevision: targetCommitSha || "",
     status: "QUEUED",
     progressStage: "QUEUED",
     progressPercent: 5,
@@ -167,18 +219,33 @@ async function startExecution(submissionId, requestingUser, options = {}) {
         timestamp: new Date(),
         stage: "QUEUED",
         level: "info",
-        message: `Execution job ${jobId} queued by judge ${requestingUser.name || userId} for Team #${submission.team.teamNumber || ""}.`,
+        message: `Execution job ${jobId} queued by ${requestingUser.name || userRole} for Team #${submission.team.teamNumber || ""}.`,
       },
     ],
   });
 
-  // Asynchronously dispatch job to execution worker
-  dispatchJobToWorker(executionJob, {
-    projectTitle: submission.title,
-    projectDescription: submission.description,
-    techStack: submission.techStack || [],
+  const teamDoc = await Team.findById(teamId).select("leader members").lean().catch(() => submission.team);
+  const ephemeralAuthToken = await githubOAuthService.resolveTeamGithubToken({
+    team: teamDoc,
+  }).catch(() => "");
+
+  const dispatchMeta = {
+    projectTitle: roundSub?.title || submission.title,
+    projectDescription: roundSub?.description || submission.description,
+    techStack: roundSub?.techStack || submission.techStack || [],
     files: options.files || [],
-  }).catch((err) => {
+    branch: sourceBranch,
+    targetCommitSha,
+    ephemeralAuthToken,
+  };
+
+  if (options.waitForCompletion) {
+    await dispatchJobToWorker(executionJob, dispatchMeta, { skipRemote: options.preferLocalRunner });
+    return await ExecutionJob.findOne({ jobId });
+  }
+
+  // Asynchronously dispatch job to execution worker
+  dispatchJobToWorker(executionJob, dispatchMeta).catch((err) => {
     console.error(`[ExecutionService] Failed to dispatch job ${jobId}:`, err);
   });
 
@@ -188,7 +255,7 @@ async function startExecution(submissionId, requestingUser, options = {}) {
 /**
  * Dispatches the job to the execution worker or local runner.
  */
-async function dispatchJobToWorker(job, metadata = {}) {
+async function dispatchJobToWorker(job, metadata = {}, dispatchOpts = {}) {
   const workerUrl = (process.env.EXECUTION_WORKER_URL || "http://127.0.0.1:5050").replace(/\/+$/, "");
   const workerSecret = process.env.EXECUTION_WORKER_SECRET || "";
   const backendPort = process.env.PORT || 5000;
@@ -201,46 +268,51 @@ async function dispatchJobToWorker(job, metadata = {}) {
     teamId: job.team.toString(),
     sourceType: job.sourceType,
     sourceUrl: job.sourceUrl,
+    branch: metadata.branch || job.sourceBranch || "",
+    targetCommitSha: metadata.targetCommitSha || job.targetCommitSha || "",
+    ephemeralAuthToken: metadata.ephemeralAuthToken || "",
     files: metadata.files || [],
     callbackUrl: backendCallbackUrl,
   };
 
-  try {
-    const res = await fetch(`${workerUrl}/execute`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        ...(workerSecret ? { "X-Execution-Secret": workerSecret } : {}),
-      },
-      body: JSON.stringify(payload),
-    });
+  if (!dispatchOpts.skipRemote) {
+    try {
+      const res = await fetch(`${workerUrl}/execute`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...(workerSecret ? { "X-Execution-Secret": workerSecret } : {}),
+        },
+        body: JSON.stringify(payload),
+      });
 
-    if (res.ok) {
-      await ExecutionJob.updateOne(
-        { jobId: job.jobId },
-        {
-          status: "PREPARING",
-          progressStage: "PREPARING",
-          progressPercent: 10,
-          $push: {
-            logs: {
-              timestamp: new Date(),
-              stage: "PREPARING",
-              level: "info",
-              message: "Job dispatched to isolated execution worker.",
+      if (res.ok) {
+        await ExecutionJob.updateOne(
+          { jobId: job.jobId },
+          {
+            status: "PREPARING",
+            progressStage: "PREPARING",
+            progressPercent: 10,
+            $push: {
+              logs: {
+                timestamp: new Date(),
+                stage: "PREPARING",
+                level: "info",
+                message: "Job dispatched to isolated execution worker.",
+              },
             },
-          },
-        }
-      );
-      return;
+          }
+        );
+        return;
+      }
+    } catch (netErr) {
+      console.warn(`[ExecutionService] Remote worker at ${workerUrl} unavailable (${netErr.message}). Falling back to local worker runner if available.`);
     }
-  } catch (netErr) {
-    console.warn(`[ExecutionService] Remote worker at ${workerUrl} unavailable (${netErr.message}). Falling back to local worker runner if available.`);
   }
 
-  // Fallback: If external worker service is not running locally, execute via local runner
+  // Fallback: If external worker service is not running locally, execute via sibling worker runner (../../../execution-worker)
   try {
-    const { executeSandboxJob } = require("../../execution-worker/services/sandboxRunner");
+    const { executeSandboxJob } = require("../../../execution-worker/services/sandboxRunner");
     await ExecutionJob.updateOne(
       { jobId: job.jobId },
       {
@@ -290,6 +362,9 @@ async function dispatchJobToWorker(job, metadata = {}) {
  * Handles progress event emitted by worker webhook.
  */
 async function handleProgressUpdate(jobId, event) {
+  const existing = await ExecutionJob.findOne({ jobId }).select("status").lean();
+  if (!existing || TERMINAL_STATUSES.includes(existing.status)) return;
+
   if (event.type === "stage") {
     await ExecutionJob.updateOne(
       { jobId },
@@ -304,20 +379,25 @@ async function handleProgressUpdate(jobId, event) {
 }
 
 /**
- * Handles terminal completion of a sandbox job.
+ * Handles terminal completion of a sandbox job (idempotent for already completed jobs).
  * Gathers evidence and calls Python AI Evaluation Engine for advisory analysis.
  */
 async function handleJobCompletion(jobId, report) {
   const job = await ExecutionJob.findOne({ jobId }).populate("submission");
   if (!job) return;
+  if (TERMINAL_STATUSES.includes(job.status) && job.completedAt) return job;
 
   const finalStatus = report.status || "COMPLETED";
 
-  // Update real build, test, and runtime evidence
+  // Update real build, test, runtime, git provenance, and Stage A repository intelligence
   job.status = finalStatus;
   job.progressStage = finalStatus;
   job.progressPercent = 100;
   job.sourceRevision = report.sourceRevision || job.sourceRevision;
+  if (report.gitProvenance) job.gitProvenance = report.gitProvenance;
+  if (report.installResult) job.installResult = report.installResult;
+  if (report.smokeTestResult) job.smokeTestResult = report.smokeTestResult;
+  if (report.repoIntelligence) job.repoIntelligence = report.repoIntelligence;
   job.detectedRuntime = report.detectedRuntime || job.detectedRuntime;
   job.buildResult = report.buildResult || job.buildResult;
   job.testResult = report.testResult || job.testResult;
@@ -326,6 +406,10 @@ async function handleJobCompletion(jobId, report) {
   job.failureReason = report.failureReason || "";
   job.durationMs = report.durationMs || (Date.now() - (job.startedAt ? job.startedAt.getTime() : Date.now()));
   job.completedAt = new Date();
+  if (Array.isArray(report.logs) && report.logs.length > 0 && (!job.logs || job.logs.length <= 2)) {
+    job.logs = [...(job.logs || []), ...report.logs.slice(-150)];
+    job.logCount = job.logs.length;
+  }
 
   // Call Python AI Evaluation Engine for advisory evidence-backed evaluation
   try {

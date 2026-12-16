@@ -18,6 +18,22 @@ const actionItemSchema = new mongoose.Schema(
   { _id: true }
 );
 
+const mentorAttachmentSchema = new mongoose.Schema(
+  {
+    attachmentId: { type: String, required: true, trim: true },
+    fileName: { type: String, required: true, trim: true },
+    fileType: { type: String, enum: ["pdf", "docx"], required: true },
+    mimeType: { type: String, trim: true, default: "" },
+    sizeBytes: { type: Number, default: 0 },
+    storageKey: { type: String, required: true, trim: true },
+    extractedText: { type: String, default: "" },
+    extractionStatus: { type: String, enum: ["pending", "completed", "failed"], default: "pending" },
+    uploadedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true },
+    uploadedAt: { type: Date, default: Date.now },
+  },
+  { _id: false }
+);
+
 const mentorFeedbackSchema = new mongoose.Schema(
   {
     hackathon: {
@@ -30,6 +46,12 @@ const mentorFeedbackSchema = new mongoose.Schema(
       type: mongoose.Schema.Types.ObjectId,
       ref: "ReviewRound",
       default: null,
+      index: true,
+    },
+    roundNumber: {
+      type: Number,
+      default: 1,
+      index: true,
     },
     team: {
       type: mongoose.Schema.Types.ObjectId,
@@ -43,6 +65,25 @@ const mentorFeedbackSchema = new mongoose.Schema(
       required: true,
       index: true,
     },
+    submissionId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Submission",
+      default: null,
+    },
+    submissionVersion: {
+      type: Number,
+      default: null,
+    },
+    targetCommitSha: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+    category: {
+      type: String,
+      enum: ["observation", "concern", "architecture", "suggestion", "general"],
+      default: "general",
+    },
     strengthsObserved: {
       type: [String],
       default: [],
@@ -52,6 +93,10 @@ const mentorFeedbackSchema = new mongoose.Schema(
       default: [],
     },
     improvementRecommendations: {
+      type: [String],
+      default: [],
+    },
+    concernsRaised: {
       type: [String],
       default: [],
     },
@@ -72,6 +117,21 @@ const mentorFeedbackSchema = new mongoose.Schema(
       type: String,
       trim: true,
       default: "",
+    },
+    isSharedWithTeam: {
+      type: Boolean,
+      default: true,
+    },
+    observationAttribution: {
+      authorRole: { type: String, default: "mentor" },
+      authorUserId: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
+      authorName: { type: String, trim: true, default: "" },
+      nonScoring: { type: Boolean, default: true },
+      attributionLabel: { type: String, default: "Mentor Observation" },
+    },
+    attachments: {
+      type: [mentorAttachmentSchema],
+      default: [],
     },
   },
   { timestamps: true }

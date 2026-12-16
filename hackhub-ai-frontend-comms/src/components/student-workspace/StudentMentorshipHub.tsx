@@ -7,12 +7,14 @@ import {
   Clock,
   Sparkles,
   Info,
+  Download,
 } from "lucide-react";
 import { Card } from "@/components/ui/Card";
 import { Button } from "@/components/ui/Button";
 import { Badge } from "@/components/ui/Badge";
 import { Input } from "@/components/ui/Input";
 import { Textarea } from "@/components/ui/Textarea";
+import { mentorshipApi } from "@/api/mentorship";
 import {
   useStudentMentorshipDashboard,
   useSubmitStudentMentorQuery,
@@ -184,7 +186,56 @@ export function StudentMentorshipHub({ hackathonId }: { hackathonId: string }) {
                 <div className="space-y-3 max-h-72 overflow-y-auto">
                   {data.feedbacks.map((fb) => (
                     <div key={fb._id} className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-2">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <Badge tone="warning" className="text-[10px]">
+                          Mentor Observation (Non-Scoring)
+                        </Badge>
+                        {(fb as any).category && (
+                          <Badge tone="info" className="text-[10px]">
+                            {String((fb as any).category).replace(/_/g, " ")}
+                          </Badge>
+                        )}
+                      </div>
                       {fb.overallGuidanceNote && <p className="text-slate-700">{fb.overallGuidanceNote}</p>}
+                      {Array.isArray((fb as any).concernsRaised) && (fb as any).concernsRaised.length > 0 && (
+                        <div className="rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-[11px] text-rose-900">
+                          <strong>Concerns Raised:</strong> {(fb as any).concernsRaised.join("; ")}
+                        </div>
+                      )}
+                      {Array.isArray((fb as any).attachments) && (fb as any).attachments.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5">
+                          {(fb as any).attachments.map((att: any) => (
+                            <button
+                              key={att.attachmentId}
+                              type="button"
+                              onClick={async () => {
+                                try {
+                                  const blob = await mentorshipApi.downloadMentorAttachmentBlob(
+                                    fb._id,
+                                    att.attachmentId
+                                  );
+                                  const url = URL.createObjectURL(blob);
+                                  const a = document.createElement("a");
+                                  a.href = url;
+                                  a.download = att.fileName || "mentor-note";
+                                  document.body.appendChild(a);
+                                  a.click();
+                                  a.remove();
+                                  setTimeout(() => URL.revokeObjectURL(url), 1000);
+                                } catch (e) {
+                                  toast(
+                                    e instanceof Error ? e.message : "Failed to download attachment",
+                                    "error"
+                                  );
+                                }
+                              }}
+                              className="inline-flex items-center gap-1 rounded-full bg-white border border-slate-300 px-2.5 py-0.5 text-[10px] font-bold text-[#0284C7] hover:bg-sky-50"
+                            >
+                              <Download className="h-3 w-3" /> {att.fileName}
+                            </button>
+                          ))}
+                        </div>
+                      )}
                       {fb.technicalSuggestions.length > 0 && (
                         <ul className="list-disc pl-4 text-slate-600">
                           {fb.technicalSuggestions.map((ts, i) => (

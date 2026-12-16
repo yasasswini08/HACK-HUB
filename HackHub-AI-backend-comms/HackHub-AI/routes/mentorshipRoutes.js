@@ -6,6 +6,7 @@ const express = require("express");
 const router = express.Router();
 const { protect } = require("../middleware/authMiddleware");
 const { authorize } = require("../middleware/roleMiddleware");
+const { parseMultipartUpload } = require("../middleware/uploadMiddleware");
 const {
   getOrganizerOverview,
   assignMentor,
@@ -17,10 +18,21 @@ const {
   updateSession,
   replyToQuery,
   recordFeedback,
+  uploadMentorAttachment,
+  downloadMentorAttachment,
   getStudentDashboard,
   submitQuery,
   updateFollowUpAction,
 } = require("../controllers/mentorshipController");
+
+// Conditional multipart parser: permits JSON or multipart/form-data cleanly on feedback endpoint
+function optionalMultipartFeedback(req, res, next) {
+  const ct = String(req.headers["content-type"] || "").toLowerCase();
+  if (ct.includes("multipart/form-data")) {
+    return parseMultipartUpload()(req, res, next);
+  }
+  return next();
+}
 
 // Organizer routes
 router.get("/:hackathonId/organizer/overview", protect, authorize("organizer", "admin"), getOrganizerOverview);
@@ -34,7 +46,9 @@ router.get("/:hackathonId/mentor/workspace", protect, authorize("judge", "organi
 router.post("/:hackathonId/sessions", protect, authorize("judge", "organizer", "admin"), createSession);
 router.patch("/sessions/:sessionId", protect, authorize("judge", "organizer", "admin"), updateSession);
 router.post("/queries/:queryId/reply", protect, authorize("judge", "organizer", "admin"), replyToQuery);
-router.post("/:hackathonId/teams/:teamId/feedback", protect, authorize("judge", "organizer", "admin"), recordFeedback);
+router.post("/:hackathonId/teams/:teamId/feedback", protect, authorize("judge", "organizer", "admin"), optionalMultipartFeedback, recordFeedback);
+router.post("/:hackathonId/teams/:teamId/feedback/upload", protect, authorize("judge", "organizer", "admin"), parseMultipartUpload(), uploadMentorAttachment);
+router.get("/attachments/:feedbackId/:attachmentId", protect, downloadMentorAttachment);
 
 // Student / Team routes
 router.get("/:hackathonId/student/dashboard", protect, authorize("student"), getStudentDashboard);

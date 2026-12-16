@@ -42,10 +42,10 @@ export function useRemoveMentorAssignment(hackathonId: string) {
   });
 }
 
-export function useMentorWorkspace(hackathonId: string | undefined, roundId?: string) {
+export function useMentorWorkspace(hackathonId: string | undefined, roundId?: string, roundNumber?: number) {
   return useQuery({
-    queryKey: ["mentorship", "mentor", hackathonId, roundId],
-    queryFn: () => mentorshipApi.getMentorWorkspace(hackathonId as string, roundId),
+    queryKey: ["mentorship", "mentor", hackathonId, roundId, roundNumber],
+    queryFn: () => mentorshipApi.getMentorWorkspace(hackathonId as string, roundId, roundNumber),
     enabled: !!hackathonId,
   });
 }
@@ -95,13 +95,18 @@ export function useRecordMentorFeedback(hackathonId: string) {
     }: {
       teamId: string;
       roundId?: string;
+      roundNumber?: number;
+      category?: "observation" | "concern" | "architecture" | "suggestion" | "general";
       strengthsObserved?: string[];
       technicalSuggestions?: string[];
       improvementRecommendations?: string[];
+      concernsRaised?: string[];
       architectureSuggestions?: string;
       technologyRecommendations?: string[];
       followUpActions?: Array<{ actionText: string; addressed?: boolean } | string>;
       overallGuidanceNote?: string;
+      isSharedWithTeam?: boolean;
+      attachments?: any[];
     }) => mentorshipApi.recordFeedback(hackathonId, teamId, payload),
     onSuccess: () => qc.invalidateQueries({ queryKey: ["mentorship"] }),
   });

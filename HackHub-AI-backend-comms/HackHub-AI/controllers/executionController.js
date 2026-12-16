@@ -107,8 +107,9 @@ const retryExecution = async (req, res, next) => {
     const { executionId } = req.params;
     const prevJob = await executionService.getExecutionStatus(executionId, req.user);
 
+    const submissionIdStr = String(prevJob.submission?._id || prevJob.submission || "");
     const newJob = await executionService.startExecution(
-      prevJob.submission.toString(),
+      submissionIdStr,
       req.user,
       {
         previousJobId: prevJob._id,

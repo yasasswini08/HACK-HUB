@@ -179,8 +179,13 @@ export function useLatestEvaluationBatch(hackathonId: string | undefined, roundI
 export function useStartAIEvaluationBatch(hackathonId: string) {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (payload?: { roundId?: string; allowEarlyEvaluation?: boolean; forceRegenerate?: boolean }) =>
-      evaluationCenterApi.startBatch(hackathonId, payload),
+    mutationFn: (payload?: {
+      roundId?: string;
+      roundNumber?: number;
+      allowEarlyEvaluation?: boolean;
+      forceRegenerate?: boolean;
+      idempotencyKey?: string;
+    }) => evaluationCenterApi.startBatch(hackathonId, payload),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["evaluationCenter"] });
       qc.invalidateQueries({ queryKey: ["aiReports", hackathonId] });

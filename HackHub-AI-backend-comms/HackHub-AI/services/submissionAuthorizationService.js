@@ -28,7 +28,10 @@ const fail = (message, statusCode = 400, extra = {}) => {
 
 const idToString = (val) => {
   if (!val) return "";
-  if (typeof val === "object" && val._id) return val._id.toString();
+  if (typeof val === "object") {
+    if (val.user) return val.user._id ? String(val.user._id) : String(val.user);
+    if (val._id) return String(val._id);
+  }
   return String(val);
 };
 
@@ -77,6 +80,10 @@ function buildSubmissionHashInput(roundEntry = null, submission = null, override
     videoLink: pickStr("videoLink"),
     techStack: pickArr("techStack"),
     implementationApproach: pickStr("implementationApproach"),
+    branch: pickStr("branch"),
+    commitSha: pickStr("commitSha"),
+    setupInstructions: pickStr("setupInstructions"),
+    envDocs: pickStr("envDocs"),
   };
 }
 
@@ -122,6 +129,13 @@ function computeSubmissionContentHash(entry = {}) {
     implementationApproach: String(entry.implementationApproach || "").trim(),
   };
 
+  if (entry.branch || entry.commitSha || entry.setupInstructions || entry.envDocs) {
+    normalized.branch = String(entry.branch || "").trim();
+    normalized.commitSha = String(entry.commitSha || "").trim();
+    normalized.setupInstructions = String(entry.setupInstructions || "").trim();
+    normalized.envDocs = String(entry.envDocs || "").trim();
+  }
+
   return crypto
     .createHash("sha256")
     .update(JSON.stringify(normalized))
@@ -129,18 +143,41 @@ function computeSubmissionContentHash(entry = {}) {
 }
 
 async function resolveTeamAndLeader(hackathonId, userId) {
-  const team = await Team.findOne({
-    hackathon: hackathonId,
-    $or: [
-      { members: userId },
-      { "members._id": userId },
-      { "members.user": userId },
-      { createdBy: userId },
-      { leader: userId },
-    ],
-  })
-    .populate("members", "name email")
-    .populate("leader", "name email");
+  const Registration = require("../models/Registration");
+  const populateTeam = (q) =>
+    q.populate("members", "name email").populate("leader", "name email");
+
+  let team = null;
+  const reg = await Registration.findOne({ hackathon: hackathonId, student: userId })
+    .select("team status")
+    .lean()
+    .catch(() => null);
+  const regTeamId = reg?.team?._id || reg?.team;
+  if (regTeamId) {
+    team = await populateTeam(
+      Team.findOne({
+        _id: regTeamId,
+        hackathon: hackathonId,
+        status: { $ne: "deleted" },
+      })
+    );
+  }
+
+  if (!team) {
+    team = await populateTeam(
+      Team.findOne({
+        hackathon: hackathonId,
+        status: { $ne: "deleted" },
+        $or: [
+          { members: userId },
+          { "members._id": userId },
+          { "members.user": userId },
+          { createdBy: userId },
+          { leader: userId },
+        ],
+      })
+    );
+  }
 
   if (!team) {
     throw fail("You are not assigned to a team for this hackathon.", 403);

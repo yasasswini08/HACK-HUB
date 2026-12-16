@@ -54,8 +54,25 @@ const executionJobSchema = new mongoose.Schema(
     judge: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "User",
-      required: [true, "Judge reference is required"],
+      required: false,
+      default: null,
       index: true,
+    },
+    triggerSource: {
+      type: String,
+      enum: ["judge", "organizer_batch", "organizer_retry", "system"],
+      default: "judge",
+    },
+    evaluationBatch: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "EvaluationBatch",
+      default: null,
+      index: true,
+    },
+    idempotencyKey: {
+      type: String,
+      trim: true,
+      default: undefined,
     },
     sourceType: {
       type: String,
@@ -67,10 +84,36 @@ const executionJobSchema = new mongoose.Schema(
       default: "",
       trim: true,
     },
+    sourceBranch: {
+      type: String,
+      default: "",
+      trim: true,
+    },
+    targetCommitSha: {
+      type: String,
+      default: "",
+      trim: true,
+    },
     sourceRevision: {
       type: String,
       default: "",
       trim: true,
+    },
+    gitProvenance: {
+      type: mongoose.Schema.Types.Mixed,
+      default: null,
+    },
+    installResult: {
+      type: mongoose.Schema.Types.Mixed,
+      default: null,
+    },
+    smokeTestResult: {
+      type: mongoose.Schema.Types.Mixed,
+      default: null,
+    },
+    repoIntelligence: {
+      type: mongoose.Schema.Types.Mixed,
+      default: null,
     },
     status: {
       type: String,
@@ -288,5 +331,6 @@ const executionJobSchema = new mongoose.Schema(
 executionJobSchema.index({ submission: 1, createdAt: -1 });
 executionJobSchema.index({ hackathon: 1, round: 1, team: 1 });
 executionJobSchema.index({ judge: 1, createdAt: -1 });
+executionJobSchema.index({ idempotencyKey: 1 }, { unique: true, sparse: true });
 
 module.exports = mongoose.model("ExecutionJob", executionJobSchema);

@@ -14,6 +14,7 @@ from app.api.routes import (
 )
 from app.api.routes import multi_agent_eval
 from app.api.routes import idea_eval
+from app.api.routes import round2_eval
 
 app = FastAPI(
     title=settings.PROJECT_NAME,
@@ -42,6 +43,7 @@ app.include_router(autonomous_eval.router, prefix=f"{settings.API_V1_STR}/autono
 app.include_router(multi_agent_eval.router, prefix=f"{settings.API_V1_STR}/multi-agent-eval", tags=["Multi-Agent Evaluation"])
 app.include_router(idea_eval.router, tags=["Idea Evaluation"])
 app.include_router(code_execution.router, prefix=f"{settings.API_V1_STR}/code-execution", tags=["Code Execution Analysis"])
+app.include_router(round2_eval.router, prefix=f"{settings.API_V1_STR}/round2-eval", tags=["Round 2 AI Evaluation"])
 app.include_router(extra.judge_accounts_router, prefix="/api/judge-accounts", tags=["Judge Accounts"])
 app.include_router(extra.judge_accounts_router, prefix=f"{settings.API_V1_STR}/judge-accounts", tags=["Judge Accounts"])
 

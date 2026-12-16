@@ -37,12 +37,12 @@ const configureRound1Rubric = async (req, res, next) => {
 const getEvaluationOverview = async (req, res, next) => {
   try {
     const { hackathonId } = req.params;
-    const { roundId, status, domain, onlyExceptions, search } = req.query;
+    const { roundId, roundNumber, status, domain, onlyExceptions, search } = req.query;
     const data = await evaluationCenterService.getEvaluationCenterOverview(
       hackathonId,
       roundId || null,
       req.user,
-      { status, domain, onlyExceptions, search }
+      { roundNumber, status, domain, onlyExceptions, search }
     );
     res.status(200).json({ success: true, ...data });
   } catch (err) {
@@ -54,15 +54,17 @@ const retryTeamEvaluation = async (req, res, next) => {
   try {
     const { hackathonId, teamId } = req.params;
     const roundId = req.body.roundId || req.query.roundId || null;
+    const roundNumber = req.body.roundNumber || req.query.roundNumber || null;
     const result = await evaluationCenterService.retryTeamExtractionAndEvaluation(
       hackathonId,
       roundId,
       teamId,
-      req.user
+      req.user,
+      { roundNumber }
     );
     res.status(200).json({
       success: true,
-      message: "Document extraction and AI evaluation retried successfully.",
+      message: "Team evaluation retried successfully.",
       ...result,
     });
   } catch (err) {
@@ -220,11 +222,12 @@ const rollbackModelVersion = async (req, res, next) => {
 const getEvaluationReadiness = async (req, res, next) => {
   try {
     const { hackathonId } = req.params;
-    const { roundId } = req.query;
+    const { roundId, roundNumber } = req.query;
     const data = await evaluationCenterService.getEvaluationReadiness(
       hackathonId,
       roundId || null,
-      req.user
+      req.user,
+      { roundNumber }
     );
     res.status(200).json({ success: true, ...data });
   } catch (err) {
@@ -235,12 +238,12 @@ const getEvaluationReadiness = async (req, res, next) => {
 const startAIEvaluationBatch = async (req, res, next) => {
   try {
     const { hackathonId } = req.params;
-    const { roundId, allowEarlyEvaluation, forceRegenerate } = req.body || {};
+    const { roundId, roundNumber, allowEarlyEvaluation, forceRegenerate, idempotencyKey } = req.body || {};
     const batch = await evaluationCenterService.startAIEvaluationBatch(
       hackathonId,
       roundId || null,
       req.user,
-      { allowEarlyEvaluation, forceRegenerate }
+      { roundNumber, allowEarlyEvaluation, forceRegenerate, idempotencyKey }
     );
     res.status(202).json({
       success: true,
@@ -255,10 +258,27 @@ const startAIEvaluationBatch = async (req, res, next) => {
 const getLatestEvaluationBatch = async (req, res, next) => {
   try {
     const { hackathonId } = req.params;
-    const { roundId } = req.query;
+    const { roundId, roundNumber } = req.query;
     const data = await evaluationCenterService.getLatestEvaluationBatch(
       hackathonId,
       roundId || null,
+      req.user,
+      { roundNumber }
+    );
+    res.status(200).json({ success: true, ...data });
+  } catch (err) {
+    next(err);
+  }
+};
+
+const getTeamExecutionLogs = async (req, res, next) => {
+  try {
+    const { hackathonId, teamId } = req.params;
+    const { roundNumber } = req.query;
+    const data = await evaluationCenterService.getTeamExecutionLogsForOrganizer(
+      hackathonId,
+      teamId,
+      roundNumber,
       req.user
     );
     res.status(200).json({ success: true, ...data });
@@ -274,6 +294,7 @@ module.exports = {
   getEvaluationReadiness,
   startAIEvaluationBatch,
   getLatestEvaluationBatch,
+  getTeamExecutionLogs,
   retryTeamEvaluation,
   listExceptions,
   reviewException,

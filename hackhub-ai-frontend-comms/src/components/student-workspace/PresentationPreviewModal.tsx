@@ -798,7 +798,17 @@ export function PresentationPreviewModal({
                   <AlertCircle className="h-8 w-8 text-rose-600 mx-auto" />
                   <div className="space-y-1">
                     <p className="text-sm font-extrabold text-[var(--hackhub-ink)]">
-                      Preview Failed to Load
+                      {manifestError.toLowerCase().includes("forbidden") ||
+                      manifestError.toLowerCase().includes("do not belong") ||
+                      manifestError.toLowerCase().includes("not assigned")
+                        ? "Access Denied"
+                        : manifestError.toLowerCase().includes("not authorized") ||
+                          manifestError.toLowerCase().includes("token")
+                        ? "Authorization Required"
+                        : manifestError.toLowerCase().includes("not found") ||
+                          manifestError.toLowerCase().includes("missing")
+                        ? "Presentation Unavailable"
+                        : "Preview Failed to Load"}
                     </p>
                     <p className="text-xs text-slate-600 leading-relaxed">{manifestError}</p>
                   </div>

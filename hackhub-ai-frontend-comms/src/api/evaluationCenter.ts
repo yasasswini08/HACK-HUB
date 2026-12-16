@@ -162,6 +162,27 @@ export interface EvaluationCenterRow {
   evaluationStatus: string;
   overallScore: number | null;
   confidence: number | null;
+  githubLink?: string;
+  branch?: string;
+  commitSha?: string;
+  demoLink?: string;
+  executionJobId?: string | null;
+  executionStatus?: string | null;
+  buildStatus?: string | null;
+  testStatus?: string | null;
+  runtimeStatus?: string | null;
+  evaluationCompleteness?: string;
+  scoredMax?: number | null;
+  unverifiedMax?: number;
+  verifiedCoveragePct?: number;
+  round2Report?: Record<string, any> | null;
+  executionSummary?: Record<string, any> | null;
+  repoIntelligence?: Record<string, any> | null;
+  claimedVsImplementedMatrix?: Array<Record<string, any>>;
+  mentorFeedbackUsed?: Record<string, any> | null;
+  mentorObservationsCount?: number;
+  sourceAttributionSummary?: Record<string, number> | null;
+  repositoryMetadata?: Record<string, any> | null;
   confidenceBreakdown: {
     extractionQuality?: number;
     evidenceCoverage?: number;
@@ -179,11 +200,18 @@ export interface EvaluationCenterRow {
   exceptionFlags: string[];
   criterionScores: Array<{
     key: string;
-    score: number;
+    criterionName?: string;
+    score: number | null;
     maxScore: number;
+    weight?: number;
+    verified?: boolean;
+    evaluationBasis?: string;
+    evidenceSource?: string;
     feedback?: string;
     confidence?: number;
     evidence?: Array<{ slideNumber?: number; excerpt?: string; verified?: boolean } | string>;
+    evidenceReferences?: string[];
+    limitations?: string[];
     strengths?: string[];
     concerns?: string[];
     missingRequirements?: string[];
@@ -426,6 +454,9 @@ export const evaluationCenterApi = {
           totalWeight: number;
           configuredAgents: number;
           configuredAgentNames?: string[];
+          missingRepositories?: number;
+          verifiedCommits?: number;
+          mentorObservationsCount?: number;
           qualificationRule: { ruleType?: string; topN?: number; cutoffScore?: number; topPercentage?: number };
           isBatchRunning: boolean;
           runningBatchId?: string | null;
@@ -452,6 +483,14 @@ export const evaluationCenterApi = {
           projectTitle?: string;
           assignedProblem?: AssignedProblemSummary | null;
           submittedAt?: string | null;
+          githubLink?: string;
+          branch?: string;
+          commitSha?: string;
+          repoVisibility?: string;
+          repoVerified?: boolean;
+          executionJobId?: string | null;
+          executionStatus?: string | null;
+          mentorObservationsCount?: number;
           fileId?: string | null;
           fileName?: string | null;
           fileType?: string | null;
@@ -464,13 +503,14 @@ export const evaluationCenterApi = {
           validationReasons: string[];
           aiStatus: string;
           aiScore?: number | null;
+          evaluationCompleteness?: string;
         }>;
       }>(`/evaluation-center/${hackathonId}/readiness`, { params: roundId ? { roundId } : undefined })
       .then((r) => r.data),
 
   startBatch: (
     hackathonId: string,
-    payload?: { roundId?: string; allowEarlyEvaluation?: boolean; forceRegenerate?: boolean }
+    payload?: { roundId?: string; roundNumber?: number; allowEarlyEvaluation?: boolean; forceRegenerate?: boolean; idempotencyKey?: string }
   ) =>
     apiClient
       .post<{
@@ -511,6 +551,9 @@ export const evaluationCenterApi = {
           team: { _id: string; name?: string; teamName?: string; teamNumber?: number | string } | string;
           status: string;
           stageLabel?: string;
+          executionJobId?: string | null;
+          executionStatus?: string | null;
+          executionProgressPercent?: number | null;
           currentStage?: string;
           confidenceScore?: number;
           retryCount?: number;
@@ -520,5 +563,16 @@ export const evaluationCenterApi = {
         completionPercentage: number;
         exceptionsCount: number;
       }>(`/evaluation-center/${hackathonId}/batches/latest`, { params: roundId ? { roundId } : undefined })
+      .then((r) => r.data),
+
+  getTeamExecutionLogs: (hackathonId: string, teamId: string, roundNumber?: number) =>
+    apiClient
+      .get<{
+        success: boolean;
+        job: Record<string, any> | null;
+        logs: Array<{ timestamp?: string; stage?: string; level?: string; message: string }>;
+      }>(`/evaluation-center/${hackathonId}/teams/${teamId}/execution-logs`, {
+        params: roundNumber ? { roundNumber } : undefined,
+      })
       .then((r) => r.data),
 };

@@ -238,15 +238,22 @@ class ModelCodeAgent:
 
             content_lower = content.lower()
 
-            # Exposed secrets
-            if any(pattern in content_lower for pattern in [
-                "api_key = \"", "secret_key = \"", "password = \"",
-                "apikey = \"", "private_key = \""
-            ]):
-                # Exclude .env.example files
-                if ".env" not in path or "example" in path:
-                    pass
-                else:
+            # Exposed secrets or committed secret files
+            path_lower = path.lower()
+            is_env_example = ".env" in path_lower and ("example" in path_lower or "template" in path_lower or "sample" in path_lower)
+            if not is_env_example:
+                if ".env" in path_lower and not path_lower.endswith(".md"):
+                    findings.append(StaticAnalysisFinding(
+                        file_path=path,
+                        finding_type="exposed_secret",
+                        severity="high",
+                        description="Committed environment file (.env) may contain credentials",
+                    ))
+                elif any(pattern in content_lower for pattern in [
+                    "api_key = \"", "api_key = '", "secret_key = \"", "secret_key = '",
+                    "password = \"", "password = '", "apikey = \"", "private_key = \"",
+                    "aiza", "ghp_", "sk-"
+                ]):
                     findings.append(StaticAnalysisFinding(
                         file_path=path,
                         finding_type="exposed_secret",

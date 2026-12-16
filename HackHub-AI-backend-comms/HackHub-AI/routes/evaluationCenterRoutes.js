@@ -13,6 +13,7 @@ const {
   getEvaluationReadiness,
   startAIEvaluationBatch,
   getLatestEvaluationBatch,
+  getTeamExecutionLogs,
   retryTeamEvaluation,
   listExceptions,
   reviewException,
@@ -69,6 +70,13 @@ router.post(
   protect,
   authorize("organizer", "admin"),
   retryTeamEvaluation
+);
+
+router.get(
+  "/:hackathonId/teams/:teamId/execution-logs",
+  protect,
+  authorize("organizer", "admin"),
+  getTeamExecutionLogs
 );
 
 router.get(

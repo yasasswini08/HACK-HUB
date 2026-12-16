@@ -18,6 +18,7 @@ const ProblemStatement = require("../models/ProblemStatement");
 const Submission = require("../models/Submission");
 const OriginalityPreCheck = require("../models/OriginalityPreCheck");
 const OriginalityReport = require("../models/OriginalityReport");
+const RoundResult = require("../models/RoundResult");
 const AIReport = require("../models/AIReport");
 const ReviewRound = require("../models/ReviewRound");
 const Conversation = require("../models/Conversation");
@@ -151,8 +152,9 @@ function formatStudentWorkspaceProblem(p) {
 // ---------------------------------------------
 // GET WORKSPACE DATA
 // ---------------------------------------------
-const getWorkspaceData = async (hackathonId, studentId) => {
+const getWorkspaceData = async (hackathonId, studentId, options = {}) => {
   const now = new Date();
+  const requestedRoundNumber = options?.roundNumber ? Number(options.roundNumber) : null;
 
   // 1. Verify Hackathon exists
   const hackathon = await Hackathon.findById(hackathonId)
@@ -173,23 +175,44 @@ const getWorkspaceData = async (hackathonId, studentId) => {
     throw fail("You are not registered for this hackathon. Please register first.", 403);
   }
 
-  // 3. Parallel fetch core entities
+  // 3. Parallel fetch core entities (resolve registration.team authoritatively first before $or fallback)
+  const resolveStudentTeam = async () => {
+    const populateTeam = (query) =>
+      query
+        .populate("members", "name email skills interests preferredDomain experienceLevel college bio")
+        .populate("assignedProblem")
+        .populate("leader", "name email skills college bio")
+        .populate("invitations.recipient", "name email")
+        .lean();
+
+    if (registration?.team) {
+      const regTeam = await populateTeam(
+        Team.findOne({
+          _id: registration.team,
+          hackathon: hackathonId,
+          status: { $ne: "deleted" },
+        })
+      );
+      if (regTeam) return regTeam;
+    }
+
+    return await populateTeam(
+      Team.findOne({
+        hackathon: hackathonId,
+        status: { $ne: "deleted" },
+        $or: [
+          { members: studentId },
+          { "members._id": studentId },
+          { "members.user": studentId },
+          { createdBy: studentId },
+          { leader: studentId },
+        ],
+      })
+    );
+  };
+
   let [team, reviewRounds, assignedJudgesUsers, announcementThread] = await Promise.all([
-    Team.findOne({
-      hackathon: hackathonId,
-      $or: [
-        { members: studentId },
-        { "members._id": studentId },
-        { "members.user": studentId },
-        { createdBy: studentId },
-        { leader: studentId },
-      ],
-    })
-      .populate("members", "name email skills interests preferredDomain experienceLevel college bio")
-      .populate("assignedProblem")
-      .populate("leader", "name email skills college bio")
-      .populate("invitations.recipient", "name email")
-      .lean(),
+    resolveStudentTeam(),
 
     ReviewRound.find({ hackathon: hackathonId })
       .sort({ roundNumber: 1 })
@@ -279,11 +302,13 @@ const getWorkspaceData = async (hackathonId, studentId) => {
     if (team.leader && typeof team.leader === "object" && team.leader.name) {
       resolvedLeaderUser = team.leader;
     } else if (leaderId) {
-      const memberMatch = (team.members || []).find(
-        (m) => (m._id ? m._id.toString() : m.toString()) === leaderId.toString()
-      );
-      if (memberMatch && memberMatch.name) {
-        resolvedLeaderUser = memberMatch;
+      const memberMatch = (team.members || []).find((m) => {
+        const uid = m?.user?._id || m?.user || m?._id || m;
+        return String(uid || "") === leaderId.toString();
+      });
+      const resolvedMember = memberMatch?.user && typeof memberMatch.user === "object" ? memberMatch.user : memberMatch;
+      if (resolvedMember && resolvedMember.name) {
+        resolvedLeaderUser = resolvedMember;
       } else {
         resolvedLeaderUser = await User.findById(leaderId).select("name email skills college bio").lean();
       }
@@ -390,19 +415,26 @@ const getWorkspaceData = async (hackathonId, studentId) => {
 
   await Promise.all(teamQueries);
 
+  const activeRoundObj =
+    (requestedRoundNumber ? reviewRounds.find((r) => Number(r.roundNumber) === requestedRoundNumber) : null) ||
+    reviewRounds.find((r) => r.status === "active") ||
+    reviewRounds[0] ||
+    null;
+  const effectiveRoundNumber = activeRoundObj ? Number(activeRoundObj.roundNumber || 1) : (requestedRoundNumber || 1);
+
   let approvalSummary = null;
   if (team) {
     submissionAuthorization = await resolveActorPermission(
       hackathonId,
       team,
       studentId,
-      1
+      effectiveRoundNumber
     );
     approvalSummary = await computeAuthoritativeApprovalSummary({
       hackathonId,
       team,
       submission,
-      roundNumber: 1,
+      roundNumber: effectiveRoundNumber,
       actorId: studentId,
       actorPermission: submissionAuthorization,
     });
@@ -417,8 +449,13 @@ const getWorkspaceData = async (hackathonId, studentId) => {
       teamNameLookup.set(String(team.leader._id), team.leader.name || team.leader.email || "Team Leader");
     }
     for (const m of team.members || []) {
-      if (m && typeof m === "object" && m._id) {
-        teamNameLookup.set(String(m._id), m.name || m.email || "Team Member");
+      const targetUser = m?.user && typeof m.user === "object" ? m.user : m;
+      const memberUid = m?.user?._id || (typeof m?.user === "string" || typeof m?.user === "object" ? m.user : null) || m?._id;
+      if (memberUid) {
+        teamNameLookup.set(
+          String(memberUid?._id || memberUid),
+          targetUser?.name || targetUser?.email || "Team Member"
+        );
       }
     }
   }
@@ -824,6 +861,22 @@ const getWorkspaceData = async (hackathonId, studentId) => {
     maxSupportingFileSizeMb: hackathon.submissionConfig?.maxSupportingFileSizeMb || 15,
   };
 
+  // Enforce publication privacy: do NOT expose AIReport scores/feedback before the round's results are officially published
+  let isAiReportRoundPublished = false;
+  if (aiReport && aiReport.reviewRound) {
+    const repRound = reviewRounds.find((r) => String(r._id) === String(aiReport.reviewRound));
+    isAiReportRoundPublished = Boolean(repRound && (repRound.resultsPublished || repRound.isPublished));
+    if (!isAiReportRoundPublished) {
+      const pubDoc = await RoundResult.findOne({
+        hackathon: hackathonId,
+        reviewRound: aiReport.reviewRound,
+        status: "published",
+      }).select("_id").lean().catch(() => null);
+      isAiReportRoundPublished = Boolean(pubDoc);
+    }
+  }
+  const safeAiReport = isAiReportRoundPublished ? aiReport : null;
+
   // Return full aggregated workspace payload
   return {
     success: true,
@@ -947,23 +1000,23 @@ const getWorkspaceData = async (hackathonId, studentId) => {
       },
       originalityPreCheck: preCheck,
       originalityReport: originalityReport,
-      aiScreening: aiReport
+      aiScreening: safeAiReport
         ? {
-            _id: aiReport._id,
-            status: aiReport.status,
-            totalScore: aiReport.totalScore,
-            technicalScore: aiReport.totalScore,
-            scores: aiReport.criterionScores || aiReport.scores || [],
-            criteriaBreakdown: (aiReport.criterionScores || aiReport.scores || []).map((s) => ({
+            _id: safeAiReport._id,
+            status: safeAiReport.status,
+            totalScore: safeAiReport.totalScore,
+            technicalScore: safeAiReport.totalScore,
+            scores: safeAiReport.criterionScores || safeAiReport.scores || [],
+            criteriaBreakdown: (safeAiReport.criterionScores || safeAiReport.scores || []).map((s) => ({
               criterion: s.name || s.criterion || s.key || "Criterion",
               score: typeof s.score === "number" ? s.score : (s.recommended_marks || 0),
               maxScore: typeof s.maxScore === "number" ? s.maxScore : (s.max_marks || 100),
               justification: s.feedback || s.explanation || s.justification || "",
             })),
-            summary: aiReport.overallFeedback || aiReport.summary || "",
-            strengths: aiReport.strengths || (aiReport.criterionScores || []).flatMap((c) => c.strengths || []),
-            concerns: aiReport.concerns || (aiReport.criterionScores || []).flatMap((c) => c.weaknesses || []),
-            recommendation: aiReport.recommendation,
+            summary: safeAiReport.overallFeedback || safeAiReport.summary || "",
+            strengths: safeAiReport.strengths || (safeAiReport.criterionScores || []).flatMap((c) => c.strengths || []),
+            concerns: safeAiReport.concerns || (safeAiReport.criterionScores || []).flatMap((c) => c.weaknesses || []),
+            recommendation: safeAiReport.recommendation,
           }
         : null,
       assignedJudges: assignedJudgesUsers.map((j) => ({

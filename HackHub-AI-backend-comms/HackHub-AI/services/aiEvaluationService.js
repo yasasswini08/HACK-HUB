@@ -563,7 +563,7 @@ const deriveRecommendation = (criterionScores, evaluationCriteria) => {
 //   4. Derive recommendation
 //   5. Generate overallFeedback (summary prompt)
 //   6. Return all collected data
-const runEvaluationForTeam = async (team, submission, reviewRound) => {
+const runEvaluationForTeam = async (team, submission, reviewRound, options = {}) => {
   const startTime = Date.now();
 
   // 1. Resolve Exact Team Assigned Problem Statement
@@ -607,14 +607,23 @@ const runEvaluationForTeam = async (team, submission, reviewRound) => {
     console.warn(`[aiEvaluationService] Could not resolve problem statement: ${probErr.message}`);
   }
 
-  // 2. Resolve Repository Files & Freeze Target Git Commit SHA
-  let targetCommitSha = "";
+  // 2. Resolve Round-Specific Repository Metadata, Files & Freeze Target Git Commit SHA
+  const roundSub = (submission.roundSubmissions || []).find(
+    (r) => Number(r.roundNumber) === Number(reviewRound.roundNumber) || String(r.round) === String(reviewRound._id)
+  );
+  const resolvedGithubLink = String(
+    roundSub?.githubLink ||
+      (Number(reviewRound.roundNumber || 1) === 1 || !submission.roundSubmissions?.length ? submission.githubLink : "") ||
+      ""
+  ).trim();
+  const resolvedBranch = String(roundSub?.branch || "").trim();
+  let targetCommitSha = String(roundSub?.commitSha || "").trim();
   let repoFiles = [];
-  if (submission.githubLink) {
+  if (resolvedGithubLink && Number(reviewRound.roundNumber || 1) === 1) {
     try {
-      const parsed = repositoryProvider.parseGithubUrl(submission.githubLink);
+      const parsed = repositoryProvider.parseGithubUrl(resolvedGithubLink);
       if (parsed) {
-        const meta = await repositoryProvider.fetchRepositoryMetadata(submission.githubLink);
+        const meta = await repositoryProvider.fetchRepositoryMetadata(resolvedGithubLink);
         if (meta && meta.latestCommitSha) {
           targetCommitSha = meta.latestCommitSha;
         }
@@ -915,7 +924,259 @@ const runEvaluationForTeam = async (team, submission, reviewRound) => {
       }
     }
 
-    // ── Try Multi-Agent Pipeline First (Rounds 2 / 3) ──
+    // ── Round 2+ Full AI Repository Execution & 8-Agent Evaluation Pipeline ──
+    if (Number(reviewRound.roundNumber || 1) >= 2 && options.legacyMultiAgent !== true) {
+      const ExecutionJob = require("../models/ExecutionJob");
+      const MentorFeedback = require("../models/MentorFeedback");
+      const JudgeAssignment = require("../models/JudgeAssignment");
+      const User = require("../models/User");
+      const executionService = require("./executionService");
+      const roundNum = Number(reviewRound.roundNumber || 2);
+
+      let execJob = options.executionJob || null;
+      if (!execJob) {
+        execJob = await ExecutionJob.findOne({
+          hackathon: reviewRound.hackathon,
+          team: team._id,
+          roundNumber: roundNum,
+          status: { $in: ["COMPLETED", "PARTIAL_SUCCESS", "FAILED", "UNSUPPORTED", "TIMED_OUT"] },
+        }).sort({ createdAt: -1 });
+      }
+
+      const needsFreshExec =
+        options.forceExecution ||
+        (!execJob && (resolvedGithubLink || options.submissionFiles?.length)) ||
+        (execJob && targetCommitSha && execJob.sourceRevision && execJob.sourceRevision !== targetCommitSha && options.triggerExecutionIfMissing);
+
+      if (needsFreshExec && (resolvedGithubLink || options.submissionFiles?.length)) {
+        const actingUser = options.actingUser || await User.findById(options.actorId || reviewRound.hackathon).select("_id role name").lean().catch(() => ({ _id: options.actorId, role: "organizer", name: "Organizer" }));
+        try {
+          execJob = await executionService.startExecution(submission._id, actingUser, {
+            roundNumber: roundNum,
+            sourceUrl: resolvedGithubLink,
+            branch: resolvedBranch,
+            commitSha: targetCommitSha,
+            files: options.submissionFiles || [],
+            waitForCompletion: true,
+            triggerSource: options.triggerSource || "organizer_batch",
+            evaluationBatchId: options.evaluationBatchId || null,
+            preferLocalRunner: options.preferLocalRunner !== undefined ? options.preferLocalRunner : undefined,
+          });
+        } catch (execErr) {
+          if (execErr.statusCode === 409) throw execErr;
+          console.warn(`[aiEvaluationService] Execution worker note for team ${team.teamName}: ${execErr.message}`);
+        }
+      }
+
+      // If no worker files snapshot yet and GitHub URL is public, try fallback API file fetch
+      let repoIntel = execJob?.repoIntelligence || options.repoIntelligence || {};
+      if ((!repoIntel?.selectedFiles || repoIntel.selectedFiles.length === 0) && resolvedGithubLink && repoFiles.length === 0) {
+        try {
+          const parsed = repositoryProvider.parseGithubUrl(resolvedGithubLink);
+          if (parsed) {
+            const meta = await repositoryProvider.fetchRepositoryMetadata(resolvedGithubLink).catch(() => null);
+            if (!targetCommitSha && meta?.latestCommitSha) targetCommitSha = meta.latestCommitSha;
+            const fetched = await repositoryProvider.fetchRepositorySourceFiles(parsed.owner, parsed.repo, resolvedBranch || targetCommitSha || "main").catch(() => []);
+            if (Array.isArray(fetched) && fetched.length > 0) {
+              repoFiles = fetched.map((f) => ({ path: f.path, content: f.content }));
+            }
+          }
+        } catch (_) {}
+      }
+
+      // Load optional Mentor Observations STRICTLY from mentors assigned to THIS team & round
+      const assignedMentorRows = await JudgeAssignment.find({
+        hackathon: reviewRound.hackathon,
+        team: team._id,
+        roleMode: "mentor",
+        status: { $ne: "removed" },
+        $or: [{ round: reviewRound._id }, { round: null }, { round: { $exists: false } }],
+      }).select("judge").lean().catch(() => []);
+      const assignedMentorIds = assignedMentorRows.map((a) => a.judge);
+
+      const mentorDocs = assignedMentorIds.length > 0
+        ? await MentorFeedback.find({
+            hackathon: reviewRound.hackathon,
+            team: team._id,
+            mentor: { $in: assignedMentorIds },
+            $or: [{ reviewRound: reviewRound._id }, { roundNumber: roundNum }],
+          }).populate("mentor", "name email").sort({ createdAt: -1 }).lean().catch(() => [])
+        : [];
+
+      const mentorObservations = mentorDocs.map((m) => ({
+        feedbackId: String(m._id),
+        mentorId: String(m.mentor?._id || m.mentor || ""),
+        mentorName: m.mentor?.name || m.observationAttribution?.authorName || "Assigned Mentor",
+        category: m.category || "observation",
+        feedbackText: [
+          m.overallGuidanceNote || "",
+          m.architectureSuggestions || "",
+          ...(Array.isArray(m.strengthsObserved) ? m.strengthsObserved : []),
+        ].filter(Boolean).join(" | "),
+        concerns: (Array.isArray(m.concernsRaised) ? m.concernsRaised : []).join("; "),
+        suggestions: [
+          ...(Array.isArray(m.technicalSuggestions) ? m.technicalSuggestions : []),
+          ...(Array.isArray(m.improvementRecommendations) ? m.improvementRecommendations : []),
+        ].filter(Boolean).join("; "),
+        attachmentTexts: (Array.isArray(m.attachments) ? m.attachments : []).map((a) => ({
+          fileName: a.fileName || "",
+          fileType: a.fileType || "",
+          extractedText: a.extractedText || "",
+        })),
+        createdAt: m.createdAt ? new Date(m.createdAt).toISOString() : "",
+      }));
+
+      const rubricCriteria = (Array.isArray(reviewRound.evaluationCriteria) && reviewRound.evaluationCriteria.length > 0
+        ? reviewRound.evaluationCriteria
+        : [
+            { key: "problem_alignment", name: "Problem Statement Alignment", maxScore: 20, weight: 20 },
+            { key: "working_prototype", name: "Working Prototype & Runtime Execution", maxScore: 25, weight: 25 },
+            { key: "code_quality", name: "Code Quality & Maintainability", maxScore: 15, weight: 15 },
+            { key: "technical_architecture", name: "Technical Architecture & Integration", maxScore: 15, weight: 15 },
+            { key: "testing_reliability", name: "Automated Testing & Verification", maxScore: 10, weight: 10 },
+            { key: "security_hygiene", name: "Security & Secret Hygiene", maxScore: 10, weight: 10 },
+            { key: "innovation_completeness", name: "Innovation & Implementation Depth", maxScore: 5, weight: 5 },
+          ]
+      ).map((c) => ({
+        criterionKey: c.key || c.criterionKey || String(c.name || "").toLowerCase().replace(/\s+/g, "_"),
+        name: c.name || c.title || c.key || "Criterion",
+        description: c.description || "",
+        maxScore: Number(c.maxScore || 20),
+        weight: Number(c.weight || c.maxScore || 20),
+        requiresExecution: typeof c.requiresExecution === "boolean" ? c.requiresExecution : undefined,
+      }));
+
+      const execReportPayload = execJob
+        ? {
+            jobId: execJob.jobId,
+            status: execJob.status,
+            sourceRevision: execJob.sourceRevision || targetCommitSha,
+            gitProvenance: execJob.gitProvenance || { commitSha: execJob.sourceRevision || targetCommitSha, branch: execJob.sourceBranch || resolvedBranch },
+            detectedRuntime: execJob.detectedRuntime || {},
+            installResult: execJob.installResult || {},
+            buildResult: execJob.buildResult || {},
+            testResult: execJob.testResult || {},
+            smokeTestResult: execJob.smokeTestResult || {},
+            runtimeResult: execJob.runtimeResult || {},
+            evidence: execJob.evidence || {},
+            failureReason: execJob.failureReason || "",
+            logs: (execJob.logs || []).slice(-40),
+          }
+        : (options.executionReport || {});
+
+      const resolvedCommit = execJob?.sourceRevision || execJob?.gitProvenance?.commitSha || targetCommitSha || "";
+      const r2Payload = {
+        hackathonId: String(reviewRound.hackathon),
+        roundId: String(reviewRound._id),
+        roundNumber: roundNum,
+        teamId: String(team._id),
+        submissionId: String(submission._id),
+        projectTitle: roundSub?.title || submission.title || "Hackathon Project",
+        projectDescription: roundSub?.description || submission.description || "",
+        setupInstructions: roundSub?.setupInstructions || "",
+        envDocs: roundSub?.envDocs || "",
+        githubLink: resolvedGithubLink,
+        branch: execJob?.gitProvenance?.branch || resolvedBranch || roundSub?.branch || "",
+        commitSha: resolvedCommit,
+        repoVisibility: roundSub?.repoVisibility || "public",
+        demoLink: roundSub?.demoLink || submission.demoLink || "",
+        techStack: roundSub?.techStack || submission.techStack || [],
+        problemStatement: problemPayload || {},
+        rubricCriteria,
+        repoIntelligence: repoIntel || {},
+        executionReport: execReportPayload,
+        mentorObservations,
+        files: repoFiles,
+      };
+
+      const r2Res = await pythonAiClient.runRound2Evaluation(r2Payload);
+
+      const mappedCriterionScores = (r2Res.criterionScores || []).map((cs) => ({
+        key: cs.criterionKey || String(cs.criterionName || "criterion").toLowerCase().replace(/\s+/g, "_"),
+        name: cs.criterionName,
+        score: cs.score === null || cs.score === undefined ? null : Number(cs.score),
+        maxScore: Number(cs.maxScore || 20),
+        verified: cs.verified !== false,
+        evaluationBasis: cs.evaluationBasis || "verified_code_and_execution",
+        evidenceSource: cs.evidenceSource || "ai_agent",
+        feedback: cs.feedback || "",
+        confidence: typeof cs.confidence === "number" ? cs.confidence : 0.75,
+        evidence: Array.isArray(cs.evidenceReferences) ? cs.evidenceReferences : [],
+        evidenceType: cs.verified === false ? "UNVERIFIED" : "VERIFIED",
+        strengths: [],
+        concerns: Array.isArray(cs.limitations) ? cs.limitations : [],
+        missingRequirements: cs.verified === false ? [cs.feedback || "Unverified due to execution limitations"] : [],
+      }));
+
+      const exFlags = [];
+      if (!resolvedGithubLink) exFlags.push("github_repo_missing");
+      if (r2Res.evaluationCompleteness === "partial_unverified_execution") exFlags.push("partial_evaluation_unverified_execution");
+      if (r2Res.evaluationCompleteness === "insufficient_evidence") exFlags.push("github_repo_unreachable");
+      if (execJob?.buildResult?.status === "failed") exFlags.push("execution_build_failed");
+      if (execJob?.runtimeResult?.status === "failed") exFlags.push("execution_runtime_crashed");
+      if (execJob?.status === "TIMED_OUT") exFlags.push("execution_timed_out");
+      if (Array.isArray(r2Res.agentDisagreements) && r2Res.agentDisagreements.length > 0) exFlags.push("agent_disagreement");
+      if (missingAssignedProblem) exFlags.push("missing_problem_statement");
+
+      return {
+        criterionScores: mappedCriterionScores,
+        totalScore: typeof r2Res.totalScore === "number" ? r2Res.totalScore : 0,
+        statusOverride: r2Res.status === "partial" ? "partial" : "completed",
+        overallFeedback: r2Res.overallFeedback || r2Res.executiveSummary || "Round 2 AI evaluation completed.",
+        recommendation: r2Res.recommendation || "needs_manual_review",
+        evaluationPrompt: "Round 2 Multi-Agent Repository & Execution Pipeline (8 Agents)",
+        overallConfidence: typeof r2Res.confidence === "number" ? r2Res.confidence : 0.75,
+        roundNumber: roundNum,
+        executionJob: execJob?._id || null,
+        repositoryMetadata: {
+          githubLink: resolvedGithubLink,
+          branch: r2Payload.branch,
+          commitSha: resolvedCommit,
+          visibility: r2Payload.repoVisibility,
+          ownershipVerified: Boolean(roundSub?.ownershipVerified),
+          setupInstructions: r2Payload.setupInstructions,
+          envDocs: r2Payload.envDocs,
+        },
+        executionSummary: execJob
+          ? {
+              jobId: execJob.jobId,
+              status: execJob.status,
+              detectedRuntime: execJob.detectedRuntime,
+              installStatus: execJob.installResult?.status || "pending",
+              buildResult: execJob.buildResult,
+              testResult: execJob.testResult,
+              smokeTestResult: execJob.smokeTestResult,
+              runtimeResult: execJob.runtimeResult,
+              limitations: execJob.evidence?.limitations || [],
+            }
+          : null,
+        repoIntelligence: repoIntel || null,
+        round2Report: r2Res.sections || null,
+        evaluationCompleteness: r2Res.evaluationCompleteness || "full",
+        scoredMax: r2Res.scoredMax ?? null,
+        unverifiedMax: r2Res.unverifiedMax ?? 0,
+        verifiedCoveragePct: r2Res.verifiedCoveragePct ?? 100,
+        claimedVsImplementedMatrix: r2Res.claimedVsImplementedMatrix || [],
+        mentorFeedbackUsed: r2Res.sections?.["13_mentorObservationsAndAttribution"] || null,
+        sourceAttributionSummary: r2Res.sourceAttributionSummary || {},
+        agentOutputs: (r2Res.agentAnalyses || []).map((a) => ({
+          agentName: a.agentName,
+          role: a.role,
+          status: a.status,
+          score: a.score,
+          confidence: a.confidence,
+          summary: a.summary,
+          findings: a.findings,
+          metrics: a.metrics,
+        })),
+        conflicts: r2Res.agentDisagreements || [],
+        improvementSuggestions: (r2Res.actionableSuggestions || []).map((s) => `${s.title}: ${s.detail}`),
+        exceptionFlags: exFlags,
+        assignedProblemSnapshot: problemPayload || null,
+      };
+    }
+
+    // ── Try Multi-Agent Pipeline First (Legacy fallback) ──
     let multiAgentUsed = false;
     try {
       const maReport = await pythonAiClient.runMultiAgentEvaluation({
@@ -1280,13 +1541,24 @@ const generateAIReport = async (hackathonId, teamId, judgeId, options = {}) => {
   const submission = await Submission.findOne({
     team: teamId,
     hackathon: hackathonId,
-    status: { $ne: "draft" },
   });
 
-  if (!submission) {
+  const roundNumForCheck = Number(reviewRound.roundNumber || 1);
+  const matchingRoundSub = submission
+    ? (submission.roundSubmissions || []).find(
+        (rs) => Number(rs.roundNumber) === roundNumForCheck || String(rs.round) === String(reviewRound._id)
+      )
+    : null;
+  const isRoundSubmitted = Boolean(
+    submission &&
+      (matchingRoundSub
+        ? ["submitted", "evaluated"].includes(matchingRoundSub.status)
+        : submission.status !== "draft")
+  );
+
+  if (!submission || !isRoundSubmitted) {
     const err = new Error(
-      "No submitted submission found for this team. " +
-      "The team must officially submit before AI evaluation can run."
+      `No submitted Round ${roundNumForCheck} submission found for this team. The team must officially submit before AI evaluation can run.`
     );
     err.statusCode = 400;
     throw err;
@@ -1303,7 +1575,7 @@ const generateAIReport = async (hackathonId, teamId, judgeId, options = {}) => {
     team: teamId,
   });
 
-  if (existingReport && existingReport.status === "completed") {
+  if (existingReport && ["completed", "partial"].includes(existingReport.status)) {
     const submissionModTime = submission.updatedAt ? new Date(submission.updatedAt).getTime() : 0;
     const reportGenTime = existingReport.generatedAt ? new Date(existingReport.generatedAt).getTime() : 0;
     const isSubmissionUpdated = submissionModTime > (reportGenTime + 1000);
@@ -1372,7 +1644,7 @@ const generateAIReport = async (hackathonId, teamId, judgeId, options = {}) => {
   let finalStatus = "completed";
 
   try {
-    evaluationResult = await runEvaluationForTeam(team, submission, reviewRound);
+    evaluationResult = await runEvaluationForTeam(team, submission, reviewRound, { ...options, actorId: judgeId });
   } catch (evalError) {
     if (evalJob) {
       try { await evalJob.markFailed(evalError); } catch (_) {}
@@ -1441,14 +1713,20 @@ const generateAIReport = async (hackathonId, teamId, judgeId, options = {}) => {
 
   const normalizedTotalScore = Math.max(0, Math.min(maxRubricScore, Math.round(rawScore * 10) / 10));
 
-  // Normalize criteria scores
+  // Normalize criteria scores (preserve null score on unverified execution criteria — never blindly coerce to 0!)
   const normalizedCriterionScores = (evaluationResult.criterionScores || []).map((cs) => {
     const max = typeof cs.maxScore === "number" && cs.maxScore > 0 ? cs.maxScore : 25;
-    const scoreVal = typeof cs.score === "number" && !isNaN(cs.score) ? cs.score : 0;
+    const isUnverified = cs.verified === false || cs.evaluationBasis === "unverified_execution" || cs.evaluationBasis === "insufficient_evidence";
+    const scoreVal = isUnverified && cs.score === null
+      ? null
+      : (typeof cs.score === "number" && !isNaN(cs.score) ? Math.max(0, Math.min(max, Math.round(cs.score * 10) / 10)) : 0);
     return {
       key: String(cs.key || "criterion"),
-      score: Math.max(0, Math.min(max, Math.round(scoreVal * 10) / 10)),
+      score: scoreVal,
       maxScore: max,
+      verified: cs.verified !== false,
+      evaluationBasis: String(cs.evaluationBasis || ""),
+      evidenceSource: String(cs.evidenceSource || "ai_agent"),
       feedback: String(cs.feedback || ""),
       confidence: typeof cs.confidence === "number" && !isNaN(cs.confidence)
         ? Math.max(0, Math.min(1, cs.confidence))
@@ -1462,7 +1740,7 @@ const generateAIReport = async (hackathonId, teamId, judgeId, options = {}) => {
   });
 
   const hasFailedCriterion = normalizedCriterionScores.some(
-    (c) => c.confidence === 0.0
+    (c) => c.confidence === 0.0 && c.verified !== false
   );
   if (evaluationResult.statusOverride) {
     finalStatus = evaluationResult.statusOverride;
@@ -1520,6 +1798,19 @@ const generateAIReport = async (hackathonId, teamId, judgeId, options = {}) => {
         crossRequirementConsistency: evaluationResult.crossRequirementConsistency || null,
         technicalFeasibility: evaluationResult.technicalFeasibility || null,
         technicalConcerns: evaluationResult.technicalConcerns || [],
+        roundNumber: evaluationResult.roundNumber || reviewRound.roundNumber || 1,
+        executionJob: evaluationResult.executionJob || null,
+        repositoryMetadata: evaluationResult.repositoryMetadata || null,
+        executionSummary: evaluationResult.executionSummary || null,
+        repoIntelligence: evaluationResult.repoIntelligence || null,
+        round2Report: evaluationResult.round2Report || null,
+        evaluationCompleteness: evaluationResult.evaluationCompleteness || "",
+        scoredMax: evaluationResult.scoredMax ?? null,
+        unverifiedMax: evaluationResult.unverifiedMax ?? 0,
+        verifiedCoveragePct: evaluationResult.verifiedCoveragePct ?? 100,
+        claimedVsImplementedMatrix: evaluationResult.claimedVsImplementedMatrix || [],
+        mentorFeedbackUsed: evaluationResult.mentorFeedbackUsed || null,
+        sourceAttributionSummary: evaluationResult.sourceAttributionSummary || null,
       },
     },
     { new: true, runValidators: true }
@@ -1626,11 +1917,14 @@ const generateAllAIReports = async (hackathonId, judgeId, options = {}) => {
     await assertOrganizerCanControlAI(hackathonId, reviewRound, judgeId);
   }
 
-  // ── Find all teams in this hackathon ───────
-  const teams = await Team.find({
+  // ── Find all eligible teams for this round ─
+  const roundNum = Number(reviewRound.roundNumber || 1);
+  const teamsQuery = {
     hackathon: hackathonId,
-    status: "active", // Only active (non-eliminated) teams
-  });
+    status: "active",
+    ...(roundNum > 1 ? { currentQualifiedRound: { $gte: roundNum } } : {}),
+  };
+  const teams = await Team.find(teamsQuery);
 
   if (teams.length === 0) {
     const err = new Error("No active teams found for this hackathon.");
@@ -1638,10 +1932,10 @@ const generateAllAIReports = async (hackathonId, judgeId, options = {}) => {
     throw err;
   }
 
-  // ── Find teams that already have completed reports ──
+  // ── Find teams that already have completed/partial reports ──
   const existingCompleted = await AIReport.find({
     reviewRound: reviewRound._id,
-    status: "completed",
+    status: { $in: ["completed", "partial"] },
   }).select("team");
 
   const alreadyEvaluatedIds = new Set(
@@ -1783,15 +2077,26 @@ const regenerateAIReport = async (hackathonId, teamId, judgeId, options = {}) =>
     throw err;
   }
 
-  // GUARD 4: Submitted submission
+  // GUARD 4: Submitted submission for the target round
   const submission = await Submission.findOne({
     team: teamId,
     hackathon: hackathonId,
-    status: { $ne: "draft" },
   });
-  if (!submission) {
+  const roundNumRegen = Number(reviewRound.roundNumber || 1);
+  const matchingRegenSub = submission
+    ? (submission.roundSubmissions || []).find(
+        (rs) => Number(rs.roundNumber) === roundNumRegen || String(rs.round) === String(reviewRound._id)
+      )
+    : null;
+  const isRegenRoundSubmitted = Boolean(
+    submission &&
+      (matchingRegenSub
+        ? ["submitted", "evaluated"].includes(matchingRegenSub.status)
+        : submission.status !== "draft")
+  );
+  if (!submission || !isRegenRoundSubmitted) {
     const err = new Error(
-      "No submitted submission found. Cannot regenerate without a submission."
+      `No submitted Round ${roundNumRegen} submission found. Cannot regenerate without a submitted round entry.`
     );
     err.statusCode = 400;
     throw err;
@@ -1839,7 +2144,7 @@ const regenerateAIReport = async (hackathonId, teamId, judgeId, options = {}) =>
 
   let evaluationResult;
   try {
-    evaluationResult = await runEvaluationForTeam(team, submission, reviewRound);
+    evaluationResult = await runEvaluationForTeam(team, submission, reviewRound, { ...options, actorId: judgeId });
   } catch (evalError) {
     if (evalJob) {
       try { await evalJob.markFailed(evalError); } catch (_) {}
@@ -1905,14 +2210,19 @@ const regenerateAIReport = async (hackathonId, teamId, judgeId, options = {}) =>
 
   const normalizedTotalScore = Math.max(0, Math.min(maxRubricScore, Math.round(rawScore * 10) / 10));
 
-  // Normalize criteria scores
   const normalizedCriterionScores = (evaluationResult.criterionScores || []).map((cs) => {
     const max = typeof cs.maxScore === "number" && cs.maxScore > 0 ? cs.maxScore : 25;
-    const scoreVal = typeof cs.score === "number" && !isNaN(cs.score) ? cs.score : 0;
+    const isUnverified = cs.verified === false || cs.evaluationBasis === "unverified_execution" || cs.evaluationBasis === "insufficient_evidence";
+    const scoreVal = isUnverified && cs.score === null
+      ? null
+      : (typeof cs.score === "number" && !isNaN(cs.score) ? Math.max(0, Math.min(max, Math.round(cs.score * 10) / 10)) : 0);
     return {
       key: String(cs.key || "criterion"),
-      score: Math.max(0, Math.min(max, Math.round(scoreVal * 10) / 10)),
+      score: scoreVal,
       maxScore: max,
+      verified: cs.verified !== false,
+      evaluationBasis: String(cs.evaluationBasis || ""),
+      evidenceSource: String(cs.evidenceSource || "ai_agent"),
       feedback: String(cs.feedback || ""),
       confidence: typeof cs.confidence === "number" && !isNaN(cs.confidence)
         ? Math.max(0, Math.min(1, cs.confidence))
@@ -1926,8 +2236,13 @@ const regenerateAIReport = async (hackathonId, teamId, judgeId, options = {}) =>
   });
 
   const hasFailedCriterion = normalizedCriterionScores.some(
-    (c) => c.confidence === 0.0
+    (c) => c.confidence === 0.0 && c.verified !== false
   );
+  const finalStatus = evaluationResult.statusOverride
+    ? evaluationResult.statusOverride
+    : hasFailedCriterion
+    ? "failed"
+    : "completed";
 
   const completedReport = await AIReport.findByIdAndUpdate(
     report._id,
@@ -1941,7 +2256,7 @@ const regenerateAIReport = async (hackathonId, teamId, judgeId, options = {}) =>
         providerResponseId: evaluationResult.providerResponseId || "",
         generationTimeMs: evaluationResult.generationTimeMs || 0,
         retryCount: evaluationResult.retryCount || 0,
-        status: hasFailedCriterion ? "failed" : "completed",
+        status: finalStatus,
         generatedAt: new Date(),
         validationModeUsed: evaluationResult.validationModeUsed || "evaluate_all",
         failedCriterion: evaluationResult.failedCriterion || null,
@@ -1968,6 +2283,19 @@ const regenerateAIReport = async (hackathonId, teamId, judgeId, options = {}) =>
         missingInformation: evaluationResult.missingInformation || [],
         improvementSuggestions: evaluationResult.improvementSuggestions || [],
         exceptionFlags: evaluationResult.exceptionFlags || [],
+        roundNumber: evaluationResult.roundNumber || reviewRound.roundNumber || 1,
+        executionJob: evaluationResult.executionJob || null,
+        repositoryMetadata: evaluationResult.repositoryMetadata || null,
+        executionSummary: evaluationResult.executionSummary || null,
+        repoIntelligence: evaluationResult.repoIntelligence || null,
+        round2Report: evaluationResult.round2Report || null,
+        evaluationCompleteness: evaluationResult.evaluationCompleteness || "",
+        scoredMax: evaluationResult.scoredMax ?? null,
+        unverifiedMax: evaluationResult.unverifiedMax ?? 0,
+        verifiedCoveragePct: evaluationResult.verifiedCoveragePct ?? 100,
+        claimedVsImplementedMatrix: evaluationResult.claimedVsImplementedMatrix || [],
+        mentorFeedbackUsed: evaluationResult.mentorFeedbackUsed || null,
+        sourceAttributionSummary: evaluationResult.sourceAttributionSummary || null,
       },
     },
     { new: true, runValidators: true }

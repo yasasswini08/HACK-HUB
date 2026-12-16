@@ -301,7 +301,7 @@ router.get(
 router.get(
   "/:hackathonId",
   protect,
-  authorize("organizer", "judge", "admin"),
+  authorize("organizer", "judge", "mentor", "admin"),
   getHackathonSubmissions
 );
 

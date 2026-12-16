@@ -48,6 +48,8 @@ import { useReviewRounds } from "@/hooks/useReviewRounds";
 import { submissionsApi } from "@/api/submissions";
 import { PresentationPreviewModal, type PreviewFileTarget } from "@/components/student-workspace/PresentationPreviewModal";
 import { Round1AIReportModal } from "./Round1AIReportModal";
+import { Round2AIReportModal } from "./Round2AIReportModal";
+import { evaluationCenterApi } from "@/api/evaluationCenter";
 import type { Hackathon } from "@/types";
 import type { Round1RubricCriterionInput, EvaluationCenterRow } from "@/api/evaluationCenter";
 
@@ -412,10 +414,14 @@ export function Round1RubricEnginePanel({
 // =============================================
 export function EvaluationCenterAndExceptionsPanel({
   hackathon,
+  selectedRoundId,
+  selectedRoundNumber,
   toast,
   onNavigateToQualification,
 }: {
   hackathon: Hackathon;
+  selectedRoundId?: string;
+  selectedRoundNumber?: number;
   toast: ToastFn;
   onNavigateToQualification?: () => void;
 }) {
@@ -429,16 +435,38 @@ export function EvaluationCenterAndExceptionsPanel({
   const [allowEarlyEval, setAllowEarlyEval] = useState(false);
   const [forceRegenerate, setForceRegenerate] = useState(false);
   const [showInboxTable, setShowInboxTable] = useState(false);
+  const [logsModalTeam, setLogsModalTeam] = useState<{ teamId: string; teamName: string } | null>(null);
+  const [logsModalContent, setLogsModalContent] = useState<Array<{ stage?: string; level?: string; message: string }>>([]);
+  const [logsModalLoading, setLogsModalLoading] = useState(false);
 
   const { data: overviewData, isLoading, refetch } = useEvaluationCenterOverview(hackathon._id, {
+    roundId: selectedRoundId || undefined,
     search: search || undefined,
     status: statusFilter || undefined,
     onlyExceptions: onlyExceptions || undefined,
   });
-  const roundId = overviewData?.round?._id;
+  const roundId = selectedRoundId || overviewData?.round?._id;
+  const activeRoundNumber = Number(overviewData?.round?.roundNumber || selectedRoundNumber || 1);
+  const isRound2Plus = activeRoundNumber >= 2;
   const { data: readinessData, refetch: refetchReadiness } = useEvaluationReadiness(hackathon._id, roundId);
   const { data: batchData, refetch: refetchBatch } = useLatestEvaluationBatch(hackathon._id, roundId);
-  const { data: excData, refetch: refetchExc } = useEvaluationExceptions(hackathon._id);
+  const { data: excData, refetch: refetchExc } = useEvaluationExceptions(hackathon._id, {
+    roundId: roundId || undefined,
+  });
+
+  const handleOpenLogsModal = async (teamId: string, teamName: string) => {
+    setLogsModalTeam({ teamId, teamName });
+    setLogsModalLoading(true);
+    try {
+      const res = await evaluationCenterApi.getTeamExecutionLogs(hackathon._id, teamId, activeRoundNumber);
+      setLogsModalContent(res.logs || []);
+    } catch (e) {
+      setLogsModalContent([]);
+      toast(e instanceof Error ? e.message : "Failed to load execution logs", "error");
+    } finally {
+      setLogsModalLoading(false);
+    }
+  };
 
   const startBatchMut = useStartAIEvaluationBatch(hackathon._id);
   const retryMut = useRetryTeamEvaluation(hackathon._id);
@@ -477,6 +505,7 @@ export function EvaluationCenterAndExceptionsPanel({
     try {
       const res = await startBatchMut.mutateAsync({
         roundId,
+        roundNumber: activeRoundNumber,
         allowEarlyEvaluation: allowEarlyEval,
         forceRegenerate,
       });
@@ -498,7 +527,12 @@ export function EvaluationCenterAndExceptionsPanel({
   const handleRetryTeam = async (teamId: string) => {
     try {
       await retryMut.mutateAsync({ teamId, roundId: overviewData?.round?._id });
-      toast("Document intelligence & 8-agent AI evaluation re-run succeeded.", "success");
+      toast(
+        isRound2Plus
+          ? "Repository execution & 8-agent Round 2 AI evaluation re-run succeeded."
+          : "Document intelligence & 8-agent AI evaluation re-run succeeded.",
+        "success"
+      );
       refetch();
       refetchExc();
     } catch (e) {
@@ -529,9 +563,15 @@ export function EvaluationCenterAndExceptionsPanel({
       {/* KPI Cards */}
       <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
         {[
-          { label: "Submitted Decks", val: `${metrics?.totalSubmissions ?? 0} / ${metrics?.totalRegisteredTeams ?? 0}` },
+          {
+            label: isRound2Plus ? "Submitted Repos" : "Submitted Decks",
+            val: `${metrics?.totalSubmissions ?? 0} / ${metrics?.totalRegisteredTeams ?? 0}`,
+          },
           { label: "Completed Evals", val: metrics?.completedEvaluations ?? 0 },
-          { label: "Pending / Doc Queue", val: (metrics?.pendingEvaluations ?? 0) + (metrics?.pendingDocumentProcessing ?? 0) },
+          {
+            label: isRound2Plus ? "Pending / Exec Queue" : "Pending / Doc Queue",
+            val: (metrics?.pendingEvaluations ?? 0) + (metrics?.pendingDocumentProcessing ?? 0),
+          },
           { label: "Failed / Open Exc.", val: `${metrics?.failedEvaluations ?? 0} / ${metrics?.openExceptions ?? 0}` },
           {
             label: "Avg Score / Conf",
@@ -555,11 +595,15 @@ export function EvaluationCenterAndExceptionsPanel({
             <div className="flex items-center gap-2">
               <Sparkles className="h-4 w-4 text-[#FF6534]" />
               <h3 className="text-base font-bold text-[#1F2937]">
-                Organizer AI Evaluation Control — Submission Validation &amp; Launch
+                {isRound2Plus
+                  ? `Round ${activeRoundNumber} AI Repository Execution & Evaluation Launch`
+                  : "Organizer AI Evaluation Control — Submission Validation & Launch"}
               </h3>
             </div>
             <p className="text-xs text-[#64748B] mt-0.5">
-              Round 1 AI evaluation runs ONLY when explicitly started by the Organizer. Mentors and judges cannot start AI runs or score Round 1.
+              {isRound2Plus
+                ? "Executes qualified teams' pinned GitHub commits in isolated environments, runs 8 specialized technical agents, and incorporates non-scoring mentor observations."
+                : "Round 1 AI evaluation runs ONLY when explicitly started by the Organizer. Mentors and judges cannot start AI runs or score Round 1."}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -597,17 +641,26 @@ export function EvaluationCenterAndExceptionsPanel({
               </div>
             </div>
             <div className="rounded-xl border border-slate-200 bg-white p-3 space-y-1">
-              <span className="text-[10px] font-bold uppercase text-slate-500">Valid Decks / Registered</span>
+              <span className="text-[10px] font-bold uppercase text-slate-500">
+                {isRound2Plus ? "Valid Repos / Verified Commits" : "Valid Decks / Registered"}
+              </span>
               <div className="flex items-center gap-1.5 font-bold text-[#1F2937]">
                 <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
                 <span>
                   {readiness.validSubmissions} valid · {readiness.eligibleForEvaluation} eligible
                 </span>
               </div>
-              {(readiness.invalidSubmissions > 0 || readiness.missingPresentations > 0) && (
-                <p className="text-[10px] text-amber-700">
-                  {readiness.invalidSubmissions} invalid · {readiness.missingPresentations} missing PPT/PDF
+              {isRound2Plus ? (
+                <p className="text-[10px] text-slate-600">
+                  {readiness.verifiedCommits ?? 0} verified commit(s) · {readiness.missingRepositories ?? 0} missing repo ·{" "}
+                  {readiness.mentorObservationsCount ?? 0} mentor obs.
                 </p>
+              ) : (
+                (readiness.invalidSubmissions > 0 || readiness.missingPresentations > 0) && (
+                  <p className="text-[10px] text-amber-700">
+                    {readiness.invalidSubmissions} invalid · {readiness.missingPresentations} missing PPT/PDF
+                  </p>
+                )
               )}
             </div>
             <div className="rounded-xl border border-slate-200 bg-white p-3 space-y-1">
@@ -836,8 +889,12 @@ export function EvaluationCenterAndExceptionsPanel({
       <Dialog
         open={confirmOpen}
         onClose={() => setConfirmOpen(false)}
-        title="Start Round 1 AI Evaluation?"
-        description="Confirm launching the multi-agent AI evaluation batch for all validated Round 1 team submissions."
+        title={isRound2Plus ? `Start Round ${activeRoundNumber} AI Repository Evaluation?` : "Start Round 1 AI Evaluation?"}
+        description={
+          isRound2Plus
+            ? `Confirm cloning, executing, and running the 8-agent technical evaluation batch for validated Round ${activeRoundNumber} submissions.`
+            : "Confirm launching the multi-agent AI evaluation batch for all validated Round 1 team submissions."
+        }
       >
         <div className="space-y-4 text-xs">
           <div className="rounded-xl border-2 border-[#FF6534]/30 bg-[#FFF7ED] p-3.5 text-[#1F2937] space-y-1">
@@ -929,10 +986,10 @@ export function EvaluationCenterAndExceptionsPanel({
           <table className="w-full text-left text-xs">
             <thead>
               <tr className="border-b border-slate-200 text-[10px] font-bold uppercase text-slate-500">
-                <th className="py-2 pr-3">Team / Idea</th>
+                <th className="py-2 pr-3">{isRound2Plus ? "Team / Repo" : "Team / Idea"}</th>
                 <th className="py-2 pr-3">Assigned Problem</th>
-                <th className="py-2 pr-3">Doc Intel &amp; 7-Req</th>
-                <th className="py-2 pr-3">Alignment &amp; Feasibility</th>
+                <th className="py-2 pr-3">{isRound2Plus ? "Build & Execution" : "Doc Intel & 7-Req"}</th>
+                <th className="py-2 pr-3">{isRound2Plus ? "Tests & Completeness" : "Alignment & Feasibility"}</th>
                 <th className="py-2 pr-3">Status</th>
                 <th className="py-2 pr-3">Score</th>
                 <th className="py-2 pr-3">Confidence</th>
@@ -950,27 +1007,46 @@ export function EvaluationCenterAndExceptionsPanel({
                     <td className="py-2.5 pr-3">
                       <p className="font-bold text-[#1F2937]">{row.teamName}</p>
                       <p className="text-[11px] text-slate-500">{row.projectTitle}</p>
-                      {row.presentationFileName && row.fileId && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setPreviewFile({
-                              fileId: row.fileId!,
-                              name: row.presentationFileName!,
-                              mimeType:
-                                row.mimeType ||
-                                "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-                              fileType: row.presentationFormat || undefined,
-                              sizeBytes: row.sizeBytes || undefined,
-                              uploadedAt: row.uploadedAt || null,
-                              documentVersion: row.documentVersion || 1,
-                              warnings: row.extractionWarnings || [],
-                            })
-                          }
-                          className="text-[10px] font-semibold text-[#0284C7] hover:underline"
-                        >
-                          {row.presentationFileName}
-                        </button>
+                      {isRound2Plus && row.githubLink ? (
+                        <div className="space-y-0.5 mt-0.5">
+                          <a
+                            href={row.githubLink}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="text-[10px] font-mono text-[#0284C7] hover:underline block truncate max-w-[200px]"
+                          >
+                            {row.githubLink.replace(/^https?:\/\/github\.com\//, "")}
+                          </a>
+                          {(row.branch || row.commitSha) && (
+                            <span className="text-[10px] font-mono text-slate-500">
+                              {row.branch || "main"} {row.commitSha ? `@ ${row.commitSha.slice(0, 7)}` : ""}
+                            </span>
+                          )}
+                        </div>
+                      ) : (
+                        row.presentationFileName &&
+                        row.fileId && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPreviewFile({
+                                fileId: row.fileId!,
+                                name: row.presentationFileName!,
+                                mimeType:
+                                  row.mimeType ||
+                                  "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                                fileType: row.presentationFormat || undefined,
+                                sizeBytes: row.sizeBytes || undefined,
+                                uploadedAt: row.uploadedAt || null,
+                                documentVersion: row.documentVersion || 1,
+                                warnings: row.extractionWarnings || [],
+                              })
+                            }
+                            className="text-[10px] font-semibold text-[#0284C7] hover:underline"
+                          >
+                            {row.presentationFileName}
+                          </button>
+                        )
                       )}
                     </td>
                     <td className="py-2.5 pr-3 max-w-[180px]">
@@ -990,43 +1066,87 @@ export function EvaluationCenterAndExceptionsPanel({
                       )}
                     </td>
                     <td className="py-2.5 pr-3 space-y-1">
-                      <Badge
-                        tone={
-                          row.documentStatus === "completed" || row.documentStatus === "processed"
-                            ? "success"
-                            : row.documentStatus === "failed"
-                              ? "danger"
-                              : "warning"
-                        }
-                      >
-                        {row.presentationFormat ? row.presentationFormat.toUpperCase() : "TEXT"} · {row.documentStatus}
-                      </Badge>
-                      {compSummary && (
-                        <p className="text-[10px] font-bold text-slate-600">
-                          {compSummary.notAssessedCount === 7 || row.documentStatus === "failed"
-                            ? "7/7 Not Assessed (extraction failed)"
-                            : `${compSummary.foundCount}/7 Found · ${compSummary.partiallyFoundCount} Partial · ${compSummary.missingCount} Missing`}
-                        </p>
+                      {isRound2Plus ? (
+                        <>
+                          <Badge
+                            tone={
+                              row.executionStatus === "completed"
+                                ? "success"
+                                : row.executionStatus === "failed"
+                                  ? "danger"
+                                  : "warning"
+                            }
+                          >
+                            Exec: {row.executionStatus || "not run"}
+                          </Badge>
+                          <p className="text-[10px] text-slate-600">
+                            Build: <strong>{row.buildStatus || "—"}</strong> · Runtime:{" "}
+                            <strong>{row.runtimeStatus || "—"}</strong>
+                          </p>
+                        </>
+                      ) : (
+                        <>
+                          <Badge
+                            tone={
+                              row.documentStatus === "completed" || row.documentStatus === "processed"
+                                ? "success"
+                                : row.documentStatus === "failed"
+                                  ? "danger"
+                                  : "warning"
+                            }
+                          >
+                            {row.presentationFormat ? row.presentationFormat.toUpperCase() : "TEXT"} · {row.documentStatus}
+                          </Badge>
+                          {compSummary && (
+                            <p className="text-[10px] font-bold text-slate-600">
+                              {compSummary.notAssessedCount === 7 || row.documentStatus === "failed"
+                                ? "7/7 Not Assessed (extraction failed)"
+                                : `${compSummary.foundCount}/7 Found · ${compSummary.partiallyFoundCount} Partial · ${compSummary.missingCount} Missing`}
+                            </p>
+                          )}
+                        </>
                       )}
                     </td>
                     <td className="py-2.5 pr-3 space-y-1">
-                      {align ? (
-                        <Badge
-                          tone={
-                            align.overallRelevance === "aligned"
-                              ? "success"
-                              : align.overallRelevance === "unrelated"
-                                ? "danger"
-                                : "warning"
-                          }
-                        >
-                          {align.overallRelevance.replace(/_/g, " ")}
-                        </Badge>
+                      {isRound2Plus ? (
+                        <>
+                          <Badge
+                            tone={
+                              row.evaluationCompleteness === "full"
+                                ? "success"
+                                : row.evaluationCompleteness === "insufficient_evidence"
+                                  ? "danger"
+                                  : "warning"
+                            }
+                          >
+                            {(row.evaluationCompleteness || "pending").replace(/_/g, " ")}
+                          </Badge>
+                          <p className="text-[10px] text-slate-600">
+                            Tests: <strong>{row.testStatus || "none"}</strong> · Mentor Obs:{" "}
+                            <strong>{row.mentorObservationsCount ?? 0}</strong>
+                          </p>
+                        </>
                       ) : (
-                        <span className="text-slate-400">—</span>
-                      )}
-                      {feas && (
-                        <p className="text-[10px] font-semibold text-slate-600">{feas.verdict}</p>
+                        <>
+                          {align ? (
+                            <Badge
+                              tone={
+                                align.overallRelevance === "aligned"
+                                  ? "success"
+                                  : align.overallRelevance === "unrelated"
+                                    ? "danger"
+                                    : "warning"
+                              }
+                            >
+                              {align.overallRelevance.replace(/_/g, " ")}
+                            </Badge>
+                          ) : (
+                            <span className="text-slate-400">—</span>
+                          )}
+                          {feas && (
+                            <p className="text-[10px] font-semibold text-slate-600">{feas.verdict}</p>
+                          )}
+                        </>
                       )}
                     </td>
                     <td className="py-2.5 pr-3">
@@ -1043,12 +1163,14 @@ export function EvaluationCenterAndExceptionsPanel({
                       </Badge>
                     </td>
                     <td className="py-2.5 pr-3 font-extrabold text-[#1F2937]">
-                      {row.overallScore !== null && row.evaluationStatus === "completed"
-                        ? `${row.overallScore}/100`
+                      {row.overallScore !== null && ["completed", "partial"].includes(row.evaluationStatus)
+                        ? isRound2Plus && (row.unverifiedMax || 0) > 0
+                          ? `${row.overallScore}/${row.scoredMax ?? 100} (partial)`
+                          : `${row.overallScore}/100`
                         : "—"}
                     </td>
                     <td className="py-2.5 pr-3">
-                      {row.confidence !== null && row.evaluationStatus === "completed"
+                      {row.confidence !== null && ["completed", "partial"].includes(row.evaluationStatus)
                         ? `${Math.round(row.confidence * 100)}%`
                         : "—"}
                     </td>
@@ -1066,6 +1188,16 @@ export function EvaluationCenterAndExceptionsPanel({
                       )}
                     </td>
                     <td className="py-2.5 text-right space-x-1 whitespace-nowrap">
+                      {isRound2Plus && row.hasSubmitted && (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          title="View Sandbox Logs"
+                          onClick={() => handleOpenLogsModal(row.teamId, row.teamName)}
+                        >
+                          <FileText className="h-3.5 w-3.5" />
+                        </Button>
+                      )}
                       {row.aiReportId && (
                         <Button size="sm" variant="outline" onClick={() => setSelectedTeamId(row.teamId)}>
                           View Report
@@ -1075,7 +1207,7 @@ export function EvaluationCenterAndExceptionsPanel({
                         <Button
                           size="sm"
                           variant="ghost"
-                          title="Retry Extraction & AI Evaluation"
+                          title={isRound2Plus ? "Retry Execution & AI Evaluation" : "Retry Extraction & AI Evaluation"}
                           onClick={() => handleRetryTeam(row.teamId)}
                           disabled={retryMut.isPending}
                         >
@@ -1098,16 +1230,49 @@ export function EvaluationCenterAndExceptionsPanel({
         </div>
       </Card>
 
-      <Round1AIReportModal
-        open={Boolean(selectedRow)}
-        onClose={() => setSelectedTeamId(null)}
-        hackathonId={hackathon._id}
-        row={selectedRow}
-        onRetryTeam={handleRetryTeam}
-        retrying={retryMut.isPending}
-        onPreviewPresentation={(f) => setPreviewFile(f)}
-        onDownloadPresentation={handleDownloadPresentation}
-      />
+      {isRound2Plus ? (
+        <Round2AIReportModal
+          open={Boolean(selectedRow)}
+          onClose={() => setSelectedTeamId(null)}
+          hackathonId={hackathon._id}
+          roundNumber={activeRoundNumber}
+          row={selectedRow}
+          onRetryTeam={handleRetryTeam}
+          retrying={retryMut.isPending}
+        />
+      ) : (
+        <Round1AIReportModal
+          open={Boolean(selectedRow)}
+          onClose={() => setSelectedTeamId(null)}
+          hackathonId={hackathon._id}
+          row={selectedRow}
+          onRetryTeam={handleRetryTeam}
+          retrying={retryMut.isPending}
+          onPreviewPresentation={(f) => setPreviewFile(f)}
+          onDownloadPresentation={handleDownloadPresentation}
+        />
+      )}
+
+      <Dialog
+        open={Boolean(logsModalTeam)}
+        onClose={() => setLogsModalTeam(null)}
+        title={`Execution Logs — ${logsModalTeam?.teamName || ""}`}
+        description={`Redacted sandbox execution logs for Round ${activeRoundNumber}.`}
+      >
+        <div className="space-y-3 text-xs">
+          {logsModalLoading ? (
+            <Spinner label="Loading execution logs..." />
+          ) : logsModalContent.length > 0 ? (
+            <pre className="max-h-96 overflow-y-auto rounded-lg border border-slate-300 bg-slate-950 p-3 text-[11px] font-mono text-slate-200 whitespace-pre-wrap">
+              {logsModalContent
+                .map((l) => `[${l.stage || "run"}][${l.level || "info"}] ${l.message}`)
+                .join("\n")}
+            </pre>
+          ) : (
+            <p className="text-slate-500 py-4 text-center">No execution logs found for this team yet.</p>
+          )}
+        </div>
+      </Dialog>
 
       <PresentationPreviewModal
         open={Boolean(previewFile)}

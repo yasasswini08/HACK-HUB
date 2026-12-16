@@ -106,6 +106,64 @@ const submissionSchema = new mongoose.Schema(
           type: String,
           default: "",
         },
+        branch: {
+          type: String,
+          default: "",
+        },
+        commitSha: {
+          type: String,
+          default: "",
+        },
+        repoOwner: {
+          type: String,
+          default: "",
+        },
+        repoName: {
+          type: String,
+          default: "",
+        },
+        repoVisibility: {
+          type: String,
+          enum: ["public", "private", "unknown", ""],
+          default: "",
+        },
+        repoVerified: {
+          type: Boolean,
+          default: false,
+        },
+        repoVerifiedAt: {
+          type: Date,
+          default: null,
+        },
+        repoVerificationNote: {
+          type: String,
+          default: "",
+        },
+        repoAccessMethod: {
+          type: String,
+          enum: ["public", "oauth", "unverified", ""],
+          default: "",
+        },
+        ownershipVerified: {
+          type: Boolean,
+          default: false,
+        },
+        detectedProjectFiles: {
+          type: [String],
+          default: [],
+        },
+        setupInstructions: {
+          type: String,
+          default: "",
+        },
+        envDocs: {
+          type: String,
+          default: "",
+        },
+        isImmutable: {
+          type: Boolean,
+          default: false,
+        },
         demoLink: {
           type: String,
           default: "",

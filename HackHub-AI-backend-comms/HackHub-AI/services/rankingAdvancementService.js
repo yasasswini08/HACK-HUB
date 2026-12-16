@@ -324,27 +324,39 @@ async function finalizeRoundQualification(hackathonId, roundId, organizerId, con
       }
     }
 
+    // Never blindly convert an unrun/missing/failed evaluation into score 0 and auto-eliminate!
+    const hasVerifiedScore = evalSource !== "none" && (!aiReport || aiReport.status !== "failed");
     teamScores.push({
       teamId: t._id.toString(),
       team: t,
-      score,
+      score: hasVerifiedScore ? score : null,
       evalSource,
-      feedback,
+      feedback: hasVerifiedScore ? feedback : "Pending evaluation — repository/submission has not produced a verified score yet.",
       aiRecommendation: aiReport ? aiReport.recommendation : null,
+      evaluationCompleteness: aiReport?.evaluationCompleteness || (hasVerifiedScore ? "full" : "insufficient_evidence"),
     });
   }
 
-  // Sort candidates by score descending
-  teamScores.sort((a, b) => b.score - a.score);
+  // Sort candidates by score descending (unscored entries sink after scored ones without fake 0s)
+  teamScores.sort((a, b) => {
+    if (a.score === null && b.score === null) return 0;
+    if (a.score === null) return 1;
+    if (b.score === null) return -1;
+    return b.score - a.score;
+  });
 
   // Apply qualification rule
   const qualifiedTeamIds = new Set();
   const eliminatedTeamIds = new Set();
+  const holdTeamIds = new Set();
   const decisionReasons = {};
 
   if (ruleType === "minimum_score") {
     for (const ts of teamScores) {
-      if (ts.score >= minimumScore) {
+      if (ts.score === null) {
+        holdTeamIds.add(ts.teamId);
+        decisionReasons[ts.teamId] = "Pending manual review — evaluation score unavailable.";
+      } else if (ts.score >= minimumScore) {
         qualifiedTeamIds.add(ts.teamId);
         decisionReasons[ts.teamId] = `Passed minimum score threshold (${ts.score}/${minimumScore})`;
       } else {
@@ -353,38 +365,60 @@ async function finalizeRoundQualification(hackathonId, roundId, organizerId, con
       }
     }
   } else if (ruleType === "top_n") {
-    teamScores.forEach((ts, idx) => {
-      if (idx < topN) {
+    let rankIdx = 0;
+    for (const ts of teamScores) {
+      if (ts.score === null) {
+        holdTeamIds.add(ts.teamId);
+        decisionReasons[ts.teamId] = "Pending manual review — evaluation score unavailable.";
+        continue;
+      }
+      if (rankIdx < topN) {
         qualifiedTeamIds.add(ts.teamId);
-        decisionReasons[ts.teamId] = `Qualified in top ${topN} (Rank #${idx + 1}, Score: ${ts.score})`;
+        decisionReasons[ts.teamId] = `Qualified in top ${topN} (Rank #${rankIdx + 1}, Score: ${ts.score})`;
       } else {
         eliminatedTeamIds.add(ts.teamId);
-        decisionReasons[ts.teamId] = `Ranked #${idx + 1}, outside top ${topN}`;
+        decisionReasons[ts.teamId] = `Ranked #${rankIdx + 1}, outside top ${topN}`;
       }
-    });
+      rankIdx++;
+    }
   } else if (ruleType === "top_percentage") {
-    const cutoffCount = Math.max(1, Math.ceil((topPercentage / 100) * teamScores.length));
-    teamScores.forEach((ts, idx) => {
-      if (idx < cutoffCount) {
+    const scored = teamScores.filter((t) => t.score !== null);
+    const cutoffCount = Math.max(1, Math.ceil((topPercentage / 100) * Math.max(1, scored.length)));
+    let rankIdx = 0;
+    for (const ts of teamScores) {
+      if (ts.score === null) {
+        holdTeamIds.add(ts.teamId);
+        decisionReasons[ts.teamId] = "Pending manual review — evaluation score unavailable.";
+        continue;
+      }
+      if (rankIdx < cutoffCount) {
         qualifiedTeamIds.add(ts.teamId);
-        decisionReasons[ts.teamId] = `Qualified in top ${topPercentage}% (Rank #${idx + 1})`;
+        decisionReasons[ts.teamId] = `Qualified in top ${topPercentage}% (Rank #${rankIdx + 1})`;
       } else {
         eliminatedTeamIds.add(ts.teamId);
-        decisionReasons[ts.teamId] = `Ranked #${idx + 1}, outside top ${topPercentage}%`;
+        decisionReasons[ts.teamId] = `Ranked #${rankIdx + 1}, outside top ${topPercentage}%`;
       }
-    });
+      rankIdx++;
+    }
   } else if (ruleType === "combined") {
-    teamScores.forEach((ts, idx) => {
+    let rankIdx = 0;
+    for (const ts of teamScores) {
+      if (ts.score === null) {
+        holdTeamIds.add(ts.teamId);
+        decisionReasons[ts.teamId] = "Pending manual review — evaluation score unavailable.";
+        continue;
+      }
       const meetsScore = ts.score >= minimumScore;
-      const meetsRank = idx < topN;
+      const meetsRank = rankIdx < topN;
       if (meetsScore && meetsRank) {
         qualifiedTeamIds.add(ts.teamId);
         decisionReasons[ts.teamId] = `Met minimum score (${ts.score}) and top ${topN} rank`;
       } else {
         eliminatedTeamIds.add(ts.teamId);
-        decisionReasons[ts.teamId] = !meetsScore ? `Score below ${minimumScore}` : `Ranked #${idx + 1}, outside top ${topN}`;
+        decisionReasons[ts.teamId] = !meetsScore ? `Score below ${minimumScore}` : `Ranked #${rankIdx + 1}, outside top ${topN}`;
       }
-    });
+      rankIdx++;
+    }
   } else if (ruleType === "manual") {
     for (const ts of teamScores) {
       eliminatedTeamIds.add(ts.teamId);

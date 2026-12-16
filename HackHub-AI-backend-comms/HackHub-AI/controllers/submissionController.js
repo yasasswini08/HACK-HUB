@@ -530,38 +530,10 @@ const getAuditTrail = async (req, res) => {
 const getTeamSubmission = async (req, res) => {
   try {
     const { hackathonId, teamId } = req.params;
-    const role = req.user?.role;
-    const userIdStr = String(req.user?._id || "");
-
-    if (role === "student") {
-      const team = await Team.findOne({ _id: teamId, hackathon: hackathonId }).select("members leader").lean();
-      const isMember =
-        team &&
-        ((team.members || []).some((m) => String(m) === userIdStr) ||
-          String(team.leader || "") === userIdStr);
-      if (!isMember) {
-        return res.status(403).json({
-          success: false,
-          message: "Forbidden: you cannot access another team's submission.",
-        });
-      }
-    } else if (role === "organizer") {
-      const h = await Hackathon.findById(hackathonId).select("organizer").lean();
-      if (!h || String(h.organizer) !== userIdStr) {
-        return res.status(403).json({
-          success: false,
-          message: "Forbidden: not the organizer of this hackathon.",
-        });
-      }
-    } else if (role === "judge") {
-      const h = await Hackathon.findById(hackathonId).select("assignedJudges").lean();
-      if (!h || !(h.assignedJudges || []).some((j) => String(j) === userIdStr)) {
-        return res.status(403).json({
-          success: false,
-          message: "Forbidden: not assigned to evaluate this hackathon.",
-        });
-      }
-    }
+    await submissionService.authorizeTeamSubmissionRead(hackathonId, teamId, req.user, {
+      roundId: req.query?.roundId || null,
+      roundNumber: req.query?.roundNumber ? Number(req.query.roundNumber) : null,
+    });
 
     const Submission = require("../models/Submission");
     const submission = await Submission.findOne({
@@ -571,7 +543,7 @@ const getTeamSubmission = async (req, res) => {
 
     res.status(200).json({
       success: true,
-      submission: submission || null,
+      submission: submissionService.sanitizeSubmissionForClient(submission),
     });
   } catch (error) {
     const statusCode = error.statusCode || 500;
@@ -585,17 +557,15 @@ const getTeamSubmission = async (req, res) => {
 // =============================================
 // @desc    Get all submissions for a hackathon
 // @route   GET /api/submissions/:hackathonId
-// @access  Private — Organizer, Judge, Admin
+// @access  Private — Organizer, Assigned Judge/Mentor, Admin
 // =============================================
 const getHackathonSubmissions = async (req, res) => {
   try {
     const { hackathonId } = req.params;
-    const Submission = require("../models/Submission");
-    const submissions = await Submission.find({
-      hackathon: hackathonId,
-    })
-      .populate("team", "teamName teamNumber status")
-      .populate("submittedBy", "name email");
+    const submissions = await submissionService.getHackathonSubmissionsForUser(
+      hackathonId,
+      req.user
+    );
 
     res.status(200).json({
       success: true,
@@ -614,25 +584,12 @@ const getHackathonSubmissions = async (req, res) => {
 // =============================================
 // @desc    Get version history of a team's submission
 // @route   GET /api/submissions/:hackathonId/history/:teamId
-// @access  Private — Student (own team), Organizer, Judge
+// @access  Private — Student (own team), Organizer, Assigned Judge/Mentor
 // =============================================
 const getSubmissionHistory = async (req, res) => {
   try {
     const { hackathonId, teamId } = req.params;
-    if (req.user?.role === "student") {
-      const team = await Team.findOne({ _id: teamId, hackathon: hackathonId }).select("members leader").lean();
-      const userIdStr = String(req.user?._id || "");
-      const isMember =
-        team &&
-        ((team.members || []).some((m) => String(m) === userIdStr) ||
-          String(team.leader || "") === userIdStr);
-      if (!isMember) {
-        return res.status(403).json({
-          success: false,
-          message: "Forbidden: you cannot access another team's submission history.",
-        });
-      }
-    }
+    await submissionService.authorizeTeamSubmissionRead(hackathonId, teamId, req.user);
     const history = await submissionService.getSubmissionHistory(hackathonId, teamId);
     res.status(200).json({
       success: true,

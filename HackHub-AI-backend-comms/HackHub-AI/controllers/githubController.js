@@ -2,11 +2,13 @@
 //      HackHub AI — GitHub Controller
 // =============================================
 const githubService = require("../services/githubService");
+const githubOAuthService = require("../services/githubOAuthService");
+const Team = require("../models/Team");
 
 // GET /api/github/analyze?url=<githubUrl>
 const analyzeRepository = async (req, res) => {
   try {
-    const { url } = req.query;
+    const { url, branch, commitSha } = req.query;
     if (!url) {
       return res.status(400).json({
         success: false,
@@ -14,15 +16,123 @@ const analyzeRepository = async (req, res) => {
       });
     }
 
-    const analysis = await githubService.analyzeRepository(url);
+    const authToken = req.user?._id
+      ? await githubOAuthService.getDecryptedGithubToken(req.user._id)
+      : "";
+    const analysis = await githubService.analyzeRepository(url, { authToken, branch, commitSha });
     res.json({ success: true, analysis });
   } catch (error) {
     const statusCode = error.statusCode || 500;
     res.status(statusCode).json({
       success: false,
+      errorCode: error.errorCode || "GITHUB_ERROR",
+      requiresOAuth: ["REPO_NOT_FOUND_OR_PRIVATE", "REPO_PRIVATE_OAUTH_REQUIRED"].includes(error.errorCode),
       message: error.message || "Failed to analyze repository",
     });
   }
 };
 
-module.exports = { analyzeRepository };
+// POST /api/github/validate — Validate URL, accessibility, branch, commit SHA & team ownership
+const validateRepository = async (req, res) => {
+  try {
+    const { githubUrl, branch = "", commitSha = "", hackathonId = "" } = req.body || {};
+    if (!githubUrl) {
+      return res.status(400).json({
+        success: false,
+        errorCode: "INVALID_GITHUB_URL",
+        message: "GitHub repository URL is required.",
+      });
+    }
+
+    let team = null;
+    if (hackathonId && req.user?._id) {
+      team = await Team.findOne({
+        hackathon: hackathonId,
+        members: req.user._id,
+        status: { $nin: ["forming", "deleted"] },
+      }).populate("leader members", "githubUsername githubVerified");
+    }
+
+    const teamLogins = [];
+    if (team) {
+      if (team.leader?.githubUsername) teamLogins.push(team.leader.githubUsername);
+      for (const m of team.members || []) {
+        if (m?.githubUsername) teamLogins.push(m.githubUsername);
+      }
+    } else if (req.user?.githubUsername) {
+      teamLogins.push(req.user.githubUsername);
+    }
+
+    const authToken = await githubOAuthService.resolveTeamGithubToken({
+      actorUserId: req.user?._id,
+      team,
+    });
+
+    const analysis = await githubService.analyzeRepository(githubUrl, {
+      authToken,
+      branch,
+      commitSha,
+      teamGithubUsernames: teamLogins,
+    });
+
+    res.json({
+      success: true,
+      validation: analysis,
+      hasPrivateRepoAccess: Boolean(authToken),
+    });
+  } catch (error) {
+    const statusCode = error.statusCode || 500;
+    res.status(statusCode).json({
+      success: false,
+      errorCode: error.errorCode || "GITHUB_VALIDATION_FAILED",
+      requiresOAuth: ["REPO_NOT_FOUND_OR_PRIVATE", "REPO_PRIVATE_OAUTH_REQUIRED"].includes(error.errorCode),
+      message: error.message || "Repository validation failed.",
+    });
+  }
+};
+
+// GET /api/github/oauth/repo-access-url — Start secure GitHub OAuth flow with repo scope for private repos
+const getRepoAccessAuthUrl = async (req, res) => {
+  try {
+    const { redirectUri = "" } = req.query;
+    const result = githubOAuthService.getAuthorizationUrl({
+      intent: "repo_access",
+      redirectUri,
+      userId: req.user._id,
+    });
+    res.json({ success: true, ...result });
+  } catch (error) {
+    res.status(error.statusCode || 500).json({
+      success: false,
+      message: error.message || "Failed to generate GitHub private-repo OAuth URL.",
+    });
+  }
+};
+
+// GET /api/github/oauth/repo-access-status — Check whether actor has private-repo OAuth connected
+const getRepoAccessAuthStatus = async (req, res) => {
+  try {
+    const status = await githubOAuthService.getRepoAccessStatus(req.user._id);
+    res.json({ success: true, ...status });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+// DELETE /api/github/oauth/repo-access — Revoke stored repo OAuth token
+const revokeRepoAccess = async (req, res) => {
+  try {
+    await githubOAuthService.disconnectGithubRepoAccess(req.user._id);
+    res.json({ success: true, message: "Private repository OAuth access disconnected." });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+module.exports = {
+  analyzeRepository,
+  validateRepository,
+  getRepoAccessAuthUrl,
+  getRepoAccessAuthStatus,
+  revokeRepoAccess,
+};

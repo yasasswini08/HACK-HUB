@@ -29,8 +29,23 @@ export function useSaveDraft(hackathonId: string) {
 export function useSubmitProject(hackathonId: string) {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (data?: { roundNumber?: number; roundId?: string } | void) =>
-      submissionsApi.submit(hackathonId, data || undefined),
+    mutationFn: (
+      data?:
+        | {
+            roundNumber?: number;
+            roundId?: string;
+            title?: string;
+            description?: string;
+            githubLink?: string;
+            branch?: string;
+            commitSha?: string;
+            demoLink?: string;
+            setupInstructions?: string;
+            envDocs?: string;
+            techStack?: string[] | string;
+          }
+        | void
+    ) => submissionsApi.submit(hackathonId, data || undefined),
     onSettled: () => invalidateAllSubmissionQueries(qc, hackathonId),
   });
 }

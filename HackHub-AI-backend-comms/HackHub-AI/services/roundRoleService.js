@@ -89,16 +89,22 @@ async function hasMentorOrCOIConflict(hackathonId, judgeId, teamId) {
   const uid = String(judgeId);
   const tid = String(teamId);
 
-  const conflictDoc = await JudgeAssignment.findOne({
+  const q = JudgeAssignment.findOne({
     hackathon: hackathonId,
     judge: uid,
     $or: [
       { team: tid, roleMode: "mentor" },
       { conflictOfInterestTeams: tid },
     ],
-  }).lean();
+  });
+  const conflictDoc = q && typeof q.lean === "function" ? await q.lean() : await q;
 
-  return Boolean(conflictDoc);
+  return Boolean(
+    conflictDoc &&
+      (conflictDoc.roleMode === "mentor" ||
+        (Array.isArray(conflictDoc.conflictOfInterestTeams) &&
+          conflictDoc.conflictOfInterestTeams.map(String).includes(tid)))
+  );
 }
 
 /**

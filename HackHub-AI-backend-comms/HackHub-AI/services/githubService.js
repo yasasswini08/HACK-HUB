@@ -20,64 +20,123 @@ const GITHUB_TOKEN = process.env.GITHUB_TOKEN || "";
 
 const GITHUB_API = "https://api.github.com";
 
-// Helper: make authenticated GitHub API request
-const githubFetch = async (url) => {
+const PROJECT_MANIFEST_FILES = new Set([
+  "package.json",
+  "package-lock.json",
+  "pnpm-lock.yaml",
+  "yarn.lock",
+  "requirements.txt",
+  "pyproject.toml",
+  "setup.py",
+  "pom.xml",
+  "build.gradle",
+  "build.gradle.kts",
+  "dockerfile",
+  "docker-compose.yml",
+  "docker-compose.yaml",
+  "readme.md",
+  "index.html",
+  "main.py",
+  "app.py",
+  "server.js",
+]);
+
+// Helper: make authenticated GitHub API request (per-call OAuth token takes priority over global server token)
+const githubFetch = async (url, authToken = "") => {
+  const effectiveToken = authToken || GITHUB_TOKEN;
   const headers = {
     Accept: "application/vnd.github.v3+json",
     "User-Agent": "HackHub-AI",
   };
-  if (GITHUB_TOKEN) {
-    headers.Authorization = `Bearer ${GITHUB_TOKEN}`;
+  if (effectiveToken) {
+    headers.Authorization = `Bearer ${effectiveToken}`;
   }
 
-  const response = await fetch(url, { headers });
-
-  if (response.status === 404) {
-    const err = new Error("Repository not found. Ensure the URL is correct and the repository is public.");
-    err.statusCode = 404;
+  let response;
+  try {
+    response = await fetch(url, { headers });
+  } catch (netErr) {
+    const err = new Error(`Unable to reach GitHub API: ${netErr.message}`);
+    err.statusCode = 502;
+    err.errorCode = "REPO_UNREACHABLE";
     throw err;
   }
-  if (response.status === 403) {
-    const err = new Error("GitHub API rate limit exceeded. Try again later.");
-    err.statusCode = 429;
+
+  if (response.status === 404) {
+    const err = new Error(
+      effectiveToken
+        ? "Repository or commit not found, or your connected GitHub account lacks access to this private repository."
+        : "Repository not found or is private. Connect GitHub private repository access via OAuth or verify the URL."
+    );
+    err.statusCode = 404;
+    err.errorCode = effectiveToken ? "REPO_NOT_FOUND" : "REPO_NOT_FOUND_OR_PRIVATE";
+    throw err;
+  }
+  if (response.status === 401 || response.status === 403) {
+    const remaining = response.headers.get("x-ratelimit-remaining");
+    if (remaining === "0") {
+      const err = new Error("GitHub API rate limit exceeded. Try again later or connect GitHub OAuth.");
+      err.statusCode = 429;
+      err.errorCode = "GITHUB_RATE_LIMIT";
+      throw err;
+    }
+    const err = new Error("GitHub access denied for this repository. Reconnect GitHub OAuth with repository scope.");
+    err.statusCode = 403;
+    err.errorCode = "REPO_PRIVATE_OAUTH_REQUIRED";
     throw err;
   }
   if (!response.ok) {
     const err = new Error(`GitHub API error: ${response.status} ${response.statusText}`);
     err.statusCode = 502;
+    err.errorCode = "GITHUB_API_ERROR";
     throw err;
   }
 
   return response.json();
 };
 
-
-// =============================================
-// parseGithubUrl(url)
-// =============================================
-// Extracts owner and repo from a GitHub URL.
-// Handles:
-//   https://github.com/owner/repo
-//   https://github.com/owner/repo.git
-//   https://github.com/owner/repo/tree/main
-//   github.com/owner/repo
 const parseGithubUrl = (url) => {
-  if (!url) return null;
+  if (!url || typeof url !== "string") return null;
 
-  // Normalize
-  let cleaned = url.trim().replace(/\.git$/, "");
-  if (!cleaned.startsWith("http")) {
-    cleaned = "https://" + cleaned;
+  let cleaned = url.trim().replace(/\/+$/, "").replace(/\.git$/i, "");
+  if (!cleaned) return null;
+  if (!/^https?:\/\//i.test(cleaned)) {
+    if (/^(?:www\.)?github\.com\//i.test(cleaned)) {
+      cleaned = "https://" + cleaned;
+    } else {
+      return null;
+    }
   }
 
   try {
     const parsed = new URL(cleaned);
-    if (!parsed.hostname.includes("github.com")) return null;
+    const host = parsed.hostname.toLowerCase();
+    if (host !== "github.com" && host !== "www.github.com") return null;
+    if (parsed.username || parsed.password) return null;
 
     const parts = parsed.pathname.split("/").filter(Boolean);
     if (parts.length < 2) return null;
 
-    return { owner: parts[0], repo: parts[1] };
+    const owner = parts[0];
+    const repo = parts[1].replace(/\.git$/i, "");
+    const safeIdent = /^[A-Za-z0-9._-]+$/;
+    if (!safeIdent.test(owner) || !safeIdent.test(repo)) return null;
+
+    let branchFromUrl = "";
+    let commitFromUrl = "";
+    if (parts[2] === "tree" && parts.length >= 4) {
+      branchFromUrl = parts.slice(3).join("/");
+    } else if (parts[2] === "commit" && parts.length >= 4 && /^[a-fA-F0-9]{7,40}$/.test(parts[3])) {
+      commitFromUrl = parts[3];
+    }
+
+    return {
+      owner,
+      repo,
+      canonicalUrl: `https://github.com/${owner}/${repo}`,
+      branchFromUrl,
+      commitFromUrl,
+    };
   } catch {
     return null;
   }
@@ -104,36 +163,74 @@ const parseGithubUrl = (url) => {
 //     topics,
 //     provenance: { ... }
 //   }
-const analyzeRepository = async (githubUrl) => {
+const analyzeRepository = async (githubUrl, options = {}) => {
+  const { authToken = "", branch = "", commitSha = "", teamGithubUsernames = [] } = options;
   const parsed = parseGithubUrl(githubUrl);
   if (!parsed) {
     const err = new Error("Invalid GitHub URL. Expected format: https://github.com/owner/repo");
     err.statusCode = 400;
+    err.errorCode = "INVALID_GITHUB_URL";
     throw err;
   }
 
-  const { owner, repo } = parsed;
+  const { owner, repo, canonicalUrl, branchFromUrl, commitFromUrl } = parsed;
   const repoUrl = `${GITHUB_API}/repos/${owner}/${repo}`;
+  const requestedBranch = String(branch || branchFromUrl || "").trim();
+  const requestedCommit = String(commitSha || commitFromUrl || "").trim();
 
-  // Fetch repo metadata, languages, commits, contributors, README in parallel
-  const [repoData, languages, commitsData, contributorsData, readmeData] =
+  // Fetch repo metadata first so invalid/private repositories fail fast cleanly
+  const r = await githubFetch(repoUrl, authToken);
+  const resolvedBranch = requestedBranch || r.default_branch || "main";
+  const targetRef = requestedCommit || resolvedBranch;
+
+  const [languages, commitsData, contributorsData, readmeData, contentsData, headCommitData] =
     await Promise.allSettled([
-      githubFetch(repoUrl),
-      githubFetch(`${repoUrl}/languages`),
-      githubFetch(`${repoUrl}/commits?per_page=30`),
-      githubFetch(`${repoUrl}/contributors?per_page=20`),
-      githubFetch(`${repoUrl}/readme`),
+      githubFetch(`${repoUrl}/languages`, authToken),
+      githubFetch(`${repoUrl}/commits?sha=${encodeURIComponent(resolvedBranch)}&per_page=15`, authToken),
+      githubFetch(`${repoUrl}/contributors?per_page=20`, authToken),
+      githubFetch(`${repoUrl}/readme?ref=${encodeURIComponent(targetRef)}`, authToken),
+      githubFetch(`${repoUrl}/contents?ref=${encodeURIComponent(targetRef)}`, authToken),
+      githubFetch(`${repoUrl}/commits/${encodeURIComponent(targetRef)}`, authToken),
     ]);
 
-  if (repoData.status === "rejected") {
-    throw repoData.reason;
+  if (requestedCommit && headCommitData.status === "rejected") {
+    const err = new Error(`Commit SHA '${requestedCommit}' was not found in repository ${owner}/${repo}.`);
+    err.statusCode = 400;
+    err.errorCode = "COMMIT_NOT_FOUND";
+    throw err;
+  }
+  if (requestedBranch && headCommitData.status === "rejected" && commitsData.status === "rejected") {
+    const err = new Error(`Branch '${requestedBranch}' was not found in repository ${owner}/${repo}.`);
+    err.statusCode = 400;
+    err.errorCode = "BRANCH_NOT_FOUND";
+    throw err;
   }
 
-  const r = repoData.value;
   const langs = languages.status === "fulfilled" ? languages.value : {};
   const commits = commitsData.status === "fulfilled" ? commitsData.value : [];
   const contribs = contributorsData.status === "fulfilled" ? contributorsData.value : [];
   const readme = readmeData.status === "fulfilled" ? readmeData.value : null;
+  const rootItems = contentsData.status === "fulfilled" && Array.isArray(contentsData.value) ? contentsData.value : [];
+  const resolvedCommitObj = headCommitData.status === "fulfilled" ? headCommitData.value : (Array.isArray(commits) && commits[0]) || null;
+  const resolvedCommitSha = resolvedCommitObj?.sha || requestedCommit || "";
+
+  const detectedProjectFiles = rootItems
+    .map((item) => item?.name || "")
+    .filter((n) => PROJECT_MANIFEST_FILES.has(String(n).toLowerCase()) || /\.(js|ts|py|java|go)$/i.test(n));
+
+  // Verify team ownership / collaborator alignment if team usernames are provided
+  const normalizedTeamLogins = (teamGithubUsernames || [])
+    .map((u) => String(u || "").trim().toLowerCase())
+    .filter(Boolean);
+  const contribLogins = (Array.isArray(contribs) ? contribs : []).map((c) => String(c.login || "").toLowerCase());
+  const ownerLoginLower = String(owner || "").toLowerCase();
+  const ownershipMatched =
+    normalizedTeamLogins.length === 0 ||
+    normalizedTeamLogins.includes(ownerLoginLower) ||
+    normalizedTeamLogins.some((u) => contribLogins.includes(u));
+  const ownershipNote = ownershipMatched
+    ? `Verified against team GitHub identity (${normalizedTeamLogins.includes(ownerLoginLower) ? "repo owner" : "repository contributor"}).`
+    : `Repository owner '@${owner}' does not match verified team GitHub handle(s) (${normalizedTeamLogins.join(", ") || "none"}). Organizer review advised.`;
 
   // Decode README preview (first 500 chars)
   let readmePreview = "";
@@ -151,9 +248,10 @@ const analyzeRepository = async (githubUrl) => {
   // Process commits for timeline analysis
   const recentCommits = Array.isArray(commits)
     ? commits.map((c) => ({
-        sha: c.sha?.substring(0, 7) || "",
-        message: (c.commit?.message || "").substring(0, 100),
-        author: c.commit?.author?.name || "Unknown",
+        sha: c.sha || "",
+        shortSha: c.sha?.substring(0, 7) || "",
+        message: (c.commit?.message || "").substring(0, 120),
+        author: c.commit?.author?.name || c.author?.login || "Unknown",
         date: c.commit?.author?.date || null,
       }))
     : [];
@@ -172,7 +270,6 @@ const analyzeRepository = async (githubUrl) => {
   const now = new Date();
   const repoAgeDays = Math.floor((now - createdAt) / (1000 * 60 * 60 * 24));
 
-  // Commit frequency analysis
   const commitDates = recentCommits
     .map((c) => c.date)
     .filter(Boolean)
@@ -187,16 +284,12 @@ const analyzeRepository = async (githubUrl) => {
 
   const provenance = {
     repoAgeDays,
-    commitCount: recentCommits.length, // from the page we fetched
+    commitCount: recentCommits.length,
     contributorCount: contributorsList.length,
     commitSpanDays,
     isFork: r.fork || false,
     parentRepo: r.parent ? r.parent.full_name : null,
-    hasRecentActivity: commitDates.some(
-      (d) => (now - d) / (1000 * 60 * 60 * 24) < 7
-    ),
-    // Confidence: higher when repo is young, has few commits,
-    // and was created near hackathon start
+    hasRecentActivity: commitDates.some((d) => (now - d) / (1000 * 60 * 60 * 24) < 7),
     provenanceConfidence:
       repoAgeDays < 14 && recentCommits.length > 5
         ? "high"
@@ -207,12 +300,20 @@ const analyzeRepository = async (githubUrl) => {
 
   return {
     valid: true,
+    canonicalUrl,
     owner,
     repo,
     fullName: r.full_name,
     description: r.description || "",
     visibility: r.private ? "private" : "public",
     defaultBranch: r.default_branch || "main",
+    resolvedBranch,
+    commitSha: resolvedCommitSha,
+    detectedProjectFiles,
+    requiredFilesPresent: detectedProjectFiles.length > 0,
+    ownershipVerified: ownershipMatched,
+    ownershipNote,
+    accessMethod: r.private ? "oauth" : (authToken ? "oauth" : "public"),
     language: r.language || "Unknown",
     createdAt: r.created_at,
     updatedAt: r.updated_at,
@@ -237,4 +338,5 @@ const analyzeRepository = async (githubUrl) => {
 module.exports = {
   parseGithubUrl,
   analyzeRepository,
+  PROJECT_MANIFEST_FILES,
 };

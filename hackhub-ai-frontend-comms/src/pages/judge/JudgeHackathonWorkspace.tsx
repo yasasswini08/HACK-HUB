@@ -369,7 +369,8 @@ export function JudgeHackathonWorkspace() {
               activeSection === "mentor-history") && (
               <JudgeMentorshipSection
                 hackathonId={hackathon._id}
-                roundId={r1Obj?._id}
+                roundId={selectedRound?._id || r1Obj?._id}
+                roundNumber={selectedRoundNumber}
                 externalTab={
                   activeSection === "mentor-queries"
                     ? "queries"

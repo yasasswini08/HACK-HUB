@@ -5,8 +5,9 @@ const fs = require("fs").promises;
 const path = require("path");
 const { spawn } = require("child_process");
 const BaseAdapter = require("./BaseAdapter");
-const { runCommand } = require("../security/processManager");
+const { runCommand, attachStreamLogging } = require("../security/processManager");
 const { getSanitizedEnv } = require("../security/envSanitizer");
+const { runNodeInstall, parseNodeTestMetrics } = require("./nodePackageHelper");
 
 class NodeJsExpressAdapter extends BaseAdapter {
   constructor() {
@@ -37,27 +38,11 @@ class NodeJsExpressAdapter extends BaseAdapter {
   }
 
   async install(projectDir, options = {}) {
-    const { onLog, jobId } = options;
-    if (onLog) onLog({ level: "info", stage: "INSTALLING_DEPENDENCIES", message: "Running: npm install --ignore-scripts --no-audit" });
-
-    const res = await runCommand("npm", ["install", "--ignore-scripts", "--no-audit", "--no-fund"], {
-      cwd: projectDir,
-      timeoutMs: 120000,
-      jobId,
-      onLog,
-      stage: "INSTALLING_DEPENDENCIES",
-    });
-
-    return {
-      exitCode: res.exitCode,
-      durationMs: res.durationMs,
-      output: res.stdout || res.stderr,
-      errors: res.exitCode !== 0 ? [res.stderr || "npm install failed"] : [],
-    };
+    return await runNodeInstall(projectDir, options);
   }
 
   async build(projectDir, options = {}) {
-    const { onLog, jobId } = options;
+    const { onLog, jobId, sandboxEnv = {} } = options;
     try {
       const pkg = JSON.parse(await fs.readFile(path.join(projectDir, "package.json"), "utf-8"));
       if (!pkg.scripts || !pkg.scripts.build) {
@@ -66,7 +51,7 @@ class NodeJsExpressAdapter extends BaseAdapter {
           command: "",
           durationMs: 0,
           exitCode: 0,
-          outputSummary: "No build step required for Node.js Express server.",
+          outputSummary: "No build step required for Node.js server.",
           errors: [],
           warnings: [],
         };
@@ -79,6 +64,7 @@ class NodeJsExpressAdapter extends BaseAdapter {
         jobId,
         onLog,
         stage: "BUILDING",
+        env: sandboxEnv,
       });
 
       const isSuccess = res.exitCode === 0;
@@ -88,7 +74,7 @@ class NodeJsExpressAdapter extends BaseAdapter {
         durationMs: res.durationMs,
         exitCode: res.exitCode,
         outputSummary: isSuccess ? "Build succeeded." : "Build failed.",
-        errors: isSuccess ? [] : [res.stderr || "Build failed"],
+        errors: isSuccess ? [] : [res.stderr || res.stdout || "Build failed"],
         warnings: [],
       };
     } catch (e) {
@@ -97,7 +83,7 @@ class NodeJsExpressAdapter extends BaseAdapter {
   }
 
   async test(projectDir, options = {}) {
-    const { onLog, jobId } = options;
+    const { onLog, jobId, sandboxEnv = {} } = options;
     try {
       const pkg = JSON.parse(await fs.readFile(path.join(projectDir, "package.json"), "utf-8"));
       if (!pkg.scripts || !pkg.scripts.test || pkg.scripts.test.includes("no test specified")) {
@@ -122,35 +108,14 @@ class NodeJsExpressAdapter extends BaseAdapter {
         jobId,
         onLog,
         stage: "RUNNING_TESTS",
+        env: sandboxEnv,
       });
 
-      const output = `${res.stdout}\n${res.stderr}`;
-      let total = 0;
-      let passed = 0;
-      let failed = 0;
-
-      const passMatch = output.match(/(\d+)\s+passed/i);
-      const failMatch = output.match(/(\d+)\s+failed/i);
-      if (passMatch) passed = parseInt(passMatch[1], 10);
-      if (failMatch) failed = parseInt(failMatch[1], 10);
-      total = passed + failed;
-
-      if (total === 0 && res.exitCode === 0) {
-        passed = 1;
-        total = 1;
-      }
-
+      const parsed = parseNodeTestMetrics(`${res.stdout}\n${res.stderr}`, res.exitCode, "jest/mocha/node:test");
       return {
-        status: res.exitCode === 0 && failed === 0 ? "passed" : "failed",
-        framework: "jest/mocha",
+        ...parsed,
         command: "npm test",
-        totalTests: total,
-        passedTests: passed,
-        failedTests: failed,
-        skippedTests: 0,
         durationMs: res.durationMs,
-        exitCode: res.exitCode,
-        failures: failed > 0 ? [{ name: "Test Suite", message: res.stderr.slice(0, 500), location: "test" }] : [],
       };
     } catch (e) {
       return { status: "unsupported", framework: "none", command: "", totalTests: 0, passedTests: 0, failedTests: 0, skippedTests: 0, durationMs: 0, exitCode: 1, failures: [] };
@@ -158,8 +123,8 @@ class NodeJsExpressAdapter extends BaseAdapter {
   }
 
   async start(projectDir, port, options = {}) {
-    const { onLog } = options;
-    const sanitizedEnv = getSanitizedEnv({ PORT: port });
+    const { onLog, jobId, sandboxEnv = {} } = options;
+    const sanitizedEnv = getSanitizedEnv({ ...sandboxEnv, PORT: port });
 
     // Determine entry point
     let entryFile = "server.js";
@@ -180,6 +145,7 @@ class NodeJsExpressAdapter extends BaseAdapter {
       detached: process.platform !== "win32",
       stdio: ["ignore", "pipe", "pipe"],
     });
+    attachStreamLogging(child, { jobId, stage: "STARTING_APPLICATION", onLog });
 
     if (onLog) onLog({ level: "info", stage: "STARTING_APPLICATION", message: `Started Node.js process (node ${entryFile}, PID: ${child.pid}) on port ${port}` });
 

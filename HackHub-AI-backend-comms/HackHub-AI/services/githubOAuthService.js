@@ -19,10 +19,42 @@ const User = require("../models/User");
 
 const getJwtSecret = () => process.env.JWT_SECRET || "hackhub_super_secret_jwt_key_2024";
 
+function getTokenEncryptionKey() {
+  const raw = process.env.GITHUB_TOKEN_ENCRYPTION_KEY || getJwtSecret();
+  return crypto.createHash("sha256").update(String(raw)).digest();
+}
+
+function encryptGithubToken(plainToken) {
+  if (!plainToken) return "";
+  const key = getTokenEncryptionKey();
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv("aes-256-gcm", key, iv);
+  const encrypted = Buffer.concat([cipher.update(String(plainToken), "utf8"), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `${iv.toString("hex")}:${tag.toString("hex")}:${encrypted.toString("hex")}`;
+}
+
+function decryptGithubToken(payload) {
+  if (!payload || typeof payload !== "string") return "";
+  const parts = payload.split(":");
+  if (parts.length !== 3) return "";
+  try {
+    const key = getTokenEncryptionKey();
+    const iv = Buffer.from(parts[0], "hex");
+    const tag = Buffer.from(parts[1], "hex");
+    const enc = Buffer.from(parts[2], "hex");
+    const decipher = crypto.createDecipheriv("aes-256-gcm", key, iv);
+    decipher.setAuthTag(tag);
+    return Buffer.concat([decipher.update(enc), decipher.final()]).toString("utf8");
+  } catch (_) {
+    return "";
+  }
+}
+
 /**
  * Generate GitHub OAuth Authorization URL with signed CSRF state.
  */
-function getAuthorizationUrl({ intent = "register", redirectUri = "" } = {}) {
+function getAuthorizationUrl({ intent = "register", redirectUri = "", userId = null } = {}) {
   const clientId = process.env.GITHUB_CLIENT_ID || "";
   const clientSecret = process.env.GITHUB_CLIENT_SECRET || "";
   const configuredCallback = process.env.GITHUB_CALLBACK_URL || "";
@@ -43,6 +75,7 @@ function getAuthorizationUrl({ intent = "register", redirectUri = "" } = {}) {
     {
       nonce,
       intent,
+      userId: userId ? String(userId) : null,
       redirectUri: effectiveCallback,
       frontendRedirect: redirectUri || "",
       timestamp: Date.now(),
@@ -67,9 +100,10 @@ function getAuthorizationUrl({ intent = "register", redirectUri = "" } = {}) {
     };
   }
 
+  const scope = intent === "repo_access" ? "read:user user:email repo" : "read:user user:email";
   const params = new URLSearchParams({
     client_id: clientId,
-    scope: "read:user user:email",
+    scope,
     state: stateToken,
   });
 
@@ -123,7 +157,9 @@ async function handleOAuthCallback({ code, state, redirectUri = "" }) {
   }
 
   const intent = decodedState.intent || "register";
+  const targetUserId = decodedState.userId || null;
   let githubUser = null;
+  let capturedRepoAccessToken = "";
 
   // Strict check: Simulation must NEVER run in production
   if (isProduction && (code.startsWith("sim_") || code.startsWith("test_"))) {
@@ -223,8 +259,11 @@ async function handleOAuthCallback({ code, state, redirectUri = "" }) {
         profileUrl: rawUser.html_url || `https://github.com/${rawUser.login}`,
         email: primaryEmail || `${rawUser.id}+${rawUser.login}@users.noreply.github.com`,
       };
+      if (intent === "repo_access" && accessToken) {
+        capturedRepoAccessToken = accessToken;
+      }
     } finally {
-      // Access token is immediately discarded and never persisted or returned
+      // Standard registration/login never persists accessToken; repo_access stores encrypted server-side token only.
     }
   } else if ((code.startsWith("sim_") || code.startsWith("test_")) && allowDevSimulation) {
     // Permitted local development / test simulation mode ONLY
@@ -290,9 +329,20 @@ async function handleOAuthCallback({ code, state, redirectUri = "" }) {
     { expiresIn: "30m" }
   );
 
+  if (intent === "repo_access" && targetUserId && capturedRepoAccessToken) {
+    await User.findByIdAndUpdate(targetUserId, {
+      $set: {
+        githubAccessTokenEncrypted: encryptGithubToken(capturedRepoAccessToken),
+        githubTokenScope: "repo",
+        githubTokenUpdatedAt: new Date(),
+      },
+    });
+  }
+
   return {
     success: true,
     verificationTicket,
+    hasRepoAccessToken: !!(intent === "repo_access" && capturedRepoAccessToken),
     githubUser: {
       id: String(githubUser.id),
       username: githubUser.username,
@@ -302,6 +352,64 @@ async function handleOAuthCallback({ code, state, redirectUri = "" }) {
       verified: true,
     },
   };
+}
+
+/**
+ * Retrieves decrypted GitHub OAuth repo token for an authorized user ID (never returned in API responses).
+ */
+async function getDecryptedGithubToken(userId) {
+  if (!userId) return "";
+  const u = await User.findById(userId).select("+githubAccessTokenEncrypted githubTokenScope").lean();
+  if (!u || !u.githubAccessTokenEncrypted) return "";
+  return decryptGithubToken(u.githubAccessTokenEncrypted);
+}
+
+/**
+ * Resolves the best available OAuth token among team leader + members + requesting actor.
+ */
+async function resolveTeamGithubToken({ actorUserId = null, team = null } = {}) {
+  const candidates = [];
+  if (actorUserId) candidates.push(String(actorUserId));
+  if (team?.leader) candidates.push(String(team.leader._id || team.leader));
+  for (const m of team?.members || []) {
+    candidates.push(String(m._id || m));
+  }
+  const uniqueIds = Array.from(new Set(candidates.filter(Boolean)));
+  if (uniqueIds.length === 0) return "";
+  const users = await User.find({
+    _id: { $in: uniqueIds },
+    githubAccessTokenEncrypted: { $exists: true, $ne: "" },
+  }).select("+githubAccessTokenEncrypted").lean();
+  for (const uid of uniqueIds) {
+    const match = users.find((u) => String(u._id) === uid);
+    if (match?.githubAccessTokenEncrypted) {
+      const dec = decryptGithubToken(match.githubAccessTokenEncrypted);
+      if (dec) return dec;
+    }
+  }
+  return "";
+}
+
+async function getRepoAccessStatus(userId) {
+  const u = await User.findById(userId).select("+githubAccessTokenEncrypted githubUsername githubVerified githubTokenScope githubTokenUpdatedAt").lean();
+  return {
+    githubVerified: Boolean(u?.githubVerified),
+    githubUsername: u?.githubUsername || "",
+    hasPrivateRepoAccess: Boolean(u?.githubAccessTokenEncrypted),
+    scope: u?.githubTokenScope || "",
+    updatedAt: u?.githubTokenUpdatedAt || null,
+  };
+}
+
+async function disconnectGithubRepoAccess(userId) {
+  await User.findByIdAndUpdate(userId, {
+    $set: {
+      githubAccessTokenEncrypted: "",
+      githubTokenScope: "",
+      githubTokenUpdatedAt: null,
+    },
+  });
+  return { success: true };
 }
 
 /**
@@ -335,4 +443,10 @@ module.exports = {
   getAuthorizationUrl,
   handleOAuthCallback,
   verifyVerificationTicket,
+  encryptGithubToken,
+  decryptGithubToken,
+  getDecryptedGithubToken,
+  resolveTeamGithubToken,
+  getRepoAccessStatus,
+  disconnectGithubRepoAccess,
 };

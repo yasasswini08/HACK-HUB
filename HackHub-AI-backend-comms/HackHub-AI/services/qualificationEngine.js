@@ -580,14 +580,17 @@ const generateQualificationPreview = async (hackathonId, roundId, organizerId, o
 
   const regByUser = new Map(registrations.map((r) => [String(r.student), r]));
 
-  const rawCandidates = teams.map((team) => {
+  const isRound2Plus = Number(reviewRound.roundNumber || 1) >= 2;
+  const rawCandidates = teams
+    .filter((team) => !isRound2Plus || Number(team.currentQualifiedRound || 1) >= Number(reviewRound.roundNumber))
+    .map((team) => {
     const tid = String(team._id);
     const sub = subByTeam.get(tid) || null;
     const roundSub = (sub?.roundSubmissions || []).find(
       (rs) => Number(rs.roundNumber) === Number(reviewRound.roundNumber) || String(rs.round) === String(reviewRound._id)
     );
     const hasSubmitted = Boolean(
-      sub && (sub.status === "submitted" || sub.status === "evaluated" || roundSub?.status === "submitted")
+      sub && (roundSub ? ["submitted", "evaluated"].includes(roundSub.status) : (!isRound2Plus && (sub.status === "submitted" || sub.status === "evaluated")))
     );
     const rep = reportByTeam.get(tid) || null;
     const teamJudgeScores = judgeScoresByTeam.get(tid) || [];
@@ -614,10 +617,10 @@ const generateQualificationPreview = async (hackathonId, roundId, organizerId, o
     let confidence = null;
 
     if (rep) {
-      if (rep.status === "completed") {
+      if (rep.status === "completed" || rep.status === "partial") {
         evaluationStatus = "completed";
-        overallScore = Number(rep.totalScore || 0);
-        confidence = Number(rep.overallConfidence ?? 0.8);
+        overallScore = rep.totalScore !== undefined && rep.totalScore !== null ? Number(rep.totalScore) : null;
+        confidence = Number(rep.overallConfidence ?? (rep.status === "partial" ? 0.55 : 0.8));
       } else if (rep.status === "failed") {
         evaluationStatus = "failed";
       } else {
@@ -633,14 +636,15 @@ const generateQualificationPreview = async (hackathonId, roundId, organizerId, o
       evaluationStatus = "pending";
     }
 
-    // Mandatory criterion fail check on completed reports
-    if (!eligibilityFailure && elig.requireMandatoryCriteriaPass !== false && rep?.status === "completed") {
+    // Mandatory criterion fail check on completed/partial reports (skip unverified null execution criteria!)
+    if (!eligibilityFailure && elig.requireMandatoryCriteriaPass !== false && ["completed", "partial"].includes(rep?.status)) {
       const roundCritMap = new Map((reviewRound.evaluationCriteria || []).map((c) => [c.key, c]));
       const roundScaleMax =
         typeof reviewRound.scoringScale === "number"
           ? reviewRound.scoringScale
           : Number(reviewRound.scoringScale?.max || 10);
       for (const cs of rep.criterionScores || []) {
+        if (cs.verified === false || cs.score === null || cs.score === undefined) continue;
         const def = roundCritMap.get(cs.key);
         if (def?.mandatory && def.passingScore > 0) {
           const normalizedOut10 = cs.maxScore ? (cs.score / cs.maxScore) * roundScaleMax : cs.score;
@@ -1038,6 +1042,10 @@ const finalizeQualification = async (hackathonId, roundId, organizerId, options 
     statistics: {
       totalTeams: preview.statistics?.totalTeamsInRound || leaderboardEntries.length,
       evaluatedTeams: preview.statistics?.totalEvaluatedTeams || 0,
+      advanced: preview.statistics?.qualifiedTeams || 0,
+      eliminated: preview.statistics?.notQualifiedTeams || 0,
+      onHold: (preview.statistics?.pendingEvaluations || 0) + (preview.statistics?.failedEvaluations || 0),
+      disqualified: (preview.entries || []).filter((e) => e.qualificationStatus === "disqualified").length,
       advancedCount: preview.statistics?.qualifiedTeams || 0,
       eliminatedCount: preview.statistics?.notQualifiedTeams || 0,
       holdCount: (preview.statistics?.pendingEvaluations || 0) + (preview.statistics?.failedEvaluations || 0),

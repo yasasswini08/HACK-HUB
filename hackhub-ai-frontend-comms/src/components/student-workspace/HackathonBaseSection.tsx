@@ -38,6 +38,7 @@ import {
   getRoundStatusInfoHelper,
 } from "./StudentRoundTimeline";
 import { Round1IdeaSubmissionFlow } from "./Round1IdeaSubmissionFlow";
+import { Round2RepoSubmissionForm } from "./Round2RepoSubmissionForm";
 import { SubmissionAuthorizationPanel } from "./SubmissionAuthorizationPanel";
 import { useSaveDraft, useSubmitProject } from "@/hooks/useSubmissions";
 import { useStudentPreCheck } from "@/hooks/useOriginality";
@@ -320,6 +321,10 @@ export function HackathonBaseSection({ data }: HackathonBaseSectionProps) {
     title: "",
     description: "",
     githubLink: "",
+    branch: "",
+    commitSha: "",
+    setupInstructions: "",
+    envDocs: "",
     demoLink: "",
     presentationLink: "",
     videoLink: "",
@@ -334,11 +339,17 @@ export function HackathonBaseSection({ data }: HackathonBaseSectionProps) {
   });
   const [externalRefs, setExternalRefs] = useState<ExternalReferenceItem[]>([]);
 
+  const selectedRoundSub = useMemo(
+    () =>
+      submission?.roundSubmissions?.find((rs) => rs.roundNumber === selectedRoundNumber) ||
+      (submission?.roundNumber === selectedRoundNumber ? submission : null),
+    [submission, selectedRoundNumber]
+  );
+
   // Sync form from round-specific submission or top-level submission
   useEffect(() => {
-    const roundSub =
-      submission?.roundSubmissions?.find((rs) => rs.roundNumber === selectedRoundNumber) ||
-      (submission?.roundNumber === selectedRoundNumber ? submission : null);
+    const roundSub = selectedRoundSub;
+    const isRound2Plus = selectedRoundNumber >= 2;
 
     const assignedProblemFallback =
       team?.assignedProblem && typeof team.assignedProblem === "object"
@@ -355,11 +366,25 @@ export function HackathonBaseSection({ data }: HackathonBaseSectionProps) {
           submission?.projectTitle ||
           (submission as any)?.title ||
           "",
-        description: roundSub.description || submission?.description || "",
-        githubLink: roundSub.githubLink || submission?.githubLink || "",
-        demoLink: roundSub.demoLink || submission?.demoLink || "",
-        presentationLink: roundSub.presentationLink || (roundSub as any).pitchDeckUrl || submission?.presentationLink || "",
-        videoLink: roundSub.videoLink || submission?.videoLink || "",
+        description: isRound2Plus
+          ? roundSub.description || ""
+          : roundSub.description || submission?.description || "",
+        githubLink: isRound2Plus
+          ? roundSub.githubLink || ""
+          : roundSub.githubLink || submission?.githubLink || "",
+        branch: (roundSub as any).branch || "",
+        commitSha: (roundSub as any).commitSha || "",
+        setupInstructions: (roundSub as any).setupInstructions || "",
+        envDocs: (roundSub as any).envDocs || "",
+        demoLink: isRound2Plus
+          ? roundSub.demoLink || ""
+          : roundSub.demoLink || submission?.demoLink || "",
+        presentationLink: isRound2Plus
+          ? roundSub.presentationLink || (roundSub as any).pitchDeckUrl || ""
+          : roundSub.presentationLink || (roundSub as any).pitchDeckUrl || submission?.presentationLink || "",
+        videoLink: isRound2Plus
+          ? roundSub.videoLink || ""
+          : roundSub.videoLink || submission?.videoLink || "",
         techStack: (roundSub as any).techStack
           ? Array.isArray((roundSub as any).techStack)
             ? (roundSub as any).techStack.join(", ")
@@ -387,11 +412,15 @@ export function HackathonBaseSection({ data }: HackathonBaseSectionProps) {
       setExternalRefs(
         (roundSub as any).externalReferences || (submission as any)?.externalReferences || []
       );
-    } else if (submission) {
+    } else if (submission && !isRound2Plus) {
       setForm({
         title: submission.projectTitle || (submission as any).title || "",
         description: submission.description || "",
         githubLink: submission.githubLink || "",
+        branch: (submission as any).branch || "",
+        commitSha: (submission as any).commitSha || "",
+        setupInstructions: (submission as any).setupInstructions || "",
+        envDocs: (submission as any).envDocs || "",
         demoLink: submission.demoLink || "",
         presentationLink: submission.presentationLink || (submission as any)?.pitchDeckUrl || "",
         videoLink: submission.videoLink || "",
@@ -407,13 +436,17 @@ export function HackathonBaseSection({ data }: HackathonBaseSectionProps) {
       setExternalRefs((submission as any)?.externalReferences || []);
     } else {
       setForm({
-        title: "",
+        title: isRound2Plus ? submission?.projectTitle || (submission as any)?.title || "" : "",
         description: "",
         githubLink: "",
+        branch: "",
+        commitSha: "",
+        setupInstructions: "",
+        envDocs: "",
         demoLink: "",
         presentationLink: "",
         videoLink: "",
-        techStack: "",
+        techStack: isRound2Plus ? (submission?.techStack || []).join(", ") : "",
         problemStatementText: assignedProblemFallback || "",
         proposedSolution: "",
         coreInnovation: "",
@@ -424,7 +457,7 @@ export function HackathonBaseSection({ data }: HackathonBaseSectionProps) {
       });
       setExternalRefs([]);
     }
-  }, [submission, selectedRoundNumber, team?.assignedProblem, data.problem]);
+  }, [submission, selectedRoundSub, selectedRoundNumber, team?.assignedProblem, data.problem]);
 
   const [confirmSubmitOpen, setConfirmSubmitOpen] = useState(false);
   const [historyModalOpen, setHistoryModalOpen] = useState(false);
@@ -461,6 +494,10 @@ export function HackathonBaseSection({ data }: HackathonBaseSectionProps) {
         title: form.title,
         description: form.description,
         githubLink: form.githubLink,
+        branch: form.branch || undefined,
+        commitSha: form.commitSha || undefined,
+        setupInstructions: form.setupInstructions || undefined,
+        envDocs: form.envDocs || undefined,
         demoLink: form.demoLink,
         presentationLink: form.presentationLink || form.pitchDeckUrl,
         videoLink: form.videoLink,
@@ -517,8 +554,8 @@ export function HackathonBaseSection({ data }: HackathonBaseSectionProps) {
         return;
       }
     } else {
-      if (!form.description.trim()) {
-        toast("Project description is required before submitting.", "error");
+      if (selectedRound?.submissionRequirements?.github !== false && !form.githubLink.trim()) {
+        toast("A GitHub Repository URL is required for this round.", "error");
         return;
       }
     }
@@ -528,6 +565,10 @@ export function HackathonBaseSection({ data }: HackathonBaseSectionProps) {
         title: form.title,
         description: form.description,
         githubLink: form.githubLink,
+        branch: form.branch || undefined,
+        commitSha: form.commitSha || undefined,
+        setupInstructions: form.setupInstructions || undefined,
+        envDocs: form.envDocs || undefined,
         demoLink: form.demoLink,
         presentationLink: form.presentationLink || form.pitchDeckUrl,
         videoLink: form.videoLink,
@@ -546,6 +587,15 @@ export function HackathonBaseSection({ data }: HackathonBaseSectionProps) {
       await submitMut.mutateAsync({
         roundNumber: selectedRoundNumber,
         roundId: selectedRound?._id,
+        title: form.title,
+        description: form.description,
+        githubLink: form.githubLink || undefined,
+        branch: form.branch || undefined,
+        commitSha: form.commitSha || undefined,
+        demoLink: form.demoLink || undefined,
+        setupInstructions: form.setupInstructions || undefined,
+        envDocs: form.envDocs || undefined,
+        techStack: form.techStack || undefined,
       });
 
       invalidateWorkspace(hackathon._id);
@@ -809,175 +859,38 @@ export function HackathonBaseSection({ data }: HackathonBaseSectionProps) {
               />
             ) : (
               /* ========================================================
-                 ROUNDS 2 & 3 — TECHNICAL DELIVERABLES FORM
+                 ROUNDS 2+ — GITHUB REPOSITORY & TECHNICAL DELIVERABLES
                  ======================================================== */
-              <div className="space-y-4">
-                <div>
-                  <Label
-                    htmlFor="title"
-                    className="font-bold text-[11px] uppercase tracking-wider text-[var(--hackhub-ink)]"
-                  >
-                    Project Title *
-                  </Label>
-                  <Input
-                    id="title"
-                    placeholder="e.g. AI-Powered Autonomous Fleet Coordinator"
-                    value={form.title}
-                    disabled={isInputDisabled}
-                    onChange={(e) => setForm({ ...form, title: e.target.value })}
-                    className="mt-1 border-2 border-[var(--hackhub-ink)]/20 rounded-xl text-xs sm:text-sm font-medium"
-                  />
-                </div>
-
-                <div>
-                  <Label
-                    htmlFor="description"
-                    className="font-bold text-[11px] uppercase tracking-wider text-[var(--hackhub-ink)]"
-                  >
-                    {selectedRoundNumber === 2
-                      ? "Model Development & Architecture Description *"
-                      : "Final Integration & System Architecture *"}
-                  </Label>
-                  <Textarea
-                    id="description"
-                    rows={4}
-                    placeholder="Describe your solution architecture, technical depth, backend endpoints, data pipeline, and progress..."
-                    value={form.description}
-                    disabled={isInputDisabled}
-                    onChange={(e) => setForm({ ...form, description: e.target.value })}
-                    className="mt-1 border-2 border-[var(--hackhub-ink)]/20 rounded-xl text-xs sm:text-sm font-medium"
-                  />
-                </div>
-
-                <div>
-                  <Label
-                    htmlFor="techStack"
-                    className="font-bold text-[11px] uppercase tracking-wider text-[var(--hackhub-ink)]"
-                  >
-                    Tech Stack (comma-separated)
-                  </Label>
-                  <Input
-                    id="techStack"
-                    placeholder="React, TypeScript, Python, FastAPI, MongoDB, PyTorch"
-                    value={form.techStack}
-                    disabled={isInputDisabled}
-                    onChange={(e) => setForm({ ...form, techStack: e.target.value })}
-                    className="mt-1 border-2 border-[var(--hackhub-ink)]/20 rounded-xl text-xs sm:text-sm font-medium"
-                  />
-                </div>
-
-                {/* 2-Column Links Row */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 pt-1">
-                  <div>
-                    <Label
-                      htmlFor="githubLink"
-                      className="font-bold text-[11px] uppercase tracking-wider text-[var(--hackhub-ink)] flex items-center gap-1.5"
-                    >
-                      <GitBranch className="h-3.5 w-3.5 text-slate-700" /> GitHub Repository URL{" "}
-                      {selectedRound?.submissionRequirements?.github ? "*" : "(Optional)"}
-                    </Label>
-                    <Input
-                      id="githubLink"
-                      placeholder="https://github.com/your-org/your-repo"
-                      value={form.githubLink}
-                      disabled={isInputDisabled}
-                      onChange={(e) => setForm({ ...form, githubLink: e.target.value })}
-                      className="mt-1 border-2 border-[var(--hackhub-ink)]/20 rounded-xl text-xs font-mono"
-                    />
-                  </div>
-
-                  <div>
-                    <Label
-                      htmlFor="demoLink"
-                      className="font-bold text-[11px] uppercase tracking-wider text-[var(--hackhub-ink)] flex items-center gap-1.5"
-                    >
-                      <Globe className="h-3.5 w-3.5 text-slate-700" /> Live Demo URL{" "}
-                      {selectedRound?.submissionRequirements?.demo ? "*" : "(Optional)"}
-                    </Label>
-                    <Input
-                      id="demoLink"
-                      placeholder="https://your-demo.vercel.app"
-                      value={form.demoLink}
-                      disabled={isInputDisabled}
-                      onChange={(e) => setForm({ ...form, demoLink: e.target.value })}
-                      className="mt-1 border-2 border-[var(--hackhub-ink)]/20 rounded-xl text-xs font-mono"
-                    />
-                  </div>
-                </div>
-
-                {/* Optional Slide / Video links based on round requirements */}
-                <div>
-                  <Label
-                    htmlFor="presentationLink"
-                    className="font-bold text-[11px] uppercase tracking-wider text-[var(--hackhub-ink)] flex items-center gap-1.5"
-                  >
-                    <Presentation className="h-3.5 w-3.5 text-slate-700" /> Slide Deck / Technical Documentation URL
-                  </Label>
-                  <Input
-                    id="presentationLink"
-                    placeholder="https://docs.google.com/presentation/d/..."
-                    value={form.presentationLink}
-                    disabled={isInputDisabled}
-                    onChange={(e) => setForm({ ...form, presentationLink: e.target.value })}
-                    className="mt-1 border-2 border-[var(--hackhub-ink)]/20 rounded-xl text-xs font-mono"
-                  />
-                </div>
-
-                <div>
-                  <Label
-                    htmlFor="videoLink"
-                    className="font-bold text-[11px] uppercase tracking-wider text-[var(--hackhub-ink)] flex items-center gap-1.5"
-                  >
-                    <Video className="h-3.5 w-3.5 text-slate-700" /> Screen Recording / Walkthrough Demo URL
-                  </Label>
-                  <Input
-                    id="videoLink"
-                    placeholder="https://youtube.com/watch?v=... or loom.com"
-                    value={form.videoLink}
-                    disabled={isInputDisabled}
-                    onChange={(e) => setForm({ ...form, videoLink: e.target.value })}
-                    className="mt-1 border-2 border-[var(--hackhub-ink)]/20 rounded-xl text-xs font-mono"
-                  />
-                </div>
-
-                {/* Action Buttons Row */}
-                {!isLeader ? (
-                  <div className="flex items-center gap-2.5 rounded-2xl border-2 border-amber-300 bg-amber-50 px-5 py-3 text-xs font-bold text-amber-900 shadow-[2px_2px_0_#FCD34D]">
-                    <Lock className="h-4 w-4 text-amber-700 shrink-0" />
-                    <span>Only your Team Leader ({leaderName}) can edit drafts or submit Round {selectedRoundNumber}.</span>
-                  </div>
-                ) : (
-                  <div className="flex flex-wrap items-center gap-3 pt-3">
-                    <Button
-                      type="button"
-                      onClick={handleSaveDraft}
-                      disabled={isInputDisabled || saveDraftMut.isPending}
-                      className="bg-[#FF6534] hover:bg-[#E55729] text-white border-2 border-[var(--hackhub-ink)] rounded-full font-bold text-xs sm:text-sm px-6 py-2.5 shadow-[2px_2px_0_var(--hackhub-ink)] flex items-center gap-2"
-                    >
-                      {saveDraftMut.isPending ? (
-                        <Loader2 className="h-4 w-4 animate-spin" />
-                      ) : (
-                        <Save className="h-4 w-4" />
-                      )}
-                      Save Draft
-                    </Button>
-
-                    <Button
-                      type="button"
-                      onClick={() => setConfirmSubmitOpen(true)}
-                      disabled={isInputDisabled || submitMut.isPending}
-                      className="bg-white hover:bg-slate-50 text-[var(--hackhub-ink)] border-2 border-[var(--hackhub-ink)] rounded-full font-bold text-xs sm:text-sm px-6 py-2.5 shadow-[2px_2px_0_var(--hackhub-ink)] flex items-center gap-2"
-                    >
-                      {submitMut.isPending ? (
-                        <Loader2 className="h-4 w-4 animate-spin" />
-                      ) : (
-                        <Send className="h-4 w-4" />
-                      )}
-                      Submit Round {selectedRoundNumber}
-                    </Button>
-                  </div>
-                )}
-              </div>
+              <Round2RepoSubmissionForm
+                hackathonId={hackathon._id}
+                roundNumber={selectedRoundNumber}
+                selectedRound={selectedRound}
+                roundSub={selectedRoundSub}
+                team={team}
+                form={{
+                  title: form.title,
+                  description: form.description,
+                  githubLink: form.githubLink,
+                  branch: form.branch,
+                  commitSha: form.commitSha,
+                  demoLink: form.demoLink,
+                  presentationLink: form.presentationLink,
+                  videoLink: form.videoLink,
+                  techStack: form.techStack,
+                  setupInstructions: form.setupInstructions,
+                  envDocs: form.envDocs,
+                }}
+                onChangeForm={(patch) => setForm((prev) => ({ ...prev, ...patch }))}
+                isLeader={isLeader}
+                leaderName={leaderName}
+                isLocked={isLocked}
+                isInputDisabled={isInputDisabled}
+                effectiveLockReason={effectiveLockReason}
+                isSaving={saveDraftMut.isPending}
+                isSubmitting={submitMut.isPending}
+                onSaveDraft={handleSaveDraft}
+                onOpenConfirmSubmit={() => setConfirmSubmitOpen(true)}
+              />
             )}
           </div>
         </div>

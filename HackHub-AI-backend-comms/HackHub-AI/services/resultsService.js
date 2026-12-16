@@ -1323,13 +1323,15 @@ const publishRoundResults = async (hackathonId, roundId, organizerId) => {
     submission: c.submission?.id || null,
     aiReport: c.aiReport?.id || null,
     judgment: c.judgment?.id || null,
-    totalScore: c.finalScore || 0,
-    judgeScore: c.judgeScore || 0,
-    aiScore: c.aiScore || 0,
+    totalScore: c.finalScore ?? 0,
+    judgeScore: c.judgeScore ?? null,
+    aiScore: c.aiScore ?? null,
     decision: c.organizerDecision === "advance" ? "advance" : c.organizerDecision === "eliminate" ? "eliminate" : c.organizerDecision === "disqualify" ? "disqualify" : "hold",
     disqualificationReason: c.disqualification?.explanation || (c.organizerDecision === "disqualify" ? c.decisionReason : ""),
     disqualificationRule: c.disqualification?.violatedRule || "",
     organizerReason: c.decisionReason || "",
+    criterionBreakdown: c.aiReport?.criterionScores || [],
+    improvementSuggestions: c.aiReport?.improvementSuggestions || [],
     overridden: c.judgment?.overridden || false,
     notes: c.judgment?.notes || c.decisionReason || "",
   }));
@@ -1506,11 +1508,71 @@ const getStudentRoundResults = async (hackathonId, studentId) => {
       if (entry?.aiReport) {
         try {
           aiDetails = await AIReport.findById(entry.aiReport)
-            .select("criterionScores executiveSummary improvementSuggestions missingInformation overallConfidence domain totalScore")
+            .select("criterionScores executiveSummary improvementSuggestions missingInformation overallConfidence domain totalScore evaluationCompleteness scoredMax unverifiedMax verifiedCoveragePct repositoryMetadata executionSummary claimedVsImplementedMatrix round2Report mentorFeedbackUsed sourceAttributionSummary")
             .lean();
         } catch (_) {}
       }
 
+      let executionSummary = aiDetails?.executionSummary || null;
+      let mentorObservations = [];
+      if (roundNum >= 2) {
+        try {
+          const ExecutionJob = require("../models/ExecutionJob");
+          const MentorFeedback = require("../models/MentorFeedback");
+          const [execDoc, mentorDocs] = await Promise.all([
+            !executionSummary
+              ? ExecutionJob.findOne({ hackathon: hackathonId, team: team._id, roundNumber: roundNum })
+                  .sort({ createdAt: -1 })
+                  .select("jobId status sourceUrl sourceBranch sourceRevision detectedRuntime installResult buildResult testResult smokeTestResult runtimeResult evidence.limitations durationMs")
+                  .lean()
+              : Promise.resolve(null),
+            MentorFeedback.find({
+              hackathon: hackathonId,
+              team: team._id,
+              isSharedWithTeam: { $ne: false },
+              $or: [{ reviewRound: round._id }, { roundNumber: roundNum }],
+            })
+              .populate("mentor", "name")
+              .sort({ createdAt: -1 })
+              .lean(),
+          ]);
+
+          if (!executionSummary && execDoc) {
+            executionSummary = {
+              jobId: execDoc.jobId,
+              status: execDoc.status,
+              detectedRuntime: execDoc.detectedRuntime,
+              installStatus: execDoc.installResult?.status || "pending",
+              buildResult: execDoc.buildResult,
+              testResult: execDoc.testResult,
+              smokeTestResult: execDoc.smokeTestResult,
+              runtimeResult: execDoc.runtimeResult,
+              limitations: execDoc.evidence?.limitations || [],
+            };
+          }
+
+          mentorObservations = (mentorDocs || []).map((mf) => ({
+            feedbackId: String(mf._id),
+            mentorName: mf.mentor?.name || mf.observationAttribution?.authorName || "Assigned Mentor",
+            category: mf.category || "observation",
+            attributionLabel: "Mentor Observation (Non-Scoring)",
+            overallGuidanceNote: mf.overallGuidanceNote || "",
+            strengthsObserved: mf.strengthsObserved || [],
+            concernsRaised: mf.concernsRaised || [],
+            technicalSuggestions: mf.technicalSuggestions || [],
+            improvementRecommendations: mf.improvementRecommendations || [],
+            attachments: (mf.attachments || []).map((a) => ({
+              attachmentId: a.attachmentId,
+              fileName: a.fileName,
+              fileType: a.fileType,
+              sizeBytes: a.sizeBytes,
+            })),
+            createdAt: mf.createdAt,
+          }));
+        } catch (_) {}
+      }
+
+      const isFinalRound = roundNum >= reviewRounds.length;
       const decision = entry ? entry.decision : (roundStatus?.status === "qualified" ? "advance" : roundStatus?.status === "not_qualified" ? "eliminate" : roundStatus?.status === "disqualified" ? "disqualify" : "hold");
       const isDisqualified = decision === "disqualify" || team.status === "disqualified" || roundStatus?.status === "disqualified";
 
@@ -1528,7 +1590,7 @@ const getStudentRoundResults = async (hackathonId, studentId) => {
         displayStatus: isDisqualified
           ? "Disqualified"
           : decision === "advance"
-          ? `Qualified for Round ${roundNum + 1}`
+          ? (isFinalRound ? "Finalist / Completed" : `Qualified for Round ${roundNum + 1}`)
           : decision === "eliminate"
           ? "Not Advanced"
           : "Pending Review",
@@ -1547,11 +1609,29 @@ const getStudentRoundResults = async (hackathonId, studentId) => {
           ? entry.criterionBreakdown
           : (aiDetails?.criterionScores || []),
         evidenceCitations: entry?.evidenceCitations || [],
-        strengths: aiDetails?.executiveSummary?.verifiedCapabilities || [],
-        weaknesses: aiDetails?.executiveSummary?.majorGaps || [],
+        strengths: aiDetails?.executiveSummary?.verifiedCapabilities ||
+          (aiDetails?.round2Report?.["14_rubricBreakdownAndRecommendations"]?.keyStrengths || []).map((x) => x.title ? `${x.title}: ${x.detail}` : String(x)),
+        weaknesses: aiDetails?.executiveSummary?.majorGaps ||
+          (aiDetails?.round2Report?.["14_rubricBreakdownAndRecommendations"]?.criticalIssues || []).map((x) => x.title ? `${x.title}: ${x.detail}` : String(x)),
         improvementSuggestions: (entry?.improvementSuggestions && entry.improvementSuggestions.length > 0)
           ? entry.improvementSuggestions
           : (aiDetails?.improvementSuggestions || []),
+        evaluationCompleteness: aiDetails?.evaluationCompleteness || "full",
+        scoredMax: aiDetails?.scoredMax ?? null,
+        unverifiedMax: aiDetails?.unverifiedMax ?? 0,
+        verifiedCoveragePct: aiDetails?.verifiedCoveragePct ?? 100,
+        repoProvenance: roundNum >= 2
+          ? (aiDetails?.repositoryMetadata || {
+              githubLink: roundSub?.githubLink || "",
+              branch: roundSub?.branch || "",
+              commitSha: roundSub?.commitSha || "",
+              visibility: roundSub?.repoVisibility || "",
+            })
+          : null,
+        executionSummary: roundNum >= 2 ? executionSummary : null,
+        problemAlignment: roundNum >= 2 ? (aiDetails?.round2Report?.["7_problemStatementAlignment"] || null) : null,
+        claimedVsImplementedMatrix: roundNum >= 2 ? (aiDetails?.claimedVsImplementedMatrix || []) : [],
+        mentorObservations: roundNum >= 2 ? mentorObservations : [],
         hasSubmitted: !!roundSub,
         disqualification: isDisqualified
           ? {

@@ -518,10 +518,79 @@ function enrichStructuredExtraction(result) {
   };
 }
 
+function extractDocxBuffer(buffer) {
+  try {
+    const docEntries = readZipXmlEntries(buffer, (name) => name === "word/document.xml");
+    if (!docEntries || docEntries.length === 0) {
+      return {
+        status: "failed",
+        pageCount: 0,
+        charCount: 0,
+        slideTitles: [],
+        extractedText: "",
+        extractedPreview: "",
+        notesIncluded: false,
+        ocrRequired: false,
+        ocrAttempted: false,
+        warnings: [],
+        errors: ["DOCX archive contained no readable word/document.xml content."],
+        processedAt: new Date(),
+      };
+    }
+
+    const xml = docEntries[0].xml || "";
+    const paragraphs = [];
+    const pRegex = /<w:p\b[^>]*>([\s\S]*?)<\/w:p>/g;
+    let pm;
+    while ((pm = pRegex.exec(xml)) !== null) {
+      const tRegex = /<w:t\b[^>]*>([\s\S]*?)<\/w:t>/g;
+      const runs = [];
+      let tm;
+      while ((tm = tRegex.exec(pm[1])) !== null) {
+        runs.push(decodeXmlEntities(tm[1]));
+      }
+      const line = runs.join("").replace(/\s+/g, " ").trim();
+      if (line) paragraphs.push(line);
+    }
+
+    const fullText = paragraphs.join("\n").trim();
+    return {
+      status: fullText ? "completed" : "partial",
+      pageCount: Math.max(1, Math.ceil(paragraphs.length / 20)),
+      charCount: fullText.length,
+      slideTitles: paragraphs.slice(0, 5),
+      extractedText: fullText,
+      extractedPreview: fullText.slice(0, 1200),
+      notesIncluded: false,
+      ocrRequired: false,
+      ocrAttempted: false,
+      warnings: fullText ? [] : ["No readable paragraphs extracted from DOCX."],
+      errors: [],
+      processedAt: new Date(),
+    };
+  } catch (err) {
+    return {
+      status: "failed",
+      pageCount: 0,
+      charCount: 0,
+      slideTitles: [],
+      extractedText: "",
+      extractedPreview: "",
+      notesIncluded: false,
+      ocrRequired: false,
+      ocrAttempted: false,
+      warnings: [],
+      errors: [`DOCX extraction failed: ${err.message}`],
+      processedAt: new Date(),
+    };
+  }
+}
+
 async function processPresentationDocument(fileType, buffer) {
   if (fileType === "pptx") return enrichStructuredExtraction(extractPptxBuffer(buffer));
   if (fileType === "ppt") return enrichStructuredExtraction(extractLegacyPptBuffer(buffer));
   if (fileType === "pdf") return enrichStructuredExtraction(await extractPdfBuffer(buffer));
+  if (fileType === "docx") return enrichStructuredExtraction(extractDocxBuffer(buffer));
   return {
     status: "failed",
     documentStatus: "failed",
@@ -547,4 +616,5 @@ module.exports = {
   extractPptxBuffer,
   extractPdfBuffer,
   extractLegacyPptBuffer,
+  extractDocxBuffer,
 };

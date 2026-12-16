@@ -104,6 +104,27 @@ export function EvaluationSection({
   }, [initialTab]);
 
   const { data: judgeData } = useJudgeAccounts(hackathon._id);
+  const { data: roundsData } = useReviewRounds(hackathon._id);
+  const allRounds = useMemo(
+    () => [...(roundsData?.reviewRounds || [])].sort((a, b) => Number(a.roundNumber || 1) - Number(b.roundNumber || 1)),
+    [roundsData]
+  );
+  const [selectedRoundId, setSelectedRoundId] = useState<string>("");
+
+  useEffect(() => {
+    if (!selectedRoundId && allRounds.length > 0) {
+      const preferred =
+        allRounds.find((r) => r.status === "active") ||
+        allRounds[0];
+      setSelectedRoundId(preferred._id);
+    }
+  }, [allRounds, selectedRoundId]);
+
+  const selectedRound = useMemo(
+    () => allRounds.find((r) => r._id === selectedRoundId) || allRounds[0] || null,
+    [allRounds, selectedRoundId]
+  );
+
   const { data: leaderboardData } = useLeaderboard(hackathon._id);
   const judgesCount = judgeData?.judges?.length ?? hackathon.assignedJudges?.length ?? 0;
   const aiCount = leaderboardData?.rankings?.length ?? 0;
@@ -119,7 +140,7 @@ export function EvaluationSection({
     { id: "ai-evaluation", label: "AI Reports", icon: Sparkles, badge: aiCount },
     { id: "rubrics", label: "Evaluation Criteria", icon: Sliders },
     { id: "round1-rubric", label: "Round 1 Rubric Engine", icon: Cpu },
-    { id: "mentorship", label: "Round 1 Mentorship", icon: Users },
+    { id: "mentorship", label: "Mentorship", icon: Users },
   ];
 
   return (
@@ -179,6 +200,32 @@ export function EvaluationSection({
             );
           })}
         </div>
+        {activeTab === "eval-center" && allRounds.length > 1 && (
+          <div className="mt-4 pt-3 border-t border-slate-100 flex flex-wrap items-center gap-2">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 mr-1">
+              Active Round:
+            </span>
+            {allRounds.map((r) => {
+              const isSelected = selectedRound?._id === r._id;
+              return (
+                <button
+                  key={r._id}
+                  type="button"
+                  onClick={() => setSelectedRoundId(r._id)}
+                  className={cn(
+                    "inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-bold border-2 transition-all",
+                    isSelected
+                      ? "bg-[#0284C7] text-white border-[var(--hackhub-ink)] shadow-[2px_2px_0_var(--hackhub-ink)]"
+                      : "bg-white text-slate-700 border-slate-300 hover:bg-[#F0F9FF]"
+                  )}
+                >
+                  <span>Round {r.roundNumber}</span>
+                  <span className="opacity-80 font-medium">· {r.title}</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       {activeTab === "judges" && (
@@ -199,6 +246,8 @@ export function EvaluationSection({
       {activeTab === "eval-center" && (
         <EvaluationCenterAndExceptionsPanel
           hackathon={hackathon}
+          selectedRoundId={selectedRound?._id}
+          selectedRoundNumber={selectedRound?.roundNumber}
           toast={toast}
           onNavigateToQualification={() => onNavigate?.("results-finalists", "qualification")}
         />

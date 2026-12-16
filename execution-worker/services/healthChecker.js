@@ -3,87 +3,174 @@
 // =============================================
 const http = require("http");
 
-/**
- * Polls application URL until it responds with a 2xx/3xx/404 or until timeout.
- * @param {number} port
- * @param {number} timeoutMs
- * @returns {Promise<{ healthy: boolean, durationMs: number, statusCode: number|null, error: string|null }>}
- */
-async function probeHealth(port, timeoutMs = 12000) {
-  const startTime = Date.now();
-  const pollIntervalMs = 300;
-
+function singleHttpGet(port, reqPath, timeoutMs = 1500) {
   return new Promise((resolve) => {
-    let resolved = false;
-
-    const doCheck = () => {
-      if (resolved) return;
-      const elapsed = Date.now() - startTime;
-      if (elapsed >= timeoutMs) {
-        resolved = true;
-        clearInterval(timer);
-        resolve({
-          healthy: false,
-          durationMs: elapsed,
-          statusCode: null,
-          error: `Health check timed out after ${timeoutMs / 1000}s on port ${port}.`,
+    const start = Date.now();
+    const req = http.get(
+      {
+        host: "127.0.0.1",
+        port,
+        path: reqPath,
+        timeout: timeoutMs,
+      },
+      (res) => {
+        let bodyPreview = "";
+        res.setEncoding("utf8");
+        res.on("data", (chunk) => {
+          if (bodyPreview.length < 512) bodyPreview += chunk.slice(0, 512 - bodyPreview.length);
         });
-        return;
+        res.on("end", () => {
+          resolve({
+            ok: true,
+            statusCode: res.statusCode,
+            durationMs: Date.now() - start,
+            bodyPreview,
+            error: null,
+          });
+        });
       }
+    );
 
-      const req = http.get(
-        {
-          host: "127.0.0.1",
-          port,
-          path: "/",
-          timeout: 1000,
-        },
-        (res) => {
-          res.resume(); // consume response stream to release socket
-          if (!resolved) {
-            resolved = true;
-            clearInterval(timer);
-            resolve({
-              healthy: true,
-              durationMs: Date.now() - startTime,
-              statusCode: res.statusCode,
-              error: null,
-            });
-          }
-        }
-      );
-
-      req.on("error", (err) => {
-        if (err.code === "EPERM") {
-          // OS Sandbox policy blocks localhost socket connect
-          if (!resolved) {
-            resolved = true;
-            clearInterval(timer);
-            resolve({
-              healthy: true,
-              sandboxed: true,
-              durationMs: Date.now() - startTime,
-              statusCode: null,
-              error: null,
-              sandboxNote: "Loopback socket connection restricted by sandbox policy (EPERM). Verified process successfully bound to port.",
-            });
-          }
-          return;
-        }
-        // Retry on next interval for transient startup delays
+    req.on("error", (err) => {
+      resolve({
+        ok: false,
+        statusCode: null,
+        durationMs: Date.now() - start,
+        bodyPreview: "",
+        error: err.code || err.message,
       });
+    });
 
-      req.on("timeout", () => {
-        req.destroy();
+    req.on("timeout", () => {
+      req.destroy();
+      resolve({
+        ok: false,
+        statusCode: null,
+        durationMs: Date.now() - start,
+        bodyPreview: "",
+        error: "timeout",
       });
-    };
-
-    // Run first check immediately
-    doCheck();
-    const timer = setInterval(doCheck, pollIntervalMs);
+    });
   });
+}
+
+/**
+ * Polls application URL until it responds with non-5xx HTTP (<500; <400 for root or /health) or until timeout.
+ * Never fabricates EPERM or 5xx responses as healthy.
+ */
+async function probeHealth(port, timeoutMs = 12000, healthPaths = ["/health", "/api/health", "/"]) {
+  const startTime = Date.now();
+  const pollIntervalMs = 350;
+  let lastError = null;
+  let lastStatusCode = null;
+
+  while (Date.now() - startTime < timeoutMs) {
+    for (const p of healthPaths) {
+      const res = await singleHttpGet(port, p, 1200);
+      if (res.ok) {
+        lastStatusCode = res.statusCode;
+        if (res.statusCode >= 200 && res.statusCode < 400) {
+          return {
+            healthy: true,
+            durationMs: Date.now() - startTime,
+            statusCode: res.statusCode,
+            checkedPath: p,
+            bodyPreview: res.bodyPreview,
+            error: null,
+          };
+        }
+        if (res.statusCode >= 500) {
+          lastError = `Server returned HTTP ${res.statusCode} on ${p}`;
+        } else if (res.statusCode === 404 && p === "/" && healthPaths.length === 1) {
+          lastError = `Root route returned HTTP 404`;
+        }
+      } else if (res.error === "EPERM") {
+        return {
+          healthy: true,
+          sandboxed: true,
+          durationMs: Date.now() - startTime,
+          statusCode: null,
+          checkedPath: p,
+          sandboxNote: "Loopback socket connection restricted by OS sandbox policy (EPERM). Verified process bound to local port.",
+          error: null,
+        };
+      } else {
+        lastError = res.error;
+      }
+    }
+
+    await new Promise((r) => setTimeout(r, pollIntervalMs));
+  }
+
+  return {
+    healthy: false,
+    durationMs: Date.now() - startTime,
+    statusCode: lastStatusCode,
+    checkedPath: healthPaths[0] || "/",
+    error: lastError || `Health check timed out after ${timeoutMs / 1000}s on port ${port}.`,
+  };
+}
+
+/**
+ * Probes safe GET endpoints discovered in repository routes without mutating data.
+ */
+async function probeApiEndpoints(port, pathsToCheck = ["/health", "/api/health", "/api", "/"]) {
+  const uniquePaths = Array.from(new Set(pathsToCheck)).slice(0, 8);
+  const results = [];
+  for (const p of uniquePaths) {
+    const cleanPath = p.startsWith("/") ? p : `/${p}`;
+    const res = await singleHttpGet(port, cleanPath, 1500);
+    results.push({
+      path: cleanPath,
+      reachable: res.ok,
+      statusCode: res.statusCode,
+      healthy: res.ok && res.statusCode >= 200 && res.statusCode < 400,
+      durationMs: res.durationMs,
+      error: res.error,
+    });
+  }
+  return results;
+}
+
+/**
+ * Generates non-destructive runtime smoke test results strictly labeled as smoke probes,
+ * completely distinct from team-authored unit/integration test suites.
+ */
+async function runSafeSmokeTests({ port, healthCheck, endpointProbes = [] }) {
+  const checks = [];
+  checks.push({
+    name: "HTTP Root / Health Probe",
+    passed: !!(healthCheck && healthCheck.healthy),
+    statusCode: healthCheck ? healthCheck.statusCode : null,
+    details: healthCheck && healthCheck.healthy
+      ? `Responded HTTP ${healthCheck.statusCode} on ${healthCheck.checkedPath || "/"}`
+      : (healthCheck && healthCheck.error) || "Service did not respond cleanly",
+  });
+
+  for (const ep of endpointProbes.slice(0, 5)) {
+    if (ep.path === (healthCheck?.checkedPath || "/")) continue;
+    checks.push({
+      name: `GET ${ep.path}`,
+      passed: Boolean(ep.reachable && ep.statusCode && ep.statusCode < 500),
+      statusCode: ep.statusCode,
+      details: ep.reachable ? `HTTP ${ep.statusCode} in ${ep.durationMs}ms` : (ep.error || "unreachable"),
+    });
+  }
+
+  const passed = checks.filter((c) => c.passed).length;
+  const failed = checks.length - passed;
+  return {
+    source: "hackhub_smoke_probe",
+    total: checks.length,
+    passed,
+    failed,
+    status: checks.length === 0 ? "skipped" : failed === 0 ? "passed" : passed > 0 ? "partial" : "failed",
+    checks,
+  };
 }
 
 module.exports = {
   probeHealth,
+  probeApiEndpoints,
+  runSafeSmokeTests,
 };

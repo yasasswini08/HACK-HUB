@@ -63,6 +63,8 @@ const {
   PREVIEW_RENDERER_VERSION,
   generatePresentationPreviewAssets,
 } = require("../utils/presentationPreviewRenderer");
+const githubService = require("./githubService");
+const githubOAuthService = require("./githubOAuthService");
 const {
   buildSubmissionHashInput,
   computeSubmissionContentHash,
@@ -70,6 +72,141 @@ const {
   logSubmissionAudit,
   invalidateActiveApprovalsOnEdit,
 } = require("./submissionAuthorizationService");
+
+function assertNoPlaintextSecretsInEnvDocs(envDocs = "") {
+  if (!envDocs || typeof envDocs !== "string") return;
+  const secretLeakRe = /(AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9_]{12,}|github_pat_[A-Za-z0-9_]{12,}|sk-[A-Za-z0-9_-]{16,}|AIza[0-9A-Za-z_-]{20,})/;
+  if (secretLeakRe.test(envDocs)) {
+    const err = new Error(
+      "Environment documentation must describe variable names only (for example PORT, MONGO_URI) and must NOT contain live secrets, API keys, or tokens."
+    );
+    err.statusCode = 400;
+    throw err;
+  }
+}
+
+async function assertNoRunningRound2EvaluationLock(hackathonId, teamId, roundNum, submissionId = null) {
+  if (roundNum <= 1) return;
+  const ExecutionJob = require("../models/ExecutionJob");
+  const EvaluationBatch = require("../models/EvaluationBatch");
+  const activeStatuses = [
+    "QUEUED", "PREPARING", "CLONING_SOURCE", "VALIDATING_SOURCE", "DETECTING_RUNTIME",
+    "INSTALLING_DEPENDENCIES", "BUILDING", "RUNNING_TESTS", "STARTING_APPLICATION",
+    "CAPTURING_EVIDENCE", "ANALYZING_RESULTS",
+  ];
+  const [activeExec, activeBatch] = await Promise.all([
+    ExecutionJob.findOne({
+      hackathon: hackathonId,
+      team: teamId,
+      roundNumber: roundNum,
+      ...(submissionId ? { submission: submissionId } : {}),
+      status: { $in: activeStatuses },
+    }).lean(),
+    EvaluationBatch.findOne({
+      hackathon: hackathonId,
+      roundNumber: roundNum,
+      status: { $in: ["queued", "running"] },
+    }).lean(),
+  ]);
+  if (activeExec || activeBatch) {
+    const err = new Error(
+      `Round ${roundNum} submission is temporarily locked while automated sandbox execution/AI evaluation is running.`
+    );
+    err.statusCode = 409;
+    throw err;
+  }
+}
+
+async function verifyRound2GithubPayload({ hackathonId, team, studentId, githubLink, branch = "", commitSha = "", demoLink = "", envDocs = "" }) {
+  assertNoPlaintextSecretsInEnvDocs(envDocs);
+
+  if (demoLink && String(demoLink).trim()) {
+    try {
+      const parsedDemo = new URL(String(demoLink).trim());
+      if (parsedDemo.protocol !== "http:" && parsedDemo.protocol !== "https:") {
+        const err = new Error("Demo URL must use http:// or https:// protocol.");
+        err.statusCode = 400;
+        throw err;
+      }
+    } catch (e) {
+      const err = new Error(e.statusCode ? e.message : "Invalid Live Demo URL format.");
+      err.statusCode = 400;
+      throw err;
+    }
+  }
+
+  const parsed = githubService.parseGithubUrl(githubLink);
+  if (!parsed) {
+    const err = new Error(
+      "Invalid GitHub repository URL. Provide a valid repository link (e.g., https://github.com/owner/repo)."
+    );
+    err.statusCode = 400;
+    throw err;
+  }
+
+  // Resolve team verified GitHub usernames & stored private-repo OAuth token (if connected)
+  let hydratedTeam = team;
+  if (team && (!team.leader?.githubUsername || !Array.isArray(team.members) || !team.members[0]?.githubUsername)) {
+    hydratedTeam = await Team.findById(team._id).populate("leader members", "githubUsername githubVerified").lean().catch(() => team);
+  }
+  const teamGithubUsernames = [];
+  if (hydratedTeam?.leader?.githubUsername) teamGithubUsernames.push(hydratedTeam.leader.githubUsername);
+  for (const m of hydratedTeam?.members || []) {
+    const u = m?.user || m;
+    if (u?.githubUsername) teamGithubUsernames.push(u.githubUsername);
+  }
+
+  const authToken = await githubOAuthService.resolveTeamGithubToken({
+    actorUserId: studentId,
+    team: hydratedTeam,
+  });
+
+  try {
+    const analysis = await githubService.analyzeRepository(parsed.canonicalUrl, {
+      authToken,
+      branch: branch || parsed.branchFromUrl || "",
+      commitSha: commitSha || parsed.commitFromUrl || "",
+      teamGithubUsernames,
+    });
+    return {
+      canonicalUrl: analysis.canonicalUrl,
+      owner: analysis.owner,
+      repo: analysis.repo,
+      branch: analysis.resolvedBranch || branch || analysis.defaultBranch || "main",
+      commitSha: analysis.commitSha || commitSha || "",
+      visibility: analysis.visibility || "public",
+      verified: true,
+      verifiedAt: new Date(),
+      verificationNote: analysis.ownershipNote || "Verified against GitHub API",
+      accessMethod: analysis.accessMethod || "public",
+      ownershipVerified: Boolean(analysis.ownershipVerified),
+      detectedProjectFiles: analysis.detectedProjectFiles || [],
+    };
+  } catch (err) {
+    // Reject hard errors (invalid URL, private without OAuth, 404 nonexistent, commit not found)
+    if (err.statusCode === 400 || err.statusCode === 401 || err.statusCode === 403 || err.statusCode === 404) {
+      throw err;
+    }
+    // Optional explicit offline bypass ONLY when test explicitly opts in or network unavailable with flag
+    if (process.env.ALLOW_OFFLINE_REPO_SUBMIT === "true") {
+      return {
+        canonicalUrl: parsed.canonicalUrl,
+        owner: parsed.owner,
+        repo: parsed.repo,
+        branch: branch || parsed.branchFromUrl || "main",
+        commitSha: commitSha || parsed.commitFromUrl || "",
+        visibility: "unknown",
+        verified: false,
+        verifiedAt: null,
+        verificationNote: `Offline verification fallback (${err.message})`,
+        accessMethod: "unverified",
+        ownershipVerified: false,
+        detectedProjectFiles: [],
+      };
+    }
+    throw err;
+  }
+}
 
 // =============================================
 // HELPER: formatWindowTime & evaluateSubmissionAvailability
@@ -398,9 +535,9 @@ const runGates = async (hackathonId, studentId, options = {}) => {
   // ------------------------------------------
   // GATE 7: Student must be a member of their team
   // ------------------------------------------
-  const team = await Team.findById(registration.team._id);
+  const team = await Team.findById(registration.team?._id || registration.team);
 
-  if (!team) {
+  if (!team || team.status === "deleted") {
     const err = new Error(
       "Your assigned team could not be found. Please contact the Organizer."
     );
@@ -408,9 +545,10 @@ const runGates = async (hackathonId, studentId, options = {}) => {
     throw err;
   }
 
-  const isMember = team.members.some(
-    (memberId) => (memberId?._id ? memberId._id.toString() : memberId?.toString()) === studentId.toString()
-  );
+  const isMember =
+    (team.members || []).some((m) => resolveTeamMemberId(m) === String(studentId)) ||
+    resolveTeamMemberId(team.leader) === String(studentId) ||
+    resolveTeamMemberId(team.createdBy) === String(studentId);
 
   if (!isMember) {
     const err = new Error(
@@ -453,10 +591,10 @@ const runGates = async (hackathonId, studentId, options = {}) => {
   if (targetRound) {
     const qualifiedRound = team.currentQualifiedRound || 1;
 
-    // Check if team was eliminated
-    if (team.status === "eliminated") {
+    // Check if team was eliminated or disqualified
+    if (team.status === "eliminated" || team.status === "disqualified") {
       const err = new Error(
-        `Your team has been eliminated and cannot submit to Round ${targetRound.roundNumber}.`
+        `Your team (${team.status}) is not eligible to submit to Round ${targetRound.roundNumber}.`
       );
       err.statusCode = 403;
       throw err;
@@ -466,22 +604,41 @@ const runGates = async (hackathonId, studentId, options = {}) => {
     if (targetRound.roundNumber > qualifiedRound) {
       const err = new Error(
         `Your team is not qualified for Round ${targetRound.roundNumber} ("${targetRound.title}"). ` +
-        `You must complete and qualify in Round ${targetRound.roundNumber - 1} first.`
+        `You must qualify in Round ${targetRound.roundNumber - 1} first.`
       );
       err.statusCode = 403;
       throw err;
     }
 
-    // Check if marked not_qualified for any previous round
-    const prevStanding = (team.roundStatus || []).find(
-      (rs) => rs.roundNumber === targetRound.roundNumber - 1
-    );
-    if (prevStanding && prevStanding.status === "not_qualified") {
-      const err = new Error(
-        `Your team did not qualify for Round ${targetRound.roundNumber}.`
+    if (targetRound.roundNumber > 1) {
+      const prevRoundNum = targetRound.roundNumber - 1;
+      const prevStanding = (team.roundStatus || []).find(
+        (rs) => Number(rs.roundNumber) === prevRoundNum
       );
-      err.statusCode = 403;
-      throw err;
+      if (prevStanding && ["not_qualified", "disqualified", "pending", "on_hold"].includes(prevStanding.status)) {
+        const err = new Error(
+          `Your team did not qualify in Round ${prevRoundNum} and cannot access Round ${targetRound.roundNumber} submissions.`
+        );
+        err.statusCode = 403;
+        throw err;
+      }
+
+      const prevRoundDoc = await ReviewRound.findOne({
+        hackathon: hackathonId,
+        roundNumber: prevRoundNum,
+      }).select("resultsPublished isPublished").lean().catch(() => null);
+
+      if (
+        prevRoundDoc &&
+        (prevRoundDoc.resultsPublished || prevRoundDoc.isPublished) &&
+        (!prevStanding || prevStanding.status !== "qualified")
+      ) {
+        const err = new Error(
+          `Only teams explicitly qualified in published Round ${prevRoundNum} results can access Round ${targetRound.roundNumber}.`
+        );
+        err.statusCode = 403;
+        throw err;
+      }
     }
   }
 
@@ -719,6 +876,10 @@ const createOrUpdateDraft = async (hackathonId, studentId, data = {}) => {
     description,
     additionalExplanation,
     githubLink,
+    branch,
+    commitSha,
+    setupInstructions,
+    envDocs,
     demoLink,
     presentationLink,
     videoLink,
@@ -743,6 +904,7 @@ const createOrUpdateDraft = async (hackathonId, studentId, data = {}) => {
 
   const roundNum = targetRound ? targetRound.roundNumber : Number(data?.roundNumber || 1);
   const roundObjId = targetRound ? targetRound._id : null;
+  await assertNoRunningRound2EvaluationLock(hackathonId, team._id, roundNum, existingSubmission?._id);
   const maxTitleLength = hackathon.submissionConfig?.maxTitleLength || 120;
 
   const norm = (v) => (typeof v === "string" ? v.trim() : "");
@@ -801,12 +963,17 @@ const createOrUpdateDraft = async (hackathonId, studentId, data = {}) => {
       implementationApproach: norm(implementationApproach),
     });
 
+    assertNoPlaintextSecretsInEnvDocs(norm(envDocs));
     const roundEntry = {
       round: roundObjId,
       roundNumber: roundNum,
       title: resolvedTitle,
       description: resolvedDescription,
       githubLink: norm(githubLink),
+      branch: norm(branch),
+      commitSha: norm(commitSha),
+      setupInstructions: norm(setupInstructions),
+      envDocs: norm(envDocs),
       demoLink: norm(demoLink),
       presentationLink: resolvedPresentation,
       videoLink: norm(videoLink),
@@ -945,13 +1112,38 @@ const createOrUpdateDraft = async (hackathonId, studentId, data = {}) => {
         ? norm(githubLink)
         : prevRound
         ? prevRound.githubLink
-        : existingSubmission.githubLink,
+        : (roundNum === 1 ? existingSubmission.githubLink : ""),
+    branch:
+      branch !== undefined
+        ? norm(branch)
+        : prevRound?.branch || "",
+    commitSha:
+      commitSha !== undefined
+        ? norm(commitSha)
+        : prevRound?.commitSha || "",
+    setupInstructions:
+      setupInstructions !== undefined
+        ? norm(setupInstructions)
+        : prevRound?.setupInstructions || "",
+    envDocs:
+      envDocs !== undefined
+        ? norm(envDocs)
+        : prevRound?.envDocs || "",
+    repoOwner: prevRound?.repoOwner || "",
+    repoName: prevRound?.repoName || "",
+    repoVisibility: prevRound?.repoVisibility || "",
+    repoVerified: Boolean(prevRound?.repoVerified),
+    repoVerifiedAt: prevRound?.repoVerifiedAt || null,
+    repoVerificationNote: prevRound?.repoVerificationNote || "",
+    repoAccessMethod: prevRound?.repoAccessMethod || "",
+    ownershipVerified: Boolean(prevRound?.ownershipVerified),
+    detectedProjectFiles: prevRound?.detectedProjectFiles || [],
     demoLink:
       demoLink !== undefined
         ? norm(demoLink)
         : prevRound
         ? prevRound.demoLink
-        : existingSubmission.demoLink,
+        : (roundNum === 1 ? existingSubmission.demoLink : ""),
     presentationLink:
       presentationLink !== undefined || pitchDeckUrl !== undefined
         ? resolvedPresentation
@@ -1022,6 +1214,7 @@ const createOrUpdateDraft = async (hackathonId, studentId, data = {}) => {
     submittedAt: null,
   };
 
+  assertNoPlaintextSecretsInEnvDocs(updatedRoundEntry.envDocs);
   const newContentHash = computeSubmissionContentHash(
     buildSubmissionHashInput(updatedRoundEntry, existingSubmission)
   );
@@ -1736,74 +1929,255 @@ async function findSubmissionFileDoc(hackathonId, fileId) {
   throw err;
 }
 
-async function authorizeAndResolveFileMeta(hackathonId, teamId, doc, fileId, user) {
-  const userIdStr = String(user?._id || "");
-  const role = user?.role || "student";
-
-  if (role === "student") {
-    const team = await Team.findById(teamId).select("members leader createdBy").lean();
-    const resolveMemberId = (m) => {
-      if (!m) return "";
-      if (typeof m === "object") return String(m._id || m.user || m);
-      return String(m);
-    };
-    const isTeamMember =
-      team &&
-      ((team.members || []).some((m) => resolveMemberId(m) === userIdStr) ||
-        resolveMemberId(team.leader) === userIdStr ||
-        resolveMemberId(team.createdBy) === userIdStr);
-    if (!isTeamMember) {
-      const err = new Error("Forbidden: you do not belong to the team that owns this file.");
-      err.statusCode = 403;
-      throw err;
-    }
-  } else if (role === "judge") {
-    const hackathon = await Hackathon.findById(hackathonId).select("assignedJudges").lean();
-    const isAssigned = (hackathon?.assignedJudges || []).some((j) => String(j) === userIdStr);
-    if (!isAssigned) {
-      const err = new Error("Forbidden: you are not assigned as a judge for this hackathon.");
-      err.statusCode = 403;
-      throw err;
-    }
-  } else if (role === "organizer") {
-    const hackathon = await Hackathon.findById(hackathonId).select("organizer").lean();
-    if (!hackathon || String(hackathon.organizer) !== userIdStr) {
-      const err = new Error("Forbidden: you are not the organizer of this hackathon.");
-      err.statusCode = 403;
-      throw err;
-    }
-  } else if (role !== "admin") {
-    const err = new Error("Unauthorized access to submission file.");
-    err.statusCode = 403;
-    throw err;
+const resolveTeamMemberId = (m) => {
+  if (!m) return "";
+  if (typeof m === "object") {
+    return String(m.user?._id || m.user || m._id || m.id || m);
   }
+  return String(m);
+};
 
+const stripFileStoredName = (fileMeta) => {
+  if (!fileMeta || !fileMeta.fileId) return null;
+  const plain = typeof fileMeta.toObject === "function" ? fileMeta.toObject() : fileMeta;
+  const { storedName, ...safe } = plain;
+  return safe;
+};
+
+const stripDocsStoredName = (docs = []) =>
+  (Array.isArray(docs) ? docs : [])
+    .map((d) => {
+      if (!d) return null;
+      const plain = typeof d.toObject === "function" ? d.toObject() : d;
+      const { storedName, ...safe } = plain;
+      return safe;
+    })
+    .filter(Boolean);
+
+const sanitizeSubmissionForClient = (submission) => {
+  if (!submission) return null;
+  const plain = typeof submission.toObject === "function" ? submission.toObject() : submission;
+  return {
+    ...plain,
+    presentationFile: stripFileStoredName(plain.presentationFile),
+    supportingDocuments: stripDocsStoredName(plain.supportingDocuments),
+    roundSubmissions: (plain.roundSubmissions || []).map((rs) => ({
+      ...rs,
+      presentationFile: stripFileStoredName(rs.presentationFile),
+      supportingDocuments: stripDocsStoredName(rs.supportingDocuments),
+    })),
+  };
+};
+
+const sanitizeSubmissionHistoryForClient = (versions = []) =>
+  (Array.isArray(versions) ? versions : []).map((v) => {
+    const plain = typeof v.toObject === "function" ? v.toObject() : v;
+    if (!plain.snapshot) return plain;
+    return {
+      ...plain,
+      snapshot: {
+        ...plain.snapshot,
+        presentationFile: stripFileStoredName(plain.snapshot.presentationFile),
+        supportingDocuments: stripDocsStoredName(plain.snapshot.supportingDocuments),
+      },
+    };
+  });
+
+function resolveFileMetaAndRound(doc, fileId) {
   let fileMeta = null;
-  if (doc.presentationFile?.fileId === fileId) {
+  let roundId = doc?.round || null;
+  let roundNumber = doc?.roundNumber || 1;
+
+  if (doc?.presentationFile?.fileId === fileId) {
     fileMeta = doc.presentationFile;
-  } else if (Array.isArray(doc.supportingDocuments)) {
+  } else if (Array.isArray(doc?.supportingDocuments)) {
     fileMeta = doc.supportingDocuments.find((d) => d.fileId === fileId) || null;
   }
-  if (!fileMeta && doc.snapshot) {
+  if (!fileMeta && doc?.snapshot) {
     if (doc.snapshot.presentationFile?.fileId === fileId) {
       fileMeta = doc.snapshot.presentationFile;
     } else if (Array.isArray(doc.snapshot.supportingDocuments)) {
       fileMeta = doc.snapshot.supportingDocuments.find((d) => d.fileId === fileId) || null;
     }
   }
-  if (!fileMeta && Array.isArray(doc.roundSubmissions)) {
+  if (!fileMeta && Array.isArray(doc?.roundSubmissions)) {
     for (const rs of doc.roundSubmissions) {
       if (rs.presentationFile?.fileId === fileId) {
         fileMeta = rs.presentationFile;
+        roundId = rs.round || roundId;
+        roundNumber = rs.roundNumber || roundNumber;
         break;
       }
       const sup = (rs.supportingDocuments || []).find((d) => d.fileId === fileId);
       if (sup) {
         fileMeta = sup;
+        roundId = rs.round || roundId;
+        roundNumber = rs.roundNumber || roundNumber;
         break;
       }
     }
   }
+
+  return { fileMeta, roundId, roundNumber };
+}
+
+/**
+ * Unified team/round read authorization for submission records, history, and preview/download assets.
+ * - Students: must belong to team (leader, createdBy, or members — handling both ObjectId refs and subdocuments)
+ * - Mentors / Judges: strictly isolated to actively assigned teams via JudgeAssignment for Round 1 mentorship or strict allocations;
+ *   unassigned mentors or mentors assigned to other teams are denied (403)
+ * - Organizers: must own the hackathon
+ * - Admins: unrestricted read
+ */
+async function authorizeTeamSubmissionRead(hackathonId, teamId, user, options = {}) {
+  const userIdStr = String(user?._id || "");
+  const role = user?.role || "student";
+  const roundId = options.roundId || null;
+  const roundNumber = options.roundNumber != null ? Number(options.roundNumber) : null;
+
+  if (role === "admin") {
+    return { authorized: true, roleMode: "admin" };
+  }
+
+  if (role === "organizer") {
+    const hackathon = await Hackathon.findById(hackathonId).select("organizer").lean();
+    if (!hackathon || String(hackathon.organizer) !== userIdStr) {
+      const err = new Error("Forbidden: you are not the organizer of this hackathon.");
+      err.statusCode = 403;
+      throw err;
+    }
+    return { authorized: true, roleMode: "organizer" };
+  }
+
+  if (role === "student") {
+    const team = await Team.findById(teamId).select("hackathon status members leader createdBy").lean();
+    const isTeamMember =
+      team &&
+      team.status !== "deleted" &&
+      (!team.hackathon || String(team.hackathon) === String(hackathonId)) &&
+      ((team.members || []).some((m) => resolveTeamMemberId(m) === userIdStr) ||
+        resolveTeamMemberId(team.leader) === userIdStr ||
+        resolveTeamMemberId(team.createdBy) === userIdStr);
+    if (!isTeamMember) {
+      const err = new Error("Forbidden: you do not belong to the team that owns this file.");
+      err.statusCode = 403;
+      throw err;
+    }
+    return { authorized: true, roleMode: "student", team };
+  }
+
+  if (role === "mentor" || role === "judge") {
+    const JudgeAssignment = require("../models/JudgeAssignment");
+    const [rawUserAssignments, hackathon, team] = await Promise.all([
+      JudgeAssignment.find({ hackathon: hackathonId, judge: userIdStr }).lean(),
+      Hackathon.findById(hackathonId).select("assignedJudges organizer").lean(),
+      Team.findById(teamId).select("hackathon status currentQualifiedRound").lean(),
+    ]);
+
+    if (!team || team.status === "deleted" || (team.hackathon && String(team.hackathon) !== String(hackathonId))) {
+      const err = new Error("Team not found for this hackathon.");
+      err.statusCode = 404;
+      throw err;
+    }
+
+    const activeUserAssignments = (Array.isArray(rawUserAssignments) ? rawUserAssignments : []).filter(
+      (a) => a && a.status !== "removed"
+    );
+    const teamAssignments = activeUserAssignments.filter((a) => String(a.team) === String(teamId));
+
+    if (role === "mentor") {
+      if (teamAssignments.length === 0) {
+        const err = new Error("Forbidden: you are not assigned as a mentor for this team.");
+        err.statusCode = 403;
+        throw err;
+      }
+      if (roundId && teamAssignments.some((a) => a.round)) {
+        const roundMatched = teamAssignments.some((a) => !a.round || String(a.round) === String(roundId));
+        if (!roundMatched) {
+          const err = new Error("Forbidden: your mentor assignment does not cover this round.");
+          err.statusCode = 403;
+          throw err;
+        }
+      } else if (roundNumber != null && roundNumber > 1 && !teamAssignments.some((a) => !a.round || a.roleMode !== "mentor")) {
+        const err = new Error("Forbidden: mentors can only view submissions for their assigned round.");
+        err.statusCode = 403;
+        throw err;
+      }
+      return { authorized: true, roleMode: "mentor", team, assignments: teamAssignments };
+    }
+
+    // role === "judge" (includes Round 1/2 Mentors whose User.role is "judge", Round 2 Judges, Final Jury)
+    if (activeUserAssignments.length > 0) {
+      if (teamAssignments.length === 0) {
+        const err = new Error("Forbidden: you are not assigned to this team in this hackathon.");
+        err.statusCode = 403;
+        throw err;
+      }
+      const hasEvaluatorRoleOnTeam = teamAssignments.some(
+        (a) => a.roleMode === "judge" || a.roleMode === "jury" || a.roleMode === "evaluator"
+      );
+      if (!hasEvaluatorRoleOnTeam) {
+        // Pure mentor assignment — allow if explicitly assigned to target round (or unscoped), block cross-round leaks (e.g. R1 mentor -> R2 secret file)
+        if (roundId && teamAssignments.some((a) => a.round)) {
+          const roundMatched = teamAssignments.some((a) => !a.round || String(a.round) === String(roundId));
+          if (!roundMatched) {
+            const err = new Error("Forbidden: your mentor assignment does not cover this round.");
+            err.statusCode = 403;
+            throw err;
+          }
+        } else if (roundNumber != null && roundNumber > 1 && !teamAssignments.some((a) => !a.round)) {
+          const err = new Error("Forbidden: mentors can only view submissions for their assigned round.");
+          err.statusCode = 403;
+          throw err;
+        }
+      }
+      return {
+        authorized: true,
+        roleMode: hasEvaluatorRoleOnTeam ? "judge" : teamAssignments[0]?.roleMode || "mentor",
+        team,
+        assignments: teamAssignments,
+      };
+    }
+
+    // Zero per-team JudgeAssignment rows exist for this user
+    const isHackathonJudge = (hackathon?.assignedJudges || []).some((j) => String(j) === userIdStr);
+    if (!isHackathonJudge) {
+      const err = new Error("Forbidden: you are not assigned as a judge or mentor for this team.");
+      err.statusCode = 403;
+      throw err;
+    }
+
+    const teamQualifiedRound = Number(team.currentQualifiedRound || 1);
+    const rawAllHackAssignments = await JudgeAssignment.find({ hackathon: hackathonId }).lean();
+    const activeAll = (Array.isArray(rawAllHackAssignments) ? rawAllHackAssignments : []).filter(
+      (a) => a && a.status !== "removed"
+    );
+
+    // If the target round explicitly uses strict per-team assignments, deny unassigned users
+    if (roundId && activeAll.some((a) => String(a.round) === String(roundId))) {
+      const err = new Error("Forbidden: you are not assigned to this team for this round.");
+      err.statusCode = 403;
+      throw err;
+    }
+
+    // Round 1 materials / unadvanced teams are strictly restricted to assigned Round 1 mentors
+    if ((roundNumber === 1 || roundNumber == null) && teamQualifiedRound <= 1) {
+      const err = new Error("Forbidden: you are not assigned as a mentor for this team.");
+      err.statusCode = 403;
+      throw err;
+    }
+
+    return { authorized: true, roleMode: "judge", team };
+  }
+
+  const err = new Error("Unauthorized access to submission file.");
+  err.statusCode = 403;
+  throw err;
+}
+
+async function authorizeAndResolveFileMeta(hackathonId, teamId, doc, fileId, user) {
+  const { fileMeta, roundId, roundNumber } = resolveFileMetaAndRound(doc, fileId);
+  await authorizeTeamSubmissionRead(hackathonId, teamId, user, { roundId, roundNumber });
 
   if (!fileMeta?.storedName) {
     const err = new Error("File metadata is missing.");
@@ -2281,6 +2655,31 @@ const submitProject = async (hackathonId, studentId, data = {}) => {
         ? normalizeExternalReferences(data.externalReferences)
         : prevEntry?.externalReferences || submission.externalReferences || [];
 
+    await assertNoRunningRound2EvaluationLock(hackathonId, team._id, roundNum, submission._id);
+
+    const resolvedGithubRaw =
+      data?.githubLink !== undefined
+        ? String(data.githubLink || "").trim()
+        : (prevEntry?.githubLink || (roundNum === 1 ? submission.githubLink : "") || "").trim();
+    const resolvedDemoRaw =
+      data?.demoLink !== undefined
+        ? String(data.demoLink || "").trim()
+        : (prevEntry?.demoLink || (roundNum === 1 ? submission.demoLink : "") || "").trim();
+    const resolvedBranchInput =
+      data?.branch !== undefined ? String(data.branch || "").trim() : (prevEntry?.branch || "").trim();
+    const resolvedCommitInput =
+      data?.commitSha !== undefined ? String(data.commitSha || "").trim() : (prevEntry?.commitSha || "").trim();
+    const resolvedSetupInstructions =
+      data?.setupInstructions !== undefined
+        ? String(data.setupInstructions || "").trim()
+        : (prevEntry?.setupInstructions || "").trim();
+    const resolvedEnvDocs =
+      data?.envDocs !== undefined
+        ? String(data.envDocs || "").trim()
+        : (prevEntry?.envDocs || "").trim();
+
+    let verifiedRepoMeta = null;
+
     // ------------------------------------------
     // ROUND-AWARE VALIDATION
     // ------------------------------------------
@@ -2293,17 +2692,36 @@ const submitProject = async (hackathonId, studentId, data = {}) => {
         throw err;
       }
     } else {
-      if (!resolvedDescription || !resolvedDescription.trim()) {
-        const err = new Error("Project description is required before submitting.");
+      // Round 2+ GitHub repository submission validation
+      const reqs = targetRound?.submissionRequirements || { github: true };
+      const requireGithub = reqs.github !== false;
+
+      if (requireGithub && !resolvedGithubRaw) {
+        const err = new Error(
+          `A valid GitHub repository URL is mandatory for Round ${roundNum} ("${targetRound?.title || "Submission"}").`
+        );
         err.statusCode = 400;
         throw err;
       }
 
+      if (resolvedGithubRaw) {
+        verifiedRepoMeta = await verifyRound2GithubPayload({
+          hackathonId,
+          team,
+          studentId,
+          githubLink: resolvedGithubRaw,
+          branch: resolvedBranchInput,
+          commitSha: resolvedCommitInput,
+          demoLink: resolvedDemoRaw,
+          envDocs: resolvedEnvDocs,
+        });
+      }
+
       if (targetRound && targetRound.submissionRequirements) {
-        const reqs = targetRound.submissionRequirements;
         if (
           reqs.presentation &&
           !activePresFile?.fileId &&
+          !prevEntry?.presentationLink &&
           !submission.presentationLink &&
           !data?.presentationLink &&
           !submission.pitchDeckUrl
@@ -2314,19 +2732,12 @@ const submitProject = async (hackathonId, studentId, data = {}) => {
           err.statusCode = 400;
           throw err;
         }
-        if (reqs.github && !submission.githubLink && !data?.githubLink) {
-          const err = new Error(
-            `GitHub repository link is required for Round ${roundNum} ("${targetRound.title}").`
-          );
-          err.statusCode = 400;
-          throw err;
-        }
         if (
           reqs.video &&
+          !prevEntry?.videoLink &&
           !submission.videoLink &&
           !data?.videoLink &&
-          !submission.demoLink &&
-          !data?.demoLink
+          !resolvedDemoRaw
         ) {
           const err = new Error(
             `Demo video or live presentation is required for Round ${roundNum} ("${targetRound.title}").`
@@ -2334,7 +2745,7 @@ const submitProject = async (hackathonId, studentId, data = {}) => {
           err.statusCode = 400;
           throw err;
         }
-        if (reqs.demo && !submission.demoLink && !data?.demoLink) {
+        if (reqs.demo && !resolvedDemoRaw) {
           const err = new Error(
             `Live demo URL is required for Round ${roundNum} ("${targetRound.title}").`
           );
@@ -2526,29 +2937,31 @@ const submitProject = async (hackathonId, studentId, data = {}) => {
       usedApprovalDoc = approvalDoc;
     }
 
-    const resolvedGithub = data?.githubLink !== undefined ? data.githubLink.trim() : (submission.githubLink || "");
-    const resolvedDemo = data?.demoLink !== undefined ? data.demoLink.trim() : (submission.demoLink || "");
+    const resolvedGithub = verifiedRepoMeta ? verifiedRepoMeta.canonicalUrl : resolvedGithubRaw;
+    const resolvedDemo = resolvedDemoRaw;
+    const resolvedBranchFinal = verifiedRepoMeta ? verifiedRepoMeta.branch : resolvedBranchInput;
+    const resolvedCommitFinal = verifiedRepoMeta ? verifiedRepoMeta.commitSha : resolvedCommitInput;
     const resolvedPresentation =
       (data?.presentationLink || data?.pitchDeckUrl) !== undefined
         ? (data.presentationLink || data.pitchDeckUrl).trim()
-        : (submission.presentationLink || "");
-    const resolvedVideo = data?.videoLink !== undefined ? data.videoLink.trim() : (submission.videoLink || "");
+        : (prevEntry?.presentationLink || submission.presentationLink || "");
+    const resolvedVideo = data?.videoLink !== undefined ? data.videoLink.trim() : (prevEntry?.videoLink || submission.videoLink || "");
     const resolvedProblemText =
       data?.problemStatementText !== undefined
         ? data.problemStatementText.trim()
-        : (submission.problemStatementText || "");
+        : (prevEntry?.problemStatementText || submission.problemStatementText || "");
     const resolvedProposedSolution =
       data?.proposedSolution !== undefined
         ? data.proposedSolution.trim()
-        : (submission.proposedSolution || "");
+        : (prevEntry?.proposedSolution || submission.proposedSolution || "");
     const resolvedCoreInnovation =
       data?.coreInnovation !== undefined
         ? data.coreInnovation.trim()
-        : (submission.coreInnovation || "");
+        : (prevEntry?.coreInnovation || submission.coreInnovation || "");
     const resolvedExpectedImpact =
       data?.expectedImpact !== undefined
         ? data.expectedImpact.trim()
-        : (submission.expectedImpact || "");
+        : (prevEntry?.expectedImpact || submission.expectedImpact || "");
 
     const now = new Date();
     const nextRoundVersion = existingRoundIdx >= 0 ? (prevEntry.version || 1) + 1 : 1;
@@ -2564,6 +2977,20 @@ const submitProject = async (hackathonId, studentId, data = {}) => {
       title: resolvedTitle,
       description: resolvedDescription,
       githubLink: resolvedGithub,
+      branch: resolvedBranchFinal,
+      commitSha: resolvedCommitFinal,
+      repoOwner: verifiedRepoMeta ? verifiedRepoMeta.owner : (prevEntry?.repoOwner || ""),
+      repoName: verifiedRepoMeta ? verifiedRepoMeta.repo : (prevEntry?.repoName || ""),
+      repoVisibility: verifiedRepoMeta ? verifiedRepoMeta.visibility : (prevEntry?.repoVisibility || ""),
+      repoVerified: verifiedRepoMeta ? verifiedRepoMeta.verified : Boolean(prevEntry?.repoVerified),
+      repoVerifiedAt: verifiedRepoMeta ? verifiedRepoMeta.verifiedAt : (prevEntry?.repoVerifiedAt || null),
+      repoVerificationNote: verifiedRepoMeta ? verifiedRepoMeta.verificationNote : (prevEntry?.repoVerificationNote || ""),
+      repoAccessMethod: verifiedRepoMeta ? verifiedRepoMeta.accessMethod : (prevEntry?.repoAccessMethod || ""),
+      ownershipVerified: verifiedRepoMeta ? verifiedRepoMeta.ownershipVerified : Boolean(prevEntry?.ownershipVerified),
+      detectedProjectFiles: verifiedRepoMeta ? verifiedRepoMeta.detectedProjectFiles : (prevEntry?.detectedProjectFiles || []),
+      setupInstructions: resolvedSetupInstructions,
+      envDocs: resolvedEnvDocs,
+      isImmutable: false,
       demoLink: resolvedDemo,
       presentationLink: resolvedPresentation,
       videoLink: resolvedVideo,
@@ -2628,6 +3055,10 @@ const submitProject = async (hackathonId, studentId, data = {}) => {
       referenceId,
       contentHash: currentHash,
       approvedBy: approvedById,
+      commitSha: resolvedCommitFinal,
+      branch: resolvedBranchFinal,
+      repoVisibility: verifiedRepoMeta ? verifiedRepoMeta.visibility : "",
+      setupInstructions: resolvedSetupInstructions,
       submissionRole: actorPermission.isLeader ? "leader" : "delegated_member",
       submittedBy: studentId,
       submittedAt: now,
@@ -2807,37 +3238,88 @@ const getSubmission = async (hackathonId, studentId) => {
 
   if (!submission) return null;
 
-  const stripPres = (pf) => {
-    if (!pf || !pf.fileId) return null;
-    const { storedName, ...safe } = pf;
-    return safe;
-  };
-  const stripDocs = (docs = []) =>
-    (Array.isArray(docs) ? docs : []).map(({ storedName, ...safe }) => safe);
-
-  return {
-    ...submission,
-    presentationFile: stripPres(submission.presentationFile),
-    supportingDocuments: stripDocs(submission.supportingDocuments),
-    roundSubmissions: (submission.roundSubmissions || []).map((rs) => ({
-      ...rs,
-      presentationFile: stripPres(rs.presentationFile),
-      supportingDocuments: stripDocs(rs.supportingDocuments),
-    })),
-  };
+  return sanitizeSubmissionForClient(submission);
 };
 
 // =============================================
 // 4. getSubmissionHistory
 // =============================================
 const getSubmissionHistory = async (hackathonId, teamId) => {
-  return await SubmissionVersion.find({
+  const history = await SubmissionVersion.find({
     hackathon: hackathonId,
     team: teamId,
   })
     .sort({ versionNumber: -1 })
     .populate("submittedBy", "name email")
     .populate("approvedBy", "name email");
+
+  return sanitizeSubmissionHistoryForClient(history);
+};
+
+const getHackathonSubmissionsForUser = async (hackathonId, user) => {
+  const role = user?.role || "student";
+  const userIdStr = String(user?._id || "");
+
+  if (role === "admin") {
+    const list = await Submission.find({ hackathon: hackathonId })
+      .populate("team", "teamName teamNumber status currentQualifiedRound")
+      .populate("submittedBy", "name email");
+    return list.map(sanitizeSubmissionForClient);
+  }
+
+  const hackathon = await Hackathon.findById(hackathonId).select("organizer assignedJudges").lean();
+  if (!hackathon) {
+    const err = new Error("Hackathon not found.");
+    err.statusCode = 404;
+    throw err;
+  }
+
+  if (role === "organizer") {
+    if (String(hackathon.organizer) !== userIdStr) {
+      const err = new Error("Forbidden: not the organizer of this hackathon.");
+      err.statusCode = 403;
+      throw err;
+    }
+    const list = await Submission.find({ hackathon: hackathonId })
+      .populate("team", "teamName teamNumber status currentQualifiedRound")
+      .populate("submittedBy", "name email");
+    return list.map(sanitizeSubmissionForClient);
+  }
+
+  if (role === "mentor" || role === "judge") {
+    const JudgeAssignment = require("../models/JudgeAssignment");
+    const rawAssignments = await JudgeAssignment.find({ hackathon: hackathonId, judge: userIdStr }).lean();
+    const activeAssignments = (Array.isArray(rawAssignments) ? rawAssignments : []).filter(
+      (a) => a && a.status !== "removed"
+    );
+
+    if (role === "mentor" || activeAssignments.length > 0) {
+      const assignedTeamIds = new Set(activeAssignments.map((a) => String(a.team)));
+      const list = await Submission.find({ hackathon: hackathonId })
+        .populate("team", "teamName teamNumber status currentQualifiedRound")
+        .populate("submittedBy", "name email");
+      return list
+        .filter((s) => assignedTeamIds.has(String(s.team?._id || s.team)))
+        .map(sanitizeSubmissionForClient);
+    }
+
+    const isHackathonJudge = (hackathon.assignedJudges || []).some((j) => String(j) === userIdStr);
+    if (!isHackathonJudge) {
+      const err = new Error("Forbidden: not assigned to evaluate this hackathon.");
+      err.statusCode = 403;
+      throw err;
+    }
+    const list = await Submission.find({ hackathon: hackathonId })
+      .populate("team", "teamName teamNumber status currentQualifiedRound")
+      .populate("submittedBy", "name email");
+    return list
+      .filter((s) => Number(s.team?.currentQualifiedRound || 1) >= 2)
+      .map(sanitizeSubmissionForClient);
+  }
+
+  const err = new Error("Forbidden: unauthorized access to hackathon submissions.");
+  err.statusCode = 403;
+  throw err;
 };
 
 module.exports = {
@@ -2849,6 +3331,10 @@ module.exports = {
   getAuthorizedSubmissionFile,
   getSubmissionFilePreviewManifest,
   getSubmissionFilePreviewSlide,
+  authorizeTeamSubmissionRead,
+  sanitizeSubmissionForClient,
+  sanitizeSubmissionHistoryForClient,
+  getHackathonSubmissionsForUser,
   submitProject,
   getSubmission,
   getSubmissionHistory,

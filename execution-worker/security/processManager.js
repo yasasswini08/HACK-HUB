@@ -5,10 +5,54 @@
 // memory/output protection, process group separation, and tree-kill.
 
 const { spawn } = require("child_process");
-const { getSanitizedEnv } = require("./envSanitizer");
+const { getSanitizedEnv, redactSecretValues } = require("./envSanitizer");
 
 // Active jobs and their associated process group PIDs
 const activeProcessesByJob = new Map();
+
+function registerJobProcess(jobId, child) {
+  if (!jobId || !child || !child.pid) return;
+  if (!activeProcessesByJob.has(jobId)) {
+    activeProcessesByJob.set(jobId, new Set());
+  }
+  activeProcessesByJob.get(jobId).add(child.pid);
+  child.once("close", () => {
+    const set = activeProcessesByJob.get(jobId);
+    if (set) {
+      set.delete(child.pid);
+      if (set.size === 0) activeProcessesByJob.delete(jobId);
+    }
+  });
+}
+
+function attachStreamLogging(child, { jobId, stage = "STARTING_APPLICATION", onLog = null, maxBytes = 64 * 1024, secretValues = [] } = {}) {
+  let stdout = "";
+  let stderr = "";
+  if (child.stdout) {
+    child.stdout.on("data", (chunk) => {
+      const text = redactSecretValues(chunk.toString(), secretValues);
+      if (stdout.length < maxBytes) stdout += text.slice(0, maxBytes - stdout.length);
+      if (onLog) {
+        for (const line of text.split("\n")) {
+          if (line.trim()) onLog({ level: "info", stage, message: line.trim().slice(0, 500) });
+        }
+      }
+    });
+  }
+  if (child.stderr) {
+    child.stderr.on("data", (chunk) => {
+      const text = redactSecretValues(chunk.toString(), secretValues);
+      if (stderr.length < maxBytes) stderr += text.slice(0, maxBytes - stderr.length);
+      if (onLog) {
+        for (const line of text.split("\n")) {
+          if (line.trim()) onLog({ level: "warn", stage, message: line.trim().slice(0, 500) });
+        }
+      }
+    });
+  }
+  registerJobProcess(jobId, child);
+  return { getOutput: () => ({ stdout, stderr }) };
+}
 
 /**
  * Spawns a command inside a specific working directory with resource bounds.
@@ -26,6 +70,7 @@ function runCommand(command, args = [], options = {}) {
     jobId = null,
     onLog = null,
     stage = "RUNNING",
+    secretValues = [],
   } = options;
 
   return new Promise((resolve) => {
@@ -44,12 +89,7 @@ function runCommand(command, args = [], options = {}) {
       stdio: ["ignore", "pipe", "pipe"],
     });
 
-    if (jobId) {
-      if (!activeProcessesByJob.has(jobId)) {
-        activeProcessesByJob.set(jobId, new Set());
-      }
-      activeProcessesByJob.get(jobId).add(child.pid);
-    }
+    registerJobProcess(jobId, child);
 
     const timer = setTimeout(() => {
       timedOut = true;
@@ -64,27 +104,27 @@ function runCommand(command, args = [], options = {}) {
     }, timeoutMs);
 
     child.stdout.on("data", (chunk) => {
-      const text = chunk.toString();
+      const text = redactSecretValues(chunk.toString(), secretValues);
       if (stdout.length < maxBufferBytes) {
-        stdout += text;
+        stdout += text.slice(0, maxBufferBytes - stdout.length);
       }
       if (onLog) {
         const lines = text.split("\n").filter((l) => l.trim().length > 0);
         for (const line of lines) {
-          onLog({ level: "info", stage, message: line });
+          onLog({ level: "info", stage, message: line.slice(0, 500) });
         }
       }
     });
 
     child.stderr.on("data", (chunk) => {
-      const text = chunk.toString();
+      const text = redactSecretValues(chunk.toString(), secretValues);
       if (stderr.length < maxBufferBytes) {
-        stderr += text;
+        stderr += text.slice(0, maxBufferBytes - stderr.length);
       }
       if (onLog) {
         const lines = text.split("\n").filter((l) => l.trim().length > 0);
         for (const line of lines) {
-          onLog({ level: "warn", stage, message: line });
+          onLog({ level: "warn", stage, message: line.slice(0, 500) });
         }
       }
     });
@@ -104,8 +144,8 @@ function runCommand(command, args = [], options = {}) {
       const durationMs = Date.now() - startTime;
       resolve({
         exitCode: timedOut ? 124 : (code ?? 1),
-        stdout: stdout.trim(),
-        stderr: stderr.trim(),
+        stdout: redactSecretValues(stdout, secretValues).trim(),
+        stderr: redactSecretValues(stderr, secretValues).trim(),
         durationMs,
         timedOut,
       });
@@ -113,10 +153,11 @@ function runCommand(command, args = [], options = {}) {
 
     child.on("close", (code) => cleanup(code));
     child.on("error", (err) => {
+      const safeMsg = redactSecretValues(err.message, secretValues);
       if (onLog) {
-        onLog({ level: "error", stage, message: `Process execution error: ${err.message}` });
+        onLog({ level: "error", stage, message: `Process execution error: ${safeMsg}` });
       }
-      stderr += `\n${err.message}`;
+      stderr += `\n${safeMsg}`;
       cleanup(1);
     });
   });
@@ -171,6 +212,8 @@ function cancelJobProcesses(jobId) {
 
 module.exports = {
   runCommand,
+  registerJobProcess,
+  attachStreamLogging,
   killProcessTree,
   cancelJobProcesses,
   activeProcessesByJob,

@@ -32,8 +32,13 @@ import {
   Terminal,
   Cpu,
   Play,
+  Download,
 } from "lucide-react";
 import { ExecutionPanel } from "./ExecutionPanel";
+import {
+  PresentationPreviewModal,
+  type PreviewFileTarget,
+} from "@/components/student-workspace/PresentationPreviewModal";
 import { Button } from "@/components/ui/Button";
 import { Badge } from "@/components/ui/Badge";
 import { Input } from "@/components/ui/Input";
@@ -211,6 +216,23 @@ export function JudgeScoringSection({
   const [overrideReason, setOverrideReason] = useState("");
   const [criterionScores, setCriterionScores] = useState<Record<string, number>>({});
   const [confirmFinalizeOpen, setConfirmFinalizeOpen] = useState(false);
+  const [previewTarget, setPreviewTarget] = useState<PreviewFileTarget | null>(null);
+
+  const handleDownloadSubmissionFile = async (fileId: string, originalName: string) => {
+    try {
+      const blob = await submissionsApi.fetchSubmissionFileBlob(hackathonId, fileId, "download");
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = originalName || "presentation";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (err) {
+      toast(err instanceof Error ? err.message : "Failed to download file", "error");
+    }
+  };
 
   // Default Round Rubrics
   const defaultRound1Criteria = [
@@ -1097,40 +1119,61 @@ export function JudgeScoringSection({
                           Pitch Deck / Presentation
                         </span>
                         {subData?.submission?.presentationFile?.fileId ? (
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              try {
-                                const pf = subData.submission!.presentationFile!;
-                                const blob = await submissionsApi.fetchSubmissionFileBlob(
-                                  hackathonId,
-                                  pf.fileId,
-                                  "download"
-                                );
-                                const url = URL.createObjectURL(blob);
-                                const a = document.createElement("a");
-                                a.href = url;
-                                a.download = pf.originalName;
-                                document.body.appendChild(a);
-                                a.click();
-                                a.remove();
-                                setTimeout(() => URL.revokeObjectURL(url), 1000);
-                              } catch (err) {
-                                toast(err instanceof Error ? err.message : "Failed to download file", "error");
-                              }
-                            }}
-                            className="w-full flex items-center justify-between p-2 rounded-lg border border-emerald-300 bg-emerald-50/60 hover:bg-emerald-100/70 transition-colors text-xs font-medium text-slate-800 text-left"
-                          >
-                            <div className="flex items-center gap-2 min-w-0 pr-1">
-                              <FileText className="h-4 w-4 text-emerald-600 shrink-0" />
-                              <span className="truncate">
-                                {subData.submission.presentationFile.originalName}
-                              </span>
+                          <div className="space-y-2">
+                            <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-lg border border-emerald-300 bg-emerald-50/60 text-xs font-medium text-slate-800">
+                              <div className="flex items-center gap-2 min-w-0 pr-1">
+                                <FileText className="h-4 w-4 text-emerald-700 shrink-0" />
+                                <div className="min-w-0">
+                                  <span className="truncate block font-semibold">
+                                    {subData.submission.presentationFile.originalName}
+                                  </span>
+                                  <span className="text-[10px] font-mono text-slate-500">
+                                    {subData.submission.presentationFile.fileType?.toUpperCase()} · v
+                                    {(subData.submission.presentationFile as any).documentVersion ||
+                                      (subData.submission as any).version ||
+                                      1}
+                                  </span>
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  onClick={() => {
+                                    const pf = subData.submission!.presentationFile!;
+                                    setPreviewTarget({
+                                      fileId: pf.fileId,
+                                      name: pf.originalName || "Presentation",
+                                      mimeType: pf.mimeType || "",
+                                      fileType: pf.fileType,
+                                      sizeBytes: pf.sizeBytes,
+                                      uploadedAt: pf.uploadedAt,
+                                      uploadedByName: (pf as any).uploadedByName,
+                                      documentVersion:
+                                        (pf as any).documentVersion ||
+                                        (subData.submission as any).version ||
+                                        1,
+                                    });
+                                  }}
+                                  className="h-7 px-2.5 bg-[#FF6534] hover:bg-[#e85525] text-white text-[11px] font-bold"
+                                >
+                                  <Eye className="h-3 w-3 mr-1" /> Preview
+                                </Button>
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  onClick={() => {
+                                    const pf = subData.submission!.presentationFile!;
+                                    handleDownloadSubmissionFile(pf.fileId, pf.originalName);
+                                  }}
+                                  className="h-7 px-2.5 border-emerald-300 bg-white text-[11px] font-bold text-emerald-800"
+                                >
+                                  <Download className="h-3 w-3 mr-1" /> Download
+                                </Button>
+                              </div>
                             </div>
-                            <span className="text-[10px] font-mono font-bold text-emerald-800 shrink-0">
-                              Download {subData.submission.presentationFile.fileType?.toUpperCase()}
-                            </span>
-                          </button>
+                          </div>
                         ) : subData?.submission?.pitchDeckUrl ||
                         subData?.submission?.presentationLink ? (
                           <a
@@ -1754,6 +1797,14 @@ export function JudgeScoringSection({
           </div>
         </div>
       </Dialog>
+
+      <PresentationPreviewModal
+        open={Boolean(previewTarget)}
+        onClose={() => setPreviewTarget(null)}
+        hackathonId={hackathonId}
+        file={previewTarget}
+        onDownloadOriginal={handleDownloadSubmissionFile}
+      />
     </div>
   );
 }

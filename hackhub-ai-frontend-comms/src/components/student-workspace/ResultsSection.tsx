@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import {
   Trophy,
   Award,
@@ -16,6 +16,10 @@ import {
   FileText,
   X,
   Layers,
+  GitBranch,
+  ExternalLink,
+  Terminal,
+  MessageSquareText,
 } from "lucide-react";
 import { Card } from "@/components/ui/Card";
 import { Badge } from "@/components/ui/Badge";
@@ -23,6 +27,7 @@ import { Button } from "@/components/ui/Button";
 import { Spinner } from "@/components/ui/Spinner";
 import { cn, formatDate } from "@/lib/utils";
 import { useStudentRoundResults } from "@/hooks/useResults";
+import { mentorshipApi } from "@/api/mentorship";
 import type { StudentWorkspaceData } from "@/api/studentWorkspace";
 
 interface ResultsSectionProps {
@@ -35,6 +40,23 @@ export function ResultsSection({ data }: ResultsSectionProps) {
 
   const rounds = studentRoundsData?.rounds || [];
   const [selectedRoundIndex, setSelectedRoundIndex] = useState<number>(0);
+  const [initializedRound, setInitializedRound] = useState(false);
+
+  useEffect(() => {
+    if (!initializedRound && rounds.length > 0) {
+      let latestPublishedIdx = -1;
+      for (let i = rounds.length - 1; i >= 0; i--) {
+        if (rounds[i].isPublished) {
+          latestPublishedIdx = i;
+          break;
+        }
+      }
+      if (latestPublishedIdx >= 0) {
+        setSelectedRoundIndex(latestPublishedIdx);
+      }
+      setInitializedRound(true);
+    }
+  }, [rounds, initializedRound]);
 
   const activeRound = rounds[selectedRoundIndex] || rounds[0];
 
@@ -206,7 +228,7 @@ export function ResultsSection({ data }: ResultsSectionProps) {
                   </div>
                   <div>
                     <h3 className="text-lg font-bold text-emerald-950 font-[var(--font-display)]">
-                      Qualified for Round {activeRound.roundNumber + 1}! 🎉
+                      {(activeRound as any).displayStatus || `Qualified for Round ${activeRound.roundNumber + 1}!`}
                     </h3>
                     <p className="text-xs text-emerald-800">
                       {(activeRound as any).organizerReason ||
@@ -333,15 +355,22 @@ export function ResultsSection({ data }: ResultsSectionProps) {
                 <div className="space-y-2 pt-2">
                   <p className="text-[11px] font-bold uppercase text-slate-500">Criterion Breakdown &amp; Evidence</p>
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-                    {(activeRound as any).criterionBreakdown.map((cb: any, idx: number) => (
-                      <div key={cb.key || idx} className="rounded-xl border border-slate-200 bg-white p-3 text-xs space-y-1">
-                        <div className="flex justify-between font-bold text-[#1F2937]">
-                          <span>{(cb.name || cb.key || "Criterion").replace(/_/g, " ")}</span>
-                          <span className="text-[#FF6534]">{cb.score}/{cb.maxScore}</span>
+                    {(activeRound as any).criterionBreakdown.map((cb: any, idx: number) => {
+                      const isUnverified = cb.score === null || cb.score === undefined || cb.verified === false;
+                      return (
+                        <div key={cb.key || cb.criterionKey || idx} className="rounded-xl border border-slate-200 bg-white p-3 text-xs space-y-1">
+                          <div className="flex justify-between items-center gap-2 font-bold text-[#1F2937]">
+                            <span>{(cb.criterionName || cb.name || cb.key || "Criterion").replace(/_/g, " ")}</span>
+                            {isUnverified ? (
+                              <Badge tone="warning" className="text-[10px]">Unverified</Badge>
+                            ) : (
+                              <span className="text-[#FF6534]">{cb.score}/{cb.maxScore ?? 10}</span>
+                            )}
+                          </div>
+                          {cb.feedback && <p className="text-[11px] text-slate-600">{cb.feedback}</p>}
                         </div>
-                        {cb.feedback && <p className="text-[11px] text-slate-600">{cb.feedback}</p>}
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 </div>
               )}
@@ -350,13 +379,195 @@ export function ResultsSection({ data }: ResultsSectionProps) {
                 <div className="rounded-xl border border-blue-200 bg-blue-50/50 p-3 text-xs space-y-1">
                   <p className="font-bold text-blue-950">Actionable Improvement Suggestions</p>
                   <ul className="list-disc pl-4 text-blue-900 space-y-0.5">
-                    {(activeRound as any).improvementSuggestions.map((sg: string, idx: number) => (
-                      <li key={idx}>{sg}</li>
+                    {(activeRound as any).improvementSuggestions.map((sg: any, idx: number) => (
+                      <li key={idx}>{typeof sg === "string" ? sg : sg?.detail || sg?.title || String(sg)}</li>
                     ))}
                   </ul>
                 </div>
               )}
             </Card>
+          )}
+
+          {/* Published Round 2+ Technical Evidence, Provenance & Mentor Observations */}
+          {activeRound.isPublished && activeRound.roundNumber >= 2 && (
+            <div className="space-y-4">
+              {(activeRound as any).repoProvenance?.githubLink && (
+                <Card className="p-5 border-2 border-[var(--hackhub-ink)] shadow-[3px_3px_0_var(--hackhub-ink)] space-y-3 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h4 className="text-sm font-bold text-[var(--hackhub-ink)] flex items-center gap-2 font-[var(--font-display)]">
+                      <GitBranch className="h-4 w-4 text-[#FF6534]" />
+                      Evaluated Repository Provenance
+                    </h4>
+                    {(activeRound as any).evaluationCompleteness && (
+                      <Badge
+                        tone={
+                          (activeRound as any).evaluationCompleteness === "full"
+                            ? "success"
+                            : "warning"
+                        }
+                      >
+                        {(activeRound as any).evaluationCompleteness === "partial_unverified_execution"
+                          ? `Partial (${(activeRound as any).unverifiedMax || 0} pts unverified)`
+                          : String((activeRound as any).evaluationCompleteness).replace(/_/g, " ")}
+                      </Badge>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-[11px]">
+                    <a
+                      href={(activeRound as any).repoProvenance.githubLink}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="font-mono text-[#0284C7] hover:underline flex items-center gap-1 break-all"
+                    >
+                      {(activeRound as any).repoProvenance.githubLink.replace(/^https?:\/\/github\.com\//, "")}
+                      <ExternalLink className="h-3 w-3 shrink-0" />
+                    </a>
+                    <span className="font-mono text-slate-700">
+                      Branch: <strong>{(activeRound as any).repoProvenance.branch || "default"}</strong>
+                    </span>
+                    <span className="font-mono text-slate-700">
+                      Commit:{" "}
+                      <strong>
+                        {(activeRound as any).repoProvenance.commitSha
+                          ? String((activeRound as any).repoProvenance.commitSha).slice(0, 10)
+                          : "HEAD"}
+                      </strong>
+                    </span>
+                  </div>
+                </Card>
+              )}
+
+              {(activeRound as any).executionSummary && (
+                <Card className="p-5 border-2 border-[var(--hackhub-ink)] shadow-[3px_3px_0_var(--hackhub-ink)] space-y-3 text-xs">
+                  <h4 className="text-sm font-bold text-[var(--hackhub-ink)] flex items-center gap-2 font-[var(--font-display)]">
+                    <Terminal className="h-4 w-4 text-[#0284C7]" />
+                    Build, Execution &amp; Automated Testing Summary
+                  </h4>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                    {[
+                      { label: "Execution", val: (activeRound as any).executionSummary.status },
+                      { label: "Build", val: (activeRound as any).executionSummary.buildResult?.status },
+                      { label: "Runtime Health", val: (activeRound as any).executionSummary.runtimeResult?.status },
+                      { label: "Team Tests", val: (activeRound as any).executionSummary.testResult?.status || "none" },
+                    ].map((s) => (
+                      <div key={s.label} className="rounded-lg border border-slate-200 bg-slate-50 p-2.5">
+                        <p className="text-[10px] font-bold uppercase text-slate-500">{s.label}</p>
+                        <p className="font-bold text-[#1F2937] capitalize mt-0.5">{s.val || "—"}</p>
+                      </div>
+                    ))}
+                  </div>
+                  {Array.isArray((activeRound as any).executionSummary.limitations) &&
+                    (activeRound as any).executionSummary.limitations.length > 0 && (
+                      <div className="rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-[11px] text-amber-900">
+                        <strong>Environment Limitations:</strong>{" "}
+                        {(activeRound as any).executionSummary.limitations.join("; ")}
+                      </div>
+                    )}
+                </Card>
+              )}
+
+              {Array.isArray((activeRound as any).claimedVsImplementedMatrix) &&
+                (activeRound as any).claimedVsImplementedMatrix.length > 0 && (
+                  <Card className="p-5 border-2 border-[var(--hackhub-ink)] shadow-[3px_3px_0_var(--hackhub-ink)] space-y-3 text-xs">
+                    <h4 className="text-sm font-bold text-[var(--hackhub-ink)] font-[var(--font-display)]">
+                      Feature Implementation Verification
+                    </h4>
+                    <div className="overflow-x-auto rounded-lg border border-slate-200">
+                      <table className="w-full text-left text-[11px]">
+                        <thead className="bg-slate-50 border-b border-slate-200 uppercase text-[10px] font-bold text-slate-500">
+                          <tr>
+                            <th className="py-1.5 px-2.5">Feature</th>
+                            <th className="py-1.5 px-2.5">Implemented</th>
+                            <th className="py-1.5 px-2.5">Executed</th>
+                            <th className="py-1.5 px-2.5">Tested</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {(activeRound as any).claimedVsImplementedMatrix.map((m: any, i: number) => (
+                            <tr key={i}>
+                              <td className="py-1.5 px-2.5 font-semibold text-[#1F2937]">{m.feature}</td>
+                              <td className="py-1.5 px-2.5 capitalize">{m.implementedInCode}</td>
+                              <td className="py-1.5 px-2.5 capitalize">
+                                {String(m.executedInRuntime || "not_verified").replace(/_/g, " ")}
+                              </td>
+                              <td className="py-1.5 px-2.5 capitalize">{m.coveredByTests || "none"}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </Card>
+                )}
+
+              {Array.isArray((activeRound as any).mentorObservations) &&
+                (activeRound as any).mentorObservations.length > 0 && (
+                  <Card className="p-5 border-2 border-amber-400 bg-amber-50/40 shadow-[3px_3px_0_var(--hackhub-ink)] space-y-3 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h4 className="text-sm font-bold text-[var(--hackhub-ink)] flex items-center gap-2 font-[var(--font-display)]">
+                        <MessageSquareText className="h-4 w-4 text-amber-600" />
+                        Mentor Observations
+                      </h4>
+                      <Badge tone="warning">Mentor Observation (Non-Scoring)</Badge>
+                    </div>
+                    <div className="space-y-2.5">
+                      {(activeRound as any).mentorObservations.map((mo: any) => (
+                        <div key={mo.feedbackId} className="rounded-xl border border-amber-200 bg-white p-3 space-y-1.5">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="font-bold text-[#1F2937]">{mo.mentorName}</span>
+                            <Badge tone="info" className="text-[10px]">
+                              {String(mo.category || "observation").replace(/_/g, " ")}
+                            </Badge>
+                          </div>
+                          {mo.overallGuidanceNote && <p className="text-slate-700">{mo.overallGuidanceNote}</p>}
+                          {Array.isArray(mo.concernsRaised) && mo.concernsRaised.length > 0 && (
+                            <p className="text-rose-800">
+                              <strong>Concerns:</strong> {mo.concernsRaised.join("; ")}
+                            </p>
+                          )}
+                          {Array.isArray(mo.technicalSuggestions) && mo.technicalSuggestions.length > 0 && (
+                            <ul className="list-disc pl-4 text-slate-600">
+                              {mo.technicalSuggestions.map((s: string, i: number) => (
+                                <li key={i}>{s}</li>
+                              ))}
+                            </ul>
+                          )}
+                          {Array.isArray(mo.attachments) && mo.attachments.length > 0 && (
+                            <div className="flex flex-wrap gap-1.5 pt-1">
+                              {mo.attachments.map((att: any) => (
+                                <button
+                                  key={att.attachmentId}
+                                  type="button"
+                                  onClick={async () => {
+                                    try {
+                                      const blob = await mentorshipApi.downloadMentorAttachmentBlob(
+                                        mo.feedbackId,
+                                        att.attachmentId
+                                      );
+                                      const url = URL.createObjectURL(blob);
+                                      const a = document.createElement("a");
+                                      a.href = url;
+                                      a.download = att.fileName || "mentor-observation";
+                                      document.body.appendChild(a);
+                                      a.click();
+                                      a.remove();
+                                      setTimeout(() => URL.revokeObjectURL(url), 1000);
+                                    } catch {
+                                      // Handled silently if unavailable
+                                    }
+                                  }}
+                                  className="inline-flex items-center gap-1 rounded-full bg-slate-50 border border-slate-300 px-2.5 py-0.5 text-[10px] font-bold text-[#0284C7] hover:bg-sky-50"
+                                >
+                                  <Download className="h-3 w-3" /> {att.fileName}
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </Card>
+                )}
+            </div>
           )}
         </div>
       )}

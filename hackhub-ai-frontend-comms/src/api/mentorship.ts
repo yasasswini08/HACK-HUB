@@ -71,16 +71,19 @@ export const mentorshipApi = {
       )
       .then((r) => r.data),
 
-  getMentorWorkspace: (hackathonId: string, roundId?: string) =>
+  getMentorWorkspace: (hackathonId: string, roundId?: string, roundNumber?: number) =>
     apiClient
       .get<{
         success: boolean;
         round: any;
+        availableRounds?: Array<{ _id: string; roundNumber: number; title: string; status: string }>;
+        canScore?: boolean;
         assignedTeams: Array<{
           assignmentId: string;
           roleMode: string;
           team: any;
           submission: any;
+          executionSummary?: any;
           aiReport: any;
           openQueries: number;
           feedbackCount: number;
@@ -90,7 +93,9 @@ export const mentorshipApi = {
         queries: MentorQueryItem[];
         feedbacks: MentorFeedbackItem[];
         nonScoringNotice: string;
-      }>(`/mentorship/${hackathonId}/mentor/workspace`, { params: roundId ? { roundId } : undefined })
+      }>(`/mentorship/${hackathonId}/mentor/workspace`, {
+        params: { ...(roundId ? { roundId } : {}), ...(roundNumber ? { roundNumber } : {}) },
+      })
       .then((r) => r.data),
 
   createSession: (
@@ -126,13 +131,18 @@ export const mentorshipApi = {
     teamId: string,
     payload: {
       roundId?: string;
+      roundNumber?: number;
+      category?: "observation" | "concern" | "architecture" | "suggestion" | "general";
       strengthsObserved?: string[];
       technicalSuggestions?: string[];
       improvementRecommendations?: string[];
+      concernsRaised?: string[];
       architectureSuggestions?: string;
       technologyRecommendations?: string[];
       followUpActions?: Array<{ actionText: string; addressed?: boolean } | string>;
       overallGuidanceNote?: string;
+      isSharedWithTeam?: boolean;
+      attachments?: any[];
     }
   ) =>
     apiClient
@@ -140,6 +150,31 @@ export const mentorshipApi = {
         `/mentorship/${hackathonId}/teams/${teamId}/feedback`,
         payload
       )
+      .then((r) => r.data),
+
+  uploadMentorAttachment: (
+    hackathonId: string,
+    teamId: string,
+    file: File,
+    opts?: { roundId?: string; roundNumber?: number; feedbackId?: string }
+  ) => {
+    const formData = new FormData();
+    formData.append("file", file);
+    if (opts?.roundId) formData.append("roundId", opts.roundId);
+    if (opts?.roundNumber) formData.append("roundNumber", String(opts.roundNumber));
+    if (opts?.feedbackId) formData.append("feedbackId", opts.feedbackId);
+    return apiClient
+      .post<{ success: boolean; attachment: any; internalAttachment?: any }>(
+        `/mentorship/${hackathonId}/teams/${teamId}/feedback/upload`,
+        formData,
+        { headers: { "Content-Type": "multipart/form-data" } }
+      )
+      .then((r) => r.data);
+  },
+
+  downloadMentorAttachmentBlob: (feedbackId: string, attachmentId: string) =>
+    apiClient
+      .get<Blob>(`/mentorship/attachments/${feedbackId}/${attachmentId}`, { responseType: "blob" })
       .then((r) => r.data),
 
   getStudentDashboard: (hackathonId: string) =>

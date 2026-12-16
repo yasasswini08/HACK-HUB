@@ -164,9 +164,9 @@ Return a JSON object with:
         runtime_status = getattr(runtime_res, "status", "pending")
         health_status = getattr(runtime_res, "healthCheckStatus", "pending")
 
-        total_tests = getattr(test_res, "totalTests", 0)
-        passed_tests = getattr(test_res, "passedTests", 0)
-        failed_tests = getattr(test_res, "failedTests", 0)
+        total_tests = int(getattr(test_res, "total", 0) or getattr(test_res, "totalTests", 0) or 0)
+        passed_tests = int(getattr(test_res, "passed", 0) or getattr(test_res, "passedTests", 0) or 0)
+        failed_tests = int(getattr(test_res, "failed", 0) or getattr(test_res, "failedTests", 0) or 0)
 
         strengths: List[str] = []
         risks: List[str] = []

@@ -10,7 +10,12 @@ const {
 
 function verifyInternalWorkerSecret(req, res, next) {
   const secret = process.env.EXECUTION_WORKER_SECRET;
-  if (!secret) return next();
+  if (!secret) {
+    if (process.env.NODE_ENV === "production") {
+      return res.status(503).json({ success: false, error: "Execution worker secret not configured in production." });
+    }
+    return next();
+  }
   const token = req.headers["x-execution-secret"];
   if (!token || token !== secret) {
     return res.status(401).json({ success: false, error: "Unauthorized worker callback." });

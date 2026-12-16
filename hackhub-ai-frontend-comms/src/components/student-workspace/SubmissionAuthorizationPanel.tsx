@@ -36,6 +36,7 @@ import { useInvalidateWorkspace } from "@/hooks/useStudentWorkspace";
 import { useToast } from "@/hooks/useToast";
 import type { StudentWorkspaceData } from "@/api/studentWorkspace";
 import type { SubmissionAuditEntry, SubmissionVersion } from "@/types";
+import { PresentationPreviewModal, type PreviewFileTarget } from "./PresentationPreviewModal";
 
 interface SubmissionAuthorizationPanelProps {
   data: StudentWorkspaceData;
@@ -68,6 +69,7 @@ export function SubmissionAuthorizationPanel({
 
   const [rejectingId, setRejectingId] = useState<string | null>(null);
   const [rejectReason, setRejectReason] = useState("");
+  const [previewTarget, setPreviewTarget] = useState<PreviewFileTarget | null>(null);
 
   const { data: rosterData, isLoading: rosterLoading } = useSubmissionAccessRoster(
     accessModalOpen || isLeader ? hackathonId : undefined,
@@ -539,19 +541,42 @@ export function SubmissionAuthorizationPanel({
                   )}
 
                   {pres?.fileId && (
-                    <div className="flex items-center justify-between gap-2 bg-white rounded-lg p-2.5 border border-slate-200">
+                    <div className="flex flex-wrap items-center justify-between gap-2 bg-white rounded-lg p-2.5 border border-slate-200">
                       <span className="font-bold text-slate-700 truncate">
                         Presentation: {pres.originalName} ({pres.fileType?.toUpperCase()})
                       </span>
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        onClick={() => handleDownloadFile(pres.fileId, pres.originalName)}
-                        className="h-7 px-2.5 text-[11px] font-bold shrink-0"
-                      >
-                        <Download className="h-3 w-3 mr-1" /> Download
-                      </Button>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          onClick={() =>
+                            setPreviewTarget({
+                              fileId: pres.fileId,
+                              name: pres.originalName || "Presentation",
+                              mimeType: pres.mimeType || "",
+                              fileType: pres.fileType,
+                              sizeBytes: pres.sizeBytes,
+                              uploadedAt: pres.uploadedAt,
+                              uploadedByName: (pres as any).uploadedByName,
+                              documentVersion:
+                                (pres as any).documentVersion || reqItem.submissionVersion,
+                            })
+                          }
+                          className="h-7 px-2.5 text-[11px] font-bold"
+                        >
+                          <Eye className="h-3 w-3 mr-1" /> Preview
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          onClick={() => handleDownloadFile(pres.fileId, pres.originalName)}
+                          className="h-7 px-2.5 text-[11px] font-bold"
+                        >
+                          <Download className="h-3 w-3 mr-1" /> Download
+                        </Button>
+                      </div>
                     </div>
                   )}
 
@@ -559,15 +584,35 @@ export function SubmissionAuthorizationPanel({
                     <div className="text-[11px] text-slate-600 space-y-1">
                       <p className="font-bold">Supporting Documents ({supDocs.length}):</p>
                       {supDocs.map((sd) => (
-                        <div key={sd.fileId} className="flex items-center justify-between bg-white px-2.5 py-1 rounded border border-slate-200">
+                        <div key={sd.fileId} className="flex items-center justify-between gap-2 bg-white px-2.5 py-1 rounded border border-slate-200">
                           <span className="truncate">{sd.originalName}</span>
-                          <button
-                            type="button"
-                            onClick={() => handleDownloadFile(sd.fileId, sd.originalName)}
-                            className="text-blue-700 font-bold hover:underline shrink-0"
-                          >
-                            Download
-                          </button>
+                          <div className="flex items-center gap-2.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setPreviewTarget({
+                                  fileId: sd.fileId,
+                                  name: sd.originalName || "Supporting Document",
+                                  mimeType: sd.mimeType || "",
+                                  fileType: (sd as any).fileType,
+                                  sizeBytes: sd.sizeBytes,
+                                  uploadedAt: sd.uploadedAt,
+                                  uploadedByName: (sd as any).uploadedByName,
+                                  documentVersion: (sd as any).documentVersion || 1,
+                                })
+                              }
+                              className="text-[#FF6534] font-bold hover:underline"
+                            >
+                              Preview
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDownloadFile(sd.fileId, sd.originalName)}
+                              className="text-blue-700 font-bold hover:underline"
+                            >
+                              Download
+                            </button>
+                          </div>
                         </div>
                       ))}
                     </div>
@@ -724,28 +769,79 @@ export function SubmissionAuthorizationPanel({
             ) : versions.length === 0 ? (
               <p className="text-xs text-slate-500 text-center py-6">No final submitted versions archived yet.</p>
             ) : (
-              versions.map((v) => (
-                <div
-                  key={v._id}
-                  className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs space-y-1"
-                >
-                  <div className="flex items-center justify-between font-bold">
-                    <span className="text-[#FF6534]">Version v{(v as any).versionNumber || v.version}</span>
-                    <span className="text-[10px] font-mono text-slate-500">
-                      {new Date((v as any).submittedAt || (v as any).createdAt || Date.now()).toLocaleString()}
-                    </span>
+              versions.map((v) => {
+                const versionPres = v.presentationFile || (v as any).snapshot?.presentationFile;
+                const versionNum = (v as any).versionNumber || v.version;
+                return (
+                  <div
+                    key={v._id}
+                    className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs space-y-1.5"
+                  >
+                    <div className="flex items-center justify-between font-bold">
+                      <span className="text-[#FF6534]">Version v{versionNum}</span>
+                      <span className="text-[10px] font-mono text-slate-500">
+                        {new Date((v as any).submittedAt || (v as any).createdAt || Date.now()).toLocaleString()}
+                      </span>
+                    </div>
+                    <p className="font-bold text-[var(--hackhub-ink)]">{v.title}</p>
+                    {v.referenceId && <p className="font-mono text-[11px] text-emerald-700">Ref: {v.referenceId}</p>}
+                    {versionPres?.originalName && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 bg-white rounded-lg px-2.5 py-1.5 border border-slate-200">
+                        <span className="text-[11px] text-slate-700 font-medium truncate">
+                          Deck: {versionPres.originalName}
+                        </span>
+                        {versionPres.fileId && (
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              onClick={() =>
+                                setPreviewTarget({
+                                  fileId: versionPres.fileId,
+                                  name: versionPres.originalName || "Presentation",
+                                  mimeType: versionPres.mimeType || "",
+                                  fileType: versionPres.fileType,
+                                  sizeBytes: versionPres.sizeBytes,
+                                  uploadedAt: versionPres.uploadedAt,
+                                  uploadedByName: versionPres.uploadedByName,
+                                  documentVersion: versionPres.documentVersion || versionNum,
+                                })
+                              }
+                              className="h-6 px-2 text-[10px] font-bold"
+                            >
+                              <Eye className="h-3 w-3 mr-1" /> Preview
+                            </Button>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              onClick={() =>
+                                handleDownloadFile(versionPres.fileId, versionPres.originalName)
+                              }
+                              className="h-6 px-2 text-[10px] font-bold"
+                            >
+                              <Download className="h-3 w-3 mr-1" /> Download
+                            </Button>
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </div>
-                  <p className="font-bold text-[var(--hackhub-ink)]">{v.title}</p>
-                  {v.referenceId && <p className="font-mono text-[11px] text-emerald-700">Ref: {v.referenceId}</p>}
-                  {v.presentationFile?.originalName && (
-                    <p className="text-[11px] text-slate-600">Deck: {v.presentationFile.originalName}</p>
-                  )}
-                </div>
-              ))
+                );
+              })
             )}
           </div>
         </div>
       </Dialog>
+
+      <PresentationPreviewModal
+        open={Boolean(previewTarget)}
+        onClose={() => setPreviewTarget(null)}
+        hackathonId={hackathonId}
+        file={previewTarget}
+        onDownloadOriginal={handleDownloadFile}
+      />
     </div>
   );
 }

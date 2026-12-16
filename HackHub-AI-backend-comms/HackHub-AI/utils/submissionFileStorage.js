@@ -19,6 +19,7 @@ const MIME_BY_TYPE = {
   pdf: "application/pdf",
   pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
   ppt: "application/vnd.ms-powerpoint",
+  docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
   png: "image/png",
   jpg: "image/jpeg",
   jpeg: "image/jpeg",
@@ -118,6 +119,10 @@ function detectFileSignature(buffer) {
     if (hasContentTypes && hasPptFolder) {
       return "pptx";
     }
+    const hasWordFolder = asciiPreview.includes("word/");
+    if (hasContentTypes && hasWordFolder) {
+      return "docx";
+    }
     return "zip";
   }
 
@@ -198,7 +203,7 @@ function validatePresentationUpload(file, config = {}) {
 function validateSupportingUpload(file, config = {}) {
   const maxFileSizeMb = Number(config.maxSupportingFileSizeMb) || 15;
   const maxBytes = maxFileSizeMb * 1024 * 1024;
-  const allowedSupporting = ["pdf", "ppt", "pptx", "png", "jpg", "webp"];
+  const allowedSupporting = ["pdf", "docx", "ppt", "pptx", "png", "jpg", "webp"];
 
   if (!file || !Buffer.isBuffer(file.buffer) || file.buffer.length === 0) {
     return { valid: false, statusCode: 400, message: "No supporting document file was provided or file is empty." };
@@ -218,7 +223,7 @@ function validateSupportingUpload(file, config = {}) {
     return {
       valid: false,
       statusCode: 400,
-      message: "Unsupported supporting file content. Accepted types: PDF, PPT, PPTX, PNG, JPG, WEBP.",
+      message: "Unsupported supporting file content. Accepted types: PDF, DOCX, PPT, PPTX, PNG, JPG, WEBP.",
     };
   }
 
@@ -228,6 +233,54 @@ function validateSupportingUpload(file, config = {}) {
       valid: false,
       statusCode: 400,
       message: `Supporting file extension (.${ext}) does not match actual file content (.${detected}).`,
+    };
+  }
+
+  return {
+    valid: true,
+    fileType: detected,
+    mimeType: MIME_BY_TYPE[detected] || file.mimetype,
+    originalName: sanitizeDisplayFilename(file.originalname),
+    sizeBytes: file.buffer.length,
+    sha256: crypto.createHash("sha256").update(file.buffer).digest("hex"),
+  };
+}
+
+/**
+ * Validate mentor Round 2 attachment uploads (PDF or DOCX only).
+ */
+function validateMentorAttachmentUpload(file, config = {}) {
+  const maxFileSizeMb = Number(config.maxMentorFileSizeMb) || 15;
+  const maxBytes = maxFileSizeMb * 1024 * 1024;
+  const allowedMentor = ["pdf", "docx"];
+
+  if (!file || !Buffer.isBuffer(file.buffer) || file.buffer.length === 0) {
+    return { valid: false, statusCode: 400, message: "No mentor attachment file was provided or file is empty." };
+  }
+
+  if (file.buffer.length > maxBytes) {
+    return {
+      valid: false,
+      statusCode: 413,
+      message: `Mentor attachment exceeds maximum allowed size of ${maxFileSizeMb} MB.`,
+    };
+  }
+
+  const ext = getFileExtension(file.originalname);
+  const detected = detectFileSignature(file.buffer);
+  if (!allowedMentor.includes(detected)) {
+    return {
+      valid: false,
+      statusCode: 400,
+      message: "Unsupported mentor attachment type. Only genuine PDF and DOCX files are accepted.",
+    };
+  }
+
+  if (ext && ext !== detected) {
+    return {
+      valid: false,
+      statusCode: 400,
+      message: `Attachment extension (.${ext}) does not match actual file content (.${detected}).`,
     };
   }
 
@@ -426,6 +479,7 @@ module.exports = {
   detectFileSignature,
   validatePresentationUpload,
   validateSupportingUpload,
+  validateMentorAttachmentUpload,
   resolveContainedStoragePath,
   storeSubmissionFile,
   readSubmissionFileBuffer,

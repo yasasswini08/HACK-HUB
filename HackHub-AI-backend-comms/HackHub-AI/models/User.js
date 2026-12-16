@@ -273,6 +273,22 @@ const userSchema = new mongoose.Schema(
       type: Date,
     },
 
+    // Encrypted server-side GitHub OAuth repo token (AES-256-GCM, select: false).
+    // Used exclusively by authorized submission/worker flows for private repo access.
+    githubAccessTokenEncrypted: {
+      type: String,
+      select: false,
+      default: "",
+    },
+    githubTokenScope: {
+      type: String,
+      default: "",
+    },
+    githubTokenUpdatedAt: {
+      type: Date,
+      default: null,
+    },
+
     // ------------------------------------------
     // Registration Step 3: Developer Profile & Preferences
     // ------------------------------------------

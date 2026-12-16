@@ -164,6 +164,20 @@ const submissionVersionSchema = new mongoose.Schema(
       trim: true,
       default: "",
     },
+    branch: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+    repoVisibility: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+    setupInstructions: {
+      type: String,
+      default: "",
+    },
     submittedBy: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "User",

@@ -382,6 +382,10 @@ async function runBlindBenchmark({
   }, 90000);
 }
 
+async function runRound2Evaluation(payload) {
+  return await callPythonAi("/api/v1/round2-eval/evaluate", payload, 90000);
+}
+
 module.exports = {
   resolvePythonAiUrl,
   getPythonAiUrl,
@@ -399,6 +403,7 @@ module.exports = {
   analyzeCodeExecutionEvidence,
   runRound1DocumentIntelligence,
   runRound1MultiAgentEvaluation,
+  runRound2Evaluation,
   runBlindBenchmark,
   verifyEvaluationFixtures,
   verifyMultiAgentFixtures,

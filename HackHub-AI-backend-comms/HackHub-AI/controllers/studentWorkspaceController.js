@@ -10,8 +10,9 @@ const getWorkspace = async (req, res, next) => {
   try {
     const { hackathonId } = req.params;
     const studentId = req.user._id;
+    const roundNumber = req.query?.roundNumber ? Number(req.query.roundNumber) : null;
 
-    const data = await studentWorkspaceService.getWorkspaceData(hackathonId, studentId);
+    const data = await studentWorkspaceService.getWorkspaceData(hackathonId, studentId, { roundNumber });
     res.status(200).json(data.workspace || data);
   } catch (error) {
     next(error);

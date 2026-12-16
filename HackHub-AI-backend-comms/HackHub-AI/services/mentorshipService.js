@@ -14,10 +14,12 @@
 // qualification eligibility/rankings.
 // =============================================
 
+const crypto = require("crypto");
 const Hackathon = require("../models/Hackathon");
 const ReviewRound = require("../models/ReviewRound");
 const Team = require("../models/Team");
 const Submission = require("../models/Submission");
+const ExecutionJob = require("../models/ExecutionJob");
 const AIReport = require("../models/AIReport");
 const JudgeAssignment = require("../models/JudgeAssignment");
 const MentorshipSession = require("../models/MentorshipSession");
@@ -25,6 +27,12 @@ const MentorQuery = require("../models/MentorQuery");
 const MentorFeedback = require("../models/MentorFeedback");
 const Notification = require("../models/Notification");
 const AuditLog = require("../models/AuditLog");
+const {
+  validateMentorAttachmentUpload,
+  storeSubmissionFile,
+  readSubmissionFileBuffer,
+} = require("../utils/submissionFileStorage");
+const { processPresentationDocument } = require("../utils/documentProcessor");
 
 const verifyOrganizerAccess = async (hackathonId, userOrId) => {
   const hackathon = await Hackathon.findById(hackathonId);
@@ -44,10 +52,14 @@ const verifyOrganizerAccess = async (hackathonId, userOrId) => {
   return hackathon;
 };
 
-const resolveRound1 = async (hackathonId, roundId = null) => {
+const resolveRound1 = async (hackathonId, roundId = null, roundNumber = null) => {
   if (roundId) {
     const r = await ReviewRound.findOne({ _id: roundId, hackathon: hackathonId });
     if (r) return r;
+  }
+  if (roundNumber != null) {
+    const byNum = await ReviewRound.findOne({ hackathon: hackathonId, roundNumber: Number(roundNumber) });
+    if (byNum) return byNum;
   }
   const r1 = await ReviewRound.findOne({ hackathon: hackathonId, roundNumber: 1 });
   if (r1) return r1;
@@ -357,14 +369,19 @@ const removeMentorAssignment = async (hackathonId, assignmentId, user) => {
 // MENTOR WORKFLOWS (Assigned Judge in Round 1)
 // =============================================
 
-const verifyMentorForTeam = async (hackathonId, mentorUser, teamId) => {
+const verifyMentorForTeam = async (hackathonId, mentorUser, teamId, roundId = null) => {
   const uid = String(mentorUser?._id || mentorUser);
   if (mentorUser?.role === "admin") return true;
-  const assignment = await JudgeAssignment.findOne({
+  const query = {
     hackathon: hackathonId,
     judge: uid,
     team: teamId,
-  });
+    status: { $ne: "removed" },
+  };
+  if (roundId) {
+    query.$or = [{ round: roundId }, { round: null }, { round: { $exists: false } }];
+  }
+  const assignment = await JudgeAssignment.findOne(query);
   if (assignment) return assignment;
 
   // Fallback check: is organizer?
@@ -376,11 +393,24 @@ const verifyMentorForTeam = async (hackathonId, mentorUser, teamId) => {
   throw err;
 };
 
-const getMentorWorkspace = async (hackathonId, user, roundId = null) => {
-  const uid = String(user._id);
-  const round = await resolveRound1(hackathonId, roundId);
+const sanitizeMentorAttachments = (attachments = []) =>
+  (Array.isArray(attachments) ? attachments : []).map((a) => ({
+    attachmentId: a.attachmentId,
+    fileName: a.fileName,
+    fileType: a.fileType,
+    mimeType: a.mimeType,
+    sizeBytes: a.sizeBytes,
+    extractionStatus: a.extractionStatus || "completed",
+    uploadedAt: a.uploadedAt,
+    uploadedBy: a.uploadedBy,
+  }));
 
-  const assignmentFilter = { hackathon: hackathonId };
+const getMentorWorkspace = async (hackathonId, user, roundId = null, roundNumber = null) => {
+  const uid = String(user._id);
+  const round = await resolveRound1(hackathonId, roundId, roundNumber);
+  const allRounds = await ReviewRound.find({ hackathon: hackathonId }).sort({ roundNumber: 1 }).lean();
+
+  const assignmentFilter = { hackathon: hackathonId, status: { $ne: "removed" } };
   if (user.role !== "admin") {
     const hack = await Hackathon.findById(hackathonId).select("organizer");
     const isOrg = hack && String(hack.organizer) === uid;
@@ -391,7 +421,7 @@ const getMentorWorkspace = async (hackathonId, user, roundId = null) => {
   const assignments = await JudgeAssignment.find(assignmentFilter)
     .populate({
       path: "team",
-      select: "teamName teamNumber leader members problemStatement assignedProblem",
+      select: "teamName teamNumber leader members problemStatement assignedProblem currentQualifiedRound",
       populate: [
         { path: "leader", select: "name email" },
         { path: "members", select: "name email preferredDomain skills" },
@@ -400,9 +430,10 @@ const getMentorWorkspace = async (hackathonId, user, roundId = null) => {
     .lean();
 
   const teamIds = assignments.map((a) => a.team?._id).filter(Boolean);
+  const targetRoundNum = Number(round?.roundNumber || 1);
 
-  // Security isolation: mentor sees ONLY their assigned teams' submissions (never confidential unreleased scores from other teams)
-  const [submissions, sessions, queries, feedbacks] = await Promise.all([
+  // Security isolation: mentor sees ONLY their assigned teams' submissions & summaries
+  const [submissions, sessions, queries, feedbacks, execJobs, aiReports] = await Promise.all([
     Submission.find({ hackathon: hackathonId, team: { $in: teamIds } }).lean(),
     MentorshipSession.find({
       hackathon: hackathonId,
@@ -422,13 +453,64 @@ const getMentorWorkspace = async (hackathonId, user, roundId = null) => {
     MentorFeedback.find({
       hackathon: hackathonId,
       ...(user.role !== "admin" ? { mentor: uid } : {}),
+      ...(round ? { $or: [{ reviewRound: round._id }, { roundNumber: targetRoundNum }, { reviewRound: null }] } : {}),
     })
       .populate("team", "teamName teamNumber")
+      .populate("mentor", "name email")
       .sort({ createdAt: -1 })
       .lean(),
+    targetRoundNum >= 2 && teamIds.length > 0
+      ? ExecutionJob.find({
+          hackathon: hackathonId,
+          team: { $in: teamIds },
+          roundNumber: targetRoundNum,
+        })
+          .sort({ createdAt: -1 })
+          .select("-logs")
+          .lean()
+      : Promise.resolve([]),
+    targetRoundNum >= 2 && round && teamIds.length > 0
+      ? AIReport.find({
+          hackathon: hackathonId,
+          reviewRound: round._id,
+          team: { $in: teamIds },
+          status: { $in: ["completed", "partial"] },
+        })
+          .lean()
+      : Promise.resolve([]),
   ]);
 
   const subByTeam = new Map(submissions.map((s) => [String(s.team), s]));
+  const execByTeam = new Map();
+  for (const ej of execJobs || []) {
+    if (!execByTeam.has(String(ej.team))) execByTeam.set(String(ej.team), ej);
+  }
+  const aiByTeam = new Map((aiReports || []).map((r) => [String(r.team), r]));
+
+  const resolveTeamUploaderName = (teamDoc, uploadedById) => {
+    if (!uploadedById || !teamDoc) return "";
+    const targetId = String(uploadedById?._id || uploadedById);
+    const candidates = [teamDoc.leader, ...(teamDoc.members || [])].filter(Boolean);
+    for (const c of candidates) {
+      const cid = String(c?.user?._id || c?.user || c?._id || c);
+      if (cid === targetId) {
+        return c?.user?.name || c?.name || "";
+      }
+    }
+    return "";
+  };
+
+  const sanitizeMentorFileMeta = (fileMeta, teamDoc) => {
+    if (!fileMeta || !fileMeta.fileId) return null;
+    const { storedName, ...safe } = fileMeta;
+    const uploadedByName =
+      safe.uploadedByName || resolveTeamUploaderName(teamDoc, safe.uploadedBy) || "";
+    return {
+      ...safe,
+      documentVersion: safe.documentVersion || 1,
+      uploadedByName,
+    };
+  };
 
   const assignedTeams = assignments
     .filter((a) => a.team)
@@ -437,21 +519,77 @@ const getMentorWorkspace = async (hackathonId, user, roundId = null) => {
       const sub = subByTeam.get(tid) || null;
       const openQueries = queries.filter((q) => String(q.team?._id || q.team) === tid && q.status === "open").length;
       const teamFeedbacks = feedbacks.filter((f) => String(f.team?._id || f.team) === tid);
+
+      const roundEntry =
+        sub?.roundSubmissions?.find(
+          (rs) =>
+            Number(rs.roundNumber) === targetRoundNum ||
+            (round && String(rs.round) === String(round._id))
+        ) || (targetRoundNum === 1 ? sub : null);
+
+      const rawPres =
+        (roundEntry?.presentationFile?.fileId ? roundEntry.presentationFile : null) ||
+        (targetRoundNum === 1 && sub?.presentationFile?.fileId ? sub.presentationFile : null);
+      const rawSupporting =
+        Array.isArray(roundEntry?.supportingDocuments) && roundEntry.supportingDocuments.length > 0
+          ? roundEntry.supportingDocuments
+          : (targetRoundNum === 1 ? sub?.supportingDocuments || [] : []);
+
+      const latestExec = execByTeam.get(tid) || null;
+      const teamAiRep = aiByTeam.get(tid) || null;
+
       return {
         assignmentId: String(a._id),
         roleMode: a.roleMode || "mentor",
         team: a.team,
-        submission: sub
+        submission: sub && roundEntry
           ? {
               _id: String(sub._id),
-              title: sub.title,
-              description: sub.description,
-              status: sub.status,
-              submittedAt: sub.submittedAt,
-              presentationFile: sub.presentationFile || null,
+              title: roundEntry?.title || sub.title,
+              description: roundEntry?.description || sub.description,
+              githubLink: roundEntry?.githubLink || (targetRoundNum === 1 ? sub.githubLink : "") || "",
+              branch: roundEntry?.branch || "",
+              commitSha: roundEntry?.commitSha || "",
+              demoLink: roundEntry?.demoLink || (targetRoundNum === 1 ? sub.demoLink : "") || "",
+              setupInstructions: roundEntry?.setupInstructions || "",
+              envDocs: roundEntry?.envDocs || "",
+              repoVisibility: roundEntry?.repoVisibility || "",
+              status: roundEntry?.status || sub.status,
+              version: roundEntry?.version || sub.version || 1,
+              roundNumber: roundEntry?.roundNumber || targetRoundNum,
+              submittedAt: roundEntry?.submittedAt || sub.submittedAt,
+              problemStatementText: roundEntry?.problemStatementText || sub.problemStatementText || "",
+              proposedSolution: roundEntry?.proposedSolution || sub.proposedSolution || "",
+              presentationFile: sanitizeMentorFileMeta(rawPres, a.team),
+              supportingDocuments: rawSupporting
+                .map((d) => sanitizeMentorFileMeta(d, a.team))
+                .filter(Boolean),
+              externalReferences: roundEntry?.externalReferences || sub.externalReferences || [],
             }
           : null,
-        aiReport: null,
+        executionSummary: latestExec
+          ? {
+              jobId: latestExec.jobId,
+              status: latestExec.status,
+              sourceRevision: latestExec.sourceRevision,
+              detectedRuntime: latestExec.detectedRuntime,
+              buildStatus: latestExec.buildResult?.status || "pending",
+              testStatus: latestExec.testResult?.status || "pending",
+              runtimeStatus: latestExec.runtimeResult?.status || "pending",
+            }
+          : null,
+        aiReport: teamAiRep
+          ? {
+              _id: String(teamAiRep._id),
+              status: teamAiRep.status,
+              totalScore: teamAiRep.totalScore,
+              recommendation: teamAiRep.recommendation,
+              evaluationCompleteness: teamAiRep.evaluationCompleteness || "",
+              overallFeedback: teamAiRep.overallFeedback || "",
+              criterionScores: teamAiRep.criterionScores || [],
+              round2Report: teamAiRep.round2Report || null,
+            }
+          : null,
         openQueries,
         feedbackCount: teamFeedbacks.length,
         latestFeedbackAt: teamFeedbacks[0]?.createdAt || null,
@@ -460,12 +598,24 @@ const getMentorWorkspace = async (hackathonId, user, roundId = null) => {
 
   return {
     round,
+    availableRounds: allRounds.map((r) => ({
+      _id: String(r._id),
+      roundNumber: r.roundNumber,
+      title: r.title,
+      status: r.status,
+    })),
+    canScore: false,
     assignedTeams,
     sessions,
     queries,
-    feedbacks,
+    feedbacks: feedbacks.map((f) => ({
+      ...f,
+      attachments: sanitizeMentorAttachments(f.attachments),
+    })),
     nonScoringNotice:
-      "Round 1 Mentorship Guidance Only: Mentor feedback, sessions, and Q&A are strictly isolated from AI scores and qualification cutoffs.",
+      targetRoundNum === 1
+        ? "Round 1 Mentorship Guidance Only: Mentor feedback, sessions, and Q&A are strictly isolated from AI scores and qualification cutoffs."
+        : `Round ${targetRoundNum} Mentorship Observations Only: Mentor feedback and PDF/DOCX notes provide attributed technical context to Round ${targetRoundNum} evaluation without scoring or qualification authority.`,
   };
 };
 
@@ -583,14 +733,132 @@ const replyToMentorQuery = async (queryId, user, { response, status = "answered"
   return queryDoc;
 };
 
-const recordMentorFeedback = async (hackathonId, teamId, user, payload) => {
-  await verifyMentorForTeam(hackathonId, user, teamId);
-  const round = await resolveRound1(hackathonId, payload.roundId);
+const uploadMentorFeedbackAttachment = async (hackathonId, teamId, user, file, options = {}) => {
+  const round = await resolveRound1(hackathonId, options.roundId, options.roundNumber);
+  await verifyMentorForTeam(hackathonId, user, teamId, round?._id || null);
+
+  const validation = validateMentorAttachmentUpload(file);
+  if (!validation.valid) {
+    const err = new Error(validation.message);
+    err.statusCode = validation.statusCode || 400;
+    throw err;
+  }
+
+  const stored = await storeSubmissionFile(
+    String(hackathonId),
+    String(teamId),
+    validation.fileType,
+    file.buffer,
+    `MENTOR_${crypto.randomBytes(6).toString("hex")}`
+  );
+
+  const extraction = await processPresentationDocument(validation.fileType, file.buffer).catch((exErr) => ({
+    status: "failed",
+    extractedText: "",
+    errors: [exErr.message],
+  }));
+
+  const attachmentRecord = {
+    attachmentId: stored.fileId,
+    fileName: validation.originalName,
+    fileType: validation.fileType,
+    mimeType: validation.mimeType,
+    sizeBytes: validation.sizeBytes,
+    storageKey: stored.storedName,
+    extractedText: extraction?.extractedText || "",
+    extractionStatus: extraction?.status === "failed" ? "failed" : "completed",
+    uploadedBy: user._id,
+    uploadedAt: new Date(),
+  };
+
+  if (options.feedbackId) {
+    const fbDoc = await MentorFeedback.findOne({ _id: options.feedbackId, hackathon: hackathonId, team: teamId });
+    if (fbDoc) {
+      fbDoc.attachments.push(attachmentRecord);
+      await fbDoc.save();
+    }
+  }
+
+  return {
+    attachment: sanitizeMentorAttachments([attachmentRecord])[0],
+    _internalRecord: attachmentRecord,
+  };
+};
+
+const getMentorAttachmentBuffer = async (feedbackId, attachmentId, user) => {
+  const fb = await MentorFeedback.findById(feedbackId).populate("team", "leader members").lean();
+  if (!fb) {
+    const err = new Error("Mentor feedback record not found.");
+    err.statusCode = 404;
+    throw err;
+  }
+
+  const uid = String(user._id);
+  const role = user.role;
+  let authorized = role === "admin";
+  if (!authorized && role === "organizer") {
+    const hack = await Hackathon.findById(fb.hackathon).select("organizer").lean();
+    authorized = Boolean(hack && String(hack.organizer) === uid);
+  }
+  if (!authorized && (role === "judge" || role === "mentor")) {
+    authorized = String(fb.mentor) === uid || Boolean(await JudgeAssignment.exists({ hackathon: fb.hackathon, team: fb.team._id || fb.team, judge: uid }));
+  }
+  if (!authorized && role === "student") {
+    const memberIds = getTeamMemberUserIds(fb.team);
+    authorized = memberIds.includes(uid) && fb.isSharedWithTeam !== false;
+  }
+
+  if (!authorized) {
+    const err = new Error("Forbidden: not authorized to access this mentor observation attachment.");
+    err.statusCode = 403;
+    throw err;
+  }
+
+  const att = (fb.attachments || []).find((a) => String(a.attachmentId) === String(attachmentId));
+  if (!att || !att.storageKey) {
+    const err = new Error("Attachment file not found.");
+    err.statusCode = 404;
+    throw err;
+  }
+
+  const buffer = await readSubmissionFileBuffer(String(fb.hackathon), String(fb.team._id || fb.team), att.storageKey);
+  return {
+    buffer,
+    fileName: att.fileName || `mentor_note.${att.fileType || "pdf"}`,
+    mimeType: att.mimeType || "application/octet-stream",
+    fileType: att.fileType,
+  };
+};
+
+const recordMentorFeedback = async (hackathonId, teamId, user, payload, uploadedFile = null) => {
+  const round = await resolveRound1(hackathonId, payload.roundId, payload.roundNumber);
+  await verifyMentorForTeam(hackathonId, user, teamId, round?._id || null);
+
   const team = await Team.findOne({ _id: teamId, hackathon: hackathonId });
   if (!team) {
     const err = new Error("Team not found.");
     err.statusCode = 404;
     throw err;
+  }
+
+  const sub = await Submission.findOne({ hackathon: hackathonId, team: teamId }).lean();
+  const targetRoundNum = Number(round?.roundNumber || payload.roundNumber || 1);
+  const roundSub = (sub?.roundSubmissions || []).find((rs) => Number(rs.roundNumber) === targetRoundNum);
+
+  const attachments = [];
+  if (uploadedFile && Buffer.isBuffer(uploadedFile.buffer)) {
+    const up = await uploadMentorFeedbackAttachment(hackathonId, teamId, user, uploadedFile, {
+      roundId: round?._id || payload.roundId,
+      roundNumber: targetRoundNum,
+    });
+    if (up?._internalRecord) attachments.push(up._internalRecord);
+  }
+  if (Array.isArray(payload.attachments)) {
+    for (const att of payload.attachments) {
+      if (att && att.attachmentId && att.storageKey) {
+        attachments.push(att);
+      }
+    }
   }
 
   const actions = Array.isArray(payload.followUpActions)
@@ -604,32 +872,57 @@ const recordMentorFeedback = async (hackathonId, teamId, user, payload) => {
   const fb = await MentorFeedback.create({
     hackathon: hackathonId,
     reviewRound: round?._id || null,
+    roundNumber: targetRoundNum,
     team: teamId,
     mentor: user._id,
+    submissionId: sub?._id || null,
+    submissionVersion: roundSub?.version || sub?.version || null,
+    targetCommitSha: String(payload.targetCommitSha || roundSub?.commitSha || ""),
+    category: ["observation", "concern", "architecture", "suggestion", "general"].includes(payload.category)
+      ? payload.category
+      : "general",
     strengthsObserved: Array.isArray(payload.strengthsObserved) ? payload.strengthsObserved.filter(Boolean) : [],
     technicalSuggestions: Array.isArray(payload.technicalSuggestions) ? payload.technicalSuggestions.filter(Boolean) : [],
     improvementRecommendations: Array.isArray(payload.improvementRecommendations) ? payload.improvementRecommendations.filter(Boolean) : [],
+    concernsRaised: Array.isArray(payload.concernsRaised) ? payload.concernsRaised.filter(Boolean) : [],
     architectureSuggestions: String(payload.architectureSuggestions || ""),
     technologyRecommendations: Array.isArray(payload.technologyRecommendations) ? payload.technologyRecommendations.filter(Boolean) : [],
     followUpActions: actions,
     overallGuidanceNote: String(payload.overallGuidanceNote || ""),
+    isSharedWithTeam: payload.isSharedWithTeam !== undefined ? Boolean(payload.isSharedWithTeam) : true,
+    observationAttribution: {
+      authorRole: "mentor",
+      authorUserId: user._id,
+      authorName: user.name || "Assigned Mentor",
+      nonScoring: true,
+      attributionLabel: "Mentor Observation",
+    },
+    attachments,
   });
 
-  await notifyUsers(getTeamMemberUserIds(team), {
-    hackathonId,
-    type: "mentor_feedback_posted",
-    title: "New Round 1 Mentor Guidance Available",
-    body: `Your Round 1 mentor shared technical suggestions and ${actions.length} follow-up item(s). Note: mentorship guidance does not affect AI scores.`,
-    actionUrl: `/student/hackathons/${hackathonId}/team`,
-  });
+  if (fb.isSharedWithTeam) {
+    await notifyUsers(getTeamMemberUserIds(team), {
+      hackathonId,
+      type: "mentor_feedback_posted",
+      title: `New Round ${targetRoundNum} Mentor Guidance Available`,
+      body: `Your Round ${targetRoundNum} mentor shared technical observations and ${actions.length} follow-up item(s). Note: mentorship guidance does not affect scores.`,
+      actionUrl: `/student/hackathons/${hackathonId}/team`,
+    });
+  }
 
   await logAudit(hackathonId, round?._id || null, user._id, "MENTOR_FEEDBACK_RECORDED", {
     feedbackId: fb._id,
+    roundNumber: targetRoundNum,
     teamId,
     followUpCount: actions.length,
+    attachmentsCount: attachments.length,
   });
 
-  return await MentorFeedback.findById(fb._id).populate("mentor", "name email").populate("team", "teamName");
+  const saved = await MentorFeedback.findById(fb._id).populate("mentor", "name email").populate("team", "teamName").lean();
+  if (saved) {
+    saved.attachments = sanitizeMentorAttachments(saved.attachments);
+  }
+  return saved;
 };
 
 // =============================================
@@ -650,14 +943,15 @@ const verifyStudentTeam = async (hackathonId, userId) => {
   return team;
 };
 
-const getStudentMentorshipDashboard = async (hackathonId, user) => {
+const getStudentMentorshipDashboard = async (hackathonId, user, options = {}) => {
   const team = await verifyStudentTeam(hackathonId, user._id);
-  const round = await resolveRound1(hackathonId, null);
+  const round = await resolveRound1(hackathonId, options.roundId, options.roundNumber);
 
   const [assignment, sessions, queries, feedbacks] = await Promise.all([
     JudgeAssignment.findOne({
       hackathon: hackathonId,
       team: team._id,
+      status: { $ne: "removed" },
       ...(round ? { round: round._id } : {}),
     })
       .populate("judge", "name email")
@@ -671,7 +965,11 @@ const getStudentMentorshipDashboard = async (hackathonId, user) => {
       .populate("askedBy", "name")
       .sort({ createdAt: -1 })
       .lean(),
-    MentorFeedback.find({ hackathon: hackathonId, team: team._id })
+    MentorFeedback.find({
+      hackathon: hackathonId,
+      team: team._id,
+      isSharedWithTeam: { $ne: false },
+    })
       .populate("mentor", "name email")
       .sort({ createdAt: -1 })
       .lean(),
@@ -691,9 +989,12 @@ const getStudentMentorshipDashboard = async (hackathonId, user) => {
       : null,
     sessions,
     queries,
-    feedbacks,
+    feedbacks: feedbacks.map((f) => ({
+      ...f,
+      attachments: sanitizeMentorAttachments(f.attachments),
+    })),
     nonScoringNotice:
-      "Mentorship participation is guidance only and never changes your AI evaluation scores or Round 1 qualification eligibility.",
+      "Mentorship participation is guidance only and never changes your AI evaluation scores or qualification eligibility.",
   };
 };
 
@@ -943,6 +1244,8 @@ module.exports = {
   updateMentorshipSession,
   replyToMentorQuery,
   recordMentorFeedback,
+  uploadMentorFeedbackAttachment,
+  getMentorAttachmentBuffer,
   getStudentMentorshipDashboard,
   submitMentorQuery,
   updateFollowUpActionProgress,

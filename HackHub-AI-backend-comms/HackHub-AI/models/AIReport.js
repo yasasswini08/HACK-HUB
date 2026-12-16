@@ -88,8 +88,23 @@ const criterionScoreSchema = new mongoose.Schema(
     // ------------------------------------------
     score: {
       type: Number,
-      required: [true, "Score is required"],
+      required: false,
+      default: null,
       min: [0, "Score cannot be negative"],
+    },
+    verified: {
+      type: Boolean,
+      default: true,
+    },
+    evaluationBasis: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+    evidenceSource: {
+      type: String,
+      trim: true,
+      default: "ai_agent",
     },
 
     // ------------------------------------------
@@ -334,13 +349,14 @@ const aiReportSchema = new mongoose.Schema(
     // ------------------------------------------
     recommendation: {
       type: String,
-      enum: ["advance", "hold", "eliminate", "needs_manual_review", "reject"],
+      enum: ["advance", "hold", "eliminate", "needs_manual_review", "partial_review", "reject"],
       default: "needs_manual_review",
       set: (v) => {
         if (!v) return "needs_manual_review";
         const lower = String(v).toLowerCase().trim();
         if (lower === "reject" || lower === "fail" || lower === "at_risk") return "eliminate";
         if (lower === "needs_improvement") return "hold";
+        if (lower === "needs_review") return "needs_manual_review";
         return lower;
       },
     },
@@ -398,7 +414,7 @@ const aiReportSchema = new mongoose.Schema(
     // ------------------------------------------
     status: {
       type: String,
-      enum: ["pending", "completed", "failed"],
+      enum: ["pending", "completed", "partial", "failed"],
       default: "pending",
     },
 
@@ -720,6 +736,60 @@ const aiReportSchema = new mongoose.Schema(
     technicalConcerns: {
       type: [String],
       default: [],
+    },
+    roundNumber: {
+      type: Number,
+      default: 1,
+    },
+    executionJob: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "ExecutionJob",
+      default: null,
+    },
+    repositoryMetadata: {
+      type: mongoose.Schema.Types.Mixed,
+      default: null,
+    },
+    executionSummary: {
+      type: mongoose.Schema.Types.Mixed,
+      default: null,
+    },
+    repoIntelligence: {
+      type: mongoose.Schema.Types.Mixed,
+      default: null,
+    },
+    round2Report: {
+      type: mongoose.Schema.Types.Mixed,
+      default: null,
+    },
+    evaluationCompleteness: {
+      type: String,
+      enum: ["full", "partial_unverified_execution", "insufficient_evidence", ""],
+      default: "",
+    },
+    scoredMax: {
+      type: Number,
+      default: null,
+    },
+    unverifiedMax: {
+      type: Number,
+      default: 0,
+    },
+    verifiedCoveragePct: {
+      type: Number,
+      default: 100,
+    },
+    claimedVsImplementedMatrix: {
+      type: mongoose.Schema.Types.Mixed,
+      default: [],
+    },
+    mentorFeedbackUsed: {
+      type: mongoose.Schema.Types.Mixed,
+      default: null,
+    },
+    sourceAttributionSummary: {
+      type: mongoose.Schema.Types.Mixed,
+      default: null,
     },
 
     // ------------------------------------------

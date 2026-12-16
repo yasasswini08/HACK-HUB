@@ -5,8 +5,9 @@ const fs = require("fs").promises;
 const path = require("path");
 const { spawn } = require("child_process");
 const BaseAdapter = require("./BaseAdapter");
-const { runCommand } = require("../security/processManager");
+const { runCommand, attachStreamLogging } = require("../security/processManager");
 const { getSanitizedEnv } = require("../security/envSanitizer");
+const { runNodeInstall, parseNodeTestMetrics } = require("./nodePackageHelper");
 
 class NextJsAdapter extends BaseAdapter {
   constructor() {
@@ -31,27 +32,11 @@ class NextJsAdapter extends BaseAdapter {
   }
 
   async install(projectDir, options = {}) {
-    const { onLog, jobId } = options;
-    if (onLog) onLog({ level: "info", stage: "INSTALLING_DEPENDENCIES", message: "Running: npm install --ignore-scripts --no-audit" });
-
-    const res = await runCommand("npm", ["install", "--ignore-scripts", "--no-audit", "--no-fund"], {
-      cwd: projectDir,
-      timeoutMs: 120000,
-      jobId,
-      onLog,
-      stage: "INSTALLING_DEPENDENCIES",
-    });
-
-    return {
-      exitCode: res.exitCode,
-      durationMs: res.durationMs,
-      output: res.stdout || res.stderr,
-      errors: res.exitCode !== 0 ? [res.stderr || "npm install failed"] : [],
-    };
+    return await runNodeInstall(projectDir, options);
   }
 
   async build(projectDir, options = {}) {
-    const { onLog, jobId } = options;
+    const { onLog, jobId, sandboxEnv = {} } = options;
     if (onLog) onLog({ level: "info", stage: "BUILDING", message: "Running: npx next build" });
 
     const res = await runCommand("npx", ["next", "build"], {
@@ -60,6 +45,7 @@ class NextJsAdapter extends BaseAdapter {
       jobId,
       onLog,
       stage: "BUILDING",
+      env: sandboxEnv,
     });
 
     const isSuccess = res.exitCode === 0;
@@ -69,13 +55,13 @@ class NextJsAdapter extends BaseAdapter {
       durationMs: res.durationMs,
       exitCode: res.exitCode,
       outputSummary: isSuccess ? "Next.js build succeeded." : "Next.js build failed.",
-      errors: isSuccess ? [] : [res.stderr || "Next.js build failed"],
+      errors: isSuccess ? [] : [res.stderr || res.stdout || "Next.js build failed"],
       warnings: [],
     };
   }
 
   async test(projectDir, options = {}) {
-    const { onLog, jobId } = options;
+    const { onLog, jobId, sandboxEnv = {} } = options;
     try {
       const pkg = JSON.parse(await fs.readFile(path.join(projectDir, "package.json"), "utf-8"));
       if (!pkg.scripts || !pkg.scripts.test || pkg.scripts.test.includes("no test specified")) {
@@ -100,19 +86,14 @@ class NextJsAdapter extends BaseAdapter {
         jobId,
         onLog,
         stage: "RUNNING_TESTS",
+        env: sandboxEnv,
       });
 
+      const parsed = parseNodeTestMetrics(`${res.stdout}\n${res.stderr}`, res.exitCode, "jest/playwright");
       return {
-        status: res.exitCode === 0 ? "passed" : "failed",
-        framework: "jest/playwright",
+        ...parsed,
         command: "npm test",
-        totalTests: res.exitCode === 0 ? 1 : 0,
-        passedTests: res.exitCode === 0 ? 1 : 0,
-        failedTests: res.exitCode === 0 ? 0 : 1,
-        skippedTests: 0,
         durationMs: res.durationMs,
-        exitCode: res.exitCode,
-        failures: res.exitCode !== 0 ? [{ name: "Next.js Test Suite", message: res.stderr.slice(0, 500), location: "test" }] : [],
       };
     } catch (e) {
       return { status: "no_tests_found", framework: "none", command: "", totalTests: 0, passedTests: 0, failedTests: 0, skippedTests: 0, durationMs: 0, exitCode: 0, failures: [] };
@@ -120,8 +101,8 @@ class NextJsAdapter extends BaseAdapter {
   }
 
   async start(projectDir, port, options = {}) {
-    const { onLog } = options;
-    const sanitizedEnv = getSanitizedEnv({ PORT: port });
+    const { onLog, jobId, sandboxEnv = {} } = options;
+    const sanitizedEnv = getSanitizedEnv({ ...sandboxEnv, PORT: port });
 
     const child = spawn("npx", ["next", "start", "-p", String(port)], {
       cwd: projectDir,
@@ -129,6 +110,7 @@ class NextJsAdapter extends BaseAdapter {
       detached: process.platform !== "win32",
       stdio: ["ignore", "pipe", "pipe"],
     });
+    attachStreamLogging(child, { jobId, stage: "STARTING_APPLICATION", onLog });
 
     if (onLog) onLog({ level: "info", stage: "STARTING_APPLICATION", message: `Started Next.js app (PID: ${child.pid}) on port ${port}` });
 

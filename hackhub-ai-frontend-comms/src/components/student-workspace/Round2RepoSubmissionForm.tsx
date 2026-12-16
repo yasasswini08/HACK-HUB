@@ -1,0 +1,759 @@
+import { useEffect, useState } from "react";
+import {
+  GitBranch,
+  Globe,
+  ShieldCheck,
+  ShieldAlert,
+  Lock,
+  CheckCircle2,
+  AlertTriangle,
+  Loader2,
+  Save,
+  Send,
+  Link2,
+  KeyRound,
+  FileCode2,
+  Unlink,
+  ExternalLink,
+  Terminal,
+  Presentation,
+  Video,
+  Info,
+} from "lucide-react";
+import { Button } from "@/components/ui/Button";
+import { Badge } from "@/components/ui/Badge";
+import { Input } from "@/components/ui/Input";
+import { Textarea } from "@/components/ui/Textarea";
+import { Label } from "@/components/ui/Label";
+import {
+  githubRepoApi,
+  type RepoValidationResult,
+  type RepoAccessStatus,
+} from "@/api/githubRepo";
+import { useToast } from "@/hooks/useToast";
+import { cn } from "@/lib/utils";
+import type { ReviewRound } from "@/types";
+
+export interface Round2FormState {
+  title: string;
+  description: string;
+  githubLink: string;
+  branch: string;
+  commitSha: string;
+  demoLink: string;
+  presentationLink: string;
+  videoLink: string;
+  techStack: string;
+  setupInstructions: string;
+  envDocs: string;
+}
+
+interface Round2RepoSubmissionFormProps {
+  hackathonId: string;
+  roundNumber: number;
+  selectedRound?: ReviewRound | null;
+  roundSub: any | null;
+  team: any | null;
+  form: Round2FormState;
+  onChangeForm: (patch: Partial<Round2FormState>) => void;
+  isLeader: boolean;
+  leaderName: string;
+  isLocked: boolean;
+  isInputDisabled: boolean;
+  effectiveLockReason: string;
+  isSaving: boolean;
+  isSubmitting: boolean;
+  onSaveDraft: () => void;
+  onOpenConfirmSubmit: () => void;
+}
+
+export function Round2RepoSubmissionForm({
+  hackathonId,
+  roundNumber,
+  selectedRound,
+  roundSub,
+  team,
+  form,
+  onChangeForm,
+  isLeader,
+  leaderName,
+  isLocked,
+  isInputDisabled,
+  effectiveLockReason,
+  isSaving,
+  isSubmitting,
+  onSaveDraft,
+  onOpenConfirmSubmit,
+}: Round2RepoSubmissionFormProps) {
+  const { toast } = useToast();
+
+  const [repoAccess, setRepoAccess] = useState<RepoAccessStatus | null>(null);
+  const [accessLoading, setAccessLoading] = useState(false);
+  const [oauthConnecting, setOauthConnecting] = useState(false);
+  const [oauthDisconnecting, setOauthDisconnecting] = useState(false);
+
+  const [validating, setValidating] = useState(false);
+  const [validationResult, setValidationResult] = useState<RepoValidationResult | null>(null);
+  const [validationError, setValidationError] = useState<string>("");
+
+  const currentQualifiedRound = Number(team?.currentQualifiedRound || 1);
+  const teamStatus = String(team?.status || "").toLowerCase();
+  const isEliminated = teamStatus === "eliminated" || teamStatus === "disqualified";
+  const isQualified = !isEliminated && currentQualifiedRound >= roundNumber;
+
+  const isImmutable = Boolean(
+    roundSub?.isImmutable || (roundSub?.status === "submitted" && isLocked)
+  );
+  const disableFields = isInputDisabled || !isQualified || isImmutable;
+
+  const loadRepoAccessStatus = async () => {
+    setAccessLoading(true);
+    try {
+      const status = await githubRepoApi.getRepoAccessStatus();
+      setRepoAccess(status);
+    } catch {
+      // Non-fatal: user may not have GitHub connected yet
+    } finally {
+      setAccessLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadRepoAccessStatus();
+  }, []);
+
+  // Reset inline validation preview when switching rounds
+  useEffect(() => {
+    setValidationResult(null);
+    setValidationError("");
+  }, [roundNumber]);
+
+  const handleValidateRepo = async () => {
+    const url = form.githubLink.trim();
+    if (!url) {
+      setValidationError("Please enter a GitHub repository URL first.");
+      return;
+    }
+    setValidating(true);
+    setValidationError("");
+    try {
+      const res = await githubRepoApi.validateRepo({
+        githubUrl: url,
+        branch: form.branch.trim() || undefined,
+        commitSha: form.commitSha.trim() || undefined,
+        hackathonId,
+      });
+      if (res.validation) {
+        setValidationResult(res.validation);
+        onChangeForm({
+          githubLink: res.validation.canonicalUrl || url,
+          branch: res.validation.resolvedBranch || res.validation.defaultBranch || form.branch,
+          commitSha: res.validation.commitSha || form.commitSha,
+        });
+        toast(
+          `Verified ${res.validation.fullName} @ ${(res.validation.commitSha || "").slice(0, 7) || "HEAD"}`,
+          "success"
+        );
+      }
+    } catch (err: any) {
+      const msg =
+        err?.response?.data?.message ||
+        err?.message ||
+        "Repository validation failed. Verify the URL and access permissions.";
+      setValidationResult(null);
+      setValidationError(msg);
+      toast(msg, "error");
+    } finally {
+      setValidating(false);
+    }
+  };
+
+  const handleConnectGithubOAuth = async () => {
+    setOauthConnecting(true);
+    try {
+      const res = await githubRepoApi.getRepoAccessUrl(window.location.href);
+      if (res.authorizationUrl && res.isLiveConfigured) {
+        window.location.href = res.authorizationUrl;
+      } else {
+        toast(
+          res.error ||
+            "GitHub OAuth private repo access is not configured on this server yet. You can still submit public repositories.",
+          "info"
+        );
+      }
+    } catch (err: any) {
+      toast(
+        err?.response?.data?.message || err?.message || "Failed to initiate GitHub OAuth",
+        "error"
+      );
+    } finally {
+      setOauthConnecting(false);
+    }
+  };
+
+  const handleDisconnectGithubOAuth = async () => {
+    setOauthDisconnecting(true);
+    try {
+      await githubRepoApi.revokeRepoAccess();
+      await loadRepoAccessStatus();
+      toast("GitHub private repository access disconnected.", "success");
+    } catch (err: any) {
+      toast(
+        err?.response?.data?.message || err?.message || "Failed to disconnect GitHub access",
+        "error"
+      );
+    } finally {
+      setOauthDisconnecting(false);
+    }
+  };
+
+  const persistedVerified = Boolean(roundSub?.repoVerified);
+  const persistedCommit = roundSub?.commitSha || "";
+  const persistedBranch = roundSub?.branch || "";
+  const persistedFiles: string[] = Array.isArray(roundSub?.detectedProjectFiles)
+    ? roundSub.detectedProjectFiles
+    : [];
+  const githubRequired = selectedRound?.submissionRequirements?.github !== false;
+
+  return (
+    <div className="space-y-5">
+      {/* Qualification Gate Banner */}
+      {!isQualified && (
+        <div className="rounded-xl border-2 border-rose-400 bg-rose-50 p-4 text-xs text-rose-900 flex items-start gap-3 shadow-[2px_2px_0_#FB7185]">
+          <ShieldAlert className="h-5 w-5 text-rose-600 shrink-0 mt-0.5" />
+          <div>
+            <p className="font-extrabold text-sm">
+              {isEliminated
+                ? `Team ${teamStatus === "disqualified" ? "Disqualified" : "Eliminated"}`
+                : `Round ${roundNumber} Requires Round ${roundNumber - 1} Qualification`}
+            </p>
+            <p className="mt-0.5 leading-relaxed">
+              {isEliminated
+                ? "Your team is no longer eligible to submit deliverables for this round."
+                : `Only teams qualified from Round ${roundNumber - 1} can submit a GitHub repository for Round ${roundNumber}. Your team is currently qualified up to Round ${currentQualifiedRound}.`}
+            </p>
+          </div>
+        </div>
+      )}
+
+      {/* Immutability / Provenance Banner for Submitted or Locked Repos */}
+      {roundSub && (roundSub.githubLink || roundSub.submittedAt) && (
+        <div className="rounded-xl border-2 border-[var(--hackhub-ink)] bg-[#FFF8E7] p-4 text-xs space-y-2.5 shadow-[2px_2px_0_var(--hackhub-ink)]">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <GitBranch className="h-4 w-4 text-[#FF6534]" />
+              <span className="font-extrabold text-[var(--hackhub-ink)]">
+                Submitted Repository Provenance
+              </span>
+              {roundSub.version && (
+                <Badge tone="muted" className="text-[10px] font-mono">
+                  v{roundSub.version}
+                </Badge>
+              )}
+              {isImmutable && (
+                <Badge tone="warning" className="text-[10px] inline-flex items-center gap-1">
+                  <Lock className="h-2.5 w-2.5" /> Frozen
+                </Badge>
+              )}
+            </div>
+            {persistedVerified && (
+              <Badge tone="success" className="text-[10px] inline-flex items-center gap-1">
+                <CheckCircle2 className="h-3 w-3" /> Verified
+              </Badge>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px]">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span className="font-bold text-slate-600 shrink-0">Repo:</span>
+              {roundSub.githubLink ? (
+                <a
+                  href={roundSub.githubLink}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="font-mono text-[#0284C7] hover:underline truncate inline-flex items-center gap-1"
+                >
+                  {roundSub.repoOwner && roundSub.repoName
+                    ? `${roundSub.repoOwner}/${roundSub.repoName}`
+                    : roundSub.githubLink}
+                  <ExternalLink className="h-3 w-3 shrink-0" />
+                </a>
+              ) : (
+                <span className="text-slate-400">Not set</span>
+              )}
+            </div>
+            <div>
+              <span className="font-bold text-slate-600">Visibility: </span>
+              <span className="capitalize font-semibold text-slate-800">
+                {roundSub.repoVisibility || "Unknown"}
+              </span>
+              {roundSub.repoAccessMethod && roundSub.repoAccessMethod !== "unverified" && (
+                <span className="text-slate-500"> ({roundSub.repoAccessMethod})</span>
+              )}
+            </div>
+            <div>
+              <span className="font-bold text-slate-600">Branch: </span>
+              <span className="font-mono font-semibold text-slate-800">
+                {persistedBranch || "default"}
+              </span>
+            </div>
+            <div className="min-w-0">
+              <span className="font-bold text-slate-600">Commit SHA: </span>
+              <span className="font-mono font-semibold text-slate-800 break-all">
+                {persistedCommit ? persistedCommit.slice(0, 12) : "Not pinned"}
+              </span>
+            </div>
+            {roundSub.submittedAt && (
+              <div className="sm:col-span-2">
+                <span className="font-bold text-slate-600">Submitted At: </span>
+                <span className="text-slate-700">
+                  {new Date(roundSub.submittedAt).toLocaleString()}
+                </span>
+              </div>
+            )}
+          </div>
+
+          {persistedFiles.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5 pt-1">
+              <span className="text-[10px] font-bold text-slate-500 uppercase mr-1">
+                Detected Files:
+              </span>
+              {persistedFiles.slice(0, 8).map((f) => (
+                <span
+                  key={f}
+                  className="px-2 py-0.5 rounded-md bg-white border border-slate-300 font-mono text-[10px] text-slate-700"
+                >
+                  {f}
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Private Repository GitHub OAuth Access (NO PAT input fields) */}
+      <div className="rounded-xl border-2 border-slate-200 bg-slate-50/90 p-3.5 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="flex items-start gap-2.5 min-w-0">
+          <KeyRound className="h-4 w-4 text-slate-700 shrink-0 mt-0.5" />
+          <div>
+            <p className="font-bold text-[var(--hackhub-ink)]">
+              Private Repository Access (GitHub OAuth)
+            </p>
+            {accessLoading ? (
+              <p className="text-[11px] text-slate-500">Checking GitHub authorization status...</p>
+            ) : repoAccess?.hasPrivateRepoAccess ? (
+              <p className="text-[11px] text-emerald-700 font-medium">
+                Connected as <strong>@{repoAccess.githubUsername}</strong> with encrypted OAuth{" "}
+                <code className="bg-emerald-100 px-1 rounded">repo</code> scope. Used only to clone
+                &amp; inspect your submission inside the isolated runner.
+              </p>
+            ) : (
+              <p className="text-[11px] text-slate-600">
+                Public repos require no login. For private repositories, authorize via GitHub OAuth
+                — never paste Personal Access Tokens into form fields.
+              </p>
+            )}
+          </div>
+        </div>
+        {isLeader && (
+          <div className="shrink-0">
+            {repoAccess?.hasPrivateRepoAccess ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={oauthDisconnecting}
+                onClick={handleDisconnectGithubOAuth}
+                className="border-2 border-slate-400 bg-white text-slate-700 hover:bg-slate-100 rounded-full text-xs font-bold flex items-center gap-1.5"
+              >
+                {oauthDisconnecting ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Unlink className="h-3.5 w-3.5" />
+                )}
+                Disconnect
+              </Button>
+            ) : (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={oauthConnecting || disableFields}
+                onClick={handleConnectGithubOAuth}
+                className="border-2 border-[var(--hackhub-ink)] bg-white text-[var(--hackhub-ink)] hover:bg-slate-100 rounded-full text-xs font-bold shadow-[1px_1px_0_var(--hackhub-ink)] flex items-center gap-1.5"
+              >
+                {oauthConnecting ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Link2 className="h-3.5 w-3.5" />
+                )}
+                Connect GitHub OAuth
+              </Button>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Project Title */}
+      <div>
+        <Label
+          htmlFor="r2-title"
+          className="font-bold text-[11px] uppercase tracking-wider text-[var(--hackhub-ink)]"
+        >
+          Project Title *
+        </Label>
+        <Input
+          id="r2-title"
+          placeholder="e.g. AI-Powered Autonomous Fleet Coordinator"
+          value={form.title}
+          disabled={disableFields}
+          onChange={(e) => onChangeForm({ title: e.target.value })}
+          className="mt-1 border-2 border-[var(--hackhub-ink)]/20 rounded-xl text-xs sm:text-sm font-medium"
+        />
+      </div>
+
+      {/* Mandatory GitHub Repository URL + Verify Button */}
+      <div className="rounded-xl border-2 border-[var(--hackhub-ink)]/20 bg-white p-4 space-y-3">
+        <div>
+          <Label
+            htmlFor="r2-githubLink"
+            className="font-bold text-[11px] uppercase tracking-wider text-[var(--hackhub-ink)] flex items-center gap-1.5"
+          >
+            <GitBranch className="h-3.5 w-3.5 text-[#FF6534]" /> GitHub Repository URL{" "}
+            {githubRequired ? "*" : "(Optional)"}
+          </Label>
+          <div className="mt-1.5 flex flex-col sm:flex-row gap-2">
+            <Input
+              id="r2-githubLink"
+              placeholder="https://github.com/your-org/your-repo"
+              value={form.githubLink}
+              disabled={disableFields}
+              onChange={(e) => {
+                onChangeForm({ githubLink: e.target.value });
+                if (validationResult) setValidationResult(null);
+              }}
+              className="border-2 border-[var(--hackhub-ink)]/20 rounded-xl text-xs font-mono flex-1"
+            />
+            <Button
+              type="button"
+              variant="outline"
+              disabled={disableFields || validating || !form.githubLink.trim()}
+              onClick={handleValidateRepo}
+              className="border-2 border-[var(--hackhub-ink)] bg-[#FFF8E7] hover:bg-amber-100 text-[var(--hackhub-ink)] rounded-xl font-bold text-xs px-4 shadow-[2px_2px_0_var(--hackhub-ink)] shrink-0 flex items-center justify-center gap-1.5"
+            >
+              {validating ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <ShieldCheck className="h-3.5 w-3.5 text-emerald-700" />
+              )}
+              Verify Repository
+            </Button>
+          </div>
+        </div>
+
+        {/* Branch & Commit Pinning */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <Label
+              htmlFor="r2-branch"
+              className="font-bold text-[10px] uppercase tracking-wider text-slate-600"
+            >
+              Branch (optional — defaults to repo default)
+            </Label>
+            <Input
+              id="r2-branch"
+              placeholder="main"
+              value={form.branch}
+              disabled={disableFields}
+              onChange={(e) => onChangeForm({ branch: e.target.value })}
+              className="mt-1 border-2 border-[var(--hackhub-ink)]/15 rounded-xl text-xs font-mono"
+            />
+          </div>
+          <div>
+            <Label
+              htmlFor="r2-commitSha"
+              className="font-bold text-[10px] uppercase tracking-wider text-slate-600"
+            >
+              Target Commit SHA (auto-pinned on verify)
+            </Label>
+            <Input
+              id="r2-commitSha"
+              placeholder="Auto-resolved from branch HEAD"
+              value={form.commitSha}
+              disabled={disableFields}
+              onChange={(e) => onChangeForm({ commitSha: e.target.value })}
+              className="mt-1 border-2 border-[var(--hackhub-ink)]/15 rounded-xl text-xs font-mono"
+            />
+          </div>
+        </div>
+
+        {/* Inline Validation Error */}
+        {validationError && (
+          <div className="rounded-lg border border-rose-300 bg-rose-50 px-3 py-2 text-xs text-rose-800 flex items-start gap-2">
+            <AlertTriangle className="h-4 w-4 text-rose-600 shrink-0 mt-0.5" />
+            <span>{validationError}</span>
+          </div>
+        )}
+
+        {/* Inline Validation Success Card */}
+        {validationResult && (
+          <div className="rounded-xl border-2 border-emerald-300 bg-emerald-50/70 p-3.5 text-xs space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <CheckCircle2 className="h-4 w-4 text-emerald-700" />
+                <span className="font-extrabold text-emerald-950 font-mono">
+                  {validationResult.fullName}
+                </span>
+                <Badge
+                  tone={validationResult.visibility === "private" ? "warning" : "success"}
+                  className="text-[10px] uppercase"
+                >
+                  {validationResult.visibility}
+                </Badge>
+              </div>
+              <span className="font-mono text-[10px] bg-white border border-emerald-300 px-2 py-0.5 rounded-full text-emerald-900">
+                {validationResult.resolvedBranch} @ {validationResult.commitSha.slice(0, 7)}
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-emerald-900">
+              <span>
+                <strong>Language:</strong> {validationResult.language || "Mixed"}
+              </span>
+              <span>
+                <strong>README:</strong> {validationResult.hasReadme ? "Present" : "Missing"}
+              </span>
+              <span>
+                <strong>Ownership:</strong>{" "}
+                {validationResult.ownershipVerified ? (
+                  <span className="text-emerald-700 font-bold">Verified</span>
+                ) : (
+                  <span className="text-amber-700 font-semibold">
+                    {validationResult.ownershipNote || "Unverified"}
+                  </span>
+                )}
+              </span>
+            </div>
+
+            {validationResult.detectedProjectFiles?.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <FileCode2 className="h-3.5 w-3.5 text-emerald-700 mr-0.5" />
+                {validationResult.detectedProjectFiles.slice(0, 10).map((f) => (
+                  <span
+                    key={f}
+                    className="px-2 py-0.5 rounded bg-white border border-emerald-200 font-mono text-[10px] text-emerald-900"
+                  >
+                    {f}
+                  </span>
+                ))}
+              </div>
+            )}
+
+            {validationResult.recentCommits && validationResult.recentCommits.length > 0 && (
+              <div>
+                <Label className="text-[10px] font-bold uppercase text-emerald-900">
+                  Pin a Recent Commit
+                </Label>
+                <select
+                  aria-label="Pin a Recent Commit"
+                  disabled={disableFields}
+                  value={form.commitSha}
+                  onChange={(e) => onChangeForm({ commitSha: e.target.value })}
+                  className="mt-1 w-full rounded-lg border border-emerald-300 bg-white px-2.5 py-1.5 text-[11px] font-mono text-slate-800"
+                >
+                  {validationResult.recentCommits.map((c) => (
+                    <option key={c.sha} value={c.sha}>
+                      {c.shortSha} — {c.message.slice(0, 60)} ({c.author})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Optional Project Description */}
+      <div>
+        <Label
+          htmlFor="r2-description"
+          className="font-bold text-[11px] uppercase tracking-wider text-[var(--hackhub-ink)]"
+        >
+          Project &amp; Architecture Description (Optional)
+        </Label>
+        <Textarea
+          id="r2-description"
+          rows={3}
+          placeholder="Summarize implemented features, system architecture, APIs, models, and what changed since Round 1..."
+          value={form.description}
+          disabled={disableFields}
+          onChange={(e) => onChangeForm({ description: e.target.value })}
+          className="mt-1 border-2 border-[var(--hackhub-ink)]/20 rounded-xl text-xs sm:text-sm font-medium"
+        />
+      </div>
+
+      {/* Optional Tech Stack & Live Demo */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+        <div>
+          <Label
+            htmlFor="r2-demoLink"
+            className="font-bold text-[11px] uppercase tracking-wider text-[var(--hackhub-ink)] flex items-center gap-1.5"
+          >
+            <Globe className="h-3.5 w-3.5 text-slate-700" /> Deployment / Live Demo URL (Optional)
+          </Label>
+          <Input
+            id="r2-demoLink"
+            placeholder="https://your-demo.vercel.app"
+            value={form.demoLink}
+            disabled={disableFields}
+            onChange={(e) => onChangeForm({ demoLink: e.target.value })}
+            className="mt-1 border-2 border-[var(--hackhub-ink)]/20 rounded-xl text-xs font-mono"
+          />
+        </div>
+        <div>
+          <Label
+            htmlFor="r2-techStack"
+            className="font-bold text-[11px] uppercase tracking-wider text-[var(--hackhub-ink)]"
+          >
+            Tech Stack (comma-separated, optional)
+          </Label>
+          <Input
+            id="r2-techStack"
+            placeholder="React, Node.js, Express, FastAPI, MongoDB"
+            value={form.techStack}
+            disabled={disableFields}
+            onChange={(e) => onChangeForm({ techStack: e.target.value })}
+            className="mt-1 border-2 border-[var(--hackhub-ink)]/20 rounded-xl text-xs sm:text-sm font-medium"
+          />
+        </div>
+      </div>
+
+      {/* Optional Setup Instructions */}
+      <div>
+        <Label
+          htmlFor="r2-setupInstructions"
+          className="font-bold text-[11px] uppercase tracking-wider text-[var(--hackhub-ink)] flex items-center gap-1.5"
+        >
+          <Terminal className="h-3.5 w-3.5 text-slate-700" /> Setup &amp; Run Instructions (Optional)
+        </Label>
+        <Textarea
+          id="r2-setupInstructions"
+          rows={3}
+          placeholder="e.g. npm install && npm run build && npm start (or frontend/ + backend/ start commands)"
+          value={form.setupInstructions}
+          disabled={disableFields}
+          onChange={(e) => onChangeForm({ setupInstructions: e.target.value })}
+          className="mt-1 border-2 border-[var(--hackhub-ink)]/20 rounded-xl text-xs font-mono"
+        />
+      </div>
+
+      {/* Optional Environment Configuration Documentation (Non-Secret) */}
+      <div>
+        <Label
+          htmlFor="r2-envDocs"
+          className="font-bold text-[11px] uppercase tracking-wider text-[var(--hackhub-ink)] flex items-center gap-1.5"
+        >
+          <Info className="h-3.5 w-3.5 text-slate-700" /> Environment Config Docs — Names Only (Optional)
+        </Label>
+        <div className="mt-1 mb-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 text-[11px] text-amber-900 flex items-center gap-2">
+          <AlertTriangle className="h-3.5 w-3.5 text-amber-600 shrink-0" />
+          <span>
+            <strong>Do NOT enter secret values, API keys, passwords, or tokens.</strong> List only
+            variable names and purpose (e.g. <code>PORT=5000</code>,{" "}
+            <code>DATABASE_URL=&lt;placeholder&gt;</code>).
+          </span>
+        </div>
+        <Textarea
+          id="r2-envDocs"
+          rows={2}
+          placeholder="PORT=5000 — HTTP server port&#10;MONGO_URI=<provided-via-env> — MongoDB connection string"
+          value={form.envDocs}
+          disabled={disableFields}
+          onChange={(e) => onChangeForm({ envDocs: e.target.value })}
+          className="border-2 border-[var(--hackhub-ink)]/20 rounded-xl text-xs font-mono"
+        />
+      </div>
+
+      {/* Optional Slide / Video URLs */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+        <div>
+          <Label
+            htmlFor="r2-presentationLink"
+            className="font-bold text-[11px] uppercase tracking-wider text-[var(--hackhub-ink)] flex items-center gap-1.5"
+          >
+            <Presentation className="h-3.5 w-3.5 text-slate-700" /> Architecture Deck URL (Optional)
+          </Label>
+          <Input
+            id="r2-presentationLink"
+            placeholder="https://docs.google.com/presentation/d/..."
+            value={form.presentationLink}
+            disabled={disableFields}
+            onChange={(e) => onChangeForm({ presentationLink: e.target.value })}
+            className="mt-1 border-2 border-[var(--hackhub-ink)]/20 rounded-xl text-xs font-mono"
+          />
+        </div>
+        <div>
+          <Label
+            htmlFor="r2-videoLink"
+            className="font-bold text-[11px] uppercase tracking-wider text-[var(--hackhub-ink)] flex items-center gap-1.5"
+          >
+            <Video className="h-3.5 w-3.5 text-slate-700" /> Walkthrough Video URL (Optional)
+          </Label>
+          <Input
+            id="r2-videoLink"
+            placeholder="https://youtube.com/watch?v=... or loom.com"
+            value={form.videoLink}
+            disabled={disableFields}
+            onChange={(e) => onChangeForm({ videoLink: e.target.value })}
+            className="mt-1 border-2 border-[var(--hackhub-ink)]/20 rounded-xl text-xs font-mono"
+          />
+        </div>
+      </div>
+
+      {/* Action Buttons Row */}
+      {!isLeader ? (
+        <div className="flex items-center gap-2.5 rounded-2xl border-2 border-amber-300 bg-amber-50 px-5 py-3 text-xs font-bold text-amber-900 shadow-[2px_2px_0_#FCD34D]">
+          <Lock className="h-4 w-4 text-amber-700 shrink-0" />
+          <span>
+            Viewing shared team repository details. Only your Team Leader ({leaderName}) can edit
+            drafts or submit Round {roundNumber}.
+          </span>
+        </div>
+      ) : (
+        <div className="space-y-2 pt-2">
+          {isLocked && effectiveLockReason && (
+            <p className="text-[11px] font-semibold text-amber-800">{effectiveLockReason}</p>
+          )}
+          <div className="flex flex-wrap items-center gap-3">
+            <Button
+              type="button"
+              onClick={onSaveDraft}
+              disabled={disableFields || isSaving}
+              className="bg-[#FF6534] hover:bg-[#E55729] text-white border-2 border-[var(--hackhub-ink)] rounded-full font-bold text-xs sm:text-sm px-6 py-2.5 shadow-[2px_2px_0_var(--hackhub-ink)] flex items-center gap-2"
+            >
+              {isSaving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
+              Save Draft
+            </Button>
+
+            <Button
+              type="button"
+              onClick={onOpenConfirmSubmit}
+              disabled={disableFields || isSubmitting}
+              className="bg-white hover:bg-slate-50 text-[var(--hackhub-ink)] border-2 border-[var(--hackhub-ink)] rounded-full font-bold text-xs sm:text-sm px-6 py-2.5 shadow-[2px_2px_0_var(--hackhub-ink)] flex items-center gap-2"
+            >
+              {isSubmitting ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <Send className="h-4 w-4" />
+              )}
+              Submit Round {roundNumber}
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {/* Utility class sanity helper to avoid unused cn lint warnings if not used */}
+      <span className={cn("hidden")} aria-hidden="true" />
+    </div>
+  );
+}
