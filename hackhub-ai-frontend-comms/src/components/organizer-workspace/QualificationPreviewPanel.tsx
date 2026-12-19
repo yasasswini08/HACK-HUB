@@ -341,6 +341,7 @@ export function QualificationPreviewPanel({
             {preview.entries.map((entry) => {
               const reasonText = entry.selectionReason || entry.nonSelectionReason;
               const isQual = entry.qualificationStatus === "qualified";
+              const evalStatus: string = entry.evaluationStatus;
               return (
                 <div
                   key={entry.team}
@@ -359,17 +360,14 @@ export function QualificationPreviewPanel({
                       <span className="font-extrabold text-[#1F2937]">
                         {entry.overallScore !== null && entry.overallScore !== undefined ? `${entry.overallScore}/100` : "—"}
                       </span>
-                      {(entry.evaluationStatus === "partial" || entry.evaluationCompleteness === "partial_unverified_execution") && (
+                      {evalStatus === "partial" && (
                         <Badge tone="warning">Partial (Normalized)</Badge>
-                      )}
-                      {entry.evaluationCompleteness === "insufficient_evidence" && (
-                        <Badge tone="danger">Insufficient Evidence</Badge>
                       )}
                       <Badge tone={isQual ? "success" : entry.qualificationStatus === "failed_evaluation" ? "danger" : "warning"}>
                         {entry.reasonCategory.replace(/_/g, " ")}
                       </Badge>
                       {(form.wildcardSlots ?? 0) > 0 &&
-                        ["completed", "partial"].includes(entry.evaluationStatus) &&
+                        ["completed", "partial"].includes(evalStatus) &&
                         (!isQual || entry.isWildcard) && (
                           <Button size="sm" variant="outline" onClick={() => handleToggleWildcard(entry.team)}>
                             <Star className="h-3 w-3 mr-1" />{" "}
