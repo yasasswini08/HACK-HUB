@@ -69,12 +69,29 @@ def test_repo_inspector_mock_and_placeholder_detection():
 
 # ── 3. Sandbox Runner Security & Execution Tests ──
 
+def _run_host_fixture_verification(files, test_files, frameworks):
+    prev_strict = os.environ.get("HACKHUB_STRICT_CONTAINER_REQUIRED")
+    prev_host = os.environ.get("HACKHUB_ALLOW_HOST_SANDBOX")
+    os.environ["HACKHUB_STRICT_CONTAINER_REQUIRED"] = "false"
+    os.environ["HACKHUB_ALLOW_HOST_SANDBOX"] = "true"
+    try:
+        return sandbox_runner.execute_verification(files, test_files, frameworks)
+    finally:
+        if prev_strict is None:
+            os.environ.pop("HACKHUB_STRICT_CONTAINER_REQUIRED", None)
+        else:
+            os.environ["HACKHUB_STRICT_CONTAINER_REQUIRED"] = prev_strict
+        if prev_host is None:
+            os.environ.pop("HACKHUB_ALLOW_HOST_SANDBOX", None)
+        else:
+            os.environ["HACKHUB_ALLOW_HOST_SANDBOX"] = prev_host
+
 def test_sandbox_runner_safe_execution_passing():
     """Verifies that SandboxRunner runs tests and captures exit codes and assertions."""
     files = [
         {"path": "test_sample.py", "content": "def test_addition():\n    assert 2 + 2 == 4\n"}
     ]
-    report = sandbox_runner.execute_verification(files, ["test_sample.py"], ["pytest"])
+    report = _run_host_fixture_verification(files, ["test_sample.py"], ["pytest"])
     
     assert report.overallStatus == "PASSED"
     assert report.testsPassed >= 1
@@ -87,7 +104,7 @@ def test_sandbox_runner_failing_tests():
     files = [
         {"path": "test_fail.py", "content": "def test_broken():\n    assert 1 == 2, 'Deliberate test failure'\n"}
     ]
-    report = sandbox_runner.execute_verification(files, ["test_fail.py"], ["pytest"])
+    report = _run_host_fixture_verification(files, ["test_fail.py"], ["pytest"])
     
     assert report.overallStatus == "FAILED"
     assert report.testsFailed >= 1
@@ -101,7 +118,7 @@ def test_sandbox_runner_path_traversal_prevention():
         {"path": "/etc/shadow_fake", "content": "root:xxx"},
         {"path": "tests/test_safe.py", "content": "def test_ok(): assert True"}
     ]
-    report = sandbox_runner.execute_verification(files, ["tests/test_safe.py"], ["pytest"])
+    report = _run_host_fixture_verification(files, ["tests/test_safe.py"], ["pytest"])
     assert report.overallStatus == "PASSED"
     assert report.testsPassed >= 1
 
@@ -112,7 +129,7 @@ def test_sandbox_runner_environment_sanitization():
         files = [
             {"path": "test_env.py", "content": "import os\ndef test_env_leak():\n    assert os.environ.get('RAZORPAY_KEY_SECRET') is None, 'Evaluator secret leaked!'\n"}
         ]
-        report = sandbox_runner.execute_verification(files, ["test_env.py"], ["pytest"])
+        report = _run_host_fixture_verification(files, ["test_env.py"], ["pytest"])
         assert report.overallStatus == "PASSED"
         assert report.testsPassed >= 1
         for cmd in report.commandsExecuted:
@@ -171,8 +188,10 @@ def test_algorithm_model_validator_flags_mock():
 # ── 5. Autonomous Orchestrator End-to-End Tests ──
 
 @pytest.mark.asyncio
-async def test_autonomous_orchestrator_working_submission():
+async def test_autonomous_orchestrator_working_submission(monkeypatch):
     """Verifies complete autonomous evaluation workflow produces structured evidence report."""
+    monkeypatch.setenv("HACKHUB_STRICT_CONTAINER_REQUIRED", "false")
+    monkeypatch.setenv("HACKHUB_ALLOW_HOST_SANDBOX", "true")
     req = AutonomousEvaluationRequest(
         hackathonId="hack-101",
         roundId="round-101",
@@ -258,9 +277,11 @@ async def test_autonomous_orchestrator_empty_submission():
 
 # ── 6. FastAPI Router HTTP Endpoints Tests ──
 
-def test_api_route_verify_fixtures():
+def test_api_route_verify_fixtures(monkeypatch):
     """Tests the /api/v1/autonomous-eval/verify-fixtures endpoint."""
-    response = client.post("/api/v1/autonomous-eval/verify-fixtures")
+    from app.core.config import settings
+    monkeypatch.setattr(settings, "SERVICE_API_KEY", "test-auto-agent-key")
+    response = client.post("/api/v1/autonomous-eval/verify-fixtures", headers={"X-API-Key": "test-auto-agent-key"})
     assert response.status_code == 200
     data = response.json()
     assert data["success"] is True
@@ -268,8 +289,10 @@ def test_api_route_verify_fixtures():
     assert "mock_detection_project" in data["results"]
     assert "ground_truth_evaluation" in data["results"]
 
-def test_api_route_run_evaluation():
+def test_api_route_run_evaluation(monkeypatch):
     """Tests the /api/v1/autonomous-eval/run endpoint with a valid payload."""
+    from app.core.config import settings
+    monkeypatch.setattr(settings, "SERVICE_API_KEY", "test-auto-agent-key")
     payload = {
         "hackathonId": "hack-live-test",
         "roundId": "round-1",
@@ -287,7 +310,7 @@ def test_api_route_run_evaluation():
             "description": "General task requirements"
         }
     }
-    response = client.post("/api/v1/autonomous-eval/run", json=payload)
+    response = client.post("/api/v1/autonomous-eval/run", json=payload, headers={"X-API-Key": "test-auto-agent-key"})
     assert response.status_code == 200
     data = response.json()
     assert data["jobId"].startswith("job-team-live-01-")

@@ -381,12 +381,19 @@ const buildEvidenceReasons = ({
   };
 };
 
+const isCandidateEvaluable = (c) =>
+  ["completed", "partial"].includes(c.evaluationStatus) &&
+  c.overallScore !== null &&
+  c.overallScore !== undefined &&
+  Number.isFinite(Number(c.overallScore)) &&
+  !["insufficient_evidence", "not_assessed"].includes(c.report?.evaluationCompleteness);
+
 const evaluateQualificationRuleSet = (rawCandidates, rule, options = {}) => {
   const wildcardPinnedIds = new Set((options.wildcardTeamIds || []).map(String));
   const tieResolutionMap = options.tieResolutionMap || {}; // scoreKey -> [winningTeamId, ...]
 
   const eligibleEvaluated = rawCandidates.filter(
-    (c) => c.evaluationStatus === "completed" && !c.eligibilityFailure
+    (c) => isCandidateEvaluable(c) && !c.eligibilityFailure
   );
 
   // Deterministic ranking comparator applying tieBreakingPolicy
@@ -618,8 +625,19 @@ const generateQualificationPreview = async (hackathonId, roundId, organizerId, o
 
     if (rep) {
       if (rep.status === "completed" || rep.status === "partial") {
-        evaluationStatus = "completed";
-        overallScore = rep.totalScore !== undefined && rep.totalScore !== null ? Number(rep.totalScore) : null;
+        // Compute normalized comparable 0-100 score so partial /65 reports never rank unfairly below full /100 reports!
+        const scoredCs = (rep.criterionScores || []).filter(
+          (cs) => cs.verified !== false && cs.score !== null && cs.score !== undefined && cs.maxScore > 0
+        );
+        const scoredMaxSum = scoredCs.reduce((s, cs) => s + Number(cs.maxScore || 0), 0);
+        const scoredValSum = scoredCs.reduce((s, cs) => s + Number(cs.score || 0), 0);
+        const rawTotal = rep.totalScore !== undefined && rep.totalScore !== null ? Number(rep.totalScore) : null;
+        const normalizedPct =
+          rep.status === "partial" && scoredMaxSum > 0
+            ? Math.round((scoredValSum / scoredMaxSum) * 1000) / 10
+            : rawTotal;
+        evaluationStatus = rep.status === "partial" ? "partial" : "completed";
+        overallScore = rep.evaluationCompleteness === "insufficient_evidence" ? null : normalizedPct;
         confidence = Number(rep.overallConfidence ?? (rep.status === "partial" ? 0.55 : 0.8));
       } else if (rep.status === "failed") {
         evaluationStatus = "failed";
@@ -695,8 +713,8 @@ const generateQualificationPreview = async (hackathonId, roundId, organizerId, o
   let failedEvaluations = 0;
 
   const entries = rawCandidates.map((c) => {
-    const isCompleted = c.evaluationStatus === "completed";
-    if (isCompleted) totalEvaluatedTeams += 1;
+    const isEvaluated = isCandidateEvaluable(c);
+    if (isEvaluated) totalEvaluatedTeams += 1;
     else if (c.evaluationStatus === "failed") failedEvaluations += 1;
     else pendingEvaluations += 1;
 
@@ -705,13 +723,16 @@ const generateQualificationPreview = async (hackathonId, roundId, organizerId, o
       qualificationStatus = "disqualified";
       notQualifiedTeams += 1;
     } else if (c.evaluationStatus === "failed") {
+      // Failed/infrastructure-blocked evaluations stay distinct and are NEVER auto-eliminated as low-score rejections.
       qualificationStatus = "failed_evaluation";
-      notQualifiedTeams += 1;
     } else if (c.eligibilityFailure) {
       qualificationStatus = "not_qualified";
       notQualifiedTeams += 1;
-    } else if (!isCompleted) {
-      if (rule.pendingHandling === "mark_not_qualified") {
+    } else if (!isEvaluated) {
+      const hasInsufficientEvidence =
+        ["insufficient_evidence", "not_assessed"].includes(c.report?.evaluationCompleteness) ||
+        c.evaluationStatus === "partial";
+      if (!hasInsufficientEvidence && rule.pendingHandling === "mark_not_qualified") {
         qualificationStatus = "not_qualified";
         notQualifiedTeams += 1;
       } else {
@@ -955,7 +976,9 @@ const finalizeQualification = async (hackathonId, roundId, organizerId, options 
           ? "qualified"
           : entry.qualificationStatus === "disqualified"
             ? "disqualified"
-            : "not_qualified";
+            : entry.qualificationStatus === "pending_evaluation" || entry.qualificationStatus === "failed_evaluation"
+              ? "pending"
+              : "not_qualified";
       const statusEntry = {
         roundNumber: reviewRound.roundNumber,
         status: teamRoundStatus,
@@ -1003,8 +1026,8 @@ const finalizeQualification = async (hackathonId, roundId, organizerId, options 
       teamName: entry.teamName,
       teamNumber: entry.teamNumber,
       projectTitle: entry.projectTitle,
-      totalScore: entry.overallScore ?? 0,
-      aiScore: entry.overallScore,
+      totalScore: entry.overallScore ?? null,
+      aiScore: entry.overallScore ?? null,
       judgeScore: null,
       decision,
       isTied: entry.isTied,
@@ -1046,10 +1069,6 @@ const finalizeQualification = async (hackathonId, roundId, organizerId, options 
       eliminated: preview.statistics?.notQualifiedTeams || 0,
       onHold: (preview.statistics?.pendingEvaluations || 0) + (preview.statistics?.failedEvaluations || 0),
       disqualified: (preview.entries || []).filter((e) => e.qualificationStatus === "disqualified").length,
-      advancedCount: preview.statistics?.qualifiedTeams || 0,
-      eliminatedCount: preview.statistics?.notQualifiedTeams || 0,
-      holdCount: (preview.statistics?.pendingEvaluations || 0) + (preview.statistics?.failedEvaluations || 0),
-      disqualifiedCount: (preview.entries || []).filter((e) => e.qualificationStatus === "disqualified").length,
     },
   });
 
@@ -1153,10 +1172,10 @@ const correctPublishedResults = async (hackathonId, roundId, organizerId, { corr
     statistics: {
       totalTeams: updatedLeaderboard.length,
       evaluatedTeams: currentPublished.statistics?.evaluatedTeams || updatedLeaderboard.length,
-      advancedCount: updatedLeaderboard.filter((e) => e.decision === "advance").length,
-      eliminatedCount: updatedLeaderboard.filter((e) => e.decision === "eliminate").length,
-      holdCount: updatedLeaderboard.filter((e) => e.decision === "hold").length,
-      disqualifiedCount: updatedLeaderboard.filter((e) => e.decision === "disqualify").length,
+      advanced: updatedLeaderboard.filter((e) => e.decision === "advance").length,
+      eliminated: updatedLeaderboard.filter((e) => e.decision === "eliminate").length,
+      onHold: updatedLeaderboard.filter((e) => e.decision === "hold").length,
+      disqualified: updatedLeaderboard.filter((e) => e.decision === "disqualify").length,
     },
   });
 

@@ -32,10 +32,16 @@ def _probe_document_extractors():
 @router.get("/health")
 def health_check():
     extractors = _probe_document_extractors()
+    grok_configured = bool(
+        getattr(settings, "GROK_API_KEY", None)
+        or getattr(settings, "XAI_API_KEY", None)
+    )
     return {
         "status": "healthy",
         "service": settings.PROJECT_NAME,
         "version": settings.VERSION,
-        "llm_configured": bool(settings.GEMINI_API_KEY or settings.OPENAI_API_KEY or settings.GROQ_API_KEY),
+        "llm_configured": bool(
+            settings.GEMINI_API_KEY or settings.OPENAI_API_KEY or settings.GROQ_API_KEY or grok_configured
+        ),
         **extractors,
     }

@@ -22,6 +22,8 @@ async def analyze_code_execution(request: CodeExecutionAnalysisRequest):
     try:
         response = await code_execution_analyzer.analyze_execution(request)
         return response
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(
             status_code=500,

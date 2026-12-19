@@ -178,6 +178,37 @@ const submissionVersionSchema = new mongoose.Schema(
       type: String,
       default: "",
     },
+    envDocs: {
+      type: String,
+      default: "",
+    },
+    repoOwner: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+    repoName: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+    repoVerified: {
+      type: Boolean,
+      default: false,
+    },
+    repoAccessMethod: {
+      type: String,
+      enum: ["public", "oauth", "unverified", ""],
+      default: "",
+    },
+    ownershipVerified: {
+      type: Boolean,
+      default: false,
+    },
+    detectedProjectFiles: {
+      type: [String],
+      default: [],
+    },
     submittedBy: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "User",

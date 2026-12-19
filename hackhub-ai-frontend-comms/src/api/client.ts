@@ -77,29 +77,49 @@ apiClient.interceptors.response.use(
       }
     }
 
+    const attachAxiosMetadata = (err: Error): Error => {
+      const data: any = error.response?.data;
+      return Object.assign(err, {
+        response: error.response,
+        status: error.response?.status,
+        code: data?.code ?? error.code,
+        requiresConfirmation: data?.requiresConfirmation,
+        invalidTeams: data?.invalidTeams,
+        details: data?.details,
+      });
+    };
+
     // Extract exact backend message if available
     const backendMessage = error.response?.data?.message || (error.response?.data as any)?.detail;
     if (backendMessage) {
-      return Promise.reject(new Error(typeof backendMessage === "string" ? backendMessage : JSON.stringify(backendMessage)));
+      return Promise.reject(
+        attachAxiosMetadata(
+          new Error(typeof backendMessage === "string" ? backendMessage : JSON.stringify(backendMessage))
+        )
+      );
     }
 
     // Handle network unavailability, CORS blocks, or connection refused
     if (!error.response) {
       if (error.code === "ERR_NETWORK" || error.message === "Network Error") {
         return Promise.reject(
-          new Error("Unable to connect to HackHub AI server. Please check your internet connection or backend server status.")
+          attachAxiosMetadata(
+            new Error("Unable to connect to HackHub AI server. Please check your internet connection or backend server status.")
+          )
         );
       }
-      return Promise.reject(new Error(error.message || "Network request failed."));
+      return Promise.reject(attachAxiosMetadata(new Error(error.message || "Network request failed.")));
     }
 
     // HTTP status-based user-friendly messages
     if (error.response.status >= 500) {
-      return Promise.reject(new Error("HackHub AI server encountered an error. Please try again shortly."));
+      return Promise.reject(
+        attachAxiosMetadata(new Error("HackHub AI server encountered an error. Please try again shortly."))
+      );
     }
 
     const message = error.response.statusText || error.message || "Something went wrong. Please try again.";
-    return Promise.reject(new Error(message));
+    return Promise.reject(attachAxiosMetadata(new Error(message)));
   }
 );
 

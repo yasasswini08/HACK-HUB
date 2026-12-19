@@ -357,16 +357,25 @@ export function QualificationPreviewPanel({
                     </div>
                     <div className="flex items-center gap-2">
                       <span className="font-extrabold text-[#1F2937]">
-                        {entry.overallScore !== null ? `${entry.overallScore}/100` : "—"}
+                        {entry.overallScore !== null && entry.overallScore !== undefined ? `${entry.overallScore}/100` : "—"}
                       </span>
+                      {(entry.evaluationStatus === "partial" || entry.evaluationCompleteness === "partial_unverified_execution") && (
+                        <Badge tone="warning">Partial (Normalized)</Badge>
+                      )}
+                      {entry.evaluationCompleteness === "insufficient_evidence" && (
+                        <Badge tone="danger">Insufficient Evidence</Badge>
+                      )}
                       <Badge tone={isQual ? "success" : entry.qualificationStatus === "failed_evaluation" ? "danger" : "warning"}>
                         {entry.reasonCategory.replace(/_/g, " ")}
                       </Badge>
-                      {(form.wildcardSlots ?? 0) > 0 && entry.evaluationStatus === "completed" && !isQual && (
-                        <Button size="sm" variant="outline" onClick={() => handleToggleWildcard(entry.team)}>
-                          <Star className="h-3 w-3 mr-1" /> Select Wildcard
-                        </Button>
-                      )}
+                      {(form.wildcardSlots ?? 0) > 0 &&
+                        ["completed", "partial"].includes(entry.evaluationStatus) &&
+                        (!isQual || entry.isWildcard) && (
+                          <Button size="sm" variant="outline" onClick={() => handleToggleWildcard(entry.team)}>
+                            <Star className="h-3 w-3 mr-1" />{" "}
+                            {entry.isWildcard ? "Remove Wildcard" : "Select Wildcard"}
+                          </Button>
+                        )}
                       {isPublished && (
                         <Button
                           size="sm"

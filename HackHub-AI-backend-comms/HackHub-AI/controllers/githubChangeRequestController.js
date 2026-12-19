@@ -36,16 +36,15 @@ const handleGithubCallback = async (req, res, next) => {
 const handleGithubGetCallback = async (req, res, next) => {
   const { code, state, error, error_description } = req.query;
 
-  // Resolve target frontend callback URL (prefer cryptographically sealed frontendRedirect from state token)
+  // Resolve target frontend callback URL (strictly allowlisted via validateFrontendRedirect!)
   let targetFrontend = "";
-  if (state) {
+  let intent = "register";
+  if (state && process.env.JWT_SECRET) {
     try {
-      const decoded = jwt.verify(
-        state,
-        process.env.JWT_SECRET || "hackhub_super_secret_jwt_key_2024"
-      );
+      const decoded = jwt.verify(state, process.env.JWT_SECRET);
+      intent = decoded.intent || "register";
       if (decoded.frontendRedirect) {
-        targetFrontend = decoded.frontendRedirect;
+        targetFrontend = githubOAuthService.validateFrontendRedirect(decoded.frontendRedirect);
       }
     } catch (_) {}
   }
@@ -53,34 +52,72 @@ const handleGithubGetCallback = async (req, res, next) => {
     targetFrontend = `${getFrontendUrl()}/github/callback`;
   }
 
+  const appendParams = (baseUrl, paramsObj) => {
+    try {
+      const u = new URL(baseUrl);
+      for (const [k, v] of Object.entries(paramsObj)) {
+        if (v !== undefined && v !== null) u.searchParams.set(k, String(v));
+      }
+      return u.toString();
+    } catch {
+      const sep = baseUrl.includes("?") ? "&" : "?";
+      return `${baseUrl}${sep}${new URLSearchParams(paramsObj).toString()}`;
+    }
+  };
+
   if (error) {
     const errorMsg = error_description || error || "GitHub authorization was cancelled or denied";
     return res.redirect(
-      `${targetFrontend}?error=${encodeURIComponent(error)}&error_description=${encodeURIComponent(errorMsg)}`
+      appendParams(targetFrontend, {
+        githubOAuth: "error",
+        error: String(error),
+        error_description: String(errorMsg),
+      })
     );
   }
 
   try {
     if (!code || !state) {
       return res.redirect(
-        `${targetFrontend}?error=missing_parameters&error_description=${encodeURIComponent("Missing authorization code or state token")}`
+        appendParams(targetFrontend, {
+          githubOAuth: "error",
+          error: "missing_parameters",
+          error_description: "Missing authorization code or state token",
+        })
       );
     }
 
     const result = await githubOAuthService.handleOAuthCallback({ code, state });
-    const redirectParams = new URLSearchParams({
-      success: "true",
-      ticket: result.verificationTicket,
-      username: result.githubUser.username,
-      id: result.githubUser.id,
-      avatarUrl: result.githubUser.avatarUrl || "",
-    });
+    if (intent === "repo_access") {
+      // Never leak verificationTicket into browser URL on repo_access connect flow!
+      return res.redirect(
+        appendParams(targetFrontend, {
+          githubOAuth: "connected",
+          intent: "repo_access",
+          hasRepoAccessToken: result.hasRepoAccessToken ? "true" : "false",
+          username: result.githubUser.username,
+        })
+      );
+    }
 
-    return res.redirect(`${targetFrontend}?${redirectParams.toString()}`);
+    return res.redirect(
+      appendParams(targetFrontend, {
+        success: "true",
+        intent,
+        ticket: result.verificationTicket,
+        username: result.githubUser.username,
+        id: result.githubUser.id,
+        avatarUrl: result.githubUser.avatarUrl || "",
+      })
+    );
   } catch (err) {
     const errorMsg = err.message || "GitHub authentication failed";
     return res.redirect(
-      `${targetFrontend}?error=verification_failed&error_description=${encodeURIComponent(errorMsg)}`
+      appendParams(targetFrontend, {
+        githubOAuth: "error",
+        error: "verification_failed",
+        error_description: errorMsg,
+      })
     );
   }
 };
@@ -140,6 +177,7 @@ const getOrganizerChangeRequests = async (req, res, next) => {
       search,
       page: Number(page) || 1,
       limit: Number(limit) || 50,
+      organizerUser: req.user,
     });
     res.status(200).json({ success: true, ...result });
   } catch (error) {
@@ -152,7 +190,7 @@ const reviewChangeRequest = async (req, res, next) => {
     const { decision, reason } = req.body;
     const result = await githubChangeRequestService.reviewChangeRequest(
       req.params.id,
-      req.user._id,
+      req.user,
       { decision, decisionReason: reason }
     );
     res.status(200).json(result);

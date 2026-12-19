@@ -18,6 +18,7 @@
 
 require("dotenv").config({ path: require("path").resolve(__dirname, "../.env") });
 const mongoose = require("mongoose");
+const { connectSafeTestDB } = require("../utils/testDbGuard");
 const crypto = require("crypto");
 const bcrypt = require("bcryptjs");
 
@@ -103,7 +104,7 @@ async function runTestSuite() {
     process.exit(1);
   }
 
-  await mongoose.connect(mongoUri);
+  await connectSafeTestDB(mongoose, { purpose: "tests/judge_activation_url_and_flow.test.js" });
   console.log("Connected to MongoDB.\n");
 
   const cleanupUserIds = [];

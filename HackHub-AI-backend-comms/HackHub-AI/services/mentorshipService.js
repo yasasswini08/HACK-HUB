@@ -27,12 +27,33 @@ const MentorQuery = require("../models/MentorQuery");
 const MentorFeedback = require("../models/MentorFeedback");
 const Notification = require("../models/Notification");
 const AuditLog = require("../models/AuditLog");
+const { uploadExtractionLimiter } = require("../utils/asyncConcurrencyLimiter");
 const {
   validateMentorAttachmentUpload,
+  sanitizeInternalFileMeta,
   storeSubmissionFile,
   readSubmissionFileBuffer,
+  getSubmissionFileStream,
+  deleteStoredFileIfExists,
 } = require("../utils/submissionFileStorage");
 const { processPresentationDocument } = require("../utils/documentProcessor");
+
+// Server-side registry for staged mentor feedback attachments (prevents client storageKey/extractedText injection)
+const PENDING_ATTACHMENT_TTL_MS = 30 * 60 * 1000;
+const pendingMentorAttachments = new Map();
+
+function cleanupExpiredPendingAttachments() {
+  const now = Date.now();
+  for (const [id, entry] of pendingMentorAttachments.entries()) {
+    if (now > entry.expiresAt) {
+      pendingMentorAttachments.delete(id);
+      deleteStoredFileIfExists(entry.hackathonId, entry.teamId, entry.attachmentRecord).catch(() => {});
+    }
+  }
+}
+
+const pendingCleanupTimer = setInterval(cleanupExpiredPendingAttachments, 5 * 60 * 1000);
+if (typeof pendingCleanupTimer.unref === "function") pendingCleanupTimer.unref();
 
 const verifyOrganizerAccess = async (hackathonId, userOrId) => {
   const hackathon = await Hackathon.findById(hackathonId);
@@ -115,30 +136,48 @@ const getTeamMemberUserIds = (team) => {
 // ORGANIZER WORKFLOWS
 // =============================================
 
-const getOrganizerMentorshipOverview = async (hackathonId, user, roundId = null) => {
+const getOrganizerMentorshipOverview = async (hackathonId, user, roundId = null, roundNumber = null) => {
   const hackathon = await verifyOrganizerAccess(hackathonId, user);
-  const round = await resolveRound1(hackathonId, roundId);
+  const round = await resolveRound1(hackathonId, roundId, roundNumber);
+  const targetRoundNum = Number(round?.roundNumber || 1);
+  const roundScopeFilter = round
+    ? targetRoundNum === 1
+      ? { $or: [{ reviewRound: round._id }, { roundNumber: 1 }, { reviewRound: null }] }
+      : { $or: [{ reviewRound: round._id }, { roundNumber: targetRoundNum }] }
+    : {};
+  const sessionScopeFilter = round
+    ? targetRoundNum === 1
+      ? { $or: [{ reviewRound: round._id }, { reviewRound: null }] }
+      : { reviewRound: round._id }
+    : {};
 
   const [teams, assignments, sessions, queries, feedbacks] = await Promise.all([
     Team.find({ hackathon: hackathonId, status: { $ne: "deleted" } })
       .select("teamName teamNumber members leader problemStatement")
       .populate("leader", "name email")
       .lean(),
-    JudgeAssignment.find({ hackathon: hackathonId, ...(round ? { round: round._id } : {}) })
+    JudgeAssignment.find({
+      hackathon: hackathonId,
+      assignmentStatus: { $ne: "reassigned" },
+      ...(round ? { round: round._id } : {}),
+    })
       .populate("judge", "name email")
       .populate("team", "teamName teamNumber")
       .lean(),
-    MentorshipSession.find({ hackathon: hackathonId })
+    MentorshipSession.find({ hackathon: hackathonId, ...sessionScopeFilter })
       .populate("mentor", "name email")
       .populate("teams", "teamName teamNumber")
       .sort({ scheduledAt: -1 })
       .lean(),
-    MentorQuery.find({ hackathon: hackathonId })
+    MentorQuery.find({
+      hackathon: hackathonId,
+      ...(round ? sessionScopeFilter : {}),
+    })
       .populate("mentor", "name email")
       .populate("team", "teamName teamNumber")
       .sort({ createdAt: -1 })
       .lean(),
-    MentorFeedback.find({ hackathon: hackathonId })
+    MentorFeedback.find({ hackathon: hackathonId, ...roundScopeFilter })
       .populate("mentor", "name email")
       .populate("team", "teamName teamNumber")
       .sort({ createdAt: -1 })
@@ -229,7 +268,10 @@ const getOrganizerMentorshipOverview = async (hackathonId, user, roundId = null)
     assignments,
     sessions,
     queries,
-    feedbacks,
+    feedbacks: feedbacks.map((f) => ({
+      ...f,
+      attachments: sanitizeMentorAttachments(f.attachments),
+    })),
     summary: {
       totalMentors: mentorMap.size,
       totalAssignedTeams: assignments.length,
@@ -283,12 +325,23 @@ const assignMentorToTeam = async (hackathonId, user, payload) => {
   }
 
   if (reassign) {
-    await JudgeAssignment.deleteMany({
-      hackathon: hackathonId,
-      round: round._id,
-      team: teamId,
-      judge: { $ne: mentorId },
-    });
+    // Soft-mark reassigned rows instead of deleting so COI and assignment history remain auditable.
+    await JudgeAssignment.updateMany(
+      {
+        hackathon: hackathonId,
+        round: round._id,
+        team: teamId,
+        roleMode: "mentor",
+        judge: { $ne: mentorId },
+        assignmentStatus: { $ne: "reassigned" },
+      },
+      {
+        $set: {
+          assignmentStatus: "reassigned",
+          reassignedAt: new Date(),
+        },
+      }
+    );
   }
 
   const assignment = await JudgeAssignment.findOneAndUpdate(
@@ -376,7 +429,8 @@ const verifyMentorForTeam = async (hackathonId, mentorUser, teamId, roundId = nu
     hackathon: hackathonId,
     judge: uid,
     team: teamId,
-    status: { $ne: "removed" },
+    assignmentStatus: { $ne: "reassigned" },
+    roleMode: "mentor",
   };
   if (roundId) {
     query.$or = [{ round: roundId }, { round: null }, { round: { $exists: false } }];
@@ -410,7 +464,7 @@ const getMentorWorkspace = async (hackathonId, user, roundId = null, roundNumber
   const round = await resolveRound1(hackathonId, roundId, roundNumber);
   const allRounds = await ReviewRound.find({ hackathon: hackathonId }).sort({ roundNumber: 1 }).lean();
 
-  const assignmentFilter = { hackathon: hackathonId, status: { $ne: "removed" } };
+  const assignmentFilter = { hackathon: hackathonId, assignmentStatus: { $ne: "reassigned" } };
   if (user.role !== "admin") {
     const hack = await Hackathon.findById(hackathonId).select("organizer");
     const isOrg = hack && String(hack.organizer) === uid;
@@ -431,13 +485,25 @@ const getMentorWorkspace = async (hackathonId, user, roundId = null, roundNumber
 
   const teamIds = assignments.map((a) => a.team?._id).filter(Boolean);
   const targetRoundNum = Number(round?.roundNumber || 1);
+  const roundPublished = Boolean(round && (round.resultsPublished || round.status === "completed"));
+  const roundSessionScope = round
+    ? targetRoundNum === 1
+      ? { $or: [{ reviewRound: round._id }, { reviewRound: null }] }
+      : { reviewRound: round._id }
+    : {};
+  const roundFbScope = round
+    ? targetRoundNum === 1
+      ? { $or: [{ reviewRound: round._id }, { roundNumber: 1 }, { reviewRound: null }] }
+      : { $or: [{ reviewRound: round._id }, { roundNumber: targetRoundNum }] }
+    : {};
 
-  // Security isolation: mentor sees ONLY their assigned teams' submissions & summaries
+  // Security isolation: mentor sees ONLY their assigned teams' submissions & round-scoped records
   const [submissions, sessions, queries, feedbacks, execJobs, aiReports] = await Promise.all([
     Submission.find({ hackathon: hackathonId, team: { $in: teamIds } }).lean(),
     MentorshipSession.find({
       hackathon: hackathonId,
       ...(user.role !== "admin" ? { mentor: uid } : {}),
+      ...roundSessionScope,
     })
       .populate("teams", "teamName teamNumber")
       .sort({ scheduledAt: 1 })
@@ -445,6 +511,7 @@ const getMentorWorkspace = async (hackathonId, user, roundId = null, roundNumber
     MentorQuery.find({
       hackathon: hackathonId,
       ...(user.role !== "admin" ? { mentor: uid } : {}),
+      ...roundSessionScope,
     })
       .populate("team", "teamName teamNumber")
       .populate("askedBy", "name email")
@@ -453,13 +520,13 @@ const getMentorWorkspace = async (hackathonId, user, roundId = null, roundNumber
     MentorFeedback.find({
       hackathon: hackathonId,
       ...(user.role !== "admin" ? { mentor: uid } : {}),
-      ...(round ? { $or: [{ reviewRound: round._id }, { roundNumber: targetRoundNum }, { reviewRound: null }] } : {}),
+      ...roundFbScope,
     })
       .populate("team", "teamName teamNumber")
       .populate("mentor", "name email")
       .sort({ createdAt: -1 })
       .lean(),
-    targetRoundNum >= 2 && teamIds.length > 0
+    targetRoundNum >= 2 && teamIds.length > 0 && (roundPublished || ["organizer", "admin"].includes(user.role))
       ? ExecutionJob.find({
           hackathon: hackathonId,
           team: { $in: teamIds },
@@ -469,7 +536,7 @@ const getMentorWorkspace = async (hackathonId, user, roundId = null, roundNumber
           .select("-logs")
           .lean()
       : Promise.resolve([]),
-    targetRoundNum >= 2 && round && teamIds.length > 0
+    targetRoundNum >= 2 && round && teamIds.length > 0 && roundPublished
       ? AIReport.find({
           hackathon: hackathonId,
           reviewRound: round._id,
@@ -502,7 +569,8 @@ const getMentorWorkspace = async (hackathonId, user, roundId = null, roundNumber
 
   const sanitizeMentorFileMeta = (fileMeta, teamDoc) => {
     if (!fileMeta || !fileMeta.fileId) return null;
-    const { storedName, ...safe } = fileMeta;
+    const safe = sanitizeInternalFileMeta(fileMeta);
+    if (!safe) return null;
     const uploadedByName =
       safe.uploadedByName || resolveTeamUploaderName(teamDoc, safe.uploadedBy) || "";
     return {
@@ -634,7 +702,7 @@ const createMentorshipSession = async (hackathonId, user, payload) => {
   }
 
   for (const tid of teamIds) {
-    await verifyMentorForTeam(hackathonId, user, tid);
+    await verifyMentorForTeam(hackathonId, user, tid, roundId || null);
   }
 
   const round = await resolveRound1(hackathonId, roundId);
@@ -737,6 +805,26 @@ const uploadMentorFeedbackAttachment = async (hackathonId, teamId, user, file, o
   const round = await resolveRound1(hackathonId, options.roundId, options.roundNumber);
   await verifyMentorForTeam(hackathonId, user, teamId, round?._id || null);
 
+  // Validate target feedback ownership BEFORE writing any file to disk
+  let targetFeedbackDoc = null;
+  if (options.feedbackId) {
+    targetFeedbackDoc = await MentorFeedback.findOne({
+      _id: options.feedbackId,
+      hackathon: hackathonId,
+      team: teamId,
+    });
+    if (!targetFeedbackDoc) {
+      const err = new Error("Target mentor feedback record not found.");
+      err.statusCode = 404;
+      throw err;
+    }
+    if (String(targetFeedbackDoc.mentor) !== String(user._id) && user.role !== "admin") {
+      const err = new Error("Not authorized to attach files to another mentor's feedback.");
+      err.statusCode = 403;
+      throw err;
+    }
+  }
+
   const validation = validateMentorAttachmentUpload(file);
   if (!validation.valid) {
     const err = new Error(validation.message);
@@ -749,10 +837,12 @@ const uploadMentorFeedbackAttachment = async (hackathonId, teamId, user, file, o
     String(teamId),
     validation.fileType,
     file.buffer,
-    `MENTOR_${crypto.randomBytes(6).toString("hex")}`
+    "mentor"
   );
 
-  const extraction = await processPresentationDocument(validation.fileType, file.buffer).catch((exErr) => ({
+  const extraction = await uploadExtractionLimiter
+    .run(() => processPresentationDocument(validation.fileType, file.buffer))
+    .catch((exErr) => ({
     status: "failed",
     extractedText: "",
     errors: [exErr.message],
@@ -764,19 +854,35 @@ const uploadMentorFeedbackAttachment = async (hackathonId, teamId, user, file, o
     fileType: validation.fileType,
     mimeType: validation.mimeType,
     sizeBytes: validation.sizeBytes,
-    storageKey: stored.storedName,
+    storageKey: stored.storageKey || stored.storedName,
+    storageProvider: stored.storageProvider || "local",
+    storageBucket: stored.storageBucket || "",
+    storageRegion: stored.storageRegion || "",
+    etag: stored.etag || "",
     extractedText: extraction?.extractedText || "",
     extractionStatus: extraction?.status === "failed" ? "failed" : "completed",
     uploadedBy: user._id,
     uploadedAt: new Date(),
   };
 
-  if (options.feedbackId) {
-    const fbDoc = await MentorFeedback.findOne({ _id: options.feedbackId, hackathon: hackathonId, team: teamId });
-    if (fbDoc) {
-      fbDoc.attachments.push(attachmentRecord);
-      await fbDoc.save();
+  if (targetFeedbackDoc) {
+    try {
+      targetFeedbackDoc.attachments.push(attachmentRecord);
+      await targetFeedbackDoc.save();
+    } catch (dbErr) {
+      await deleteStoredFileIfExists(String(hackathonId), String(teamId), attachmentRecord).catch(() => {});
+      throw dbErr;
     }
+  } else {
+    cleanupExpiredPendingAttachments();
+    pendingMentorAttachments.set(attachmentRecord.attachmentId, {
+      hackathonId: String(hackathonId),
+      teamId: String(teamId),
+      mentorId: String(user._id),
+      roundNumber: Number(round?.roundNumber || options.roundNumber || 1),
+      attachmentRecord,
+      expiresAt: Date.now() + PENDING_ATTACHMENT_TTL_MS,
+    });
   }
 
   return {
@@ -786,7 +892,10 @@ const uploadMentorFeedbackAttachment = async (hackathonId, teamId, user, file, o
 };
 
 const getMentorAttachmentBuffer = async (feedbackId, attachmentId, user) => {
-  const fb = await MentorFeedback.findById(feedbackId).populate("team", "leader members").lean();
+  const fb = await MentorFeedback.findById(feedbackId)
+    .select("+attachments.storageKey +attachments.storageProvider +attachments.storageBucket +attachments.storageRegion +attachments.etag")
+    .populate("team", "leader members")
+    .lean();
   if (!fb) {
     const err = new Error("Mentor feedback record not found.");
     err.statusCode = 404;
@@ -801,7 +910,18 @@ const getMentorAttachmentBuffer = async (feedbackId, attachmentId, user) => {
     authorized = Boolean(hack && String(hack.organizer) === uid);
   }
   if (!authorized && (role === "judge" || role === "mentor")) {
-    authorized = String(fb.mentor) === uid || Boolean(await JudgeAssignment.exists({ hackathon: fb.hackathon, team: fb.team._id || fb.team, judge: uid }));
+    if (String(fb.mentor) === uid) {
+      authorized = true;
+    } else {
+      const assignQuery = {
+        hackathon: fb.hackathon,
+        team: fb.team._id || fb.team,
+        judge: uid,
+        assignmentStatus: { $ne: "reassigned" },
+        ...(fb.reviewRound ? { round: fb.reviewRound } : {}),
+      };
+      authorized = Boolean(await JudgeAssignment.exists(assignQuery));
+    }
   }
   if (!authorized && role === "student") {
     const memberIds = getTeamMemberUserIds(fb.team);
@@ -821,11 +941,93 @@ const getMentorAttachmentBuffer = async (feedbackId, attachmentId, user) => {
     throw err;
   }
 
-  const buffer = await readSubmissionFileBuffer(String(fb.hackathon), String(fb.team._id || fb.team), att.storageKey);
+  const ref = {
+    storageProvider: att.storageProvider || "local",
+    storageBucket: att.storageBucket || "",
+    storageKey: att.storageProvider === "tigris" ? att.storageKey : "",
+    storedName: att.storageProvider === "tigris" ? "" : att.storageKey,
+  };
+  const buffer = await readSubmissionFileBuffer(String(fb.hackathon), String(fb.team._id || fb.team), ref);
+  if (!buffer) {
+    const err = new Error("Attachment file is missing from storage.");
+    err.statusCode = 404;
+    throw err;
+  }
   return {
     buffer,
     fileName: att.fileName || `mentor_note.${att.fileType || "pdf"}`,
     mimeType: att.mimeType || "application/octet-stream",
+    fileType: att.fileType,
+  };
+};
+
+const getMentorAttachmentStream = async (feedbackId, attachmentId, user) => {
+  const fb = await MentorFeedback.findById(feedbackId)
+    .select("+attachments.storageKey +attachments.storageProvider +attachments.storageBucket +attachments.storageRegion +attachments.etag")
+    .populate("team", "leader members")
+    .lean();
+  if (!fb) {
+    const err = new Error("Mentor feedback record not found.");
+    err.statusCode = 404;
+    throw err;
+  }
+
+  const uid = String(user._id);
+  const role = user.role;
+  let authorized = role === "admin";
+  if (!authorized && role === "organizer") {
+    const hack = await Hackathon.findById(fb.hackathon).select("organizer").lean();
+    authorized = Boolean(hack && String(hack.organizer) === uid);
+  }
+  if (!authorized && (role === "judge" || role === "mentor")) {
+    if (String(fb.mentor) === uid) {
+      authorized = true;
+    } else {
+      const assignQuery = {
+        hackathon: fb.hackathon,
+        team: fb.team._id || fb.team,
+        judge: uid,
+        assignmentStatus: { $ne: "reassigned" },
+        ...(fb.reviewRound ? { round: fb.reviewRound } : {}),
+      };
+      authorized = Boolean(await JudgeAssignment.exists(assignQuery));
+    }
+  }
+  if (!authorized && role === "student") {
+    const memberIds = getTeamMemberUserIds(fb.team);
+    authorized = memberIds.includes(uid) && fb.isSharedWithTeam !== false;
+  }
+
+  if (!authorized) {
+    const err = new Error("Forbidden: not authorized to access this mentor observation attachment.");
+    err.statusCode = 403;
+    throw err;
+  }
+
+  const att = (fb.attachments || []).find((a) => String(a.attachmentId) === String(attachmentId));
+  if (!att || !att.storageKey) {
+    const err = new Error("Attachment file not found.");
+    err.statusCode = 404;
+    throw err;
+  }
+
+  const ref = {
+    storageProvider: att.storageProvider || "local",
+    storageBucket: att.storageBucket || "",
+    storageKey: att.storageProvider === "tigris" ? att.storageKey : "",
+    storedName: att.storageProvider === "tigris" ? "" : att.storageKey,
+  };
+  const streamData = await getSubmissionFileStream(String(fb.hackathon), String(fb.team._id || fb.team), ref);
+  if (!streamData) {
+    const err = new Error("Attachment file is missing from storage.");
+    err.statusCode = 404;
+    throw err;
+  }
+  return {
+    stream: streamData.stream,
+    sizeBytes: streamData.contentLength || att.sizeBytes || null,
+    fileName: att.fileName || `mentor_note.${att.fileType || "pdf"}`,
+    mimeType: att.mimeType || streamData.contentType || "application/octet-stream",
     fileType: att.fileType,
   };
 };
@@ -851,15 +1053,42 @@ const recordMentorFeedback = async (hackathonId, teamId, user, payload, uploaded
       roundId: round?._id || payload.roundId,
       roundNumber: targetRoundNum,
     });
-    if (up?._internalRecord) attachments.push(up._internalRecord);
-  }
-  if (Array.isArray(payload.attachments)) {
-    for (const att of payload.attachments) {
-      if (att && att.attachmentId && att.storageKey) {
-        attachments.push(att);
-      }
+    if (up?._internalRecord) {
+      pendingMentorAttachments.delete(up._internalRecord.attachmentId);
+      attachments.push(up._internalRecord);
     }
   }
+  // Resolve previously uploaded attachments strictly from server-side registry (NEVER trust client storageKey/extractedText!)
+  if (Array.isArray(payload.attachmentIds) && payload.attachmentIds.length > 0) {
+    cleanupExpiredPendingAttachments();
+    for (const rawId of payload.attachmentIds) {
+      const aid = String(rawId || "").trim();
+      const pending = pendingMentorAttachments.get(aid);
+      if (
+        !pending ||
+        pending.hackathonId !== String(hackathonId) ||
+        pending.teamId !== String(teamId) ||
+        (pending.mentorId !== String(user._id) && user.role !== "admin") ||
+        pending.roundNumber !== targetRoundNum
+      ) {
+        const err = new Error(`Invalid, expired, or unauthorized attachment ID: ${aid}`);
+        err.statusCode = 400;
+        throw err;
+      }
+      attachments.push(pending.attachmentRecord);
+      pendingMentorAttachments.delete(aid);
+    }
+  }
+
+  const parseBool = (val, fallback = true) => {
+    if (typeof val === "boolean") return val;
+    if (typeof val === "string") {
+      const low = val.trim().toLowerCase();
+      if (low === "false" || low === "0" || low === "no") return false;
+      if (low === "true" || low === "1" || low === "yes") return true;
+    }
+    return fallback;
+  };
 
   const actions = Array.isArray(payload.followUpActions)
     ? payload.followUpActions.map((a) =>
@@ -889,7 +1118,7 @@ const recordMentorFeedback = async (hackathonId, teamId, user, payload, uploaded
     technologyRecommendations: Array.isArray(payload.technologyRecommendations) ? payload.technologyRecommendations.filter(Boolean) : [],
     followUpActions: actions,
     overallGuidanceNote: String(payload.overallGuidanceNote || ""),
-    isSharedWithTeam: payload.isSharedWithTeam !== undefined ? Boolean(payload.isSharedWithTeam) : true,
+    isSharedWithTeam: parseBool(payload.isSharedWithTeam, true),
     observationAttribution: {
       authorRole: "mentor",
       authorUserId: user._id,
@@ -946,21 +1175,33 @@ const verifyStudentTeam = async (hackathonId, userId) => {
 const getStudentMentorshipDashboard = async (hackathonId, user, options = {}) => {
   const team = await verifyStudentTeam(hackathonId, user._id);
   const round = await resolveRound1(hackathonId, options.roundId, options.roundNumber);
+  const targetRoundNum = Number(round?.roundNumber || options.roundNumber || 1);
+  const roundFbFilter = round
+    ? targetRoundNum === 1
+      ? { $or: [{ reviewRound: round._id }, { roundNumber: 1 }, { reviewRound: null }] }
+      : { $or: [{ reviewRound: round._id }, { roundNumber: targetRoundNum }] }
+    : {};
+  const roundSessionFilter = round
+    ? targetRoundNum === 1
+      ? { $or: [{ reviewRound: round._id }, { reviewRound: null }] }
+      : { reviewRound: round._id }
+    : {};
 
   const [assignment, sessions, queries, feedbacks] = await Promise.all([
     JudgeAssignment.findOne({
       hackathon: hackathonId,
       team: team._id,
-      status: { $ne: "removed" },
+      assignmentStatus: { $ne: "reassigned" },
+      roleMode: "mentor",
       ...(round ? { round: round._id } : {}),
     })
       .populate("judge", "name email")
       .lean(),
-    MentorshipSession.find({ hackathon: hackathonId, teams: team._id })
+    MentorshipSession.find({ hackathon: hackathonId, teams: team._id, ...roundSessionFilter })
       .populate("mentor", "name email")
       .sort({ scheduledAt: 1 })
       .lean(),
-    MentorQuery.find({ hackathon: hackathonId, team: team._id })
+    MentorQuery.find({ hackathon: hackathonId, team: team._id, ...roundSessionFilter })
       .populate("mentor", "name email")
       .populate("askedBy", "name")
       .sort({ createdAt: -1 })
@@ -969,6 +1210,7 @@ const getStudentMentorshipDashboard = async (hackathonId, user, options = {}) =>
       hackathon: hackathonId,
       team: team._id,
       isSharedWithTeam: { $ne: false },
+      ...roundFbFilter,
     })
       .populate("mentor", "name email")
       .sort({ createdAt: -1 })
@@ -1000,15 +1242,18 @@ const getStudentMentorshipDashboard = async (hackathonId, user, options = {}) =>
 
 const submitMentorQuery = async (hackathonId, user, payload) => {
   const team = await verifyStudentTeam(hackathonId, user._id);
-  const round = await resolveRound1(hackathonId, null);
+  const round = await resolveRound1(hackathonId, payload.roundId || null, payload.roundNumber || null);
+  const targetRoundNum = Number(round?.roundNumber || payload.roundNumber || 1);
 
   const assignment = await JudgeAssignment.findOne({
     hackathon: hackathonId,
     team: team._id,
+    assignmentStatus: { $ne: "reassigned" },
+    roleMode: "mentor",
     ...(round ? { round: round._id } : {}),
   });
   if (!assignment) {
-    const err = new Error("No Round 1 mentor is currently assigned to your team.");
+    const err = new Error(`No Round ${targetRoundNum} mentor is currently assigned to your team.`);
     err.statusCode = 400;
     throw err;
   }
@@ -1021,6 +1266,8 @@ const submitMentorQuery = async (hackathonId, user, payload) => {
 
   const queryDoc = await MentorQuery.create({
     hackathon: hackathonId,
+    reviewRound: round?._id || null,
+    roundNumber: targetRoundNum,
     team: team._id,
     mentor: assignment.judge,
     askedBy: user._id,
@@ -1053,7 +1300,8 @@ const updateFollowUpActionProgress = async (feedbackId, actionId, user, { addres
   const uid = String(user._id);
   const memberIds = getTeamMemberUserIds(team).map(String);
   const isMentor = String(fb.mentor) === uid;
-  if (!memberIds.includes(uid) && !isMentor && user.role !== "admin") {
+  const isAuthorizedMember = memberIds.includes(uid) && fb.isSharedWithTeam !== false;
+  if (!isAuthorizedMember && !isMentor && user.role !== "admin") {
     const err = new Error("Not authorized to update feedback progress.");
     err.statusCode = 403;
     throw err;
@@ -1071,7 +1319,9 @@ const updateFollowUpActionProgress = async (feedbackId, actionId, user, { addres
   actionItem.updatedAt = new Date();
   await fb.save();
 
-  return fb;
+  const out = fb.toObject();
+  out.attachments = sanitizeMentorAttachments(out.attachments);
+  return out;
 };
 
 /**
@@ -1204,15 +1454,31 @@ const smartAllocateMentors = async (hackathonId, user, options = {}) => {
   }
 
   if (regenerate) {
-    await JudgeAssignment.deleteMany({ hackathon: hackathonId, round: round._id, roleMode: "mentor" });
+    // Preserve COI and audit history via soft status transition instead of hard delete.
+    await JudgeAssignment.updateMany(
+      {
+        hackathon: hackathonId,
+        round: round._id,
+        roleMode: "mentor",
+        assignmentStatus: { $ne: "reassigned" },
+      },
+      {
+        $set: {
+          assignmentStatus: "reassigned",
+          reassignedAt: new Date(),
+        },
+      }
+    );
   }
 
   const created = [];
   for (const prop of proposals) {
+    const mentorMeta = loadByMentor.get(prop.mentorId);
     const doc = await assignMentorToTeam(hackathonId, user, {
       mentorId: prop.mentorId,
       teamId: prop.teamId,
       roundId: round._id,
+      capacity: mentorMeta?.capacity || Number(options.defaultCapacity || 8),
     });
     created.push(doc);
   }
@@ -1246,6 +1512,7 @@ module.exports = {
   recordMentorFeedback,
   uploadMentorFeedbackAttachment,
   getMentorAttachmentBuffer,
+  getMentorAttachmentStream,
   getStudentMentorshipDashboard,
   submitMentorQuery,
   updateFollowUpActionProgress,

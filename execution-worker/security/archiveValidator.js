@@ -36,8 +36,8 @@ function validateEntryPath(entryPath, targetDir) {
   const resolved = path.resolve(targetDir, entryPath);
   const resolvedTarget = path.resolve(targetDir);
 
-  if (!resolved.startsWith(resolvedTarget + path.sep) && resolved !== resolvedTarget) {
-    return { safe: false, error: `Archive entry '${entryPath}' escapes destination root.` };
+  if (!resolved.startsWith(resolvedTarget + path.sep)) {
+    return { safe: false, error: `Archive entry '${entryPath}' escapes or targets destination root.` };
   }
 
   // Depth limit

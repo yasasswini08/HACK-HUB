@@ -2,11 +2,12 @@
 HackHub AI — Judge Accounts & Extra Routes
 FastAPI Router for judge account management endpoints.
 """
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from typing import List, Optional, Dict, Any
+from app.core.security import verify_internal_token
 
-judge_accounts_router = APIRouter()
+judge_accounts_router = APIRouter(dependencies=[Depends(verify_internal_token)])
 
 class CreateJudgeRequest(BaseModel):
     name: str

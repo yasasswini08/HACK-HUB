@@ -264,11 +264,25 @@ def test_sandbox_runner():
         {"path": "test_basic.py", "content": "import unittest\nclass BasicTest(unittest.TestCase):\n    def test_add(self): self.assertEqual(1 + 1, 2)\n    def test_true(self): self.assertTrue(True)\n"},
     ]
 
-    result = sandbox_runner.execute_verification(
-        files=test_files,
-        detected_test_files=["test_basic.py"],
-        detected_frameworks=["pytest"],
-    )
+    prev_strict = os.environ.get("HACKHUB_STRICT_CONTAINER_REQUIRED")
+    prev_host = os.environ.get("HACKHUB_ALLOW_HOST_SANDBOX")
+    os.environ["HACKHUB_STRICT_CONTAINER_REQUIRED"] = "false"
+    os.environ["HACKHUB_ALLOW_HOST_SANDBOX"] = "true"
+    try:
+        result = sandbox_runner.execute_verification(
+            files=test_files,
+            detected_test_files=["test_basic.py"],
+            detected_frameworks=["pytest"],
+        )
+    finally:
+        if prev_strict is None:
+            os.environ.pop("HACKHUB_STRICT_CONTAINER_REQUIRED", None)
+        else:
+            os.environ["HACKHUB_STRICT_CONTAINER_REQUIRED"] = prev_strict
+        if prev_host is None:
+            os.environ.pop("HACKHUB_ALLOW_HOST_SANDBOX", None)
+        else:
+            os.environ["HACKHUB_ALLOW_HOST_SANDBOX"] = prev_host
 
     if result.overallStatus in ("PASSED", "FAILED"):
         record_pass(f"Sandbox execution completed: {result.overallStatus}")
@@ -392,17 +406,17 @@ def test_security():
     from app.core.security import verify_internal_token
     from app.core.config import settings
 
-    # Test with no key configured (should pass)
+    # Test with no key configured (must fail closed with 503)
     original_key = settings.SERVICE_API_KEY
     settings.SERVICE_API_KEY = None
     try:
-        result = verify_internal_token(None)
-        if result:
-            record_pass("No-key-configured mode permits requests")
-        else:
-            record_fail("No-key-configured mode blocks requests")
+        verify_internal_token(None)
+        record_fail("No-key-configured mode permitted request (must fail closed)")
     except Exception as e:
-        record_fail("No-key-configured mode raises exception", str(e))
+        if "503" in str(e) or "not configured" in str(e).lower():
+            record_pass("No-key-configured mode fails closed with 503")
+        else:
+            record_fail("No-key-configured mode raised unexpected exception", str(e))
 
     # Test with key configured
     settings.SERVICE_API_KEY = "test-secret-key-12345"

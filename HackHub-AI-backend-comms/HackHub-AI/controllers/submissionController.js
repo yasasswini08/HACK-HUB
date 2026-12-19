@@ -18,6 +18,7 @@
 
 const submissionService = require("../services/submissionService");
 const authService = require("../services/submissionAuthorizationService");
+const { sanitizeInternalFileMeta } = require("../utils/submissionFileStorage");
 const Team = require("../models/Team");
 const Hackathon = require("../models/Hackathon");
 
@@ -58,7 +59,7 @@ const saveDraft = async (req, res) => {
       action: result.action,        // "created" or "updated"
       version: result.submission.version,
       status: result.submission.status,
-      submission: result.submission,
+      submission: submissionService.sanitizeSubmissionForClient(result.submission),
     });
   } catch (error) {
     // The service attaches .statusCode to every thrown error.
@@ -97,7 +98,7 @@ const submitProject = async (req, res) => {
       version: submission.version,        // Final version number
       referenceId: submission.referenceId || "",
       submittedAt: submission.submittedAt, // Exact timestamp
-      submission,
+      submission: submissionService.sanitizeSubmissionForClient(submission),
     });
   } catch (error) {
     const statusCode = error.statusCode || 500;
@@ -140,7 +141,7 @@ const getMySubmission = async (req, res) => {
 
     res.status(200).json({
       success: true,
-      submission,
+      submission: submissionService.sanitizeSubmissionForClient(submission),
     });
   } catch (error) {
     const statusCode = error.statusCode || 500;
@@ -170,8 +171,8 @@ const uploadPresentation = async (req, res) => {
     res.status(200).json({
       success: true,
       message: "Idea presentation uploaded and validated successfully.",
-      presentationFile: result.presentationFile,
-      submission: result.submission,
+      presentationFile: sanitizeInternalFileMeta(result.presentationFile),
+      submission: submissionService.sanitizeSubmissionForClient(result.submission),
     });
   } catch (error) {
     const statusCode = error.statusCode || 500;
@@ -194,7 +195,7 @@ const removePresentation = async (req, res) => {
     res.status(200).json({
       success: true,
       message: "Presentation file removed successfully.",
-      submission,
+      submission: submissionService.sanitizeSubmissionForClient(submission),
     });
   } catch (error) {
     const statusCode = error.statusCode || 500;
@@ -218,8 +219,8 @@ const uploadSupportingDoc = async (req, res) => {
     res.status(200).json({
       success: true,
       message: "Supporting document uploaded successfully.",
-      document: result.document,
-      submission: result.submission,
+      document: sanitizeInternalFileMeta(result.document),
+      submission: submissionService.sanitizeSubmissionForClient(result.submission),
     });
   } catch (error) {
     const statusCode = error.statusCode || 500;
@@ -243,7 +244,7 @@ const removeSupportingDoc = async (req, res) => {
     res.status(200).json({
       success: true,
       message: "Supporting document removed successfully.",
-      submission,
+      submission: submissionService.sanitizeSubmissionForClient(submission),
     });
   } catch (error) {
     const statusCode = error.statusCode || 500;
@@ -254,11 +255,39 @@ const removeSupportingDoc = async (req, res) => {
   }
 };
 
+const pipeFileStream = (res, stream, fallbackMessage = "Failed to stream file content.") =>
+  new Promise((resolve) => {
+    let settled = false;
+    const done = () => {
+      if (!settled) {
+        settled = true;
+        resolve();
+      }
+    };
+    res.on("close", () => {
+      if (!res.writableEnded && typeof stream.destroy === "function") {
+        stream.destroy();
+      }
+      done();
+    });
+    res.on("finish", done);
+    stream.on("error", () => {
+      if (!res.headersSent) {
+        res.status(502).json({ success: false, message: fallbackMessage });
+      } else if (!res.writableEnded) {
+        res.destroy();
+      }
+      done();
+    });
+    res.status(200);
+    stream.pipe(res);
+  });
+
 const downloadSubmissionFile = async (req, res) => {
   try {
     const { hackathonId, fileId } = req.params;
     const mode = req.query.mode === "preview" ? "inline" : "attachment";
-    const fileData = await submissionService.getAuthorizedSubmissionFile(
+    const fileData = await submissionService.getAuthorizedSubmissionFileStream(
       hackathonId,
       fileId,
       req.user
@@ -266,7 +295,9 @@ const downloadSubmissionFile = async (req, res) => {
 
     const safeFilename = encodeURIComponent(fileData.originalName || "submission-file");
     res.setHeader("Content-Type", fileData.mimeType || "application/octet-stream");
-    res.setHeader("Content-Length", String(fileData.sizeBytes));
+    if (fileData.sizeBytes && fileData.sizeBytes > 0) {
+      res.setHeader("Content-Length", String(fileData.sizeBytes));
+    }
     res.setHeader("Content-Disposition", `${mode}; filename*=UTF-8''${safeFilename}`);
     res.setHeader("Cache-Control", "private, no-store, max-age=0");
     res.setHeader("Pragma", "no-cache");
@@ -275,7 +306,7 @@ const downloadSubmissionFile = async (req, res) => {
     }
     res.setHeader("X-Content-Type-Options", "nosniff");
     res.setHeader("Content-Security-Policy", "sandbox");
-    res.status(200).send(fileData.buffer);
+    await pipeFileStream(res, fileData.stream, "Failed to stream submission file.");
   } catch (error) {
     const statusCode = error.statusCode || 500;
     res.status(statusCode).json({
@@ -310,14 +341,16 @@ const getSubmissionFilePreview = async (req, res) => {
 const getSubmissionFilePreviewSlide = async (req, res) => {
   try {
     const { hackathonId, fileId, slideNumber } = req.params;
-    const asset = await submissionService.getSubmissionFilePreviewSlide(
+    const asset = await submissionService.getSubmissionFilePreviewSlideStream(
       hackathonId,
       fileId,
       slideNumber,
       req.user
     );
     res.setHeader("Content-Type", asset.mimeType);
-    res.setHeader("Content-Length", String(asset.buffer.length));
+    if (asset.sizeBytes && asset.sizeBytes > 0) {
+      res.setHeader("Content-Length", String(asset.sizeBytes));
+    }
     res.setHeader("Cache-Control", "private, no-store, max-age=0");
     res.setHeader("Pragma", "no-cache");
     if (asset.sha256) {
@@ -332,7 +365,7 @@ const getSubmissionFilePreviewSlide = async (req, res) => {
     } else {
       res.setHeader("Content-Security-Policy", "sandbox");
     }
-    res.status(200).send(asset.buffer);
+    await pipeFileStream(res, asset.stream, "Failed to stream presentation preview slide.");
   } catch (error) {
     const statusCode = error.statusCode || 500;
     res.status(statusCode).json({

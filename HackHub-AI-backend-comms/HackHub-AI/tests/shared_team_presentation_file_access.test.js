@@ -232,6 +232,25 @@ async function main() {
       })
     );
     stub(Submission, "findById", (id) => wrapChain(() => store.submissions.find((s) => String(s._id) === String(id)) || null));
+    stub(Submission, "exists", async (q) => {
+      const refs = (q?.$or || []).map((c) => Object.values(c)[0]).filter(Boolean);
+      const hit = store.submissions.find((s) => {
+        if (q.hackathon && String(s.hackathon) !== String(q.hackathon)) return false;
+        if (q.team && String(s.team) !== String(q.team)) return false;
+        const vals = [
+          s.presentationFile?.storedName,
+          s.presentationFile?.storageKey,
+          ...(s.supportingDocuments || []).flatMap((d) => [d?.storedName, d?.storageKey]),
+          ...(s.roundSubmissions || []).flatMap((rs) => [
+            rs.presentationFile?.storedName,
+            rs.presentationFile?.storageKey,
+            ...(rs.supportingDocuments || []).flatMap((d) => [d?.storedName, d?.storageKey]),
+          ]),
+        ].filter(Boolean);
+        return refs.some((r) => vals.includes(r));
+      });
+      return hit ? { _id: hit._id } : false;
+    });
     stub(Submission, "create", async (doc) => {
       const created = wrapDoc({ _id: oid(), ...doc });
       if (created.presentationFile?.storedName) uploadedStoredFiles.push(created.presentationFile.storedName);

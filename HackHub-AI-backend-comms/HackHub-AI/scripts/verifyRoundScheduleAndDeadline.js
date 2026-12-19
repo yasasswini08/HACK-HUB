@@ -4,6 +4,7 @@
 
 const path = require("path");
 const mongoose = require("mongoose");
+const { connectSafeTestDB } = require("../utils/testDbGuard");
 const dotenv = require("dotenv");
 const jwt = require("jsonwebtoken");
 
@@ -73,7 +74,7 @@ async function run() {
   console.log("🧪 STARTING SCHEDULE PERSISTENCE & AUTHORITATIVE DEADLINE TESTS");
   console.log("========================================================================\n");
 
-  await mongoose.connect(process.env.MONGODB_URI || process.env.MONGO_URI);
+  await connectSafeTestDB(mongoose, { purpose: "scripts/verifyRoundScheduleAndDeadline.js" });
 
   const timestamp = Date.now();
 

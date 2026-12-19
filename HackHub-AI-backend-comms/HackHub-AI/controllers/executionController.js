@@ -7,13 +7,46 @@ const executionService = require("../services/executionService");
  * POST /api/judge/submissions/:submissionId/executions
  * Initiates an isolated execution job for a submission.
  */
+const ALLOWED_START_EXECUTION_FIELDS = new Set(["roundNumber", "idempotencyKey"]);
+
 const startExecution = async (req, res, next) => {
   try {
     const { submissionId } = req.params;
+    const rawBody = req.body && typeof req.body === "object" && !Array.isArray(req.body) ? req.body : {};
+    const disallowedFields = Object.keys(rawBody).filter((key) => !ALLOWED_START_EXECUTION_FIELDS.has(key));
+    if (disallowedFields.length > 0) {
+      return res.status(400).json({
+        success: false,
+        errorCode: "DISALLOWED_EXECUTION_FIELDS",
+        message: `Execution requests cannot override server-derived fields: ${disallowedFields.join(", ")}.`,
+      });
+    }
+
+    const sanitizedOptions = {};
+    if (rawBody.roundNumber !== undefined && rawBody.roundNumber !== null && rawBody.roundNumber !== "") {
+      const parsedRound = Number(rawBody.roundNumber);
+      if (!Number.isInteger(parsedRound) || parsedRound < 1 || parsedRound > 20) {
+        return res.status(400).json({
+          success: false,
+          message: "roundNumber must be a positive integer.",
+        });
+      }
+      sanitizedOptions.roundNumber = parsedRound;
+    }
+    if (rawBody.idempotencyKey !== undefined && rawBody.idempotencyKey !== null && rawBody.idempotencyKey !== "") {
+      if (typeof rawBody.idempotencyKey !== "string" || rawBody.idempotencyKey.trim().length > 128) {
+        return res.status(400).json({
+          success: false,
+          message: "idempotencyKey must be a string up to 128 characters.",
+        });
+      }
+      sanitizedOptions.idempotencyKey = rawBody.idempotencyKey.trim();
+    }
+
     const execution = await executionService.startExecution(
       submissionId,
       req.user,
-      req.body || {}
+      sanitizedOptions
     );
 
     res.status(202).json({
@@ -108,7 +141,7 @@ const retryExecution = async (req, res, next) => {
     const prevJob = await executionService.getExecutionStatus(executionId, req.user);
 
     const submissionIdStr = String(prevJob.submission?._id || prevJob.submission || "");
-    const newJob = await executionService.startExecution(
+    const newJob = await executionService.startInternalExecution(
       submissionIdStr,
       req.user,
       {

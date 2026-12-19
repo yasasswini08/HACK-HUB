@@ -51,7 +51,8 @@ const {
 // Import middleware
 const { protect } = require("../middleware/authMiddleware");
 const { authorize } = require("../middleware/roleMiddleware");
-const { parseMultipartUpload } = require("../middleware/uploadMiddleware");
+const { parseMultipartUpload, MAX_PRESENTATION_MULTIPART_BYTES } = require("../middleware/uploadMiddleware");
+const MAX_SUPPORTING_MULTIPART_BYTES = 51 * 1024 * 1024; // 50 MB schema cap + 1 MB framing (PDF/PPT/PPTX capped at 20 MB in validator)
 
 
 // =============================================
@@ -180,7 +181,7 @@ router.post(
   "/presentation/:hackathonId",
   protect,
   authorize("student"),
-  parseMultipartUpload(),
+  parseMultipartUpload(MAX_PRESENTATION_MULTIPART_BYTES),
   uploadPresentation
 );
 
@@ -195,7 +196,7 @@ router.post(
   "/supporting/:hackathonId",
   protect,
   authorize("student"),
-  parseMultipartUpload(),
+  parseMultipartUpload(MAX_SUPPORTING_MULTIPART_BYTES),
   uploadSupportingDoc
 );
 

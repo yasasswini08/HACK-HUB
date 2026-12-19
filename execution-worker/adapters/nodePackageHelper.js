@@ -24,6 +24,37 @@ async function detectNodePackageManager(projectDir) {
   return { manager: "npm", lockfile: "" };
 }
 
+async function resolveAvailableNodeCommand(projectDir, sandboxEnv = {}) {
+  const { manager, lockfile } = await detectNodePackageManager(projectDir);
+  if (manager === "pnpm") {
+    const probe = await runCommand("pnpm", ["--version"], { cwd: projectDir, timeoutMs: 5000, env: sandboxEnv });
+    if (probe.exitCode === 0) {
+      return { cmd: "pnpm", manager, lockfile, available: true };
+    }
+    return {
+      cmd: "pnpm",
+      manager,
+      lockfile,
+      available: false,
+      environmentLimitation: "Repository uses pnpm-lock.yaml, but 'pnpm' is not installed in this execution worker environment.",
+    };
+  }
+  if (manager === "yarn") {
+    const probe = await runCommand("yarn", ["--version"], { cwd: projectDir, timeoutMs: 5000, env: sandboxEnv });
+    if (probe.exitCode === 0) {
+      return { cmd: "yarn", manager, lockfile, available: true };
+    }
+    return {
+      cmd: "yarn",
+      manager,
+      lockfile,
+      available: false,
+      environmentLimitation: "Repository uses yarn.lock, but 'yarn' is not installed in this execution worker environment.",
+    };
+  }
+  return { cmd: "npm", manager: "npm", lockfile, available: true };
+}
+
 async function runNodeInstall(projectDir, options = {}) {
   const { onLog, jobId, sandboxEnv = {} } = options;
   const pkgPath = path.join(projectDir, "package.json");
@@ -39,25 +70,30 @@ async function runNodeInstall(projectDir, options = {}) {
     return { exitCode: 0, durationMs: 0, output: "Zero dependencies declared; install skipped.", errors: [] };
   }
 
-  const { manager, lockfile } = await detectNodePackageManager(projectDir);
-  let cmd = "npm";
-  let args = lockfile === "package-lock.json"
-    ? ["ci", "--ignore-scripts", "--no-audit", "--no-fund"]
-    : ["install", "--ignore-scripts", "--no-audit", "--no-fund"];
-
-  if (manager === "pnpm") {
-    const probe = await runCommand("pnpm", ["--version"], { cwd: projectDir, timeoutMs: 5000, env: sandboxEnv });
-    if (probe.exitCode === 0) {
-      cmd = "pnpm";
-      args = ["install", "--frozen-lockfile", "--ignore-scripts"];
+  const resolved = await resolveAvailableNodeCommand(projectDir, sandboxEnv);
+  if (!resolved.available) {
+    if (onLog) {
+      onLog({ level: "warn", stage: "INSTALLING_DEPENDENCIES", message: resolved.environmentLimitation });
     }
-  } else if (manager === "yarn") {
-    const probe = await runCommand("yarn", ["--version"], { cwd: projectDir, timeoutMs: 5000, env: sandboxEnv });
-    if (probe.exitCode === 0) {
-      cmd = "yarn";
-      args = ["install", "--ignore-scripts", "--non-interactive"];
-    }
+    return {
+      exitCode: 1,
+      durationMs: 0,
+      packageManager: resolved.manager,
+      output: "",
+      environmentLimitation: resolved.environmentLimitation,
+      errors: [resolved.environmentLimitation],
+    };
   }
+
+  const { cmd, manager, lockfile } = resolved;
+  const args =
+    manager === "pnpm"
+      ? ["install", "--frozen-lockfile", "--ignore-scripts"]
+      : manager === "yarn"
+        ? ["install", "--frozen-lockfile", "--ignore-scripts", "--non-interactive"]
+        : lockfile === "package-lock.json"
+          ? ["ci", "--ignore-scripts", "--no-audit", "--no-fund"]
+          : ["install", "--ignore-scripts", "--no-audit", "--no-fund"];
 
   if (onLog) {
     onLog({ level: "info", stage: "INSTALLING_DEPENDENCIES", message: `Running: ${cmd} ${args.join(" ")}` });
@@ -81,16 +117,50 @@ async function runNodeInstall(projectDir, options = {}) {
   };
 }
 
+function buildNodeScriptCommand(manager, scriptName, extraArgs = []) {
+  if (scriptName === "test") {
+    if (manager === "pnpm") return { cmd: "pnpm", args: ["test", ...extraArgs] };
+    if (manager === "yarn") return { cmd: "yarn", args: ["test", ...extraArgs] };
+    return { cmd: "npm", args: extraArgs.length > 0 ? ["test", "--", ...extraArgs] : ["test"] };
+  }
+  if (manager === "pnpm") return { cmd: "pnpm", args: ["run", scriptName, ...extraArgs] };
+  if (manager === "yarn") return { cmd: "yarn", args: ["run", scriptName, ...extraArgs] };
+  return { cmd: "npm", args: extraArgs.length > 0 ? ["run", scriptName, "--", ...extraArgs] : ["run", scriptName] };
+}
+
 function parseNodeTestMetrics(output, exitCode, fallbackFramework = "jest/vitest/mocha") {
   const clean = String(output || "");
   let passed = 0;
   let failed = 0;
   let skipped = 0;
 
+  // Strip Vitest "Test Files ..." / "Suites ..." summary lines so we match individual test counts, not file counts.
+  const testOnlyLines = clean
+    .split(/\r?\n/)
+    .filter((line) => !/^\s*(?:Test Files|Suites|Spec Files)\b/i.test(line))
+    .join("\n");
+
+  const vitestLine = testOnlyLines.match(/^\s*Tests\s{1,}([^\n]+)/im);
+  const target = vitestLine ? vitestLine[1] : testOnlyLines;
+
   // Match Jest / Vitest / Node test runner / Mocha patterns cleanly
-  const jestPass = clean.match(/Tests:\s+(?:.*?)(\d+)\s+passed/i) || clean.match(/(\d+)\s+passed/i) || clean.match(/ℹ\s+pass\s+(\d+)/i) || clean.match(/(\d+)\s+passing/i);
-  const jestFail = clean.match(/Tests:\s+(?:.*?)(\d+)\s+failed/i) || clean.match(/(\d+)\s+failed/i) || clean.match(/ℹ\s+fail\s+(\d+)/i) || clean.match(/(\d+)\s+failing/i);
-  const jestSkip = clean.match(/(\d+)\s+skipped/i) || clean.match(/(\d+)\s+pending/i) || clean.match(/ℹ\s+skipped\s+(\d+)/i);
+  const jestPass =
+    target.match(/(\d+)\s+passed/i) ||
+    testOnlyLines.match(/Tests:\s+(?:.*?)(\d+)\s+passed/i) ||
+    testOnlyLines.match(/ℹ\s+pass\s+(\d+)/i) ||
+    testOnlyLines.match(/^\s*#\s*pass\s+(\d+)/im) ||
+    testOnlyLines.match(/(\d+)\s+passing/i);
+  const jestFail =
+    target.match(/(\d+)\s+failed/i) ||
+    testOnlyLines.match(/Tests:\s+(?:.*?)(\d+)\s+failed/i) ||
+    testOnlyLines.match(/ℹ\s+fail\s+(\d+)/i) ||
+    testOnlyLines.match(/^\s*#\s*fail\s+(\d+)/im) ||
+    testOnlyLines.match(/(\d+)\s+failing/i);
+  const jestSkip =
+    target.match(/(\d+)\s+skipped/i) ||
+    testOnlyLines.match(/(\d+)\s+pending/i) ||
+    testOnlyLines.match(/ℹ\s+skipped\s+(\d+)/i) ||
+    testOnlyLines.match(/^\s*#\s*skipped\s+(\d+)/im);
 
   if (jestPass) passed = parseInt(jestPass[1], 10);
   if (jestFail) failed = parseInt(jestFail[1], 10);
@@ -98,9 +168,18 @@ function parseNodeTestMetrics(output, exitCode, fallbackFramework = "jest/vitest
 
   let total = passed + failed + skipped;
   if (total === 0 && exitCode === 0) {
-    passed = 1;
-    total = 1;
-  } else if (total === 0 && exitCode !== 0) {
+    return {
+      status: "no_tests_found",
+      framework: fallbackFramework,
+      totalTests: 0,
+      passedTests: 0,
+      failedTests: 0,
+      skippedTests: 0,
+      exitCode,
+      failures: [],
+    };
+  }
+  if (total === 0 && exitCode !== 0) {
     failed = 1;
     total = 1;
   }
@@ -121,6 +200,8 @@ function parseNodeTestMetrics(output, exitCode, fallbackFramework = "jest/vitest
 
 module.exports = {
   detectNodePackageManager,
+  resolveAvailableNodeCommand,
+  buildNodeScriptCommand,
   runNodeInstall,
   parseNodeTestMetrics,
 };

@@ -124,7 +124,7 @@ export function JudgeHackathonWorkspace() {
     roundRole === "mentor" ||
     (Array.isArray(assignedTeamIds) && assignedTeamIds.length > 0);
 
-  // Guard Round 1 mentors away from scoring/ai-evaluation/results into mentorship
+  // Guard mentors away from scoring/ai-evaluation/results into mentorship; non-mentors away from mentorship
   useEffect(() => {
     if (
       roundRole === "mentor" &&
@@ -206,11 +206,12 @@ export function JudgeHackathonWorkspace() {
 
   const hackathon = hackathonData.hackathon;
 
-  // Authorization Check: Judge must be in assignedJudges
-  const isAssigned = (hackathon.assignedJudges || []).some((j: any) => {
-    const jId = typeof j === "string" ? j : j._id;
-    return String(jId) === String(user?._id);
-  });
+  // Authorization Check: Judge/Mentor must be in assignedJudges OR hold an active round role
+  const isAssigned =
+    (hackathon.assignedJudges || []).some((j: any) => {
+      const jId = typeof j === "string" ? j : j._id;
+      return String(jId) === String(user?._id);
+    }) || (roleContext?.rounds || []).some((r) => r.effectiveRole !== "none");
 
   if (!isAssigned) {
     return (

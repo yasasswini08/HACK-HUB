@@ -46,15 +46,19 @@ const SubmissionVersion = require("../models/SubmissionVersion");
 const SubmissionDelegation = require("../models/SubmissionDelegation");
 const SubmissionApprovalRequest = require("../models/SubmissionApprovalRequest");
 const { generateUniqueInviteCode } = require("../utils/inviteCodeGenerator");
+const { uploadExtractionLimiter } = require("../utils/asyncConcurrencyLimiter");
 const {
   validatePresentationUpload,
   validateSupportingUpload,
+  sanitizeInternalFileMeta,
   storeSubmissionFile,
   readSubmissionFileBuffer,
+  getSubmissionFileStream,
   deleteStoredFileIfExists,
   storePresentationPreviewAssets,
   readPresentationPreviewManifest,
   readPresentationPreviewAssetBuffer,
+  getPresentationPreviewAssetStream,
   deletePresentationPreviewAssets,
   MIME_BY_TYPE,
 } = require("../utils/submissionFileStorage");
@@ -73,12 +77,13 @@ const {
   invalidateActiveApprovalsOnEdit,
 } = require("./submissionAuthorizationService");
 
-function assertNoPlaintextSecretsInEnvDocs(envDocs = "") {
+function assertNoPlaintextSecretsInEnvDocs(envDocs = "", fieldLabel = "Environment documentation") {
   if (!envDocs || typeof envDocs !== "string") return;
-  const secretLeakRe = /(AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9_]{12,}|github_pat_[A-Za-z0-9_]{12,}|sk-[A-Za-z0-9_-]{16,}|AIza[0-9A-Za-z_-]{20,})/;
+  const secretLeakRe =
+    /(AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9_]{12,}|github_pat_[A-Za-z0-9_]{12,}|sk-(?:proj-|ant-)?[A-Za-z0-9_-]{16,}|(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{12,}|AIza[0-9A-Za-z_-]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|rzp_(?:live|test)_[A-Za-z0-9]{10,}|-----BEGIN\s+[A-Z0-9\s]*PRIVATE\s+KEY-----|mongodb(?:\+srv)?:\/\/[^:\s/]+:[^@\s/]+@|postgres(?:ql)?:\/\/[^:\s/]+:[^@\s/]+@|mysql:\/\/[^:\s/]+:[^@\s/]+@|redis:\/\/[^:\s/]*:[^@\s/]+@|Bearer\s+[A-Za-z0-9._-]{20,}|(?:[A-Z0-9_]*(?:SECRET|PASSWORD|PRIVATE_KEY|ACCESS_TOKEN|API_KEY|AUTH_TOKEN))\s*[:=]\s*["']?(?!your_|example|placeholder|changeme|<)[A-Za-z0-9/+._-]{12,}["']?)/i;
   if (secretLeakRe.test(envDocs)) {
     const err = new Error(
-      "Environment documentation must describe variable names only (for example PORT, MONGO_URI) and must NOT contain live secrets, API keys, or tokens."
+      `${fieldLabel} must describe variable names only (for example PORT, MONGO_URI) and must NOT contain live secrets, API keys, private keys, database credentials, or tokens.`
     );
     err.statusCode = 400;
     throw err;
@@ -187,8 +192,8 @@ async function verifyRound2GithubPayload({ hackathonId, team, studentId, githubL
     if (err.statusCode === 400 || err.statusCode === 401 || err.statusCode === 403 || err.statusCode === 404) {
       throw err;
     }
-    // Optional explicit offline bypass ONLY when test explicitly opts in or network unavailable with flag
-    if (process.env.ALLOW_OFFLINE_REPO_SUBMIT === "true") {
+    // Optional explicit offline bypass ONLY in non-production/non-staging when explicitly opted in
+    if (!require("../config/env").isHardenedEnv() && process.env.ALLOW_OFFLINE_REPO_SUBMIT === "true") {
       return {
         canonicalUrl: parsed.canonicalUrl,
         owner: parsed.owner,
@@ -406,18 +411,20 @@ const runGates = async (hackathonId, studentId, options = {}) => {
 
   // ------------------------------------------
   // GATE 2: Teams must be formed or round active
+  // (Read-only callers passing checkSubmissionWindow:false must NEVER mutate Hackathon!)
   // ------------------------------------------
   if (!hackathon.teamsFormed) {
-    // If the hackathon or review round is active with open submissions, teams are permitted
     if (
       hackathon.status === "ongoing" ||
       hackathon.status === "reviewing" ||
       hackathon.submissionStatus === "open" ||
       (!hackathon.minTeamSize || hackathon.minTeamSize <= 1)
     ) {
-      hackathon.teamsFormed = true;
-      await hackathon.save();
-    } else {
+      if (checkSubmissionWindow) {
+        hackathon.teamsFormed = true;
+        await hackathon.save();
+      }
+    } else if (checkSubmissionWindow) {
       const err = new Error(
         "Submissions are not yet open. Teams have not been formed for this hackathon."
       );
@@ -429,17 +436,19 @@ const runGates = async (hackathonId, studentId, options = {}) => {
   // ------------------------------------------
   // GATE 3: Hackathon status check
   // ------------------------------------------
-  if (!["open", "ongoing", "reviewing"].includes(hackathon.status)) {
-    const err = new Error(
-      `Submissions are only accepted when hackathon status is "open", "ongoing", or "reviewing". ` +
-      `Current status: "${hackathon.status}".`
-    );
-    err.statusCode = 400;
-    throw err;
-  }
-  if (hackathon.status === "open") {
-    hackathon.status = "ongoing";
-    await hackathon.save();
+  if (checkSubmissionWindow) {
+    if (!["open", "ongoing", "reviewing"].includes(hackathon.status)) {
+      const err = new Error(
+        `Submissions are only accepted when hackathon status is "open", "ongoing", or "reviewing". ` +
+        `Current status: "${hackathon.status}".`
+      );
+      err.statusCode = 400;
+      throw err;
+    }
+    if (hackathon.status === "open") {
+      hackathon.status = "ongoing";
+      await hackathon.save();
+    }
   }
 
   // ------------------------------------------
@@ -586,9 +595,9 @@ const runGates = async (hackathonId, studentId, options = {}) => {
   }
 
   // ------------------------------------------
-  // GATE 8: Qualification Eligibility for target round
+  // GATE 8: Qualification Eligibility for target round (write actions only; reads allowed for historical Round 1 access!)
   // ------------------------------------------
-  if (targetRound) {
+  if (targetRound && checkSubmissionWindow) {
     const qualifiedRound = team.currentQualifiedRound || 1;
 
     // Check if team was eliminated or disqualified
@@ -615,7 +624,10 @@ const runGates = async (hackathonId, studentId, options = {}) => {
       const prevStanding = (team.roundStatus || []).find(
         (rs) => Number(rs.roundNumber) === prevRoundNum
       );
-      if (prevStanding && ["not_qualified", "disqualified", "pending", "on_hold"].includes(prevStanding.status)) {
+      if (
+        prevStanding &&
+        ["not_qualified", "eliminated", "not_advanced", "rejected", "disqualified", "pending", "on_hold"].includes(prevStanding.status)
+      ) {
         const err = new Error(
           `Your team did not qualify in Round ${prevRoundNum} and cannot access Round ${targetRound.roundNumber} submissions.`
         );
@@ -680,6 +692,24 @@ function buildPreviewSummaryMetadata(manifest) {
   };
 }
 
+function resolvePreviewStorageOpts(fileMeta, manifest = null) {
+  const hasTigrisKey = Boolean(
+    fileMeta?.storageKey || fileMeta?.previewStoragePrefix || manifest?.previewStoragePrefix
+  );
+  const provider =
+    fileMeta?.storageProvider === "tigris" || fileMeta?.storageProvider === "local"
+      ? fileMeta.storageProvider
+      : hasTigrisKey
+      ? "tigris"
+      : "local";
+  return {
+    storageProvider: provider,
+    storageBucket: fileMeta?.storageBucket || undefined,
+    previewStoragePrefix:
+      fileMeta?.previewStoragePrefix || manifest?.previewStoragePrefix || undefined,
+  };
+}
+
 // Helper: generate & persist separate preview assets without altering the original file
 async function generateAndPersistPreviewForFile({ hackathonId, teamId, fileMeta, buffer }) {
   const fileType = inferFileTypeFromMeta(fileMeta);
@@ -729,13 +759,21 @@ async function generateAndPersistPreviewForFile({ hackathonId, teamId, fileMeta,
       svg: s.svg,
     }));
 
-    await storePresentationPreviewAssets(hackathonId, teamId, fileMeta.fileId, docVersion, {
-      manifest,
-      slideAssets,
-      pdfBuffer: rendered.pdfBuffer || null,
-    });
+    const previewStorageOpts = resolvePreviewStorageOpts(fileMeta);
+    const storedManifest = await storePresentationPreviewAssets(
+      hackathonId,
+      teamId,
+      fileMeta.fileId,
+      docVersion,
+      {
+        manifest,
+        slideAssets,
+        pdfBuffer: rendered.pdfBuffer || null,
+      },
+      previewStorageOpts
+    );
 
-    return manifest;
+    return storedManifest || manifest;
   } catch (err) {
     const failedManifest = {
       fileId: fileMeta.fileId,
@@ -758,10 +796,19 @@ async function generateAndPersistPreviewForFile({ hackathonId, teamId, fileMeta,
       generatedAt: new Date().toISOString(),
     };
     try {
-      await storePresentationPreviewAssets(hackathonId, teamId, fileMeta.fileId, docVersion, {
-        manifest: failedManifest,
-        slideAssets: [],
-      });
+      const previewStorageOpts = resolvePreviewStorageOpts(fileMeta);
+      const storedFailed = await storePresentationPreviewAssets(
+        hackathonId,
+        teamId,
+        fileMeta.fileId,
+        docVersion,
+        {
+          manifest: failedManifest,
+          slideAssets: [],
+        },
+        previewStorageOpts
+      );
+      return storedFailed || failedManifest;
     } catch (_ignore) {
       // Do not fail upload or request on preview persistence errors
     }
@@ -770,42 +817,106 @@ async function generateAndPersistPreviewForFile({ hackathonId, teamId, fileMeta,
 }
 
 // Helper: safe file deletion when no historical version or active approval references it
-async function cleanupUnreferencedStoredFile(hackathonId, teamId, storedName, oldFileMeta = null) {
-  if (!storedName) return;
+async function cleanupUnreferencedStoredFile(hackathonId, teamId, storedNameOrMeta, oldFileMeta = null) {
+  const meta = oldFileMeta || (storedNameOrMeta && typeof storedNameOrMeta === "object" ? storedNameOrMeta : null);
+  const storedName =
+    typeof storedNameOrMeta === "string" ? storedNameOrMeta : String(meta?.storedName || "");
+  const storageKey = String(meta?.storageKey || "");
+  if (!storedName && !storageKey) return;
+
+  const submissionClauses = [];
+  if (storedName) {
+    submissionClauses.push(
+      { "presentationFile.storedName": storedName },
+      { "supportingDocuments.storedName": storedName },
+      { "roundSubmissions.presentationFile.storedName": storedName },
+      { "roundSubmissions.supportingDocuments.storedName": storedName }
+    );
+  }
+  if (storageKey) {
+    submissionClauses.push(
+      { "presentationFile.storageKey": storageKey },
+      { "supportingDocuments.storageKey": storageKey },
+      { "roundSubmissions.presentationFile.storageKey": storageKey },
+      { "roundSubmissions.supportingDocuments.storageKey": storageKey }
+    );
+  }
+
+  const usedInSubmission = await Submission.exists({
+    hackathon: hackathonId,
+    team: teamId,
+    $or: submissionClauses,
+  });
+  if (usedInSubmission) return;
+
+  const refClauses = [];
+  if (storedName) {
+    refClauses.push(
+      { "presentationFile.storedName": storedName },
+      { "supportingDocuments.storedName": storedName }
+    );
+  }
+  if (storageKey) {
+    refClauses.push(
+      { "presentationFile.storageKey": storageKey },
+      { "supportingDocuments.storageKey": storageKey }
+    );
+  }
+
   const usedInVersion = await SubmissionVersion.exists({
     hackathon: hackathonId,
     team: teamId,
-    $or: [
-      { "presentationFile.storedName": storedName },
-      { "supportingDocuments.storedName": storedName },
-    ],
+    $or: refClauses,
   });
   if (usedInVersion) return;
+
+  const approvalClauses = [];
+  if (storedName) {
+    approvalClauses.push(
+      { "snapshot.presentationFile.storedName": storedName },
+      { "snapshot.supportingDocuments.storedName": storedName }
+    );
+  }
+  if (storageKey) {
+    approvalClauses.push(
+      { "snapshot.presentationFile.storageKey": storageKey },
+      { "snapshot.supportingDocuments.storageKey": storageKey }
+    );
+  }
 
   const usedInApproval = await SubmissionApprovalRequest.exists({
     hackathon: hackathonId,
     team: teamId,
     status: { $in: ["awaiting_approval", "approved", "submitted"] },
-    $or: [
-      { "snapshot.presentationFile.storedName": storedName },
-      { "snapshot.supportingDocuments.storedName": storedName },
-    ],
+    $or: approvalClauses,
   });
   if (usedInApproval) return;
 
-  await deleteStoredFileIfExists(hackathonId, teamId, storedName);
-  if (oldFileMeta?.fileId) {
+  await deleteStoredFileIfExists(hackathonId, teamId, meta || storedName);
+  if (meta?.fileId) {
     await deletePresentationPreviewAssets(
       hackathonId,
       teamId,
-      oldFileMeta.fileId,
-      oldFileMeta.documentVersion || 1
+      meta.fileId,
+      meta.documentVersion || 1,
+      {
+        storageProvider: meta.storageProvider || undefined,
+        storageBucket: meta.storageBucket || undefined,
+        previewStoragePrefix: meta.previewStoragePrefix || undefined,
+      }
     );
   }
 }
 
-// Helper: assert submission is writable (not evaluated, and if previously submitted respects resubmissionPolicy)
+// Helper: assert submission is writable (not immutable, not evaluated, and respects resubmissionPolicy)
 function assertRoundEditableForDraft(team, prevEntry, roundNum, targetRound) {
+  if (prevEntry && prevEntry.isImmutable) {
+    const err = new Error(
+      `Round ${roundNum} submission is finalized and immutable. Modifications are not permitted.`
+    );
+    err.statusCode = 400;
+    throw err;
+  }
   const teamRound = (team.roundStatus || []).find((rs) => rs.roundNumber === roundNum);
   const isEvaluatedOnTeam =
     teamRound &&
@@ -964,6 +1075,7 @@ const createOrUpdateDraft = async (hackathonId, studentId, data = {}) => {
     });
 
     assertNoPlaintextSecretsInEnvDocs(norm(envDocs));
+    assertNoPlaintextSecretsInEnvDocs(norm(setupInstructions), "Setup instructions");
     const roundEntry = {
       round: roundObjId,
       roundNumber: roundNum,
@@ -1102,25 +1214,33 @@ const createOrUpdateDraft = async (hackathonId, studentId, data = {}) => {
 
   const nextVersion = prevRound ? (prevRound.version || 1) + 1 : (existingSubmission.version || 1) + 1;
 
+  const nextGithubLink =
+    githubLink !== undefined
+      ? norm(githubLink)
+      : prevRound
+      ? prevRound.githubLink
+      : (roundNum === 1 ? existingSubmission.githubLink : "");
+  const nextBranch =
+    branch !== undefined
+      ? norm(branch)
+      : prevRound?.branch || "";
+  const nextCommitSha =
+    commitSha !== undefined
+      ? norm(commitSha)
+      : prevRound?.commitSha || "";
+  const repoFieldsChanged =
+    nextGithubLink !== String(prevRound?.githubLink || "") ||
+    nextBranch !== String(prevRound?.branch || "") ||
+    nextCommitSha !== String(prevRound?.commitSha || "");
+
   const updatedRoundEntry = {
     round: roundObjId,
     roundNumber: roundNum,
     title: resolvedTitle,
     description: nextDesc,
-    githubLink:
-      githubLink !== undefined
-        ? norm(githubLink)
-        : prevRound
-        ? prevRound.githubLink
-        : (roundNum === 1 ? existingSubmission.githubLink : ""),
-    branch:
-      branch !== undefined
-        ? norm(branch)
-        : prevRound?.branch || "",
-    commitSha:
-      commitSha !== undefined
-        ? norm(commitSha)
-        : prevRound?.commitSha || "",
+    githubLink: nextGithubLink,
+    branch: nextBranch,
+    commitSha: nextCommitSha,
     setupInstructions:
       setupInstructions !== undefined
         ? norm(setupInstructions)
@@ -1129,15 +1249,16 @@ const createOrUpdateDraft = async (hackathonId, studentId, data = {}) => {
       envDocs !== undefined
         ? norm(envDocs)
         : prevRound?.envDocs || "",
-    repoOwner: prevRound?.repoOwner || "",
-    repoName: prevRound?.repoName || "",
-    repoVisibility: prevRound?.repoVisibility || "",
-    repoVerified: Boolean(prevRound?.repoVerified),
-    repoVerifiedAt: prevRound?.repoVerifiedAt || null,
-    repoVerificationNote: prevRound?.repoVerificationNote || "",
-    repoAccessMethod: prevRound?.repoAccessMethod || "",
-    ownershipVerified: Boolean(prevRound?.ownershipVerified),
-    detectedProjectFiles: prevRound?.detectedProjectFiles || [],
+    // Clear stale verification whenever repo URL, branch, or commit changes in draft!
+    repoOwner: repoFieldsChanged ? "" : (prevRound?.repoOwner || ""),
+    repoName: repoFieldsChanged ? "" : (prevRound?.repoName || ""),
+    repoVisibility: repoFieldsChanged ? "" : (prevRound?.repoVisibility || ""),
+    repoVerified: repoFieldsChanged ? false : Boolean(prevRound?.repoVerified),
+    repoVerifiedAt: repoFieldsChanged ? null : (prevRound?.repoVerifiedAt || null),
+    repoVerificationNote: repoFieldsChanged ? "Repository details edited — re-verification required before submission." : (prevRound?.repoVerificationNote || ""),
+    repoAccessMethod: repoFieldsChanged ? "" : (prevRound?.repoAccessMethod || ""),
+    ownershipVerified: repoFieldsChanged ? false : Boolean(prevRound?.ownershipVerified),
+    detectedProjectFiles: repoFieldsChanged ? [] : (prevRound?.detectedProjectFiles || []),
     demoLink:
       demoLink !== undefined
         ? norm(demoLink)
@@ -1215,6 +1336,10 @@ const createOrUpdateDraft = async (hackathonId, studentId, data = {}) => {
   };
 
   assertNoPlaintextSecretsInEnvDocs(updatedRoundEntry.envDocs);
+  assertNoPlaintextSecretsInEnvDocs(updatedRoundEntry.setupInstructions, "Setup instructions");
+  if (prevRound?.isImmutable) {
+    updatedRoundEntry.isImmutable = true;
+  }
   const newContentHash = computeSubmissionContentHash(
     buildSubmissionHashInput(updatedRoundEntry, existingSubmission)
   );
@@ -1239,35 +1364,45 @@ const createOrUpdateDraft = async (hackathonId, studentId, data = {}) => {
     roundSubmissions.push(updatedRoundEntry);
   }
 
-  const updates = {
-    round: roundObjId,
-    roundNumber: roundNum,
-    submittedBy: studentId,
-    status: "draft",
-    approvalStatus: "draft",
-    contentHash: newContentHash,
-    roundSubmissions,
-  };
-  updates.title = updatedRoundEntry.title;
-  updates.description = updatedRoundEntry.description;
-  if (githubLink !== undefined) updates.githubLink = updatedRoundEntry.githubLink;
-  if (demoLink !== undefined) updates.demoLink = updatedRoundEntry.demoLink;
-  if (presentationLink !== undefined || pitchDeckUrl !== undefined) {
-    updates.presentationLink = updatedRoundEntry.presentationLink;
-    updates.pitchDeckUrl = updatedRoundEntry.pitchDeckUrl;
+  const hasExistingRound1 =
+    (existingSubmission.roundSubmissions || []).some((r) => Number(r.roundNumber) === 1) ||
+    (Number(existingSubmission.roundNumber || 1) === 1 &&
+      Boolean(existingSubmission.presentationFile?.fileId || existingSubmission.submittedAt || existingSubmission.title));
+  const shouldPreserveTopLevel = roundNum >= 2 && hasExistingRound1;
+
+  const updates = shouldPreserveTopLevel
+    ? { roundSubmissions }
+    : {
+        round: roundObjId,
+        roundNumber: roundNum,
+        submittedBy: studentId,
+        status: "draft",
+        approvalStatus: "draft",
+        contentHash: newContentHash,
+        roundSubmissions,
+        title: updatedRoundEntry.title,
+        description: updatedRoundEntry.description,
+      };
+  if (!shouldPreserveTopLevel) {
+    if (githubLink !== undefined) updates.githubLink = updatedRoundEntry.githubLink;
+    if (demoLink !== undefined) updates.demoLink = updatedRoundEntry.demoLink;
+    if (presentationLink !== undefined || pitchDeckUrl !== undefined) {
+      updates.presentationLink = updatedRoundEntry.presentationLink;
+      updates.pitchDeckUrl = updatedRoundEntry.pitchDeckUrl;
+    }
+    if (videoLink !== undefined) updates.videoLink = updatedRoundEntry.videoLink;
+    if (problemStatementText !== undefined) updates.problemStatementText = updatedRoundEntry.problemStatementText;
+    if (proposedSolution !== undefined) updates.proposedSolution = updatedRoundEntry.proposedSolution;
+    if (coreInnovation !== undefined) updates.coreInnovation = updatedRoundEntry.coreInnovation;
+    if (expectedImpact !== undefined) updates.expectedImpact = updatedRoundEntry.expectedImpact;
+    if (ideaDocumentUrl !== undefined) updates.ideaDocumentUrl = updatedRoundEntry.ideaDocumentUrl;
+    if (architectureDocumentUrl !== undefined) updates.architectureDocumentUrl = updatedRoundEntry.architectureDocumentUrl;
+    if (implementationApproach !== undefined) updates.implementationApproach = updatedRoundEntry.implementationApproach;
+    if (techStack !== undefined) updates.techStack = updatedRoundEntry.techStack;
+    if (modelDetails !== undefined) updates.modelDetails = updatedRoundEntry.modelDetails;
+    if (attachments !== undefined) updates.attachments = attachments;
+    if (externalReferences !== undefined) updates.externalReferences = nextExtRefs;
   }
-  if (videoLink !== undefined) updates.videoLink = updatedRoundEntry.videoLink;
-  if (problemStatementText !== undefined) updates.problemStatementText = updatedRoundEntry.problemStatementText;
-  if (proposedSolution !== undefined) updates.proposedSolution = updatedRoundEntry.proposedSolution;
-  if (coreInnovation !== undefined) updates.coreInnovation = updatedRoundEntry.coreInnovation;
-  if (expectedImpact !== undefined) updates.expectedImpact = updatedRoundEntry.expectedImpact;
-  if (ideaDocumentUrl !== undefined) updates.ideaDocumentUrl = updatedRoundEntry.ideaDocumentUrl;
-  if (architectureDocumentUrl !== undefined) updates.architectureDocumentUrl = updatedRoundEntry.architectureDocumentUrl;
-  if (implementationApproach !== undefined) updates.implementationApproach = updatedRoundEntry.implementationApproach;
-  if (techStack !== undefined) updates.techStack = updatedRoundEntry.techStack;
-  if (modelDetails !== undefined) updates.modelDetails = updatedRoundEntry.modelDetails;
-  if (attachments !== undefined) updates.attachments = attachments;
-  if (externalReferences !== undefined) updates.externalReferences = nextExtRefs;
 
   const updatedSubmission = await Submission.findByIdAndUpdate(
     existingSubmission._id,
@@ -1339,13 +1474,17 @@ const uploadPresentationFile = async (hackathonId, studentId, file, options = {}
   assertRoundEditableForDraft(team, prevEntry, roundNum, targetRound);
 
   // Extract slide/page text & metadata (never rejects valid file if extraction/OCR fails)
-  const extraction = await processPresentationDocument(validation.fileType, file.buffer);
-  const { fileId, storedName } = await storeSubmissionFile(
+  const extraction = await uploadExtractionLimiter.run(() =>
+    processPresentationDocument(validation.fileType, file.buffer)
+  );
+  const stored = await storeSubmissionFile(
     hackathonId,
     team._id,
     validation.fileType,
-    file.buffer
+    file.buffer,
+    "presentations"
   );
+  const { fileId, storedName } = stored;
 
   const nextRoundVersionForFile = !submission
     ? 1
@@ -1357,6 +1496,13 @@ const uploadPresentationFile = async (hackathonId, studentId, file, options = {}
     fileId,
     originalName: validation.originalName,
     storedName,
+    storageProvider: stored.storageProvider,
+    storageBucket: stored.storageBucket || "",
+    storageRegion: stored.storageRegion || "",
+    storageKey: stored.storageKey || "",
+    etag: stored.etag || "",
+    previewStoragePrefix: "",
+    storageStatus: stored.storageStatus || "stored",
     mimeType: validation.mimeType,
     fileType: validation.fileType,
     sizeBytes: validation.sizeBytes,
@@ -1376,102 +1522,132 @@ const uploadPresentationFile = async (hackathonId, studentId, file, options = {}
     buffer: file.buffer,
   });
   if (previewManifest) {
+    if (previewManifest.previewStoragePrefix) {
+      fileRecord.previewStoragePrefix = previewManifest.previewStoragePrefix;
+    }
     fileRecord.preview = buildPreviewSummaryMetadata(previewManifest);
   }
 
-  const oldFileMeta = prevEntry?.presentationFile?.storedName
-    ? prevEntry.presentationFile
-    : submission?.presentationFile?.storedName
-    ? submission.presentationFile
-    : null;
-  const oldStoredName = oldFileMeta?.storedName || "";
-  const isReplacement = Boolean(oldStoredName);
+  const oldFileMeta =
+    prevEntry?.presentationFile?.storageKey || prevEntry?.presentationFile?.storedName
+      ? prevEntry.presentationFile
+      : submission?.presentationFile?.storageKey || submission?.presentationFile?.storedName
+      ? submission.presentationFile
+      : null;
+  const oldRefId = oldFileMeta?.storageKey || oldFileMeta?.storedName || "";
+  const newRefId = fileRecord.storageKey || storedName;
+  const isReplacement = Boolean(oldRefId);
 
-  if (!submission) {
-    const fallbackTitle = (options.title || "").trim() || `${team.teamName} — Idea Presentation`;
-    const contentHash = computeSubmissionContentHash({
-      title: fallbackTitle,
-      description: "",
-      presentationFile: fileRecord,
-    });
-    submission = await Submission.create({
-      hackathon: hackathonId,
-      team: team._id,
-      round: roundObjId,
-      roundNumber: roundNum,
-      submittedBy: studentId,
-      title: fallbackTitle,
-      description: "",
-      presentationFile: fileRecord,
-      contentHash,
-      status: "draft",
-      approvalStatus: "draft",
-      version: 1,
-      roundSubmissions: [
-        {
-          round: roundObjId,
-          roundNumber: roundNum,
-          title: fallbackTitle,
-          description: "",
-          presentationFile: fileRecord,
-          supportingDocuments: [],
-          externalReferences: [],
-          status: "draft",
-          approvalStatus: "draft",
-          qualificationStatus: "pending",
-          submissionAttemptCount: 0,
-          contentHash,
-          version: 1,
-          submittedBy: studentId,
-        },
-      ],
-    });
-  } else {
-    const nextRoundVersion = prevEntry ? (prevEntry.version || 1) + 1 : 1;
-    const baseEntry = prevEntry ? (prevEntry.toObject ? prevEntry.toObject() : { ...prevEntry }) : {
-      round: roundObjId,
-      roundNumber: roundNum,
-      title: submission.title,
-      description: submission.description,
-      supportingDocuments: submission.supportingDocuments || [],
-      externalReferences: submission.externalReferences || [],
-      qualificationStatus: "pending",
-      submissionAttemptCount: 0,
-    };
-    baseEntry.presentationFile = fileRecord;
-    baseEntry.status = "draft";
-    baseEntry.approvalStatus = "draft";
-    baseEntry.version = nextRoundVersion;
-    baseEntry.submittedBy = studentId;
-    baseEntry.submittedAt = null;
-    baseEntry.contentHash = computeSubmissionContentHash(
-      buildSubmissionHashInput(baseEntry, submission)
-    );
-
-    if (existingRoundIdx >= 0) {
-      roundSubmissions[existingRoundIdx] = baseEntry;
+  try {
+    if (!submission) {
+      const fallbackTitle = (options.title || "").trim() || `${team.teamName} — Idea Presentation`;
+      const contentHash = computeSubmissionContentHash({
+        title: fallbackTitle,
+        description: "",
+        presentationFile: fileRecord,
+      });
+      submission = await Submission.create({
+        hackathon: hackathonId,
+        team: team._id,
+        round: roundObjId,
+        roundNumber: roundNum,
+        submittedBy: studentId,
+        title: fallbackTitle,
+        description: "",
+        presentationFile: fileRecord,
+        contentHash,
+        status: "draft",
+        approvalStatus: "draft",
+        version: 1,
+        roundSubmissions: [
+          {
+            round: roundObjId,
+            roundNumber: roundNum,
+            title: fallbackTitle,
+            description: "",
+            presentationFile: fileRecord,
+            supportingDocuments: [],
+            externalReferences: [],
+            status: "draft",
+            approvalStatus: "draft",
+            qualificationStatus: "pending",
+            submissionAttemptCount: 0,
+            contentHash,
+            version: 1,
+            submittedBy: studentId,
+          },
+        ],
+      });
     } else {
-      roundSubmissions.push(baseEntry);
-    }
+      const nextRoundVersion = prevEntry ? (prevEntry.version || 1) + 1 : 1;
+      const baseEntry = prevEntry
+        ? prevEntry.toObject
+          ? prevEntry.toObject()
+          : { ...prevEntry }
+        : {
+            round: roundObjId,
+            roundNumber: roundNum,
+            title: submission.title,
+            description: submission.description,
+            supportingDocuments: submission.supportingDocuments || [],
+            externalReferences: submission.externalReferences || [],
+            qualificationStatus: "pending",
+            submissionAttemptCount: 0,
+          };
+      baseEntry.presentationFile = fileRecord;
+      baseEntry.status = "draft";
+      baseEntry.approvalStatus = "draft";
+      baseEntry.version = nextRoundVersion;
+      baseEntry.submittedBy = studentId;
+      baseEntry.submittedAt = null;
+      baseEntry.contentHash = computeSubmissionContentHash(
+        buildSubmissionHashInput(baseEntry, submission)
+      );
 
-    submission = await Submission.findByIdAndUpdate(
-      submission._id,
-      {
-        $set: {
-          presentationFile: fileRecord,
-          status: "draft",
-          approvalStatus: "draft",
-          contentHash: baseEntry.contentHash,
-          submittedBy: studentId,
-          round: roundObjId,
-          roundNumber: roundNum,
-          roundSubmissions,
+      if (existingRoundIdx >= 0) {
+        roundSubmissions[existingRoundIdx] = baseEntry;
+      } else {
+        roundSubmissions.push(baseEntry);
+      }
+
+      const hasExistingRound1 =
+        (submission.roundSubmissions || []).some((r) => Number(r.roundNumber) === 1) ||
+        (Number(submission.roundNumber || 1) === 1 &&
+          Boolean(submission.presentationFile?.fileId || submission.submittedAt || submission.title));
+      const shouldPreserveTopLevel = roundNum >= 2 && hasExistingRound1;
+
+      submission = await Submission.findByIdAndUpdate(
+        submission._id,
+        {
+          $set: shouldPreserveTopLevel
+            ? { roundSubmissions }
+            : {
+                presentationFile: fileRecord,
+                status: "draft",
+                approvalStatus: "draft",
+                contentHash: baseEntry.contentHash,
+                submittedBy: studentId,
+                round: roundObjId,
+                roundNumber: roundNum,
+                roundSubmissions,
+              },
+          $inc: { version: 1 },
         },
-        $inc: { version: 1 },
-      },
-      { new: true }
-    );
+        { new: true }
+      );
+    }
+  } catch (dbErr) {
+    // Roll back uploaded object & preview assets so failed DB persistence leaves zero orphans
+    await deleteStoredFileIfExists(hackathonId, team._id, fileRecord).catch(() => {});
+    await deletePresentationPreviewAssets(hackathonId, team._id, fileRecord.fileId, fileRecord.documentVersion, {
+      storageProvider: fileRecord.storageProvider,
+      storageBucket: fileRecord.storageBucket || undefined,
+      previewStoragePrefix: fileRecord.previewStoragePrefix || undefined,
+    }).catch(() => {});
+    throw dbErr;
+  }
 
+  if (isReplacement) {
     await invalidateActiveApprovalsOnEdit({
       hackathonId,
       teamId: team._id,
@@ -1484,8 +1660,8 @@ const uploadPresentationFile = async (hackathonId, studentId, file, options = {}
       reason: "Presentation file was uploaded or replaced.",
     });
 
-    if (oldStoredName && oldStoredName !== storedName) {
-      await cleanupUnreferencedStoredFile(hackathonId, team._id, oldStoredName, oldFileMeta);
+    if (oldRefId && oldRefId !== newRefId) {
+      await cleanupUnreferencedStoredFile(hackathonId, team._id, oldFileMeta, oldFileMeta);
     }
   }
 
@@ -1507,7 +1683,10 @@ const uploadPresentationFile = async (hackathonId, studentId, file, options = {}
     },
   });
 
-  return { submission, presentationFile: fileRecord };
+  return {
+    submission,
+    presentationFile: fileRecord,
+  };
 };
 
 const removePresentationFile = async (hackathonId, studentId, options = {}) => {
@@ -1531,15 +1710,16 @@ const removePresentationFile = async (hackathonId, studentId, options = {}) => {
   const prevEntry = existingRoundIdx >= 0 ? roundSubmissions[existingRoundIdx] : null;
   assertRoundEditableForDraft(team, prevEntry, roundNum, targetRound);
 
-  const oldPresMeta = prevEntry?.presentationFile?.storedName
-    ? prevEntry.presentationFile
-    : submission.presentationFile?.storedName
-    ? submission.presentationFile
-    : null;
-  const oldStoredName = oldPresMeta?.storedName;
+  const oldPresMeta =
+    prevEntry?.presentationFile?.storageKey || prevEntry?.presentationFile?.storedName
+      ? prevEntry.presentationFile
+      : roundNum === 1 && (submission.presentationFile?.storageKey || submission.presentationFile?.storedName)
+      ? submission.presentationFile
+      : null;
+  const oldRefId = oldPresMeta?.storageKey || oldPresMeta?.storedName;
   const oldFileName = oldPresMeta?.originalName || "";
 
-  if (!oldStoredName) {
+  if (!oldRefId) {
     const err = new Error("No uploaded presentation file to remove.");
     err.statusCode = 404;
     throw err;
@@ -1561,16 +1741,24 @@ const removePresentationFile = async (hackathonId, studentId, options = {}) => {
         buildSubmissionHashInput({ presentationFile: null }, submission, { presentationFile: null })
       );
 
+  const hasExistingRound1 =
+    (submission.roundSubmissions || []).some((r) => Number(r.roundNumber) === 1) ||
+    (Number(submission.roundNumber || 1) === 1 &&
+      Boolean(submission.presentationFile?.fileId || submission.submittedAt || submission.title));
+  const shouldPreserveTopLevel = roundNum >= 2 && hasExistingRound1;
+
   const updated = await Submission.findByIdAndUpdate(
     submission._id,
     {
-      $set: {
-        presentationFile: null,
-        status: "draft",
-        approvalStatus: "draft",
-        contentHash: nextHash,
-        roundSubmissions,
-      },
+      $set: shouldPreserveTopLevel
+        ? { roundSubmissions }
+        : {
+            presentationFile: null,
+            status: "draft",
+            approvalStatus: "draft",
+            contentHash: nextHash,
+            roundSubmissions,
+          },
       $inc: { version: 1 },
     },
     { new: true }
@@ -1588,7 +1776,7 @@ const removePresentationFile = async (hackathonId, studentId, options = {}) => {
     reason: "Mandatory presentation file was removed.",
   });
 
-  await cleanupUnreferencedStoredFile(hackathonId, team._id, oldStoredName, oldPresMeta);
+  await cleanupUnreferencedStoredFile(hackathonId, team._id, oldPresMeta, oldPresMeta);
 
   await logSubmissionAudit({
     hackathonId,
@@ -1602,7 +1790,7 @@ const removePresentationFile = async (hackathonId, studentId, options = {}) => {
     metadata: { fileName: oldFileName },
   });
 
-  return updated;
+  return sanitizeSubmissionForClient(updated);
 };
 
 const uploadSupportingDocument = async (hackathonId, studentId, file, options = {}) => {
@@ -1646,12 +1834,14 @@ const uploadSupportingDocument = async (hackathonId, studentId, file, options = 
   ];
   const category = allowedCats.includes(options.category) ? options.category : "supporting_reference";
 
-  const { fileId, storedName } = await storeSubmissionFile(
+  const stored = await storeSubmissionFile(
     hackathonId,
     team._id,
     validation.fileType,
-    file.buffer
+    file.buffer,
+    "supporting"
   );
+  const { fileId, storedName } = stored;
 
   const docVersion = Math.max(
     1,
@@ -1662,6 +1852,13 @@ const uploadSupportingDocument = async (hackathonId, studentId, file, options = 
     fileId,
     originalName: validation.originalName,
     storedName,
+    storageProvider: stored.storageProvider,
+    storageBucket: stored.storageBucket || "",
+    storageRegion: stored.storageRegion || "",
+    storageKey: stored.storageKey || "",
+    etag: stored.etag || "",
+    previewStoragePrefix: "",
+    storageStatus: stored.storageStatus || "stored",
     mimeType: validation.mimeType,
     fileType: validation.fileType,
     category,
@@ -1681,93 +1878,117 @@ const uploadSupportingDocument = async (hackathonId, studentId, file, options = 
       buffer: file.buffer,
     });
     if (previewManifest) {
+      if (previewManifest.previewStoragePrefix) {
+        docRecord.previewStoragePrefix = previewManifest.previewStoragePrefix;
+      }
       docRecord.preview = buildPreviewSummaryMetadata(previewManifest);
     }
   }
 
-  if (!submission) {
-    const fallbackTitle = (options.title || "").trim() || `${team.teamName} — Idea Draft`;
-    const docsList = [docRecord];
-    const contentHash = computeSubmissionContentHash({
-      title: fallbackTitle,
-      supportingDocuments: docsList,
-    });
-    submission = await Submission.create({
-      hackathon: hackathonId,
-      team: team._id,
-      round: roundObjId,
-      roundNumber: roundNum,
-      submittedBy: studentId,
-      title: fallbackTitle,
-      description: "",
-      supportingDocuments: docsList,
-      contentHash,
-      status: "draft",
-      approvalStatus: "draft",
-      version: 1,
-      roundSubmissions: [
-        {
-          round: roundObjId,
-          roundNumber: roundNum,
-          title: fallbackTitle,
-          description: "",
-          supportingDocuments: docsList,
-          externalReferences: [],
-          status: "draft",
-          approvalStatus: "draft",
-          qualificationStatus: "pending",
-          submissionAttemptCount: 0,
-          contentHash,
-          version: 1,
-          submittedBy: studentId,
-        },
-      ],
-    });
-  } else {
-    const updatedDocs = [...existingDocs, docRecord];
-    const baseEntry = prevEntry
-      ? prevEntry.toObject
-        ? prevEntry.toObject()
-        : { ...prevEntry }
-      : {
-          round: roundObjId,
-          roundNumber: roundNum,
-          title: submission.title,
-          description: submission.description,
-          presentationFile: submission.presentationFile || null,
-          externalReferences: submission.externalReferences || [],
-          qualificationStatus: "pending",
-          submissionAttemptCount: 0,
-        };
-    baseEntry.supportingDocuments = updatedDocs;
-    baseEntry.status = "draft";
-    baseEntry.approvalStatus = "draft";
-    baseEntry.version = (baseEntry.version || 1) + 1;
-    baseEntry.contentHash = computeSubmissionContentHash(
-      buildSubmissionHashInput(baseEntry, submission)
-    );
-
-    if (existingRoundIdx >= 0) {
-      roundSubmissions[existingRoundIdx] = baseEntry;
+  const hadExistingSubmission = Boolean(submission);
+  try {
+    if (!submission) {
+      const fallbackTitle = (options.title || "").trim() || `${team.teamName} — Idea Draft`;
+      const docsList = [docRecord];
+      const contentHash = computeSubmissionContentHash({
+        title: fallbackTitle,
+        supportingDocuments: docsList,
+      });
+      submission = await Submission.create({
+        hackathon: hackathonId,
+        team: team._id,
+        round: roundObjId,
+        roundNumber: roundNum,
+        submittedBy: studentId,
+        title: fallbackTitle,
+        description: "",
+        supportingDocuments: docsList,
+        contentHash,
+        status: "draft",
+        approvalStatus: "draft",
+        version: 1,
+        roundSubmissions: [
+          {
+            round: roundObjId,
+            roundNumber: roundNum,
+            title: fallbackTitle,
+            description: "",
+            supportingDocuments: docsList,
+            externalReferences: [],
+            status: "draft",
+            approvalStatus: "draft",
+            qualificationStatus: "pending",
+            submissionAttemptCount: 0,
+            contentHash,
+            version: 1,
+            submittedBy: studentId,
+          },
+        ],
+      });
     } else {
-      roundSubmissions.push(baseEntry);
-    }
+      const updatedDocs = [...existingDocs, docRecord];
+      const baseEntry = prevEntry
+        ? prevEntry.toObject
+          ? prevEntry.toObject()
+          : { ...prevEntry }
+        : {
+            round: roundObjId,
+            roundNumber: roundNum,
+            title: submission.title,
+            description: submission.description,
+            presentationFile: submission.presentationFile || null,
+            externalReferences: submission.externalReferences || [],
+            qualificationStatus: "pending",
+            submissionAttemptCount: 0,
+          };
+      baseEntry.supportingDocuments = updatedDocs;
+      baseEntry.status = "draft";
+      baseEntry.approvalStatus = "draft";
+      baseEntry.version = (baseEntry.version || 1) + 1;
+      baseEntry.contentHash = computeSubmissionContentHash(
+        buildSubmissionHashInput(baseEntry, submission)
+      );
 
-    submission = await Submission.findByIdAndUpdate(
-      submission._id,
-      {
-        $set: {
-          supportingDocuments: updatedDocs,
-          status: "draft",
-          approvalStatus: "draft",
-          contentHash: baseEntry.contentHash,
-          roundSubmissions,
+      if (existingRoundIdx >= 0) {
+        roundSubmissions[existingRoundIdx] = baseEntry;
+      } else {
+        roundSubmissions.push(baseEntry);
+      }
+
+      const hasExistingRound1 =
+        (submission.roundSubmissions || []).some((r) => Number(r.roundNumber) === 1) ||
+        (Number(submission.roundNumber || 1) === 1 &&
+          Boolean(submission.presentationFile?.fileId || submission.submittedAt || submission.title));
+      const shouldPreserveTopLevel = roundNum >= 2 && hasExistingRound1;
+
+      submission = await Submission.findByIdAndUpdate(
+        submission._id,
+        {
+          $set: shouldPreserveTopLevel
+            ? { roundSubmissions }
+            : {
+                supportingDocuments: updatedDocs,
+                status: "draft",
+                approvalStatus: "draft",
+                contentHash: baseEntry.contentHash,
+                roundSubmissions,
+              },
+          $inc: { version: 1 },
         },
-        $inc: { version: 1 },
-      },
-      { new: true }
-    );
+        { new: true }
+      );
+    }
+  } catch (dbErr) {
+    await deleteStoredFileIfExists(hackathonId, team._id, docRecord).catch(() => {});
+    await deletePresentationPreviewAssets(hackathonId, team._id, docRecord.fileId, docRecord.documentVersion, {
+      storageProvider: docRecord.storageProvider,
+      storageBucket: docRecord.storageBucket || undefined,
+      previewStoragePrefix: docRecord.previewStoragePrefix || undefined,
+    }).catch(() => {});
+    throw dbErr;
+  }
 
+  if (hadExistingSubmission) {
     await invalidateActiveApprovalsOnEdit({
       hackathonId,
       teamId: team._id,
@@ -1793,7 +2014,10 @@ const uploadSupportingDocument = async (hackathonId, studentId, file, options = 
     metadata: { fileName: docRecord.originalName, category },
   });
 
-  return { submission, document: docRecord };
+  return {
+    submission,
+    document: docRecord,
+  };
 };
 
 const removeSupportingDocument = async (hackathonId, studentId, fileId, options = {}) => {
@@ -1839,16 +2063,24 @@ const removeSupportingDocument = async (hackathonId, studentId, fileId, options 
     roundSubmissions[existingRoundIdx] = baseEntry;
   }
 
+  const hasExistingRound1 =
+    (submission.roundSubmissions || []).some((r) => Number(r.roundNumber) === 1) ||
+    (Number(submission.roundNumber || 1) === 1 &&
+      Boolean(submission.presentationFile?.fileId || submission.submittedAt || submission.title));
+  const shouldPreserveTopLevel = roundNum >= 2 && hasExistingRound1;
+
   const updated = await Submission.findByIdAndUpdate(
     submission._id,
     {
-      $set: {
-        supportingDocuments: updatedDocs,
-        status: "draft",
-        approvalStatus: "draft",
-        contentHash: baseEntry.contentHash,
-        roundSubmissions,
-      },
+      $set: shouldPreserveTopLevel
+        ? { roundSubmissions }
+        : {
+            supportingDocuments: updatedDocs,
+            status: "draft",
+            approvalStatus: "draft",
+            contentHash: baseEntry.contentHash,
+            roundSubmissions,
+          },
       $inc: { version: 1 },
     },
     { new: true }
@@ -1866,7 +2098,7 @@ const removeSupportingDocument = async (hackathonId, studentId, fileId, options 
     reason: "Supporting document was removed.",
   });
 
-  await cleanupUnreferencedStoredFile(hackathonId, team._id, targetDoc.storedName, targetDoc);
+  await cleanupUnreferencedStoredFile(hackathonId, team._id, targetDoc, targetDoc);
 
   await logSubmissionAudit({
     hackathonId,
@@ -1880,7 +2112,7 @@ const removeSupportingDocument = async (hackathonId, studentId, fileId, options 
     metadata: { fileName: targetDoc.originalName },
   });
 
-  return updated;
+  return sanitizeSubmissionForClient(updated);
 };
 
 /**
@@ -1939,19 +2171,12 @@ const resolveTeamMemberId = (m) => {
 
 const stripFileStoredName = (fileMeta) => {
   if (!fileMeta || !fileMeta.fileId) return null;
-  const plain = typeof fileMeta.toObject === "function" ? fileMeta.toObject() : fileMeta;
-  const { storedName, ...safe } = plain;
-  return safe;
+  return sanitizeInternalFileMeta(fileMeta);
 };
 
 const stripDocsStoredName = (docs = []) =>
   (Array.isArray(docs) ? docs : [])
-    .map((d) => {
-      if (!d) return null;
-      const plain = typeof d.toObject === "function" ? d.toObject() : d;
-      const { storedName, ...safe } = plain;
-      return safe;
-    })
+    .map((d) => sanitizeInternalFileMeta(d))
     .filter(Boolean);
 
 const sanitizeSubmissionForClient = (submission) => {
@@ -1972,9 +2197,14 @@ const sanitizeSubmissionForClient = (submission) => {
 const sanitizeSubmissionHistoryForClient = (versions = []) =>
   (Array.isArray(versions) ? versions : []).map((v) => {
     const plain = typeof v.toObject === "function" ? v.toObject() : v;
-    if (!plain.snapshot) return plain;
-    return {
+    const base = {
       ...plain,
+      presentationFile: stripFileStoredName(plain.presentationFile),
+      supportingDocuments: stripDocsStoredName(plain.supportingDocuments),
+    };
+    if (!plain.snapshot) return base;
+    return {
+      ...base,
       snapshot: {
         ...plain.snapshot,
         presentationFile: stripFileStoredName(plain.snapshot.presentationFile),
@@ -2081,7 +2311,7 @@ async function authorizeTeamSubmissionRead(hackathonId, teamId, user, options = 
     }
 
     const activeUserAssignments = (Array.isArray(rawUserAssignments) ? rawUserAssignments : []).filter(
-      (a) => a && a.status !== "removed"
+      (a) => a && a.assignmentStatus !== "reassigned" && a.status !== "removed"
     );
     const teamAssignments = activeUserAssignments.filter((a) => String(a.team) === String(teamId));
 
@@ -2102,6 +2332,11 @@ async function authorizeTeamSubmissionRead(hackathonId, teamId, user, options = 
         const err = new Error("Forbidden: mentors can only view submissions for their assigned round.");
         err.statusCode = 403;
         throw err;
+      } else if (roundId == null && roundNumber == null && teamAssignments.some((a) => a.round)) {
+        // Explicit round scoping required when mentor has round-scoped assignments
+        const err = new Error("Forbidden: specify the round for mentor-scoped submission access.");
+        err.statusCode = 403;
+        throw err;
       }
       return { authorized: true, roleMode: "mentor", team, assignments: teamAssignments };
     }
@@ -2117,7 +2352,7 @@ async function authorizeTeamSubmissionRead(hackathonId, teamId, user, options = 
         (a) => a.roleMode === "judge" || a.roleMode === "jury" || a.roleMode === "evaluator"
       );
       if (!hasEvaluatorRoleOnTeam) {
-        // Pure mentor assignment — allow if explicitly assigned to target round (or unscoped), block cross-round leaks (e.g. R1 mentor -> R2 secret file)
+        // Pure mentor assignment — allow only if explicitly assigned to target round (or unscoped), block cross-round leaks
         if (roundId && teamAssignments.some((a) => a.round)) {
           const roundMatched = teamAssignments.some((a) => !a.round || String(a.round) === String(roundId));
           if (!roundMatched) {
@@ -2127,6 +2362,10 @@ async function authorizeTeamSubmissionRead(hackathonId, teamId, user, options = 
           }
         } else if (roundNumber != null && roundNumber > 1 && !teamAssignments.some((a) => !a.round)) {
           const err = new Error("Forbidden: mentors can only view submissions for their assigned round.");
+          err.statusCode = 403;
+          throw err;
+        } else if (roundId == null && roundNumber == null && teamAssignments.some((a) => a.round)) {
+          const err = new Error("Forbidden: specify the target round for mentor-scoped submission access.");
           err.statusCode = 403;
           throw err;
         }
@@ -2150,7 +2389,7 @@ async function authorizeTeamSubmissionRead(hackathonId, teamId, user, options = 
     const teamQualifiedRound = Number(team.currentQualifiedRound || 1);
     const rawAllHackAssignments = await JudgeAssignment.find({ hackathon: hackathonId }).lean();
     const activeAll = (Array.isArray(rawAllHackAssignments) ? rawAllHackAssignments : []).filter(
-      (a) => a && a.status !== "removed"
+      (a) => a && a.assignmentStatus !== "reassigned" && a.status !== "removed"
     );
 
     // If the target round explicitly uses strict per-team assignments, deny unassigned users
@@ -2179,7 +2418,7 @@ async function authorizeAndResolveFileMeta(hackathonId, teamId, doc, fileId, use
   const { fileMeta, roundId, roundNumber } = resolveFileMetaAndRound(doc, fileId);
   await authorizeTeamSubmissionRead(hackathonId, teamId, user, { roundId, roundNumber });
 
-  if (!fileMeta?.storedName) {
+  if (!fileMeta?.storedName && !fileMeta?.storageKey) {
     const err = new Error("File metadata is missing.");
     err.statusCode = 404;
     throw err;
@@ -2199,10 +2438,31 @@ const getAuthorizedSubmissionFile = async (hackathonId, fileId, user) => {
   return await authorizeAndReadFoundFile(hackathonId, teamId, doc, fileId, user);
 };
 
+const getAuthorizedSubmissionFileStream = async (hackathonId, fileId, user) => {
+  const { teamId, doc } = await findSubmissionFileDoc(hackathonId, fileId);
+  const { fileMeta } = await authorizeAndResolveFileMeta(hackathonId, teamId, doc, fileId, user);
+
+  const streamData = await getSubmissionFileStream(hackathonId, teamId, fileMeta);
+  if (!streamData) {
+    const err = new Error("Stored file content could not be located on the server.");
+    err.statusCode = 404;
+    throw err;
+  }
+
+  return {
+    fileId: fileMeta.fileId,
+    sha256: fileMeta.sha256 || "",
+    stream: streamData.stream,
+    originalName: fileMeta.originalName || fileMeta.storedName || "submission-file",
+    mimeType: fileMeta.mimeType || streamData.contentType || "application/octet-stream",
+    sizeBytes: Number(streamData.contentLength || fileMeta.sizeBytes || 0) || null,
+  };
+};
+
 async function authorizeAndReadFoundFile(hackathonId, teamId, doc, fileId, user) {
   const { fileMeta } = await authorizeAndResolveFileMeta(hackathonId, teamId, doc, fileId, user);
 
-  const buffer = await readSubmissionFileBuffer(hackathonId, teamId, fileMeta.storedName);
+  const buffer = await readSubmissionFileBuffer(hackathonId, teamId, fileMeta);
   if (!buffer) {
     const err = new Error("Stored file content could not be located on the server.");
     err.statusCode = 404;
@@ -2274,18 +2534,21 @@ async function ensurePreviewManifestReady({ hackathonId, teamId, fileMeta }) {
   }
 
   if (fileType === "pdf") {
-    const existingBuffer = await readSubmissionFileBuffer(hackathonId, teamId, fileMeta.storedName);
-    if (!existingBuffer) {
+    const streamCheck = await getSubmissionFileStream(hackathonId, teamId, fileMeta);
+    if (!streamCheck) {
       const err = new Error("Stored file content could not be located on the server.");
       err.statusCode = 404;
       throw err;
+    }
+    if (streamCheck.stream && typeof streamCheck.stream.destroy === "function") {
+      streamCheck.stream.destroy();
     }
     return {
       fileId: fileMeta.fileId,
       originalName: fileMeta.originalName || "",
       fileType: "pdf",
       mimeType: fileMeta.mimeType || "application/pdf",
-      sizeBytes: Number(fileMeta.sizeBytes || existingBuffer.length),
+      sizeBytes: Number(fileMeta.sizeBytes || streamCheck.contentLength || 0),
       sha256: fileMeta.sha256 || "",
       documentVersion: docVersion,
       status: "ready",
@@ -2302,11 +2565,14 @@ async function ensurePreviewManifestReady({ hackathonId, teamId, fileMeta }) {
     };
   }
 
+  const previewStorageOpts = resolvePreviewStorageOpts(fileMeta);
+
   let manifest = await readPresentationPreviewManifest(
     hackathonId,
     teamId,
     fileMeta.fileId,
-    docVersion
+    docVersion,
+    previewStorageOpts
   );
 
   let cacheValid =
@@ -2320,7 +2586,8 @@ async function ensurePreviewManifestReady({ hackathonId, teamId, fileMeta }) {
       teamId,
       fileMeta.fileId,
       docVersion,
-      "slide-1.svg"
+      "slide-1.svg",
+      previewStorageOpts
     );
     if (!firstSlideBuf) {
       cacheValid = false;
@@ -2332,7 +2599,7 @@ async function ensurePreviewManifestReady({ hackathonId, teamId, fileMeta }) {
   }
 
   // Generate lazily from the authentic original uploaded file buffer
-  const originalBuffer = await readSubmissionFileBuffer(hackathonId, teamId, fileMeta.storedName);
+  const originalBuffer = await readSubmissionFileBuffer(hackathonId, teamId, fileMeta);
   if (!originalBuffer) {
     const err = new Error("Stored file content could not be located on the server.");
     err.statusCode = 404;
@@ -2419,13 +2686,15 @@ const getSubmissionFilePreviewSlide = async (hackathonId, fileId, slideNumberPar
     throw err;
   }
 
+  const previewStorageOpts = resolvePreviewStorageOpts(fileMeta, manifest);
+
   if (manifest.format === "image") {
     if (slideNum !== 1) {
       const err = new Error("Requested preview asset not found.");
       err.statusCode = 404;
       throw err;
     }
-    const imgBuf = await readSubmissionFileBuffer(hackathonId, teamId, fileMeta.storedName);
+    const imgBuf = await readSubmissionFileBuffer(hackathonId, teamId, fileMeta);
     if (!imgBuf) {
       const err = new Error("Stored image content could not be located on the server.");
       err.statusCode = 404;
@@ -2451,10 +2720,11 @@ const getSubmissionFilePreviewSlide = async (hackathonId, fileId, slideNumberPar
         teamId,
         fileMeta.fileId,
         docVersion,
-        "preview.pdf"
+        "preview.pdf",
+        previewStorageOpts
       );
       if (!pdfBuf) {
-        const origBuf = await readSubmissionFileBuffer(hackathonId, teamId, fileMeta.storedName);
+        const origBuf = await readSubmissionFileBuffer(hackathonId, teamId, fileMeta);
         if (!origBuf) {
           const err = new Error("Stored file content could not be located on the server.");
           err.statusCode = 404;
@@ -2471,7 +2741,8 @@ const getSubmissionFilePreviewSlide = async (hackathonId, fileId, slideNumberPar
           teamId,
           fileMeta.fileId,
           docVersion,
-          "preview.pdf"
+          "preview.pdf",
+          previewStorageOpts
         );
       }
       if (!pdfBuf) {
@@ -2487,7 +2758,7 @@ const getSubmissionFilePreviewSlide = async (hackathonId, fileId, slideNumberPar
       };
     }
 
-    const nativePdfBuf = await readSubmissionFileBuffer(hackathonId, teamId, fileMeta.storedName);
+    const nativePdfBuf = await readSubmissionFileBuffer(hackathonId, teamId, fileMeta);
     if (!nativePdfBuf) {
       const err = new Error("Stored PDF file could not be located on the server.");
       err.statusCode = 404;
@@ -2513,11 +2784,12 @@ const getSubmissionFilePreviewSlide = async (hackathonId, fileId, slideNumberPar
     teamId,
     fileMeta.fileId,
     docVersion,
-    assetName
+    assetName,
+    previewStorageOpts
   );
 
   if (!svgBuffer) {
-    const origBuf = await readSubmissionFileBuffer(hackathonId, teamId, fileMeta.storedName);
+    const origBuf = await readSubmissionFileBuffer(hackathonId, teamId, fileMeta);
     if (!origBuf) {
       const err = new Error("Stored presentation file could not be located on the server.");
       err.statusCode = 404;
@@ -2534,7 +2806,8 @@ const getSubmissionFilePreviewSlide = async (hackathonId, fileId, slideNumberPar
       teamId,
       fileMeta.fileId,
       docVersion,
-      assetName
+      assetName,
+      previewStorageOpts
     );
   }
 
@@ -2546,6 +2819,158 @@ const getSubmissionFilePreviewSlide = async (hackathonId, fileId, slideNumberPar
 
   return {
     buffer: svgBuffer,
+    mimeType: "image/svg+xml; charset=utf-8",
+    fileName: assetName,
+    sha256: fileMeta.sha256 || "",
+  };
+};
+
+const getSubmissionFilePreviewSlideStream = async (hackathonId, fileId, slideNumberParam, user) => {
+  const slideStr = String(slideNumberParam || "").trim();
+  const slideNum = Number.parseInt(slideStr, 10);
+  if (!Number.isInteger(slideNum) || slideNum < 1 || String(slideNum) !== slideStr) {
+    const err = new Error("Invalid slide number requested.");
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const { teamId, doc } = await findSubmissionFileDoc(hackathonId, fileId);
+  const { fileMeta } = await authorizeAndResolveFileMeta(hackathonId, teamId, doc, fileId, user);
+  const docVersion = Math.max(1, Number(fileMeta?.documentVersion || 1));
+  let manifest = await ensurePreviewManifestReady({ hackathonId, teamId, fileMeta });
+
+  if (manifest.status !== "ready") {
+    const err = new Error(
+      manifest.errorMessage || "Inline slide preview is unavailable for this presentation."
+    );
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const previewStorageOpts = resolvePreviewStorageOpts(fileMeta, manifest);
+
+  if (manifest.format === "image") {
+    if (slideNum !== 1) {
+      const err = new Error("Requested preview asset not found.");
+      err.statusCode = 404;
+      throw err;
+    }
+    const streamData = await getSubmissionFileStream(hackathonId, teamId, fileMeta);
+    if (!streamData) {
+      const err = new Error("Stored image content could not be located on the server.");
+      err.statusCode = 404;
+      throw err;
+    }
+    return {
+      stream: streamData.stream,
+      sizeBytes: Number(streamData.contentLength || fileMeta.sizeBytes || 0) || null,
+      mimeType: fileMeta.mimeType || "image/png",
+      fileName: fileMeta.originalName || "image",
+      sha256: fileMeta.sha256 || "",
+    };
+  }
+
+  if (manifest.format === "pdf") {
+    if (slideNum !== 1) {
+      const err = new Error("Requested PDF preview asset not found.");
+      err.statusCode = 404;
+      throw err;
+    }
+    if (manifest.renderer === "libreoffice_pdf") {
+      let streamData = await getPresentationPreviewAssetStream(
+        hackathonId,
+        teamId,
+        fileMeta.fileId,
+        docVersion,
+        "preview.pdf",
+        previewStorageOpts
+      );
+      if (!streamData) {
+        const origBuf = await readSubmissionFileBuffer(hackathonId, teamId, fileMeta);
+        if (!origBuf) {
+          const err = new Error("Stored file content could not be located on the server.");
+          err.statusCode = 404;
+          throw err;
+        }
+        await generateAndPersistPreviewForFile({ hackathonId, teamId, fileMeta, buffer: origBuf });
+        streamData = await getPresentationPreviewAssetStream(
+          hackathonId,
+          teamId,
+          fileMeta.fileId,
+          docVersion,
+          "preview.pdf",
+          previewStorageOpts
+        );
+      }
+      if (!streamData) {
+        const err = new Error("Converted PDF preview could not be located.");
+        err.statusCode = 404;
+        throw err;
+      }
+      return {
+        stream: streamData.stream,
+        sizeBytes: Number(streamData.contentLength || 0) || null,
+        mimeType: "application/pdf",
+        fileName: `${(fileMeta.originalName || "presentation").replace(/\.[^/.]+$/, "")}.pdf`,
+        sha256: fileMeta.sha256 || "",
+      };
+    }
+
+    const nativePdfStream = await getSubmissionFileStream(hackathonId, teamId, fileMeta);
+    if (!nativePdfStream) {
+      const err = new Error("Stored PDF file could not be located on the server.");
+      err.statusCode = 404;
+      throw err;
+    }
+    return {
+      stream: nativePdfStream.stream,
+      sizeBytes: Number(nativePdfStream.contentLength || fileMeta.sizeBytes || 0) || null,
+      mimeType: "application/pdf",
+      fileName: fileMeta.originalName || "presentation.pdf",
+      sha256: fileMeta.sha256 || "",
+    };
+  }
+
+  if (slideNum > Number(manifest.slideCount || 0)) {
+    const err = new Error(`Slide ${slideNum} does not exist (total slides: ${manifest.slideCount}).`);
+    err.statusCode = 404;
+    throw err;
+  }
+
+  const assetName = `slide-${slideNum}.svg`;
+  let svgStream = await getPresentationPreviewAssetStream(
+    hackathonId,
+    teamId,
+    fileMeta.fileId,
+    docVersion,
+    assetName,
+    previewStorageOpts
+  );
+  if (!svgStream) {
+    const origBuf = await readSubmissionFileBuffer(hackathonId, teamId, fileMeta);
+    if (!origBuf) {
+      const err = new Error("Stored presentation file could not be located on the server.");
+      err.statusCode = 404;
+      throw err;
+    }
+    await generateAndPersistPreviewForFile({ hackathonId, teamId, fileMeta, buffer: origBuf });
+    svgStream = await getPresentationPreviewAssetStream(
+      hackathonId,
+      teamId,
+      fileMeta.fileId,
+      docVersion,
+      assetName,
+      previewStorageOpts
+    );
+  }
+  if (!svgStream) {
+    const err = new Error("Rendered slide asset could not be located.");
+    err.statusCode = 404;
+    throw err;
+  }
+  return {
+    stream: svgStream.stream,
+    sizeBytes: Number(svgStream.contentLength || 0) || null,
     mimeType: "image/svg+xml; charset=utf-8",
     fileName: assetName,
     sha256: fileMeta.sha256 || "",
@@ -2755,6 +3180,12 @@ const submitProject = async (hackathonId, studentId, data = {}) => {
       }
     }
 
+    // Compare delegated approval hash against the submitted draft inputs (before GitHub API expands short SHA / default branch).
+    const resolvedBranchForHash = resolvedBranchInput || prevEntry?.branch || "";
+    const resolvedCommitForHash = resolvedCommitInput || prevEntry?.commitSha || "";
+    const resolvedBranchFinal = verifiedRepoMeta ? verifiedRepoMeta.branch : resolvedBranchInput;
+    const resolvedCommitFinal = verifiedRepoMeta ? verifiedRepoMeta.commitSha : resolvedCommitInput;
+
     const currentHash = computeSubmissionContentHash(
       buildSubmissionHashInput(prevEntry, submission, {
         title: resolvedTitle,
@@ -2773,8 +3204,22 @@ const submitProject = async (hackathonId, studentId, data = {}) => {
         implementationApproach:
           data?.implementationApproach !== undefined ? data.implementationApproach : undefined,
         techStack: data?.techStack !== undefined ? data.techStack : undefined,
+        branch: resolvedBranchForHash,
+        commitSha: resolvedCommitForHash,
+        setupInstructions: resolvedSetupInstructions,
+        envDocs: resolvedEnvDocs,
       })
     );
+
+    // Enforce submission immutability once locked (deadline passed, evaluating, or completed)
+    if (prevEntry && prevEntry.isImmutable) {
+      const err = new Error(
+        `Round ${roundNum} submission is immutable and locked because the submission deadline has passed or evaluation has started.`
+      );
+      err.statusCode = 403;
+      err.errorCode = "SUBMISSION_IMMUTABLE";
+      throw err;
+    }
 
     // Prevent accidental duplicate submissions and enforce resubmissionPolicy
     const isResubmission = Boolean(prevEntry && prevEntry.submissionAttemptCount > 0);
@@ -2939,8 +3384,6 @@ const submitProject = async (hackathonId, studentId, data = {}) => {
 
     const resolvedGithub = verifiedRepoMeta ? verifiedRepoMeta.canonicalUrl : resolvedGithubRaw;
     const resolvedDemo = resolvedDemoRaw;
-    const resolvedBranchFinal = verifiedRepoMeta ? verifiedRepoMeta.branch : resolvedBranchInput;
-    const resolvedCommitFinal = verifiedRepoMeta ? verifiedRepoMeta.commitSha : resolvedCommitInput;
     const resolvedPresentation =
       (data?.presentationLink || data?.pitchDeckUrl) !== undefined
         ? (data.presentationLink || data.pitchDeckUrl).trim()
@@ -2990,7 +3433,12 @@ const submitProject = async (hackathonId, studentId, data = {}) => {
       detectedProjectFiles: verifiedRepoMeta ? verifiedRepoMeta.detectedProjectFiles : (prevEntry?.detectedProjectFiles || []),
       setupInstructions: resolvedSetupInstructions,
       envDocs: resolvedEnvDocs,
-      isImmutable: false,
+      isImmutable: Boolean(
+        targetRound?.submissionStatus === "closed" ||
+          (targetRound?.endAt && Date.now() >= new Date(targetRound.endAt).getTime()) ||
+          targetRound?.lifecycleState === "evaluating" ||
+          targetRound?.lifecycleState === "completed"
+      ),
       demoLink: resolvedDemo,
       presentationLink: resolvedPresentation,
       videoLink: resolvedVideo,
@@ -3057,17 +3505,30 @@ const submitProject = async (hackathonId, studentId, data = {}) => {
       approvedBy: approvedById,
       commitSha: resolvedCommitFinal,
       branch: resolvedBranchFinal,
-      repoVisibility: verifiedRepoMeta ? verifiedRepoMeta.visibility : "",
+      repoOwner: verifiedRepoMeta ? verifiedRepoMeta.owner : (prevEntry?.repoOwner || ""),
+      repoName: verifiedRepoMeta ? verifiedRepoMeta.repo : (prevEntry?.repoName || ""),
+      repoVisibility: verifiedRepoMeta ? verifiedRepoMeta.visibility : (prevEntry?.repoVisibility || ""),
+      repoVerified: verifiedRepoMeta ? true : Boolean(prevEntry?.repoVerified),
+      repoAccessMethod: verifiedRepoMeta ? (verifiedRepoMeta.accessMethod || "unverified") : (prevEntry?.repoAccessMethod || "unverified"),
       setupInstructions: resolvedSetupInstructions,
       submissionRole: actorPermission.isLeader ? "leader" : "delegated_member",
       submittedBy: studentId,
       submittedAt: now,
     });
 
-    const submittedSubmission = await Submission.findByIdAndUpdate(
-      submission._id,
-      {
-        $set: {
+    // Preserve Round 1 top-level Submission fields when submitting Round 2+ so Round 1 data, previews & reports remain intact!
+    const hasExistingRound1 =
+      (submission.roundSubmissions || []).some((r) => Number(r.roundNumber) === 1) ||
+      (Number(submission.roundNumber || 1) === 1 &&
+        Boolean(submission.presentationFile?.fileId || submission.submittedAt || submission.title));
+    const shouldPreserveTopLevel = roundNum >= 2 && hasExistingRound1;
+
+    const topLevelSet = shouldPreserveTopLevel
+      ? {
+          roundSubmissions,
+          submissionLock: false,
+        }
+      : {
           title: resolvedTitle,
           description: resolvedDescription,
           githubLink: resolvedGithub,
@@ -3091,7 +3552,12 @@ const submitProject = async (hackathonId, studentId, data = {}) => {
           submittedBy: studentId,
           roundSubmissions,
           submissionLock: false,
-        },
+        };
+
+    const submittedSubmission = await Submission.findByIdAndUpdate(
+      submission._id,
+      {
+        $set: topLevelSet,
         $inc: { version: 1 },
       },
       { new: true }
@@ -3290,7 +3756,7 @@ const getHackathonSubmissionsForUser = async (hackathonId, user) => {
     const JudgeAssignment = require("../models/JudgeAssignment");
     const rawAssignments = await JudgeAssignment.find({ hackathon: hackathonId, judge: userIdStr }).lean();
     const activeAssignments = (Array.isArray(rawAssignments) ? rawAssignments : []).filter(
-      (a) => a && a.status !== "removed"
+      (a) => a && a.status !== "removed" && a.assignmentStatus !== "reassigned"
     );
 
     if (role === "mentor" || activeAssignments.length > 0) {
@@ -3329,8 +3795,12 @@ module.exports = {
   uploadSupportingDocument,
   removeSupportingDocument,
   getAuthorizedSubmissionFile,
+  getAuthorizedSubmissionFileStream,
   getSubmissionFilePreviewManifest,
   getSubmissionFilePreviewSlide,
+  getSubmissionFilePreviewSlideStream,
+  cleanupUnreferencedStoredFile,
+  resolvePreviewStorageOpts,
   authorizeTeamSubmissionRead,
   sanitizeSubmissionForClient,
   sanitizeSubmissionHistoryForClient,

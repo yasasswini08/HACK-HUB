@@ -8,6 +8,7 @@
 
 const axios = require("axios");
 const mongoose = require("mongoose");
+const { connectSafeTestDB } = require("../utils/testDbGuard");
 const path = require("path");
 require("dotenv").config({ path: path.join(__dirname, "../.env") });
 
@@ -42,7 +43,7 @@ function assert(condition, testName) {
 
 async function setupUsers() {
   console.log("\n[SETUP] Authenticating test organizer and student...");
-  await mongoose.connect(process.env.MONGODB_URI);
+  await connectSafeTestDB(mongoose, { purpose: "scripts/verifyRoundGenerationAndPersistenceE2E.js" });
 
   // 1. Organizer
   let org = await User.findOne({ role: "organizer" });

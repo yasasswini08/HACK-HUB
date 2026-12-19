@@ -8,6 +8,7 @@ const Registration = require("../models/Registration");
 const Payment = require("../models/Payment");
 const Team = require("../models/Team");
 const { notify } = require("../services/notificationService");
+const { isHardenedEnv } = require("../config/env");
 
 // ---------------------------------------------
 // Helper: Structured Logger
@@ -81,6 +82,24 @@ const createOrder = async (req, res) => {
     if (!registration) {
       return res.status(400).json({ success: false, message: "Please start registration before initiating payment." });
     }
+    if (registration.status === "registered") {
+      return res.status(400).json({ success: false, message: "Registration is already completed for this hackathon." });
+    }
+    if (registration.status === "withdrawn" || registration.status === "rejected") {
+      return res.status(400).json({
+        success: false,
+        message: `Cannot initiate payment for a ${registration.status} registration.`,
+      });
+    }
+    if (
+      Number(hackathon.maxRegistrations || 0) > 0 &&
+      Number(hackathon.registrationCount || 0) >= Number(hackathon.maxRegistrations)
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "Hackathon registration capacity has been reached.",
+      });
+    }
 
     // Check if team has already paid (One Payment Per Team)
     if (registration.team) {
@@ -106,6 +125,11 @@ const createOrder = async (req, res) => {
     let payment = registration.payment ? await Payment.findById(registration.payment) : null;
     if (payment && payment.status === "verified") {
       return res.status(400).json({ success: false, message: "Payment has already been verified for this registration." });
+    }
+
+    if (payment && Number(payment.amount) !== Number(hackathon.registrationFee)) {
+      payment.amount = hackathon.registrationFee;
+      await payment.save();
     }
 
     if (!payment) {
@@ -229,7 +253,22 @@ const createStandardOrder = async (req, res) => {
   const correlationId = `req_std_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
 
   try {
-    const { amount, currency = "INR", receipt, notes = {}, hackathonId } = req.body;
+    if (!req.user?._id) {
+      return res.status(401).json({ success: false, message: "Authentication required to create a payment order." });
+    }
+    if (req.body.hackathonId) {
+      return res.status(400).json({
+        success: false,
+        message: "Use /api/payments/create-order for hackathon registration payments.",
+      });
+    }
+    if (process.env.ALLOW_STANDALONE_PAYMENT_DEMO !== "true") {
+      return res.status(400).json({
+        success: false,
+        message: "Direct amount-based order creation is disabled. Use /api/payments/create-order with a valid registration.",
+      });
+    }
+    const { amount, currency = "INR", receipt, notes = {} } = req.body;
 
     const amountNum = Number(amount);
     if (!amount || isNaN(amountNum) || amountNum < 100) {
@@ -280,8 +319,7 @@ const createStandardOrder = async (req, res) => {
     let paymentDocId = null;
     try {
       const paymentDoc = await Payment.create({
-        hackathon: hackathonId || null,
-        submittedBy: req.user?._id || null,
+        submittedBy: req.user._id,
         amount: Math.round(amountNum) / 100,
         currency: (currency || "INR").toUpperCase(),
         gatewayOrderId: rzpOrder.id,
@@ -332,6 +370,13 @@ const verifyPayment = async (req, res) => {
   const correlationId = `req_ver_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
 
   try {
+    if (!req.user?._id) {
+      return res.status(401).json({
+        success: false,
+        message: "Authentication required to verify payment.",
+      });
+    }
+
     const orderId =
       req.body.order_id || req.body.razorpay_order_id || req.body.razorpayOrderId;
     const paymentId =
@@ -382,10 +427,10 @@ const verifyPayment = async (req, res) => {
         paymentId,
       });
 
-      // Mark payment as failed if record exists
+      // Only mark a payment failed if BOTH gatewayOrderId and authenticated owner match
       try {
         await Payment.findOneAndUpdate(
-          { $or: [{ gatewayOrderId: orderId }, { _id: mongoPaymentId }] },
+          { gatewayOrderId: orderId, submittedBy: req.user._id, status: { $ne: "verified" } },
           { status: "failed", failureReason: "Invalid HMAC-SHA256 signature" }
         );
       } catch (_) {}
@@ -396,17 +441,113 @@ const verifyPayment = async (req, res) => {
       });
     }
 
-    // Find the payment record
-    let payment = null;
-    if (mongoPaymentId) {
-      payment = await Payment.findById(mongoPaymentId);
-    }
+    // Find the server-created payment record STRICTLY by gatewayOrderId (never allow paymentId override)
+    let payment = await Payment.findOne({ gatewayOrderId: orderId });
     if (!payment) {
-      payment = await Payment.findOne({ gatewayOrderId: orderId });
+      return res.status(404).json({
+        success: false,
+        message: "Payment order record not found for the supplied order_id.",
+      });
+    }
+
+    if (mongoPaymentId && String(payment._id) !== String(mongoPaymentId)) {
+      logPaymentEvent("warn", "verify_payment_id_order_mismatch", correlationId, {
+        orderId,
+        suppliedPaymentId: String(mongoPaymentId),
+        expectedPaymentId: String(payment._id),
+      });
+      return res.status(403).json({
+        success: false,
+        message: "Forbidden: supplied paymentId does not match the gateway order.",
+      });
+    }
+
+    // Ownership authorization check
+    const actorIdStr = String(req.user._id);
+    let isOwner = payment.submittedBy && String(payment.submittedBy) === actorIdStr;
+    if (!isOwner && payment.team) {
+      const linkedTeam = await Team.findById(payment.team).select("leader members").lean();
+      if (linkedTeam) {
+        isOwner =
+          String(linkedTeam.leader) === actorIdStr ||
+          (linkedTeam.members || []).some((m) => String(m?._id || m?.user || m) === actorIdStr);
+      }
+    }
+    if (!isOwner && req.user.role !== "admin") {
+      return res.status(403).json({
+        success: false,
+        message: "Forbidden: you do not own this payment order.",
+      });
+    }
+
+    // Verify hackathon match if supplied
+    if (hackathonId && (!payment.hackathon || payment.hackathon.toString() !== hackathonId.toString())) {
+      logPaymentEvent("error", "verify_hackathon_mismatch", correlationId, {
+        expectedHackathon: payment.hackathon ? payment.hackathon.toString() : null,
+        receivedHackathon: hackathonId,
+      });
+      return res.status(400).json({
+        success: false,
+        message: "Payment belongs to a different hackathon.",
+      });
+    }
+
+    // Verify recorded order amount matches authoritative hackathon fee (prevents ₹1 order swap)
+    if (payment.hackathon) {
+      const hackDoc = await Hackathon.findById(payment.hackathon).select("registrationFee").lean();
+      if (!hackDoc) {
+        return res.status(404).json({ success: false, message: "Associated hackathon not found." });
+      }
+      const expectedPaise = Math.round(Number(hackDoc.registrationFee || 0) * 100);
+      const paymentPaise = Math.round(Number(payment.amount || 0) * 100);
+      if (expectedPaise <= 0 || paymentPaise !== expectedPaise) {
+        return res.status(400).json({
+          success: false,
+          message: "Payment amount does not match the hackathon registration fee.",
+        });
+      }
+    }
+
+    // Optional / production live gateway check for orderId, amount, and currency match
+    const keyId = process.env.RAZORPAY_KEY_ID || "";
+    const shouldVerifyWithGateway =
+      process.env.RAZORPAY_VERIFY_WITH_GATEWAY === "true" ||
+      (isHardenedEnv() && keyId && !keyId.includes("placeholder"));
+    if (shouldVerifyWithGateway) {
+      const { instance } = getRazorpayInstance();
+      const gwPayment = await instance.payments.fetch(paymentId);
+      if (!gwPayment || gwPayment.order_id !== orderId) {
+        return res.status(400).json({
+          success: false,
+          message: "Gateway payment order_id does not match the verified order.",
+        });
+      }
+      const expectedPaise = Math.round(Number(payment.amount || 0) * 100);
+      if (Number(gwPayment.amount) !== expectedPaise) {
+        return res.status(400).json({
+          success: false,
+          message: "Gateway payment amount mismatch.",
+        });
+      }
+      if (
+        gwPayment.currency &&
+        String(gwPayment.currency).toUpperCase() !== String(payment.currency || "INR").toUpperCase()
+      ) {
+        return res.status(400).json({
+          success: false,
+          message: "Gateway payment currency mismatch.",
+        });
+      }
+      if (!["captured", "authorized"].includes(String(gwPayment.status || "").toLowerCase())) {
+        return res.status(400).json({
+          success: false,
+          message: `Gateway payment is in unexpected status '${gwPayment.status || "unknown"}'.`,
+        });
+      }
     }
 
     // Check for idempotency: if already verified, return successful response safely
-    if (payment && payment.status === "verified") {
+    if (payment.status === "verified") {
       logPaymentEvent("info", "verify_already_processed_idempotent", correlationId, {
         orderId,
         paymentId,
@@ -422,36 +563,50 @@ const verifyPayment = async (req, res) => {
       });
     }
 
-    // Verify hackathon match if supplied
-    if (payment && hackathonId && payment.hackathon && payment.hackathon.toString() !== hackathonId.toString()) {
-      logPaymentEvent("error", "verify_hackathon_mismatch", correlationId, {
-        expectedHackathon: payment.hackathon.toString(),
-        receivedHackathon: hackathonId,
-      });
-      return res.status(400).json({
-        success: false,
-        message: "Payment belongs to a different hackathon.",
-      });
-    }
-
-    // Update payment record to verified
+    // Atomically transition payment record to verified (prevents double-counting on concurrent verify/webhook)
     let recordId = null;
     if (payment) {
-      payment.status = "verified";
-      payment.paymentMethod = "razorpay";
-      payment.gatewayOrderId = orderId;
-      payment.gatewayPaymentId = paymentId;
-      payment.gatewaySignature = signature;
-      payment.transactionReference = paymentId;
-      payment.verifiedAt = new Date();
-      payment.failureReason = "";
-      await payment.save();
+      const claimedPayment = await Payment.findOneAndUpdate(
+        { _id: payment._id, status: { $ne: "verified" } },
+        {
+          $set: {
+            status: "verified",
+            paymentMethod: "razorpay",
+            gatewayPaymentId: paymentId,
+            gatewaySignature: signature,
+            transactionReference: paymentId,
+            verifiedAt: new Date(),
+            failureReason: "",
+          },
+        },
+        { new: true }
+      );
+      if (!claimedPayment) {
+        logPaymentEvent("info", "verify_already_claimed_idempotent", correlationId, {
+          orderId,
+          paymentId,
+          paymentDocId: payment._id.toString(),
+        });
+        return res.status(200).json({
+          success: true,
+          message: "Payment already verified",
+          order_id: orderId,
+          payment_id: paymentId,
+          record_id: payment._id,
+          payment,
+        });
+      }
+      payment = claimedPayment;
       recordId = payment._id;
 
       // Update associated registration if present
       if (payment.registration) {
         const registration = await Registration.findById(payment.registration);
-        if (registration) {
+        if (
+          registration &&
+          String(registration.hackathon) === String(payment.hackathon) &&
+          !["withdrawn", "rejected"].includes(registration.status)
+        ) {
           const wasRegistered = registration.status === "registered";
           registration.currentStep = "confirmation";
           registration.status = "registered";
@@ -471,8 +626,12 @@ const verifyPayment = async (req, res) => {
               payment: payment._id,
             });
             await Registration.updateMany(
-              { team: linkedTeamId, hackathon: payment.hackathon },
-              { $set: { payment: payment._id, currentStep: "confirmation" } }
+              {
+                team: linkedTeamId,
+                hackathon: payment.hackathon,
+                status: { $nin: ["withdrawn", "rejected"] },
+              },
+              { $set: { payment: payment._id, currentStep: "confirmation", status: "registered" } }
             );
           }
         }
@@ -592,7 +751,7 @@ const handleWebhook = async (req, res) => {
 
     if (!webhookSecret) {
       logPaymentEvent("error", "webhook_secret_missing", correlationId);
-      return res.status(500).json({ success: false, message: "Webhook secret is not configured" });
+      return res.status(503).json({ success: false, message: "Webhook secret is not configured" });
     }
 
     if (!webhookSignature) {
@@ -631,28 +790,80 @@ const handleWebhook = async (req, res) => {
       if (orderId) {
         const payment = await Payment.findOne({ gatewayOrderId: orderId });
         if (payment && payment.status !== "verified") {
-          payment.status = "verified";
-          payment.gatewayPaymentId = paymentId || payment.gatewayPaymentId;
-          payment.verifiedAt = new Date();
-          payment.transactionReference = paymentId || payment.transactionReference;
-          payment.failureReason = "";
-          await payment.save();
-
-          const registration = await Registration.findById(payment.registration);
-          if (registration && registration.status !== "registered") {
-            registration.currentStep = "confirmation";
-            registration.status = "registered";
-            await registration.save();
-            await Hackathon.findByIdAndUpdate(payment.hackathon, { $inc: { registrationCount: 1 } });
-            if (registration.team) {
-              await Team.findByIdAndUpdate(registration.team, { status: "active" });
+          const expectedPaise = Math.round(Number(payment.amount || 0) * 100);
+          const actualPaise = Number(paymentEntity?.amount || 0);
+          const actualCurrency = String(paymentEntity?.currency || "INR").toUpperCase();
+          const expectedCurrency = String(payment.currency || "INR").toUpperCase();
+          if (actualPaise !== expectedPaise || actualCurrency !== expectedCurrency) {
+            logPaymentEvent("warn", "webhook_amount_or_currency_mismatch", correlationId, {
+              orderId,
+              expectedPaise,
+              actualPaise,
+              expectedCurrency,
+              actualCurrency,
+            });
+            return res.status(400).json({ success: false, message: "Webhook amount or currency mismatch" });
+          }
+          if (payment.hackathon) {
+            const hackDoc = await Hackathon.findById(payment.hackathon).select("registrationFee").lean();
+            if (hackDoc && Math.round(Number(hackDoc.registrationFee || 0) * 100) !== expectedPaise) {
+              return res.status(400).json({ success: false, message: "Webhook fee mismatch" });
             }
           }
 
-          logPaymentEvent("info", "webhook_payment_verified", correlationId, {
-            orderId,
-            paymentId,
-          });
+          const claimedPayment = await Payment.findOneAndUpdate(
+            { _id: payment._id, status: { $ne: "verified" } },
+            {
+              $set: {
+                status: "verified",
+                gatewayPaymentId: paymentId || payment.gatewayPaymentId,
+                verifiedAt: new Date(),
+                transactionReference: paymentId || payment.transactionReference,
+                failureReason: "",
+              },
+            },
+            { new: true }
+          );
+
+          if (claimedPayment) {
+            const registration = claimedPayment.registration
+              ? await Registration.findById(claimedPayment.registration)
+              : null;
+            if (
+              registration &&
+              !["registered", "withdrawn", "rejected"].includes(registration.status)
+            ) {
+              registration.currentStep = "confirmation";
+              registration.status = "registered";
+              await registration.save();
+              if (claimedPayment.hackathon) {
+                await Hackathon.findByIdAndUpdate(claimedPayment.hackathon, { $inc: { registrationCount: 1 } });
+              }
+            }
+            const linkedTeamId = registration?.team || claimedPayment.team;
+            if (linkedTeamId) {
+              await Team.findByIdAndUpdate(linkedTeamId, {
+                status: "active",
+                isPaid: true,
+                payment: claimedPayment._id,
+              });
+              if (claimedPayment.hackathon) {
+                await Registration.updateMany(
+                  {
+                    team: linkedTeamId,
+                    hackathon: claimedPayment.hackathon,
+                    status: { $nin: ["withdrawn", "rejected"] },
+                  },
+                  { $set: { payment: claimedPayment._id, currentStep: "confirmation", status: "registered" } }
+                );
+              }
+            }
+
+            logPaymentEvent("info", "webhook_payment_verified", correlationId, {
+              orderId,
+              paymentId,
+            });
+          }
         }
       }
     } else if (eventType === "payment.failed") {
@@ -677,9 +888,15 @@ const handleWebhook = async (req, res) => {
     return res.status(200).json({ status: "ok" });
   } catch (error) {
     logPaymentEvent("error", "webhook_processing_error", correlationId, {
+      errorType: error?.name || "Error",
       errorMessage: error.message,
     });
-    return res.status(500).json({ success: false, message: error.message });
+    return res.status(500).json({
+      success: false,
+      message: isHardenedEnv()
+        ? "An unexpected webhook processing error occurred"
+        : error.message || "An unexpected webhook processing error occurred",
+    });
   }
 };
 

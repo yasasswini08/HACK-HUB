@@ -7,7 +7,8 @@
 // protected against oversized or malformed payloads.
 // =============================================
 
-const HARD_MAX_BYTES = 105 * 1024 * 1024; // 105 MB hard safety cap
+const MAX_PRESENTATION_MULTIPART_BYTES = 21 * 1024 * 1024; // 20 MB file + 1 MB multipart framing
+const HARD_MAX_BYTES = MAX_PRESENTATION_MULTIPART_BYTES;
 
 function parseContentTypeBoundary(contentType = "") {
   const match = /boundary=(?:"([^"]+)"|([^;\s]+))/i.exec(contentType);
@@ -80,7 +81,7 @@ function parseMultipartBuffer(rawBuffer, boundary) {
             fieldname: fieldName,
             originalname: fileNameMatch[1],
             mimetype: typeMatch ? typeMatch[1].trim().toLowerCase() : "application/octet-stream",
-            buffer: Buffer.from(bodyBuf),
+            buffer: bodyBuf,
             size: bodyBuf.length,
           });
         } else if (fieldName) {
@@ -181,4 +182,5 @@ module.exports = {
   parseMultipartBuffer,
   parseContentTypeBoundary,
   HARD_MAX_BYTES,
+  MAX_PRESENTATION_MULTIPART_BYTES,
 };

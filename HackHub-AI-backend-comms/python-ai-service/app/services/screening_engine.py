@@ -22,7 +22,35 @@ class ScreeningEngine:
     
     async def evaluate_submission(self, request: ScreeningRequest) -> ScreeningResponse:
         t0 = time.time()
-        
+
+        # Step 0: Fail-closed gate — never score pitch text behind encrypted or failed PDF/presentations
+        from app.core.extraction_guard import check_blocked_presentation_extraction
+
+        blocked = check_blocked_presentation_extraction(request.submission.model_dump())
+        if blocked is not None:
+            status_label, reason = blocked
+            msg = f"Not Assessed — {reason}"
+            return ScreeningResponse(
+                teamId=request.teamId,
+                hackathonId=request.hackathonId,
+                roundId=request.roundId,
+                status="FAILED",
+                recommendation=Recommendation.MANUAL_REVIEW,
+                totalScore=0.0,
+                maxTotalScore=100.0,
+                percentage=0.0,
+                overallConfidence=0.0,
+                validationModeUsed=request.validationMode,
+                failedCriterion="document_extraction",
+                failureReason=msg,
+                howToFix="Re-upload an unencrypted, readable PDF/PPTX presentation before re-running screening.",
+                criteriaScores=[],
+                conflicts=[],
+                manualReviewReasons=[msg],
+                executionTimeMs=max(1, int((time.time() - t0) * 1000)),
+                evaluationTimestamp=datetime.now(timezone.utc).isoformat(),
+            )
+
         # Step 1: Static code analysis
         raw_files = [{"path": f.path, "content": f.content} for f in (request.submission.files or [])]
         static_analysis = project_analyzer.analyze_project(

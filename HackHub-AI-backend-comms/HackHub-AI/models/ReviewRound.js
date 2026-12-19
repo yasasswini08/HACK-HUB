@@ -72,6 +72,16 @@ const evaluationCriterionSchema = new mongoose.Schema(
       required: [true, "Criterion name is required"],
       trim: true,
     },
+    criterion: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+    scoringGuidance: {
+      type: String,
+      trim: true,
+      default: "",
+    },
 
     // ------------------------------------------
     // description: A longer explanation of what
@@ -632,6 +642,11 @@ const reviewRoundSchema = new mongoose.Schema(
       default: "required",
     },
 
+    requiresExecution: {
+      type: Boolean,
+      default: false,
+    },
+
     humanReviewPolicy: {
       type: String,
       enum: ["disabled", "optional", "required"],
@@ -870,6 +885,10 @@ const reviewRoundSchema = new mongoose.Schema(
       type: String,
       trim: true,
       default: "rubric-v1.0",
+    },
+    criteriaApprovedAt: {
+      type: Date,
+      default: null,
     },
 
     roundVisibility: {

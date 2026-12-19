@@ -1,5 +1,6 @@
 from fastapi import APIRouter, HTTPException, Depends
 from app.core.security import verify_internal_token
+from app.core.extraction_guard import strip_binary_keys, validate_submission_payload_limits
 from typing import Dict, Any, List
 from app.schemas.autonomous_eval import (
     AutonomousEvaluationRequest,
@@ -16,11 +17,16 @@ async def run_autonomous_evaluation(request: AutonomousEvaluationRequest):
     Freezes submission target, decomposes problem requirements, runs sandbox tests,
     inspects algorithms and models, and outputs an evidence-backed report.
     """
+    validate_submission_payload_limits(request.submission)
     try:
         report = await autonomous_orchestrator.run_evaluation(request)
         return report
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Autonomous evaluation execution failed: {str(e)}")
+    finally:
+        strip_binary_keys(request.submission)
 
 @router.post("/verify-fixtures", dependencies=[Depends(verify_internal_token)])
 async def verify_controlled_fixtures():

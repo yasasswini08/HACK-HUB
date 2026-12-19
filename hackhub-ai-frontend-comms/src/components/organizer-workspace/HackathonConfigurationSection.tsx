@@ -1666,7 +1666,7 @@ function SubmissionSettingsConfig({
     h.submissionConfig?.maxTitleLength || 120
   );
   const [maxFileSizeMb, setMaxFileSizeMb] = useState<number>(
-    h.submissionConfig?.maxFileSizeMb || 25
+    Math.min(20, h.submissionConfig?.maxFileSizeMb || 20)
   );
   const [allowedFileTypes, setAllowedFileTypes] = useState<("ppt" | "pptx" | "pdf")[]>(
     h.submissionConfig?.allowedFileTypes?.length
@@ -1679,7 +1679,7 @@ function SubmissionSettingsConfig({
     setProblemAllocationStrategy(h.problemAllocationStrategy || "ai_powered");
     setProblemEvaluationStrategy(h.problemEvaluationStrategy || "hybrid");
     setMaxTitleLength(h.submissionConfig?.maxTitleLength || 120);
-    setMaxFileSizeMb(h.submissionConfig?.maxFileSizeMb || 25);
+    setMaxFileSizeMb(Math.min(20, h.submissionConfig?.maxFileSizeMb || 20));
     setAllowedFileTypes(
       h.submissionConfig?.allowedFileTypes?.length
         ? h.submissionConfig.allowedFileTypes
@@ -1781,9 +1781,9 @@ function SubmissionSettingsConfig({
                 <Input
                   type="number"
                   min={1}
-                  max={100}
+                  max={20}
                   value={maxFileSizeMb}
-                  onChange={(e) => setMaxFileSizeMb(Number(e.target.value || 25))}
+                  onChange={(e) => setMaxFileSizeMb(Math.min(20, Math.max(1, Number(e.target.value || 20))))}
                 />
               </div>
               <div className="space-y-1.5">

@@ -184,7 +184,6 @@ async function checkRoundCompletionPrerequisites(round, hackathonId, options = {
   const eligibleSubsCount = await Submission.countDocuments({
     hackathon: hackathonId,
     $or: [{ round: round._id }, { roundNumber: round.roundNumber }, { "roundSubmissions.round": round._id }],
-    isLatest: true,
     status: { $ne: "draft" },
   }).catch(() => 0);
 
@@ -341,15 +340,16 @@ async function startRoundEvaluation(hackathonId, roundId, actorId = null, source
     details: { roundNumber: round.roundNumber, source, startedAt: now.toISOString() },
   }).catch(() => {});
 
-  await LifecycleEvent.create({
-    hackathon: hackathonId,
-    triggeredBy: actorId,
-    eventType: "round_evaluation_started",
-    fromStage: "closed",
-    toStage: "evaluating",
-    reason: `Evaluation started for Round ${round.roundNumber} (${round.title}) via ${source}.`,
-    metadata: { roundId: round._id, roundNumber: round.roundNumber, source },
-  }).catch(() => {});
+  if (actorId) {
+    await LifecycleEvent.create({
+      hackathon: hackathonId,
+      actor: actorId,
+      eventType: "round_evaluation_started",
+      previousStage: "closed",
+      newStage: "evaluating",
+      reason: `Evaluation started for Round ${round.roundNumber} (${round.title}) via ${source}.`,
+    }).catch(() => {});
+  }
 
   return round;
 }
@@ -1120,15 +1120,16 @@ async function unlockNextRound(hackathonId, currentRoundId, actorId = null, opti
     },
   }).catch(() => {});
 
-  await LifecycleEvent.create({
-    hackathon: hackathonId,
-    triggeredBy: actorId,
-    eventType: "round_unlocked",
-    fromStage: `round_${currentRound.roundNumber}`,
-    toStage: `round_${nextRound.roundNumber}`,
-    reason: `Unlocked Round ${nextRound.roundNumber} (${nextRound.title}) following completion of Round ${currentRound.roundNumber}.`,
-    metadata: { currentRoundId: currentRound._id, nextRoundId: nextRound._id, openedImmediately: shouldOpenNow },
-  }).catch(() => {});
+  if (actorId) {
+    await LifecycleEvent.create({
+      hackathon: hackathonId,
+      actor: actorId,
+      eventType: "round_unlocked",
+      previousStage: `round_${currentRound.roundNumber}`,
+      newStage: `round_${nextRound.roundNumber}`,
+      reason: `Unlocked Round ${nextRound.roundNumber} (${nextRound.title}) following completion of Round ${currentRound.roundNumber}.`,
+    }).catch(() => {});
+  }
 
   if (shouldOpenNow) {
     try {

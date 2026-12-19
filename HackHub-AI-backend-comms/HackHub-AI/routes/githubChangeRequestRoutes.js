@@ -17,9 +17,9 @@ const { protect } = require("../middleware/authMiddleware");
 const { authorize } = require("../middleware/roleMiddleware");
 
 // Student Routes
-router.post("/", protect, createChangeRequest);
-router.get("/my", protect, getMyChangeRequests);
-router.delete("/:id/cancel", protect, cancelMyChangeRequest);
+router.post("/", protect, authorize("student"), createChangeRequest);
+router.get("/my", protect, authorize("student"), getMyChangeRequests);
+router.delete("/:id/cancel", protect, authorize("student"), cancelMyChangeRequest);
 
 // Organizer / Admin Routes
 router.get("/organizer", protect, authorize("organizer", "admin"), getOrganizerChangeRequests);

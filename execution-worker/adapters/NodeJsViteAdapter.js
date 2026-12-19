@@ -3,11 +3,9 @@
 // =============================================
 const fs = require("fs").promises;
 const path = require("path");
-const { spawn } = require("child_process");
 const BaseAdapter = require("./BaseAdapter");
-const { runCommand, attachStreamLogging } = require("../security/processManager");
-const { getSanitizedEnv } = require("../security/envSanitizer");
-const { runNodeInstall, parseNodeTestMetrics } = require("./nodePackageHelper");
+const { runCommand, spawnLongRunning } = require("../security/processManager");
+const { runNodeInstall, parseNodeTestMetrics, resolveAvailableNodeCommand, buildNodeScriptCommand } = require("./nodePackageHelper");
 
 class NodeJsViteAdapter extends BaseAdapter {
   constructor() {
@@ -57,9 +55,14 @@ class NodeJsViteAdapter extends BaseAdapter {
       };
     }
 
-    if (onLog) onLog({ level: "info", stage: "BUILDING", message: "Running: npm run build" });
+    const pm = await resolveAvailableNodeCommand(projectDir, sandboxEnv);
+    if (!pm.available) {
+      return { status: "skipped", command: "", durationMs: 0, exitCode: null, outputSummary: pm.environmentLimitation, errors: [], warnings: [pm.environmentLimitation] };
+    }
+    const { cmd, args } = buildNodeScriptCommand(pm.manager, "build");
+    if (onLog) onLog({ level: "info", stage: "BUILDING", message: `Running: ${cmd} ${args.join(" ")}` });
 
-    const res = await runCommand("npm", ["run", "build"], {
+    const res = await runCommand(cmd, args, {
       cwd: projectDir,
       timeoutMs: 90000,
       jobId,
@@ -71,7 +74,7 @@ class NodeJsViteAdapter extends BaseAdapter {
     const isSuccess = res.exitCode === 0;
     return {
       status: isSuccess ? "passed" : "failed",
-      command: "npm run build",
+      command: `${cmd} ${args.join(" ")}`,
       durationMs: res.durationMs,
       exitCode: res.exitCode,
       outputSummary: isSuccess
@@ -101,9 +104,16 @@ class NodeJsViteAdapter extends BaseAdapter {
       };
     }
 
-    if (onLog) onLog({ level: "info", stage: "RUNNING_TESTS", message: "Running: npm test" });
+    const pm = await resolveAvailableNodeCommand(projectDir, sandboxEnv);
+    if (!pm.available) {
+      return { status: "unsupported", framework: pm.manager, command: "", totalTests: 0, passedTests: 0, failedTests: 0, skippedTests: 0, durationMs: 0, exitCode: null, failures: [] };
+    }
+    const allDeps = { ...(pkg.dependencies || {}), ...(pkg.devDependencies || {}) };
+    const isVitest = Boolean(allDeps.vitest) || /\bvitest\b/i.test(String(pkg.scripts.test || ""));
+    const { cmd, args: testArgs } = buildNodeScriptCommand(pm.manager, "test", isVitest ? ["--run", "--reporter=verbose"] : []);
+    if (onLog) onLog({ level: "info", stage: "RUNNING_TESTS", message: `Running: ${cmd} ${testArgs.join(" ")}` });
 
-    const res = await runCommand("npm", ["test", "--", "--run", "--reporter=verbose"], {
+    const res = await runCommand(cmd, testArgs, {
       cwd: projectDir,
       timeoutMs: 60000,
       jobId,
@@ -112,31 +122,32 @@ class NodeJsViteAdapter extends BaseAdapter {
       env: sandboxEnv,
     });
 
-    const parsed = parseNodeTestMetrics(`${res.stdout}\n${res.stderr}`, res.exitCode, "vitest/jest");
+    const parsed = parseNodeTestMetrics(`${res.stdout}\n${res.stderr}`, res.exitCode, isVitest ? "vitest" : "jest/mocha/node:test");
     return {
       ...parsed,
-      command: "npm test",
+      command: `${cmd} ${testArgs.join(" ")}`,
       durationMs: res.durationMs,
     };
   }
 
   async start(projectDir, port, options = {}) {
     const { onLog, jobId, sandboxEnv = {} } = options;
-    const sanitizedEnv = getSanitizedEnv({ ...sandboxEnv, PORT: port });
-
-    const child = spawn("npx", ["vite", "preview", "--port", String(port), "--host", "127.0.0.1"], {
+    const args = ["--no-install", "vite", "preview", "--port", String(port), "--host", "127.0.0.1"];
+    const proc = spawnLongRunning("npx", args, {
       cwd: projectDir,
-      env: sanitizedEnv,
-      detached: process.platform !== "win32",
-      stdio: ["ignore", "pipe", "pipe"],
+      env: { ...sandboxEnv, PORT: port },
+      jobId,
+      onLog,
+      stage: "STARTING_APPLICATION",
+      timeoutMs: options.timeoutMs || 120000,
+      _spawn: options._spawn,
+      _execFile: options._execFile,
     });
-    attachStreamLogging(child, { jobId, stage: "STARTING_APPLICATION", onLog });
 
-    if (onLog) onLog({ level: "info", stage: "STARTING_APPLICATION", message: `Started Vite preview process (PID: ${child.pid}) on port ${port}` });
+    if (onLog) onLog({ level: "info", stage: "STARTING_APPLICATION", message: `Started Vite preview process (PID: ${proc.pid}) on port ${port}` });
 
     return {
-      childProcess: child,
-      pid: child.pid,
+      ...proc,
       port,
       reachabilityUrl: `http://127.0.0.1:${port}`,
       entryPoint: "vite preview",

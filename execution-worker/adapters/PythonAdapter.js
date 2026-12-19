@@ -3,10 +3,8 @@
 // =============================================
 const fs = require("fs").promises;
 const path = require("path");
-const { spawn } = require("child_process");
 const BaseAdapter = require("./BaseAdapter");
-const { runCommand, attachStreamLogging } = require("../security/processManager");
-const { getSanitizedEnv } = require("../security/envSanitizer");
+const { runCommand, spawnLongRunning } = require("../security/processManager");
 
 class PythonAdapter extends BaseAdapter {
   constructor() {
@@ -53,10 +51,18 @@ class PythonAdapter extends BaseAdapter {
       env: sandboxEnv,
     });
 
-    if (venvRes.exitCode === 0) {
-      this.venvPython = path.join(venvDir, process.platform === "win32" ? "Scripts" : "bin", "python");
-      if (onLog) onLog({ level: "info", stage: "INSTALLING_DEPENDENCIES", message: "Created isolated Python virtualenv (.venv_sandbox)" });
+    if (venvRes.exitCode !== 0) {
+      // NEVER fall back to host Python — prevents mutating host environment with untrusted packages!
+      return {
+        exitCode: 1,
+        durationMs: venvRes.durationMs || 0,
+        output: venvRes.stderr || venvRes.stdout || "",
+        environmentLimitation: "Isolated Python virtual environment (python3 -m venv) could not be created; refusing to install packages into host Python.",
+        errors: [venvRes.stderr || "venv creation failed"],
+      };
     }
+    this.venvPython = path.join(venvDir, process.platform === "win32" ? "Scripts" : "bin", "python");
+    if (onLog) onLog({ level: "info", stage: "INSTALLING_DEPENDENCIES", message: "Created isolated Python virtualenv (.venv_sandbox)" });
 
     const pyBin = this._getPythonBin();
     let installArgs = [];
@@ -66,9 +72,30 @@ class PythonAdapter extends BaseAdapter {
       if (nonCommentLines.length === 0) {
         return { exitCode: 0, durationMs: 0, output: "requirements.txt has no active packages.", errors: [] };
       }
-      installArgs = ["-m", "pip", "install", "-r", "requirements.txt", "--no-cache-dir"];
-    } else {
+      const unsafeReqs = nonCommentLines.filter((l) =>
+        /(?:^(?:git|hg|svn|bzr)\+|@\s*(?:https?|ftp|ssh|file):|(?:^|\s)(?:https?|ftp|file):\/\/|^\s*-(?:c\b|-constraint\b|f\b|-find-links\b|-index-url\b|-extra-index-url\b|-trusted-host\b|r\b|-requirement\b|e\b|-editable\b))/i.test(l)
+      );
+      if (unsafeReqs.length > 0) {
+        return {
+          exitCode: 1,
+          durationMs: 0,
+          packageManager: "pip",
+          output: "",
+          environmentLimitation: "Blocked unsafe requirements.txt directive (VCS URL, file://, or custom index URL).",
+          errors: [`Unsafe requirements.txt entry rejected: ${unsafeReqs[0].slice(0, 80)}`],
+        };
+      }
+      installArgs = ["-m", "pip", "install", "-r", "requirements.txt", "--no-cache-dir", "--only-binary=:all:"];
+    } else if (process.env.ALLOW_SETUP_PY_INSTALL === "true") {
       installArgs = ["-m", "pip", "install", "-e", ".", "--no-cache-dir"];
+    } else {
+      return {
+        exitCode: 1,
+        durationMs: 0,
+        output: "",
+        environmentLimitation: "pyproject.toml/setup.py installs require verified container isolation (ALLOW_SETUP_PY_INSTALL=true).",
+        errors: ["Blocked arbitrary setup.py execution outside verified container sandbox."],
+      };
     }
 
     if (onLog) {
@@ -95,9 +122,9 @@ class PythonAdapter extends BaseAdapter {
 
   async build(projectDir, options = {}) {
     const { onLog, jobId, sandboxEnv = {} } = options;
-    if (onLog) onLog({ level: "info", stage: "BUILDING", message: "Running: python3 -m compileall ." });
+    if (onLog) onLog({ level: "info", stage: "BUILDING", message: "Running: python3 -m compileall -x .venv_sandbox ." });
 
-    const res = await runCommand(this._getPythonBin(), ["-m", "compileall", "-q", "."], {
+    const res = await runCommand(this._getPythonBin(), ["-m", "compileall", "-q", "-x", "[\\\\/]\\.venv_sandbox([\\\\/]|$)", "."], {
       cwd: projectDir,
       timeoutMs: 30000,
       jobId,
@@ -118,11 +145,27 @@ class PythonAdapter extends BaseAdapter {
     };
   }
 
+  async _hasPythonTests(projectDir, depth = 0) {
+    if (depth > 4) return false;
+    let entries = [];
+    try {
+      entries = await fs.readdir(projectDir, { withFileTypes: true });
+    } catch {
+      return false;
+    }
+    for (const e of entries) {
+      if (e.name === ".venv_sandbox" || e.name === "node_modules" || e.name === ".git" || e.name === "__pycache__") continue;
+      if (e.isFile() && (/^test_.*\.py$/i.test(e.name) || /_test\.py$/i.test(e.name))) return true;
+      if (e.isDirectory() && (e.name === "tests" || e.name === "test" || await this._hasPythonTests(path.join(projectDir, e.name), depth + 1))) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   async test(projectDir, options = {}) {
     const { onLog, jobId, sandboxEnv = {} } = options;
-    const files = await fs.readdir(projectDir);
-
-    const hasTests = files.some((f) => f.startsWith("test") && f.endsWith(".py")) || files.includes("tests") || files.includes("test");
+    const hasTests = await this._hasPythonTests(projectDir, 0);
     if (!hasTests) {
       return {
         status: "no_tests_found",
@@ -168,10 +211,11 @@ class PythonAdapter extends BaseAdapter {
 
     if (usePytest) {
       const passMatch = output.match(/(\d+)\s+passed/i);
-      const failMatch = output.match(/(\d+)\s+(?:failed|error)/i);
+      const failMatch = output.match(/(\d+)\s+failed/i);
+      const errMatch = output.match(/(\d+)\s+errors?/i);
       const skipMatch = output.match(/(\d+)\s+skipped/i);
       if (passMatch) passed = parseInt(passMatch[1], 10);
-      if (failMatch) failed = parseInt(failMatch[1], 10);
+      failed = (failMatch ? parseInt(failMatch[1], 10) : 0) + (errMatch ? parseInt(errMatch[1], 10) : 0);
       if (skipMatch) skipped = parseInt(skipMatch[1], 10);
       total = passed + failed + skipped;
       if (output.toLowerCase().includes("no tests ran")) {
@@ -204,9 +248,19 @@ class PythonAdapter extends BaseAdapter {
       }
     }
 
-    if (total === 0 && res.exitCode === 0 && !output.includes("NO tests")) {
-      passed = 1;
-      total = 1;
+    if (total === 0 && res.exitCode === 0) {
+      return {
+        status: "no_tests_found",
+        framework,
+        command: `${pyBin} ${cmdArgs.join(" ")}`,
+        totalTests: 0,
+        passedTests: 0,
+        failedTests: 0,
+        skippedTests: 0,
+        durationMs: res.durationMs,
+        exitCode: res.exitCode,
+        failures: [],
+      };
     }
 
     return {
@@ -227,7 +281,6 @@ class PythonAdapter extends BaseAdapter {
 
   async start(projectDir, port, options = {}) {
     const { onLog, jobId, sandboxEnv = {} } = options;
-    const sanitizedEnv = getSanitizedEnv({ ...sandboxEnv, PORT: port });
     const files = await fs.readdir(projectDir);
     const pyBin = this._getPythonBin();
 
@@ -254,21 +307,23 @@ class PythonAdapter extends BaseAdapter {
       return null;
     }
 
-    const child = spawn(cmd, args, {
+    const proc = spawnLongRunning(cmd, args, {
       cwd: projectDir,
-      env: sanitizedEnv,
-      detached: process.platform !== "win32",
-      stdio: ["ignore", "pipe", "pipe"],
+      env: { ...sandboxEnv, PORT: port },
+      jobId,
+      onLog,
+      stage: "STARTING_APPLICATION",
+      timeoutMs: options.timeoutMs || 120000,
+      _spawn: options._spawn,
+      _execFile: options._execFile,
     });
-    attachStreamLogging(child, { jobId, stage: "STARTING_APPLICATION", onLog });
 
     if (onLog) {
-      onLog({ level: "info", stage: "STARTING_APPLICATION", message: `Started Python application (${path.basename(cmd)} ${args.join(" ")}, PID: ${child.pid}) on port ${port}` });
+      onLog({ level: "info", stage: "STARTING_APPLICATION", message: `Started Python application (${path.basename(cmd)} ${args.join(" ")}, PID: ${proc.pid}) on port ${port}` });
     }
 
     return {
-      childProcess: child,
-      pid: child.pid,
+      ...proc,
       port,
       reachabilityUrl: `http://127.0.0.1:${port}`,
       entryPoint: args.join(" "),

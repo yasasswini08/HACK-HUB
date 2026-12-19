@@ -43,7 +43,15 @@ const lifecycleEventSchema = new mongoose.Schema(
     // ------------------------------------------
     eventType: {
       type: String,
-      enum: ["stage_transition", "deadline_extended", "deadline_reopened", "note", "schedule_updated"],
+      enum: [
+        "stage_transition",
+        "deadline_extended",
+        "deadline_reopened",
+        "note",
+        "schedule_updated",
+        "round_evaluation_started",
+        "round_unlocked",
+      ],
       required: [true, "Event type is required"],
     },
 

@@ -232,7 +232,7 @@ export function HackathonBaseSection({ data }: HackathonBaseSectionProps) {
     ? getRoundStatusInfoHelper(selectedRound, reviewRounds, team as any, submission as any)
     : { isLocked: false, lockReason: "", isQualified: true, roundSub: null, currentStanding: null };
 
-  const isTeamEliminated = team?.status === "eliminated";
+  const isTeamEliminated = team?.status === "eliminated" || team?.status === "disqualified";
   const [liveNow, setLiveNow] = useState(() => Date.now());
   const roundStartMs = selectedRound?.startAt ? new Date(selectedRound.startAt).getTime() : null;
   const roundDeadline = selectedRound?.deadline || selectedRound?.endAt || hackathon?.submissionDeadline;
@@ -934,7 +934,7 @@ export function HackathonBaseSection({ data }: HackathonBaseSectionProps) {
                     .map((t) => t.toUpperCase())
                     .join(", ")}
                 </strong>{" "}
-                deck (up to {hackathon.submissionConfig?.maxFileSizeMb || 25} MB) for Round 1.
+                deck (up to {Math.min(20, hackathon.submissionConfig?.maxFileSizeMb || 20)} MB) for Round 1.
               </li>
               <li>Only your Team Leader can submit directly, or approve a delegated teammate&apos;s exact draft version.</li>
               <li>
@@ -975,11 +975,20 @@ export function HackathonBaseSection({ data }: HackathonBaseSectionProps) {
                 frozen and presented to judges. Source code and live demos are not required for this round.
               </span>
             ) : (
-              <span>
-                Your entries (Title: "{form.title || "Untitled"}", Repo: {form.githubLink || "Not provided"}) will be
-                archived and presented to the assigned{" "}
-                {selectedRound?.evaluatorType === "ai" ? "AI Evaluation Engine" : "Judge Panel"}.
-              </span>
+              <div className="space-y-1">
+                <p>
+                  Your entries for Round {selectedRoundNumber} will be archived as a versioned snapshot and presented to the assigned{" "}
+                  {selectedRound?.evaluatorType === "ai" ? "AI Evaluation Engine" : "Evaluation Panel"}.
+                </p>
+                <ul className="list-disc pl-4 space-y-0.5">
+                  <li><strong>Title:</strong> {form.title || "Untitled"}</li>
+                  <li><strong>Repository:</strong> {form.githubLink || "Not provided"}</li>
+                  <li><strong>Branch / Commit:</strong> {form.branch || "default"} @ {form.commitSha ? form.commitSha.slice(0, 10) : "HEAD"}</li>
+                  {form.demoLink && <li><strong>Demo URL:</strong> {form.demoLink}</li>}
+                  {form.setupInstructions && <li><strong>Setup Instructions:</strong> Provided</li>}
+                  {form.envDocs && <li><strong>Env Variable Docs:</strong> Provided</li>}
+                </ul>
+              </div>
             )}
           </div>
 

@@ -1264,20 +1264,27 @@ export function JudgeScoringSection({
                         )}
                       </div>
 
-                      {/* If Round 2 or 3: show repository / demo links */}
-                      {selectedRoundNumber > 1 && (
+                      {/* If Round 2 or 3: show round-specific repository / demo links */}
+                      {selectedRoundNumber > 1 && (() => {
+                        const rSub = ((subData?.submission as any)?.roundSubmissions || []).find(
+                          (rs: any) => Number(rs.roundNumber) === Number(selectedRoundNumber)
+                        );
+                        const rGithub = rSub?.githubLink || "";
+                        const rDemo = rSub?.demoLink || "";
+                        return (
                         <div className="pt-2 border-t border-slate-100 space-y-2">
                           <span className="text-xs font-bold text-slate-800 block">
-                            Technical Deliverables
+                            Technical Deliverables (Round {selectedRoundNumber})
                           </span>
-                          {subData?.submission?.githubLink ? (
+                          {rGithub ? (
                             <a
-                              href={subData.submission.githubLink}
+                              href={rGithub}
                               target="_blank"
                               rel="noopener noreferrer"
                               className="flex items-center gap-1.5 text-xs font-semibold text-blue-600 hover:underline"
                             >
                               <GitBranch className="h-3.5 w-3.5" /> Repository Link{" "}
+                              {rSub?.branch ? `(${rSub.branch}${rSub?.commitSha ? `@${String(rSub.commitSha).slice(0, 7)}` : ""})` : ""}{" "}
                               <ExternalLink className="h-3 w-3" />
                             </a>
                           ) : (
@@ -1286,9 +1293,9 @@ export function JudgeScoringSection({
                             </span>
                           )}
 
-                          {subData?.submission?.demoLink ? (
+                          {rDemo ? (
                             <a
-                              href={subData.submission.demoLink}
+                              href={rDemo}
                               target="_blank"
                               rel="noopener noreferrer"
                               className="flex items-center gap-1.5 text-xs font-semibold text-emerald-600 hover:underline"
@@ -1301,7 +1308,8 @@ export function JudgeScoringSection({
                             </span>
                           )}
                         </div>
-                      )}
+                        );
+                      })()}
                     </div>
 
                     {/* Proposed Tech Stack Card */}
@@ -1321,18 +1329,9 @@ export function JudgeScoringSection({
                           ))}
                         </div>
                       ) : (
-                        <div className="flex flex-wrap gap-1.5">
-                          {["React", "TypeScript", "Python", "FastAPI", "MongoDB", "PyTorch"].map(
-                            (t) => (
-                              <span
-                                key={t}
-                                className="bg-blue-50 text-blue-700 border border-blue-200/80 font-medium text-xs px-2.5 py-1 rounded-lg"
-                              >
-                                {t}
-                              </span>
-                            )
-                          )}
-                        </div>
+                        <p className="text-xs text-slate-500 italic">
+                          No tech stack declared in this submission.
+                        </p>
                       )}
                     </div>
                   </div>
@@ -1371,12 +1370,14 @@ export function JudgeScoringSection({
                             <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" /> Strengths
                           </span>
                           <ul className="space-y-1 text-slate-600">
-                            {(aiReport.executiveSummary?.verifiedCapabilities || [
-                              "Strong domain alignment with hackathon scope",
-                              "Clear feasibility and well-scoped user value",
-                            ]).map((s: string, idx: number) => (
-                              <li key={idx}>• {s}</li>
-                            ))}
+                            {Array.isArray(aiReport.executiveSummary?.verifiedCapabilities) &&
+                            aiReport.executiveSummary.verifiedCapabilities.length > 0 ? (
+                              aiReport.executiveSummary.verifiedCapabilities.map((s: string, idx: number) => (
+                                <li key={idx}>• {s}</li>
+                              ))
+                            ) : (
+                              <li className="italic text-slate-400">No verified strengths reported.</li>
+                            )}
                           </ul>
                         </div>
 
@@ -1386,11 +1387,14 @@ export function JudgeScoringSection({
                             Improvement
                           </span>
                           <ul className="space-y-1 text-slate-600">
-                            {(aiReport.executiveSummary?.majorGaps || [
-                              "Requires further elaboration on edge-case error handling",
-                            ]).map((w: string, idx: number) => (
-                              <li key={idx}>• {w}</li>
-                            ))}
+                            {Array.isArray(aiReport.executiveSummary?.majorGaps) &&
+                            aiReport.executiveSummary.majorGaps.length > 0 ? (
+                              aiReport.executiveSummary.majorGaps.map((w: string, idx: number) => (
+                                <li key={idx}>• {w}</li>
+                              ))
+                            ) : (
+                              <li className="italic text-slate-400">No gaps reported.</li>
+                            )}
                           </ul>
                         </div>
                       </div>
@@ -1594,7 +1598,7 @@ export function JudgeScoringSection({
                       <span className="font-mono text-slate-700">
                         {subData?.submission?.submittedAt
                           ? new Date(subData.submission.submittedAt).toLocaleString()
-                          : "Oct 17, 2026 · 2:30 PM"}
+                          : "Not submitted"}
                       </span>
                     </div>
                     <div className="flex items-center justify-between">
@@ -1638,12 +1642,28 @@ export function JudgeScoringSection({
               <div>
                 <p className="text-[10px] font-medium text-slate-400">Submission Status</p>
                 <div className="flex items-center gap-2 mt-0.5">
-                  <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
-                    Submitted
+                  <span
+                    className={cn(
+                      "inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-xs font-semibold border capitalize",
+                      subData?.submission?.status === "submitted" || subData?.submission?.status === "evaluated"
+                        ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                        : "bg-amber-50 text-amber-800 border-amber-200"
+                    )}
+                  >
+                    <span
+                      className={cn(
+                        "h-1.5 w-1.5 rounded-full",
+                        subData?.submission?.status === "submitted" || subData?.submission?.status === "evaluated"
+                          ? "bg-emerald-500"
+                          : "bg-amber-500"
+                      )}
+                    />
+                    {subData?.submission?.status || "Not Submitted"}
                   </span>
                   <span className="text-xs text-slate-500 font-medium hidden sm:inline">
-                    · Oct 17, 2026 · 2:30 PM
+                    {subData?.submission?.submittedAt
+                      ? `· ${new Date(subData.submission.submittedAt).toLocaleString()}`
+                      : ""}
                   </span>
                 </div>
               </div>

@@ -12,15 +12,19 @@
 // =============================================
 
 const crypto = require("crypto");
+const mongoose = require("mongoose");
 const ExecutionJob = require("../models/ExecutionJob");
 const Submission = require("../models/Submission");
 const Hackathon = require("../models/Hackathon");
 const ReviewRound = require("../models/ReviewRound");
 const JudgeAssignment = require("../models/JudgeAssignment");
 const Team = require("../models/Team");
+require("../models/ProblemStatement");
 const githubOAuthService = require("./githubOAuthService");
 const { hasMentorOrCOIConflict } = require("./roundRoleService");
 const pythonAiClient = require("./pythonAiClient");
+const { isHardenedEnv } = require("../config/env");
+const { normalizeServiceUrl } = require("../utils/serviceUrl");
 
 const TERMINAL_STATUSES = [
   "COMPLETED",
@@ -48,7 +52,7 @@ const ACTIVE_STATUSES = [
 /**
  * Verifies that the user is an authorized judge or organizer for this hackathon and team.
  */
-async function verifyJudgeExecutionAccess(hackathonId, teamId, userId, userRole) {
+async function verifyJudgeExecutionAccess(hackathonId, teamId, userId, userRole, roundId = null) {
   const hackathon = await Hackathon.findById(hackathonId);
   if (!hackathon) {
     const err = new Error("Hackathon not found");
@@ -69,27 +73,64 @@ async function verifyJudgeExecutionAccess(hackathonId, teamId, userId, userRole)
   if (teamId) {
     const coi = await hasMentorOrCOIConflict(hackathonId, userId, teamId);
     if (coi) {
-      const err = new Error("Forbidden: conflict of interest (assigned Round 1 mentor cannot evaluate this team's execution).");
+      const err = new Error("Forbidden: conflict of interest (assigned mentor cannot evaluate this team's execution).");
       err.statusCode = 403;
       throw err;
     }
   }
 
-  // Verify judge assignment
-  const isAssigned = (hackathon.assignedJudges || []).some(
-    (jId) => jId.toString() === userId.toString()
-  );
+  // Verify round/team scoped evaluator assignment first
+  const activeAssignmentQuery = {
+    hackathon: hackathonId,
+    judge: userId,
+    assignmentStatus: { $ne: "reassigned" },
+    roleMode: { $in: ["judge", "jury", "evaluator"] },
+    ...(roundId ? { round: roundId } : {}),
+    ...(teamId ? { team: teamId } : {}),
+  };
+  const specificAssignment = await JudgeAssignment.findOne(activeAssignmentQuery);
 
-  if (!isAssigned) {
-    // Check specific JudgeAssignment record
-    const specificAssignment = await JudgeAssignment.findOne({
+  if (!specificAssignment) {
+    // Check if this round has explicit evaluator assignments; if so, require explicit assignment
+    const roundHasExplicitAssignments = roundId
+      ? await JudgeAssignment.exists({
+          hackathon: hackathonId,
+          round: roundId,
+          assignmentStatus: { $ne: "reassigned" },
+          roleMode: { $in: ["judge", "jury", "evaluator"] },
+        })
+      : false;
+
+    if (roundHasExplicitAssignments) {
+      const err = new Error("Not authorized. You are not assigned as an evaluator for this team/round.");
+      err.statusCode = 403;
+      throw err;
+    }
+
+    const isAssigned = (hackathon.assignedJudges || []).some(
+      (jId) => jId.toString() === userId.toString()
+    );
+    if (!isAssigned) {
+      const err = new Error("Not authorized. You are not an assigned judge for this hackathon.");
+      err.statusCode = 403;
+      throw err;
+    }
+
+    // Block mentor-only users from triggering/reading execution jobs unless assigned as evaluator
+    const hasMentorAssign = await JudgeAssignment.exists({
       hackathon: hackathonId,
       judge: userId,
-      ...(teamId ? { team: teamId } : {}),
+      assignmentStatus: { $ne: "reassigned" },
+      roleMode: "mentor",
     });
-
-    if (!specificAssignment) {
-      const err = new Error("Not authorized. You are not an assigned judge for this hackathon.");
+    const hasAnyEvalAssign = await JudgeAssignment.exists({
+      hackathon: hackathonId,
+      judge: userId,
+      assignmentStatus: { $ne: "reassigned" },
+      roleMode: { $in: ["judge", "jury", "evaluator"] },
+    });
+    if (hasMentorAssign && !hasAnyEvalAssign) {
+      const err = new Error("Not authorized. Mentor-only users cannot trigger or manage execution jobs.");
       err.statusCode = 403;
       throw err;
     }
@@ -121,14 +162,82 @@ async function reapStaleExecutionJobs(submissionId, roundNumber = null) {
   } catch (_) {}
 }
 
+const INTERNAL_EXECUTION_SYMBOL = Symbol("hackhub.internalExecution");
+
+function isExactGithubRepoUrl(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== "string") return false;
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol !== "https:") return false;
+    const host = parsed.hostname.toLowerCase();
+    if (host !== "github.com" && host !== "www.github.com") return false;
+    const parts = parsed.pathname.split("/").filter(Boolean);
+    return parts.length >= 2;
+  } catch {
+    return false;
+  }
+}
+
+function normalizeGithubComparable(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== "string") return "";
+  try {
+    const parsed = new URL(rawUrl.trim());
+    const parts = parsed.pathname.replace(/\.git$/i, "").split("/").filter(Boolean);
+    if (parts.length < 2) return "";
+    return `${parsed.hostname.toLowerCase().replace(/^www\./, "")}/${parts[0].toLowerCase()}/${parts[1].toLowerCase()}`;
+  } catch {
+    return "";
+  }
+}
+
+function assertIdempotencyOwnership(existingJob, { submissionId, hackathonId, teamId, roundNumber }) {
+  const sameSubmission = String(existingJob.submission?._id || existingJob.submission || "") === String(submissionId);
+  const sameHackathon = String(existingJob.hackathon?._id || existingJob.hackathon || "") === String(hackathonId);
+  const sameTeam = String(existingJob.team?._id || existingJob.team || "") === String(teamId);
+  const sameRound = Number(existingJob.roundNumber) === Number(roundNumber);
+  if (!sameSubmission || !sameHackathon || !sameTeam || !sameRound) {
+    const err = new Error("Conflict: idempotencyKey is already bound to a different submission, team, hackathon, or round.");
+    err.statusCode = 409;
+    err.errorCode = "IDEMPOTENCY_KEY_MISMATCH";
+    throw err;
+  }
+}
+
 /**
  * Initiates an isolated code execution job for a submission.
+ * Public callers are strictly allowlisted and NEVER permitted to override
+ * sourceUrl, branch, commitSha, files, triggerSource, evaluationBatchId,
+ * waitForCompletion, callbackUrl, or ephemeralAuthToken.
  */
-async function startExecution(submissionId, requestingUser, options = {}) {
+async function startExecution(submissionId, requestingUser, options = {}, internalMarker = null) {
+  const isTrustedInternal = internalMarker === INTERNAL_EXECUTION_SYMBOL;
   const userId = requestingUser._id;
   const userRole = requestingUser.role;
 
-  const submission = await Submission.findById(submissionId).populate("team", "_id teamName teamNumber leader members");
+  if (!isTrustedInternal && options && typeof options === "object") {
+    const forbiddenOverrides = [
+      "sourceUrl",
+      "branch",
+      "commitSha",
+      "files",
+      "triggerSource",
+      "evaluationBatchId",
+      "ephemeralAuthToken",
+      "callbackUrl",
+      "waitForCompletion",
+      "previousJobId",
+    ].filter((key) => options[key] !== undefined);
+    if (forbiddenOverrides.length > 0) {
+      const err = new Error(
+        `Execution requests cannot override server-derived fields: ${forbiddenOverrides.join(", ")}.`
+      );
+      err.statusCode = 400;
+      err.errorCode = "DISALLOWED_EXECUTION_FIELDS";
+      throw err;
+    }
+  }
+
+  const submission = await Submission.findById(submissionId).populate("team", "_id teamName teamNumber leader members hackathon");
   if (!submission) {
     const err = new Error("Submission not found");
     err.statusCode = 404;
@@ -137,11 +246,66 @@ async function startExecution(submissionId, requestingUser, options = {}) {
 
   const hackathonId = submission.hackathon;
   const teamId = submission.team._id || submission.team;
+  if (submission.team?.hackathon && String(submission.team.hackathon) !== String(hackathonId)) {
+    const err = new Error("Forbidden: submission team does not belong to the submission hackathon.");
+    err.statusCode = 403;
+    throw err;
+  }
 
   await verifyJudgeExecutionAccess(hackathonId, teamId, userId, userRole);
 
   const roundNumber = Number(options.roundNumber || submission.roundNumber || 2);
+  if (roundNumber === 1) {
+    const err = new Error(
+      "Round 1 (Idea Submission) is evaluated solely by the AI pipeline. Containerized repository execution is only available for Round 2+."
+    );
+    err.statusCode = 400;
+    throw err;
+  }
+  let reviewRound = await ReviewRound.findOne({
+    hackathon: hackathonId,
+    roundNumber,
+  });
+
+  if (!reviewRound) {
+    reviewRound = await ReviewRound.findOne({ hackathon: hackathonId, status: "active" }) ||
+      await ReviewRound.findOne({ hackathon: hackathonId }).sort({ roundNumber: 1 });
+  }
+
+  await verifyJudgeExecutionAccess(hackathonId, teamId, userId, userRole, reviewRound?._id || null);
   await reapStaleExecutionJobs(submissionId, roundNumber);
+
+  const cleanIdempotencyKey =
+    typeof options.idempotencyKey === "string" && options.idempotencyKey.trim()
+      ? options.idempotencyKey.trim().slice(0, 128)
+      : "";
+
+  // Check idempotency BEFORE concurrency 409 — strictly verify ownership match!
+  if (cleanIdempotencyKey) {
+    const existingByIdem = await ExecutionJob.findOne({ idempotencyKey: cleanIdempotencyKey });
+    if (existingByIdem) {
+      assertIdempotencyOwnership(existingByIdem, { submissionId, hackathonId, teamId, roundNumber });
+      return existingByIdem;
+    }
+  }
+
+  // Validate previousJobId ownership if supplied internally (e.g. retryExecution)
+  let verifiedPreviousJobId = null;
+  if (isTrustedInternal && options.previousJobId) {
+    const prevJob = await ExecutionJob.findById(options.previousJobId).select("_id submission hackathon team roundNumber").lean();
+    if (
+      !prevJob ||
+      String(prevJob.submission) !== String(submissionId) ||
+      String(prevJob.hackathon) !== String(hackathonId) ||
+      String(prevJob.team) !== String(teamId) ||
+      Number(prevJob.roundNumber) !== roundNumber
+    ) {
+      const err = new Error("Forbidden: previousJobId does not belong to this submission/round.");
+      err.statusCode = 403;
+      throw err;
+    }
+    verifiedPreviousJobId = prevJob._id;
+  }
 
   // Concurrency check: Do not allow multiple concurrent executions for the same submission/round
   const existingRunning = await ExecutionJob.findOne({
@@ -156,110 +320,256 @@ async function startExecution(submissionId, requestingUser, options = {}) {
     throw err;
   }
 
-  if (options.idempotencyKey) {
-    const existingByIdem = await ExecutionJob.findOne({ idempotencyKey: options.idempotencyKey });
-    if (existingByIdem) return existingByIdem;
-  }
-
-  let reviewRound = await ReviewRound.findOne({
-    hackathon: hackathonId,
-    roundNumber,
-  });
-
-  if (!reviewRound) {
-    reviewRound = await ReviewRound.findOne({ hackathon: hackathonId, status: "active" }) ||
-      await ReviewRound.findOne({ hackathon: hackathonId }).sort({ roundNumber: 1 });
-  }
-
-  // Extract round-specific GitHub source delivery information (never fabricate demoLink as GitHub repo!)
+  // Extract round-specific GitHub source delivery information STRICTLY from persisted submission
   const roundSub = (submission.roundSubmissions || []).find((r) => Number(r.roundNumber) === roundNumber);
-  const sourceUrl = String(
-    options.sourceUrl ||
-      roundSub?.githubLink ||
+  const persistedSourceUrl = String(
+    roundSub?.githubLink ||
       (roundNumber === 1 || !submission.roundSubmissions?.length ? submission.githubLink : "") ||
       ""
   ).trim();
-  const sourceBranch = String(options.branch || roundSub?.branch || "").trim();
-  const targetCommitSha = String(options.commitSha || roundSub?.commitSha || "").trim();
+  const persistedBranch = String(roundSub?.branch || "").trim();
+  const persistedCommitSha = String(roundSub?.commitSha || "").trim();
+
+  let sourceUrl = persistedSourceUrl;
+  let sourceBranch = persistedBranch;
+  let targetCommitSha = persistedCommitSha;
+
+  if (isTrustedInternal && options.sourceUrl) {
+    const candidateNorm = normalizeGithubComparable(options.sourceUrl);
+    const persistedNorm = normalizeGithubComparable(persistedSourceUrl);
+    if (!persistedNorm || candidateNorm !== persistedNorm) {
+      const err = new Error("Refusing to execute repository URL that does not match the persisted submission.");
+      err.statusCode = 400;
+      err.errorCode = "SOURCE_URL_MISMATCH";
+      throw err;
+    }
+    sourceUrl = persistedSourceUrl;
+  }
+  if (isTrustedInternal && options.branch && !sourceBranch) {
+    sourceBranch = String(options.branch).trim();
+  }
+  if (isTrustedInternal && options.commitSha && !targetCommitSha) {
+    targetCommitSha = String(options.commitSha).trim();
+  }
+
+  const internalFiles = isTrustedInternal && Array.isArray(options.files) ? options.files : [];
   const sourceType = "github";
 
-  if (!sourceUrl && (!options.files || options.files.length === 0)) {
+  if (!sourceUrl && internalFiles.length === 0) {
     const err = new Error("This submission does not contain a GitHub repository URL or downloadable source files to execute.");
     err.statusCode = 400;
     throw err;
   }
 
+  if (sourceUrl && !isExactGithubRepoUrl(sourceUrl)) {
+    const err = new Error("Only HTTPS github.com repository URLs are permitted for execution.");
+    err.statusCode = 400;
+    err.errorCode = "INVALID_GITHUB_URL";
+    throw err;
+  }
+
   const prevAttemptsCount = await ExecutionJob.countDocuments({ submission: submissionId, roundNumber });
   const jobId = `exec_${Date.now()}_${crypto.randomBytes(4).toString("hex")}`;
+  const triggerSource = isTrustedInternal && options.triggerSource
+    ? options.triggerSource
+    : (userRole === "organizer" ? "organizer_batch" : "judge");
+  const evaluationBatchId = isTrustedInternal && options.evaluationBatchId ? options.evaluationBatchId : null;
 
-  const executionJob = await ExecutionJob.create({
-    jobId,
-    hackathon: hackathonId,
-    round: reviewRound ? reviewRound._id : submission.round,
-    roundNumber,
-    submission: submissionId,
-    team: teamId,
-    judge: userRole === "judge" ? userId : null,
-    triggerSource: options.triggerSource || (userRole === "organizer" ? "organizer_batch" : "judge"),
-    evaluationBatch: options.evaluationBatchId || null,
-    ...(options.idempotencyKey ? { idempotencyKey: options.idempotencyKey } : {}),
-    sourceType,
-    sourceUrl,
-    sourceBranch,
-    targetCommitSha,
-    sourceRevision: targetCommitSha || "",
-    status: "QUEUED",
-    progressStage: "QUEUED",
-    progressPercent: 5,
-    attemptNumber: prevAttemptsCount + 1,
-    previousJob: options.previousJobId || null,
-    startedAt: new Date(),
-    logs: [
-      {
-        timestamp: new Date(),
-        stage: "QUEUED",
-        level: "info",
-        message: `Execution job ${jobId} queued by ${requestingUser.name || userRole} for Team #${submission.team.teamNumber || ""}.`,
-      },
-    ],
-  });
+  let executionJob;
+  try {
+    executionJob = await ExecutionJob.create({
+      jobId,
+      hackathon: hackathonId,
+      round: reviewRound ? reviewRound._id : submission.round,
+      roundNumber,
+      submission: submissionId,
+      team: teamId,
+      judge: userRole === "judge" ? userId : null,
+      triggerSource,
+      evaluationBatch: evaluationBatchId,
+      ...(cleanIdempotencyKey ? { idempotencyKey: cleanIdempotencyKey } : {}),
+      sourceType,
+      sourceUrl,
+      sourceBranch,
+      targetCommitSha,
+      sourceRevision: targetCommitSha || "",
+      status: "QUEUED",
+      progressStage: "QUEUED",
+      progressPercent: 5,
+      attemptNumber: prevAttemptsCount + 1,
+      previousJob: verifiedPreviousJobId,
+      startedAt: new Date(),
+      logs: [
+        {
+          timestamp: new Date(),
+          stage: "QUEUED",
+          level: "info",
+          message: `Execution job ${jobId} queued by ${requestingUser.name || userRole} for Team #${submission.team.teamNumber || ""}.`,
+        },
+      ],
+    });
+  } catch (createErr) {
+    if (createErr?.code === 11000 && cleanIdempotencyKey) {
+      const raceWinner = await ExecutionJob.findOne({ idempotencyKey: cleanIdempotencyKey });
+      if (raceWinner) {
+        assertIdempotencyOwnership(raceWinner, { submissionId, hackathonId, teamId, roundNumber });
+        return raceWinner;
+      }
+    }
+    throw createErr;
+  }
 
-  const teamDoc = await Team.findById(teamId).select("leader members").lean().catch(() => submission.team);
-  const ephemeralAuthToken = await githubOAuthService.resolveTeamGithubToken({
-    team: teamDoc,
-  }).catch(() => "");
+  // Only resolve & attach the authorized submission team's GitHub OAuth token when URL is verified exact github.com matching persisted submission
+  let ephemeralAuthToken = "";
+  if (sourceUrl && isExactGithubRepoUrl(sourceUrl) && normalizeGithubComparable(sourceUrl) === normalizeGithubComparable(persistedSourceUrl)) {
+    const teamDoc = await Team.findOne({ _id: teamId, hackathon: hackathonId })
+      .select("leader members")
+      .lean()
+      .catch(() => null);
+    if (teamDoc) {
+      ephemeralAuthToken = await githubOAuthService.resolveTeamGithubToken({
+        team: teamDoc,
+      }).catch(() => "");
+    }
+  }
 
   const dispatchMeta = {
     projectTitle: roundSub?.title || submission.title,
     projectDescription: roundSub?.description || submission.description,
     techStack: roundSub?.techStack || submission.techStack || [],
-    files: options.files || [],
+    files: internalFiles,
     branch: sourceBranch,
     targetCommitSha,
     ephemeralAuthToken,
   };
 
-  if (options.waitForCompletion) {
-    await dispatchJobToWorker(executionJob, dispatchMeta, { skipRemote: options.preferLocalRunner });
+  if (isTrustedInternal && options.waitForCompletion) {
+    await dispatchJobToWorker(executionJob, dispatchMeta, { waitForCompletion: true });
     return await ExecutionJob.findOne({ jobId });
   }
 
-  // Asynchronously dispatch job to execution worker
+  // Asynchronously dispatch job to remote isolated execution worker
   dispatchJobToWorker(executionJob, dispatchMeta).catch((err) => {
-    console.error(`[ExecutionService] Failed to dispatch job ${jobId}:`, err);
+    console.error(`[ExecutionService] Failed to dispatch job ${jobId}:`, err.message);
   });
 
   return executionJob;
 }
 
+async function startInternalExecution(submissionId, requestingUser, options = {}) {
+  return startExecution(submissionId, requestingUser, options, INTERNAL_EXECUTION_SYMBOL);
+}
+
+async function pollWorkerUntilComplete(workerUrl, workerSecret, jobId, timeoutMs = 180000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    // Wait for BOTH terminal execution status AND persisted advisory AI outcome
+    const dbJob = await ExecutionJob.findOne({ jobId })
+      .select("status completedAt aiAnalysis.status")
+      .lean();
+    if (
+      dbJob &&
+      TERMINAL_STATUSES.includes(dbJob.status) &&
+      dbJob.completedAt &&
+      ["completed", "failed", "skipped"].includes(dbJob.aiAnalysis?.status)
+    ) {
+      return;
+    }
+
+    // If webhook already marked terminal status and AI analysis is still in-flight, wait briefly before polling worker
+    if (dbJob && TERMINAL_STATUSES.includes(dbJob.status) && dbJob.completedAt) {
+      await new Promise((r) => setTimeout(r, 800));
+      continue;
+    }
+
+    try {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 8000);
+      const res = await fetch(`${workerUrl}/status/${encodeURIComponent(jobId)}`, {
+        headers: workerSecret ? { "X-Execution-Secret": workerSecret } : {},
+        signal: ctrl.signal,
+      }).finally(() => clearTimeout(timer));
+
+      if (res.ok) {
+        const data = await res.json();
+        const remoteStatus = data?.status || data?.report?.status;
+        if (remoteStatus && TERMINAL_STATUSES.includes(remoteStatus)) {
+          const completedJob = await handleJobCompletion(jobId, data.report || data);
+          if (completedJob && completedJob.aiAnalysis && completedJob.aiAnalysis.status && completedJob.aiAnalysis.status !== "pending") {
+            return;
+          }
+          // Webhook claim may still be finalizing AI analysis — re-check loop cleanly
+          await new Promise((r) => setTimeout(r, 800));
+          continue;
+        }
+      }
+    } catch (pollErr) {
+      console.warn(`[ExecutionService] Poll check for ${jobId} failed: ${pollErr.message}`);
+    }
+
+    await new Promise((r) => setTimeout(r, 1500));
+  }
+
+  // Timeout reached while waiting for remote worker
+  await ExecutionJob.updateOne(
+    { jobId, status: { $in: ACTIVE_STATUSES } },
+    {
+      $set: {
+        status: "TIMED_OUT",
+        progressStage: "TIMED_OUT",
+        failureReason: `Timed out after ${Math.round(timeoutMs / 1000)}s waiting for isolated execution worker completion.`,
+        completedAt: new Date(),
+      },
+      $push: {
+        logs: {
+          timestamp: new Date(),
+          stage: "TIMED_OUT",
+          level: "error",
+          message: `Timed out after ${Math.round(timeoutMs / 1000)}s waiting for worker completion.`,
+        },
+      },
+    }
+  );
+}
+
 /**
- * Dispatches the job to the execution worker or local runner.
+ * Dispatches the job ONLY to the remote isolated execution worker.
+ * FAIL-CLOSED: Never executes untrusted repository code in-process inside the backend server.
  */
 async function dispatchJobToWorker(job, metadata = {}, dispatchOpts = {}) {
-  const workerUrl = (process.env.EXECUTION_WORKER_URL || "http://127.0.0.1:5050").replace(/\/+$/, "");
-  const workerSecret = process.env.EXECUTION_WORKER_SECRET || "";
+  const workerUrl = normalizeServiceUrl(process.env.EXECUTION_WORKER_URL || "");
+  const workerSecret = (process.env.EXECUTION_WORKER_SECRET || "").trim();
   const backendPort = process.env.PORT || 5000;
-  const backendCallbackUrl = process.env.BACKEND_INTERNAL_URL || `http://127.0.0.1:${backendPort}/api/internal/executions`;
+  const backendCallbackUrl = normalizeServiceUrl(
+    process.env.BACKEND_INTERNAL_URL || "",
+    isHardenedEnv() ? "" : `http://127.0.0.1:${backendPort}/api/internal/executions`
+  );
+
+  if (!workerUrl) {
+    const msg =
+      "ENVIRONMENT_UNAVAILABLE: EXECUTION_WORKER_URL is not configured. Untrusted repository execution is disabled in-process for security.";
+    await ExecutionJob.updateOne(
+      { jobId: job.jobId, status: { $in: ACTIVE_STATUSES } },
+      {
+        $set: {
+          status: "UNSUPPORTED",
+          progressStage: "UNSUPPORTED",
+          failureReason: msg,
+          completedAt: new Date(),
+          "evidence.limitations": [msg],
+        },
+        $push: {
+          logs: {
+            timestamp: new Date(),
+            stage: "UNSUPPORTED",
+            level: "error",
+            message: msg,
+          },
+        },
+      }
+    );
+    return;
+  }
 
   const payload = {
     jobId: job.jobId,
@@ -275,82 +585,110 @@ async function dispatchJobToWorker(job, metadata = {}, dispatchOpts = {}) {
     callbackUrl: backendCallbackUrl,
   };
 
-  if (!dispatchOpts.skipRemote) {
-    try {
-      const res = await fetch(`${workerUrl}/execute`, {
+  try {
+    let res = null;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 15000);
+      res = await fetch(`${workerUrl}/execute`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
           ...(workerSecret ? { "X-Execution-Secret": workerSecret } : {}),
         },
         body: JSON.stringify(payload),
-      });
+        signal: ctrl.signal,
+      }).finally(() => clearTimeout(timer));
 
-      if (res.ok) {
-        await ExecutionJob.updateOne(
-          { jobId: job.jobId },
-          {
-            status: "PREPARING",
-            progressStage: "PREPARING",
-            progressPercent: 10,
-            $push: {
-              logs: {
-                timestamp: new Date(),
-                stage: "PREPARING",
-                level: "info",
-                message: "Job dispatched to isolated execution worker.",
-              },
-            },
-          }
-        );
-        return;
+      if (res.status !== 429 || attempt === 2) {
+        break;
       }
-    } catch (netErr) {
-      console.warn(`[ExecutionService] Remote worker at ${workerUrl} unavailable (${netErr.message}). Falling back to local worker runner if available.`);
+      const retryAfterHdr = Number(res.headers?.get?.("retry-after") || 0);
+      const waitMs = retryAfterHdr > 0 ? Math.min(retryAfterHdr * 1000, 5000) : 1000 * (attempt + 1);
+      await new Promise((r) => setTimeout(r, waitMs));
     }
-  }
 
-  // Fallback: If external worker service is not running locally, execute via sibling worker runner (../../../execution-worker)
-  try {
-    const { executeSandboxJob } = require("../../../execution-worker/services/sandboxRunner");
+    if (!res.ok) {
+      let errBody = {};
+      try {
+        errBody = await res.json();
+      } catch (_) {}
+      const reason =
+        errBody.error ||
+        errBody.message ||
+        `Execution worker rejected job with HTTP ${res.status}`;
+      const isEnvUnavailable = res.status === 503 || errBody.errorCode === "ENVIRONMENT_UNAVAILABLE";
+      const terminalStatus = isEnvUnavailable ? "UNSUPPORTED" : "FAILED";
+      await ExecutionJob.updateOne(
+        { jobId: job.jobId, status: { $in: ACTIVE_STATUSES } },
+        {
+          $set: {
+            status: terminalStatus,
+            progressStage: terminalStatus,
+            ...(isEnvUnavailable
+              ? { errorCode: "ENVIRONMENT_UNAVAILABLE" }
+              : errBody.errorCode
+              ? { errorCode: errBody.errorCode }
+              : {}),
+            failureReason: isEnvUnavailable ? `ENVIRONMENT_UNAVAILABLE: ${reason}` : reason,
+            completedAt: new Date(),
+            ...(errBody.isolation ? { isolation: errBody.isolation } : {}),
+            "evidence.limitations": [reason],
+          },
+          $push: {
+            logs: {
+              timestamp: new Date(),
+              stage: terminalStatus,
+              level: "error",
+              message: `Remote execution worker rejected job (HTTP ${res.status}): ${reason}`,
+            },
+          },
+        }
+      );
+      return;
+    }
+
     await ExecutionJob.updateOne(
-      { jobId: job.jobId },
+      { jobId: job.jobId, status: { $in: ACTIVE_STATUSES } },
       {
-        status: "PREPARING",
-        progressStage: "PREPARING",
-        progressPercent: 10,
-      }
-    );
-
-    const report = await executeSandboxJob(payload, async (event) => {
-      if (event.type === "stage") {
-        await ExecutionJob.updateOne(
-          { jobId: job.jobId },
-          { status: event.stage, progressStage: event.stage, progressPercent: event.percent }
-        );
-      } else if (event.type === "log") {
-        await ExecutionJob.updateOne(
-          { jobId: job.jobId },
-          { $push: { logs: event.log }, $inc: { logCount: 1 } }
-        );
-      }
-    });
-
-    await handleJobCompletion(job.jobId, report);
-  } catch (localErr) {
-    await ExecutionJob.updateOne(
-      { jobId: job.jobId },
-      {
-        status: "FAILED",
-        progressStage: "FAILED",
-        failureReason: `Execution infrastructure unavailable: ${localErr.message}`,
-        completedAt: new Date(),
+        $set: {
+          status: "PREPARING",
+          progressStage: "PREPARING",
+          progressPercent: 10,
+        },
         $push: {
           logs: {
             timestamp: new Date(),
-            stage: "FAILED",
+            stage: "PREPARING",
+            level: "info",
+            message: "Job dispatched to isolated execution worker.",
+          },
+        },
+      }
+    );
+
+    if (dispatchOpts.waitForCompletion) {
+      const waitMs = Number(process.env.EXECUTION_WAIT_TIMEOUT_MS || 180000);
+      await pollWorkerUntilComplete(workerUrl, workerSecret, job.jobId, waitMs);
+    }
+  } catch (netErr) {
+    const reason = `ENVIRONMENT_UNAVAILABLE: Isolated execution worker at ${workerUrl} is unreachable (${netErr.message}). In-process execution is disabled for security.`;
+    await ExecutionJob.updateOne(
+      { jobId: job.jobId, status: { $in: ACTIVE_STATUSES } },
+      {
+        $set: {
+          status: "UNSUPPORTED",
+          progressStage: "UNSUPPORTED",
+          failureReason: reason,
+          completedAt: new Date(),
+          "evidence.limitations": [reason],
+        },
+        $push: {
+          logs: {
+            timestamp: new Date(),
+            stage: "UNSUPPORTED",
             level: "error",
-            message: `Execution infrastructure error: ${localErr.message}. Ensure EXECUTION_WORKER_URL is configured.`,
+            message: reason,
           },
         },
       }
@@ -362,81 +700,155 @@ async function dispatchJobToWorker(job, metadata = {}, dispatchOpts = {}) {
  * Handles progress event emitted by worker webhook.
  */
 async function handleProgressUpdate(jobId, event) {
-  const existing = await ExecutionJob.findOne({ jobId }).select("status").lean();
-  if (!existing || TERMINAL_STATUSES.includes(existing.status)) return;
-
+  if (!event || typeof event !== "object") return;
   if (event.type === "stage") {
+    if (!ACTIVE_STATUSES.includes(event.stage)) return;
+    const pct = Number.isFinite(Number(event.percent)) ? Math.max(0, Math.min(100, Number(event.percent))) : undefined;
+    const $set = { status: event.stage, progressStage: event.stage };
+    if (pct !== undefined) $set.progressPercent = pct;
     await ExecutionJob.updateOne(
-      { jobId },
-      { status: event.stage, progressStage: event.stage, progressPercent: event.percent }
+      { jobId, status: { $in: ACTIVE_STATUSES } },
+      { $set }
     );
-  } else if (event.type === "log") {
+  } else if (event.type === "log" && event.log) {
     await ExecutionJob.updateOne(
-      { jobId },
-      { $push: { logs: event.log }, $inc: { logCount: 1 } }
+      { jobId, status: { $in: ACTIVE_STATUSES } },
+      { $push: { logs: { $each: [event.log], $slice: -500 } }, $inc: { logCount: 1 } }
     );
   }
 }
 
 /**
- * Handles terminal completion of a sandbox job (idempotent for already completed jobs).
+ * Handles terminal completion of a sandbox job atomically & idempotently.
  * Gathers evidence and calls Python AI Evaluation Engine for advisory analysis.
  */
 async function handleJobCompletion(jobId, report) {
-  const job = await ExecutionJob.findOne({ jobId }).populate("submission");
-  if (!job) return;
-  if (TERMINAL_STATUSES.includes(job.status) && job.completedAt) return job;
+  const finalStatus = TERMINAL_STATUSES.includes(report?.status)
+    ? report.status
+    : "COMPLETED";
+  const now = new Date();
 
-  const finalStatus = report.status || "COMPLETED";
+  const updateFields = {
+    status: finalStatus,
+    progressStage: finalStatus,
+    progressPercent: 100,
+    failureReason: report?.failureReason || "",
+    completedAt: now,
+  };
+  const VALID_ERROR_CODES = new Set([
+    "ENVIRONMENT_UNAVAILABLE",
+    "SANDBOX_INITIALIZATION_FAILED",
+    "SECURITY_BLOCKED",
+    "INVALID_SUBMISSION",
+    "REPOSITORY_ACCESS_FAILED",
+    "COMMIT_VERIFICATION_FAILED",
+    "INSTALLATION_FAILED",
+    "BUILD_FAILED",
+    "STARTUP_FAILED",
+    "RUNTIME_UNHEALTHY",
+    "TESTS_FAILED",
+    "EXECUTION_TIMEOUT",
+    "AI_EVALUATION_FAILED",
+    "PARTIAL_REVIEW",
+  ]);
+  if (report?.errorCode && VALID_ERROR_CODES.has(report.errorCode)) {
+    updateFields.errorCode = report.errorCode;
+  } else if (finalStatus === "TIMED_OUT") {
+    updateFields.errorCode = "EXECUTION_TIMEOUT";
+  }
+  if (report?.sourceRevision) updateFields.sourceRevision = report.sourceRevision;
+  if (report?.gitProvenance) updateFields.gitProvenance = report.gitProvenance;
+  if (report?.installResult) updateFields.installResult = report.installResult;
+  if (report?.smokeTestResult) updateFields.smokeTestResult = report.smokeTestResult;
+  if (report?.repoIntelligence) updateFields.repoIntelligence = report.repoIntelligence;
+  if (report?.detectedRuntime) updateFields.detectedRuntime = report.detectedRuntime;
+  if (report?.buildResult) updateFields.buildResult = report.buildResult;
+  if (report?.testResult) updateFields.testResult = report.testResult;
+  if (report?.runtimeResult) updateFields.runtimeResult = report.runtimeResult;
+  if (report?.evidence) updateFields.evidence = report.evidence;
+  if (report?.isolation) updateFields.isolation = report.isolation;
+  if (typeof report?.durationMs === "number") updateFields.durationMs = report.durationMs;
 
-  // Update real build, test, runtime, git provenance, and Stage A repository intelligence
-  job.status = finalStatus;
-  job.progressStage = finalStatus;
-  job.progressPercent = 100;
-  job.sourceRevision = report.sourceRevision || job.sourceRevision;
-  if (report.gitProvenance) job.gitProvenance = report.gitProvenance;
-  if (report.installResult) job.installResult = report.installResult;
-  if (report.smokeTestResult) job.smokeTestResult = report.smokeTestResult;
-  if (report.repoIntelligence) job.repoIntelligence = report.repoIntelligence;
-  job.detectedRuntime = report.detectedRuntime || job.detectedRuntime;
-  job.buildResult = report.buildResult || job.buildResult;
-  job.testResult = report.testResult || job.testResult;
-  job.runtimeResult = report.runtimeResult || job.runtimeResult;
-  job.evidence = report.evidence || job.evidence;
-  job.failureReason = report.failureReason || "";
-  job.durationMs = report.durationMs || (Date.now() - (job.startedAt ? job.startedAt.getTime() : Date.now()));
-  job.completedAt = new Date();
-  if (Array.isArray(report.logs) && report.logs.length > 0 && (!job.logs || job.logs.length <= 2)) {
-    job.logs = [...(job.logs || []), ...report.logs.slice(-150)];
-    job.logCount = job.logs.length;
+  const updateOp = { $set: updateFields };
+  if (Array.isArray(report?.logs) && report.logs.length > 0) {
+    updateOp.$push = { logs: { $each: report.logs.slice(-200), $slice: -500 } };
   }
 
-  // Call Python AI Evaluation Engine for advisory evidence-backed evaluation
+  let job = null;
+  if (typeof ExecutionJob.findOneAndUpdate === "function") {
+    job = await ExecutionJob.findOneAndUpdate(
+      { jobId, status: { $in: ACTIVE_STATUSES } },
+      updateOp,
+      { new: true }
+    ).populate({
+      path: "submission",
+      populate: { path: "team", select: "teamName assignedProblem", populate: { path: "assignedProblem", select: "title description objectives functionalRequirements acceptanceCriteria" } },
+    });
+    if (!job) {
+      return await ExecutionJob.findOne({ jobId });
+    }
+  } else {
+    job = await ExecutionJob.findOne({ jobId }).populate("submission");
+    if (!job || (TERMINAL_STATUSES.includes(job.status) && job.completedAt)) return job;
+    Object.assign(job, updateFields);
+    if (Array.isArray(report?.logs) && report.logs.length > 0) {
+      job.logs = [...(job.logs || []), ...report.logs.slice(-200)].slice(-500);
+    }
+  }
+
+  if (!job.durationMs) {
+    job.durationMs = Date.now() - (job.startedAt ? new Date(job.startedAt).getTime() : Date.now());
+  }
+  job.logCount = (job.logs || []).length;
+
+  // Call Python AI Evaluation Engine for advisory evidence-backed evaluation using round-specific data
   try {
-    const submission = job.submission || await Submission.findById(job.submission);
+    const submission = job.submission && typeof job.submission === "object"
+      ? job.submission
+      : await Submission.findById(job.submission);
     const hackathon = await Hackathon.findById(job.hackathon);
+    const roundSub = (submission?.roundSubmissions || []).find(
+      (rs) => Number(rs.roundNumber) === Number(job.roundNumber)
+    );
+    const assignedProb = submission?.team?.assignedProblem || null;
 
     const aiReq = {
       hackathon_id: job.hackathon.toString(),
       round_id: job.round ? job.round.toString() : "",
       round_number: job.roundNumber,
       team_id: job.team.toString(),
-      submission_id: job.submission ? (job.submission._id || job.submission).toString() : "",
-      project_title: submission ? submission.title : "Hackathon Project",
-      project_description: submission ? submission.description : "",
-      problem_statement: hackathon ? { title: hackathon.title, description: hackathon.description } : {},
-      tech_stack: submission ? submission.techStack || [] : [],
+      submission_id: submission ? (submission._id || submission).toString() : "",
+      project_title: roundSub?.title || submission?.title || "Hackathon Project",
+      project_description: roundSub?.description || submission?.description || "",
+      problem_statement: assignedProb
+        ? {
+            title: assignedProb.title || "",
+            description: assignedProb.description || "",
+            objectives: assignedProb.objectives || [],
+            functionalRequirements: assignedProb.functionalRequirements || [],
+            acceptanceCriteria: assignedProb.acceptanceCriteria || [],
+          }
+        : hackathon
+          ? { title: hackathon.title, description: hackathon.description }
+          : {},
+      tech_stack: roundSub?.techStack || submission?.techStack || [],
       github_link: job.sourceUrl,
+      setup_instructions: roundSub?.setupInstructions || "",
+      env_docs: roundSub?.envDocs || "",
+      branch: job.sourceBranch || roundSub?.branch || "",
+      commit_sha: job.sourceRevision || job.targetCommitSha || roundSub?.commitSha || "",
       execution_evidence: {
-        runtimeAdapter: job.detectedRuntime.runtimeAdapter,
-        language: job.detectedRuntime.language,
-        framework: job.detectedRuntime.framework,
-        packageManager: job.detectedRuntime.packageManager,
+        runtimeAdapter: job.detectedRuntime?.runtimeAdapter,
+        language: job.detectedRuntime?.language,
+        framework: job.detectedRuntime?.framework,
+        packageManager: job.detectedRuntime?.packageManager,
+        installResult: job.installResult,
         buildResult: job.buildResult,
         testResult: job.testResult,
         runtimeResult: job.runtimeResult,
-        screenshotsCount: (job.evidence.screenshots || []).length,
-        limitations: job.evidence.limitations || [],
+        smokeTestResult: job.smokeTestResult,
+        screenshotsCount: (job.evidence?.screenshots || []).length,
+        limitations: job.evidence?.limitations || [],
       },
     };
 
@@ -470,15 +882,18 @@ async function handleJobCompletion(jobId, report) {
   }
 
   await job.save();
+  return job;
 }
 
 /**
  * Retrieves execution job status by ID.
  */
 async function getExecutionStatus(jobIdOrId, requestingUser) {
-  const job = await ExecutionJob.findOne({
-    $or: [{ jobId: jobIdOrId }, { _id: (jobIdOrId && jobIdOrId.length === 24) ? jobIdOrId : null }],
-  })
+  const filters = [{ jobId: String(jobIdOrId || "") }];
+  if (jobIdOrId && mongoose.Types.ObjectId.isValid(String(jobIdOrId)) && String(jobIdOrId).length === 24) {
+    filters.push({ _id: jobIdOrId });
+  }
+  const job = await ExecutionJob.findOne({ $or: filters })
     .populate("team", "_id teamName teamNumber")
     .populate("judge", "_id name email");
 
@@ -488,7 +903,7 @@ async function getExecutionStatus(jobIdOrId, requestingUser) {
     throw err;
   }
 
-  await verifyJudgeExecutionAccess(job.hackathon, job.team._id || job.team, requestingUser._id, requestingUser.role);
+  await verifyJudgeExecutionAccess(job.hackathon, job.team._id || job.team, requestingUser._id, requestingUser.role, job.round || null);
 
   return job;
 }
@@ -533,11 +948,18 @@ async function getExecutionReport(jobIdOrId, requestingUser) {
     progressPercent: job.progressPercent,
     sourceType: job.sourceType,
     sourceUrl: job.sourceUrl,
+    sourceBranch: job.sourceBranch || "",
+    targetCommitSha: job.targetCommitSha || "",
     sourceRevision: job.sourceRevision,
+    gitProvenance: job.gitProvenance || null,
+    installResult: job.installResult || null,
     detectedRuntime: job.detectedRuntime,
     buildResult: job.buildResult,
     testResult: job.testResult,
     runtimeResult: job.runtimeResult,
+    smokeTestResult: job.smokeTestResult || null,
+    repoIntelligence: job.repoIntelligence || null,
+    isolation: job.isolation || null,
     evidence: job.evidence,
     aiAnalysis: job.aiAnalysis,
     failureReason: job.failureReason,
@@ -559,29 +981,64 @@ async function cancelExecution(jobIdOrId, requestingUser) {
     throw err;
   }
 
-  // Request worker cancellation
-  const workerUrl = (process.env.EXECUTION_WORKER_URL || "http://127.0.0.1:5050").replace(/\/+$/, "");
-  const workerSecret = process.env.EXECUTION_WORKER_SECRET || "";
+  // Request worker cancellation (never fall back to localhost in production)
+  const workerUrl = normalizeServiceUrl(
+    process.env.EXECUTION_WORKER_URL || "",
+    isHardenedEnv() ? "" : "http://127.0.0.1:5050"
+  );
+  const workerSecret = (process.env.EXECUTION_WORKER_SECRET || "").trim();
 
-  try {
-    await fetch(`${workerUrl}/cancel/${job.jobId}`, {
-      method: "POST",
-      headers: {
-        ...(workerSecret ? { "X-Execution-Secret": workerSecret } : {}),
+  if (workerUrl) {
+    try {
+      const cancelRes = await fetch(`${workerUrl}/cancel/${encodeURIComponent(job.jobId)}`, {
+        method: "POST",
+        headers: {
+          ...(workerSecret ? { "X-Execution-Secret": workerSecret } : {}),
+        },
+      });
+      if (!cancelRes.ok) {
+        console.warn(`[ExecutionService] Worker cancel returned HTTP ${cancelRes.status} for job ${job.jobId}`);
+      }
+    } catch (e) {
+      console.warn(`[ExecutionService] Failed to contact worker to cancel job ${job.jobId}: ${e.message}`);
+    }
+  }
+
+  const cancelNote = {
+    timestamp: new Date(),
+    stage: "CANCELLED",
+    level: "warn",
+    message: `Job cancelled by ${requestingUser.name || requestingUser._id}.`,
+  };
+
+  if (typeof ExecutionJob.findOneAndUpdate === "function") {
+    const updated = await ExecutionJob.findOneAndUpdate(
+      { _id: job._id, status: { $in: ACTIVE_STATUSES } },
+      {
+        $set: {
+          status: "CANCELLED",
+          progressStage: "CANCELLED",
+          cancellationRequested: true,
+          completedAt: new Date(),
+        },
+        $push: { logs: cancelNote },
       },
-    });
-  } catch (e) {}
+      { new: true }
+    );
+    if (!updated) {
+      const latest = await ExecutionJob.findById(job._id);
+      const err = new Error(`Job cannot be cancelled in terminal status '${latest?.status || "unknown"}'.`);
+      err.statusCode = 409;
+      throw err;
+    }
+    return updated;
+  }
 
   job.status = "CANCELLED";
   job.progressStage = "CANCELLED";
   job.cancellationRequested = true;
   job.completedAt = new Date();
-  job.logs.push({
-    timestamp: new Date(),
-    stage: "CANCELLED",
-    level: "warn",
-    message: `Job cancelled by judge ${requestingUser.name || requestingUser._id}.`,
-  });
+  job.logs.push(cancelNote);
 
   await job.save();
   return job;
@@ -610,6 +1067,7 @@ async function listSubmissionExecutions(submissionId, requestingUser) {
 module.exports = {
   verifyJudgeExecutionAccess,
   startExecution,
+  startInternalExecution,
   getExecutionStatus,
   getExecutionLogs,
   getExecutionReport,

@@ -17,6 +17,7 @@ import logging
 import traceback
 from typing import List, Dict, Any, Optional
 from datetime import datetime, timezone
+from fastapi import HTTPException
 
 from app.schemas.multi_agent import (
     MultiAgentEvaluationRequest,
@@ -66,6 +67,32 @@ class MultiAgentOrchestrator:
         )
 
         try:
+            # ── 0. Fail-closed gate: never score pitch text behind encrypted or failed PDF/presentations ──
+            from app.core.extraction_guard import check_blocked_presentation_extraction
+
+            blocked = check_blocked_presentation_extraction(request.submission)
+            if blocked is not None:
+                status_label, reason = blocked
+                msg = f"Not Assessed — {reason}"
+                report.applicable_agents = ["problem_understanding"]
+                report.problem_understanding.agent_status = AgentStatus.FAILED
+                report.model_code.agent_status = AgentStatus.NOT_APPLICABLE
+                report.ui_prototype.agent_status = AgentStatus.NOT_APPLICABLE
+                report.total_score = 0.0
+                report.percentage = 0.0
+                report.recommendation = "reject"
+                report.critical_weaknesses.append(msg)
+                report.human_review_areas.append(msg)
+                report.idea_evaluation = {
+                    "evaluation_status": "failed",
+                    "extraction_status": status_label,
+                    "total_score": 0.0,
+                    "percentage": 0.0,
+                    "review_flags": [msg],
+                }
+                report.execution_time_ms = max(1, int((time.time() - t0) * 1000))
+                return report
+
             # ── 1. Determine applicable agents ──
             is_idea = (request.evaluation_type == "idea" or request.hackathon_type == "idea")
             if is_idea:
@@ -120,6 +147,7 @@ class MultiAgentOrchestrator:
                     problem_statement=request.problem_statement,
                     submission=request.submission,
                     criteria=request.criteria,
+                    clear_input_binaries=True,
                 )
                 report.idea_evaluation = asdict(idea_rep)
                 report.total_score = idea_rep.total_score
@@ -135,7 +163,9 @@ class MultiAgentOrchestrator:
                     "advance" if idea_rep.percentage >= 65 else "needs_improvement" if idea_rep.percentage >= 35 else "reject"
                 )
 
-                report.problem_understanding.agent_status = AgentStatus.COMPLETED
+                report.problem_understanding.agent_status = (
+                    AgentStatus.FAILED if idea_rep.evaluation_status == "failed" else AgentStatus.COMPLETED
+                )
                 report.problem_understanding.problem_summary = idea_rep.solution_summary
                 report.problem_understanding.confidence = idea_rep.overall_confidence
                 report.problem_understanding.overall_alignment = "strong" if idea_rep.percentage >= 65 else "partial" if idea_rep.percentage >= 35 else "weak"
@@ -194,6 +224,8 @@ class MultiAgentOrchestrator:
 
             logger.info(f"[{job_id}] Multi-agent evaluation completed. Score: {report.total_score}/{report.max_total_score}")
 
+        except HTTPException:
+            raise
         except Exception as e:
             logger.error(f"[{job_id}] Orchestrator error: {e}\n{traceback.format_exc()}")
             report.critical_weaknesses.append(f"Evaluation error: {str(e)}")

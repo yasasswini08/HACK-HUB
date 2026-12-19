@@ -17,6 +17,7 @@ const ResendProvider = require("./resendProvider");
 const SendGridProvider = require("./sendgridProvider");
 const SmtpProvider = require("./smtpProvider");
 const NullEmailProvider = require("./nullProvider");
+const { isHardenedEnv } = require("../../config/env");
 
 function isSmtpConfigured() {
   return Boolean(process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS);
@@ -24,7 +25,7 @@ function isSmtpConfigured() {
 
 function createEmailProvider() {
   const isRender = process.env.RENDER === "true" || process.env.IS_RENDER === "true";
-  const isProduction = process.env.NODE_ENV === "production" || isRender;
+  const isProduction = isHardenedEnv() || isRender;
 
   // 1. Brevo HTTPS Provider (Primary)
   if (process.env.BREVO_API_KEY) {

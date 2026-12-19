@@ -6,13 +6,13 @@
 // evidence-first code screening, originality, and ranking.
 // =============================================
 
+const { normalizeServiceUrl } = require("../utils/serviceUrl");
+const { isHardenedEnv } = require("../config/env");
+
 function resolvePythonAiUrl() {
   const raw = (process.env.PYTHON_AI_SERVICE_URL || "").trim();
-  const fallback = "http://127.0.0.1:8000";
-  let url = raw || fallback;
-
-  // Strip trailing slashes
-  url = url.replace(/\/+$/, "");
+  const fallback = isHardenedEnv() ? "" : "http://127.0.0.1:8000";
+  let url = normalizeServiceUrl(raw, fallback);
 
   // If configured URL includes trailing /api/v1 or /api, strip it
   // to prevent doubling when routes like /api/v1/problem/analyze are invoked
@@ -27,31 +27,55 @@ function resolvePythonAiUrl() {
 
 const getPythonAiUrl = () => resolvePythonAiUrl();
 
+const MAX_ERROR_DETAIL_CHARS = 500;
+
+function resolveTimeoutMs(envName, fallbackMs) {
+  const raw = process.env[envName];
+  if (raw === undefined || raw === null || String(raw).trim() === "") return fallbackMs;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed < 1000) return fallbackMs;
+  return Math.min(300000, Math.floor(parsed));
+}
+
+function truncateDetail(text) {
+  const s = typeof text === "string" ? text : JSON.stringify(text);
+  if (!s) return "";
+  return s.length > MAX_ERROR_DETAIL_CHARS ? `${s.slice(0, MAX_ERROR_DETAIL_CHARS)}...` : s;
+}
+
 /**
  * Helper to call Python AI FastAPI endpoints with native fetch.
  */
 async function callPythonAi(endpoint, payload, timeoutMs = 25000) {
   const baseUrl = resolvePythonAiUrl();
+  if (!baseUrl) {
+    throw new Error("PYTHON_AI_SERVICE_URL is not configured or invalid.");
+  }
   const cleanEndpoint = endpoint.startsWith("/") ? endpoint : `/${endpoint}`;
   const url = `${baseUrl}${cleanEndpoint}`;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
 
+  const serviceKey = (process.env.PYTHON_AI_SERVICE_KEY || "").trim();
   const headers = {
     "Content-Type": "application/json",
     Accept: "application/json",
   };
-  if (process.env.PYTHON_AI_SERVICE_KEY) {
-    headers["X-API-Key"] = process.env.PYTHON_AI_SERVICE_KEY;
+  if (serviceKey) {
+    headers["X-API-Key"] = serviceKey;
   }
 
+  let bodyStr = null;
   try {
+    bodyStr = JSON.stringify(payload);
     const response = await fetch(url, {
       method: "POST",
       headers,
-      body: JSON.stringify(payload),
+      body: bodyStr,
       signal: controller.signal,
     });
+    // Allow GC of potentially large JSON string while awaiting response body
+    bodyStr = null;
 
     clearTimeout(timer);
 
@@ -64,14 +88,24 @@ async function callPythonAi(endpoint, payload, timeoutMs = 25000) {
       } catch (_) {
         errorDetail = errorText;
       }
-      throw new Error(`Python AI Service error (${response.status}): ${errorDetail}`);
+      const err = new Error(
+        `Python AI Service error (${response.status}): ${truncateDetail(errorDetail)}`
+      );
+      err.statusCode = response.status;
+      throw err;
     }
 
     return await response.json();
   } catch (err) {
+    bodyStr = null;
     clearTimeout(timer);
     if (err.name === "AbortError") {
-      throw new Error(`Python AI Service request timed out after ${timeoutMs}ms (${url})`);
+      const timeoutErr = new Error(
+        `Python AI Service request timed out after ${timeoutMs}ms (${cleanEndpoint})`
+      );
+      timeoutErr.code = "ETIMEDOUT";
+      timeoutErr.statusCode = 504;
+      throw timeoutErr;
     }
     throw err;
   }
@@ -83,6 +117,15 @@ async function callPythonAi(endpoint, payload, timeoutMs = 25000) {
  */
 async function getPythonAiHealthStatus(options = {}) {
   const baseUrl = resolvePythonAiUrl();
+  if (!baseUrl) {
+    return {
+      ok: false,
+      status: 0,
+      url: "",
+      latencyMs: 0,
+      error: "Python AI service URL is not configured.",
+    };
+  }
   const timeoutMs = options.timeoutMs || Number(process.env.PYTHON_AI_HEALTH_TIMEOUT_MS) || 8000;
   const t0 = Date.now();
 
@@ -315,7 +358,7 @@ async function evaluateIdeaSubmission({
     submission,
     criteria: criteria || null,
     submission_format: submissionFormat || null,
-  }, 45000);
+  }, resolveTimeoutMs("PYTHON_AI_IDEA_EVAL_TIMEOUT_MS", 60000));
 }
 
 /**
@@ -331,7 +374,7 @@ async function runRound1DocumentIntelligence({ submissionId, submission, submiss
     submission_id: submissionId || "",
     submission,
     submission_format: submissionFormat || null,
-  }, 30000);
+  }, resolveTimeoutMs("PYTHON_AI_DOC_INTEL_TIMEOUT_MS", 60000));
 }
 
 async function runRound1MultiAgentEvaluation({
@@ -361,7 +404,7 @@ async function runRound1MultiAgentEvaluation({
     submission,
     criteria: criteria || null,
     exception_rules: exceptionRules || null,
-  }, 60000);
+  }, resolveTimeoutMs("PYTHON_AI_MULTI_AGENT_TIMEOUT_MS", 90000));
 }
 
 async function runBlindBenchmark({

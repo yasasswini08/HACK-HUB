@@ -31,6 +31,10 @@ export function RequestGithubChangeModal({
   currentUser,
 }: RequestGithubChangeModalProps) {
   const { toast } = useToast();
+  const isLocalDev =
+    typeof window !== "undefined" &&
+    !import.meta.env.PROD &&
+    (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1");
   const createMut = useCreateGithubChangeRequest();
 
   const [oauthLoading, setOauthLoading] = useState(false);
@@ -81,6 +85,12 @@ export function RequestGithubChangeModal({
     try {
       const redirectUri = `${window.location.origin}/github/callback`;
       const res = await authApi.getGithubAuthUrl("change_request", redirectUri);
+
+      if (res.isLiveConfigured === false || !res.authorizationUrl) {
+        setOauthLoading(false);
+        setErrorMsg("Live GitHub OAuth is not configured on the server. Please contact an administrator.");
+        return;
+      }
 
       const width = 600;
       const height = 700;
@@ -208,13 +218,15 @@ export function RequestGithubChangeModal({
                   )}
                 </Button>
 
-                <button
-                  type="button"
-                  onClick={handleSimulatedConnect}
-                  className="text-[10px] text-slate-500 hover:text-[var(--hackhub-orange)] underline pt-1"
-                >
-                  Quick Dev Simulation Connect
-                </button>
+                {isLocalDev && (
+                  <button
+                    type="button"
+                    onClick={handleSimulatedConnect}
+                    className="text-[10px] text-slate-500 hover:text-[var(--hackhub-orange)] underline pt-1"
+                  >
+                    Quick Dev Simulation Connect
+                  </button>
+                )}
               </div>
             </div>
           ) : (

@@ -91,7 +91,7 @@ function getSanitizedEnv(customEnv = {}) {
 
   // Merge safe custom variables (e.g. PORT, HOST)
   for (const [k, v] of Object.entries(customEnv)) {
-    if (k.startsWith("__SANDBOX_")) continue;
+    if (k.startsWith("__SANDBOX_") || k.startsWith("__DOCKER_")) continue;
     const isSensitive = SENSITIVE_KEY_PATTERNS.some((pat) => pat.test(k));
     if (!isSensitive && v !== undefined && v !== null) {
       sanitized[k] = String(v);
@@ -115,6 +115,7 @@ function redactSecretValues(text, extraSecrets = []) {
   out = out.replace(/(AUTHORIZATION:\s*(?:Basic|Bearer)\s+)[^\s"']+/gi, "$1[REDACTED]");
   out = out.replace(/https?:\/\/[^/\s@]+:[^/\s@]+@/gi, "https://[REDACTED]@");
   out = out.replace(/(gh[pousr]_[A-Za-z0-9_]{12,}|github_pat_[A-Za-z0-9_]{12,})/g, "[REDACTED_GITHUB_TOKEN]");
+  out = out.replace(/\b(sk-(?:proj-|ant-|live_|test_)?[A-Za-z0-9_-]{16,}|xai-[A-Za-z0-9_-]{16,}|AIza[0-9A-Za-z_-]{20,}|AKIA[0-9A-Z]{16})\b/g, "[REDACTED_API_KEY]");
   return out;
 }
 

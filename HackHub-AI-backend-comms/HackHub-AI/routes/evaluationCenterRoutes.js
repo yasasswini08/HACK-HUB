@@ -6,6 +6,7 @@ const express = require("express");
 const router = express.Router();
 const { protect } = require("../middleware/authMiddleware");
 const { authorize } = require("../middleware/roleMiddleware");
+const { evaluationRateLimit } = require("../middleware/rateLimitMiddleware");
 const {
   getRubricTemplates,
   configureRound1Rubric,
@@ -55,6 +56,7 @@ router.post(
   "/:hackathonId/batches/start",
   protect,
   authorize("organizer", "admin"),
+  evaluationRateLimit,
   startAIEvaluationBatch
 );
 
@@ -69,6 +71,7 @@ router.post(
   "/:hackathonId/teams/:teamId/retry",
   protect,
   authorize("organizer", "admin"),
+  evaluationRateLimit,
   retryTeamEvaluation
 );
 

@@ -3,11 +3,9 @@
 // =============================================
 const fs = require("fs").promises;
 const path = require("path");
-const { spawn } = require("child_process");
 const BaseAdapter = require("./BaseAdapter");
-const { runCommand, attachStreamLogging } = require("../security/processManager");
-const { getSanitizedEnv } = require("../security/envSanitizer");
-const { runNodeInstall, parseNodeTestMetrics } = require("./nodePackageHelper");
+const { runCommand, spawnLongRunning } = require("../security/processManager");
+const { runNodeInstall, parseNodeTestMetrics, resolveAvailableNodeCommand, buildNodeScriptCommand } = require("./nodePackageHelper");
 
 class NextJsAdapter extends BaseAdapter {
   constructor() {
@@ -37,9 +35,9 @@ class NextJsAdapter extends BaseAdapter {
 
   async build(projectDir, options = {}) {
     const { onLog, jobId, sandboxEnv = {} } = options;
-    if (onLog) onLog({ level: "info", stage: "BUILDING", message: "Running: npx next build" });
+    if (onLog) onLog({ level: "info", stage: "BUILDING", message: "Running: npx --no-install next build" });
 
-    const res = await runCommand("npx", ["next", "build"], {
+    const res = await runCommand("npx", ["--no-install", "next", "build"], {
       cwd: projectDir,
       timeoutMs: 120000,
       jobId,
@@ -51,7 +49,7 @@ class NextJsAdapter extends BaseAdapter {
     const isSuccess = res.exitCode === 0;
     return {
       status: isSuccess ? "passed" : "failed",
-      command: "npx next build",
+      command: "npx --no-install next build",
       durationMs: res.durationMs,
       exitCode: res.exitCode,
       outputSummary: isSuccess ? "Next.js build succeeded." : "Next.js build failed.",
@@ -79,8 +77,13 @@ class NextJsAdapter extends BaseAdapter {
         };
       }
 
-      if (onLog) onLog({ level: "info", stage: "RUNNING_TESTS", message: "Running: npm test" });
-      const res = await runCommand("npm", ["test"], {
+      const pm = await resolveAvailableNodeCommand(projectDir, sandboxEnv);
+      if (!pm.available) {
+        return { status: "unsupported", framework: pm.manager, command: "", totalTests: 0, passedTests: 0, failedTests: 0, skippedTests: 0, durationMs: 0, exitCode: null, failures: [] };
+      }
+      const { cmd, args } = buildNodeScriptCommand(pm.manager, "test");
+      if (onLog) onLog({ level: "info", stage: "RUNNING_TESTS", message: `Running: ${cmd} ${args.join(" ")}` });
+      const res = await runCommand(cmd, args, {
         cwd: projectDir,
         timeoutMs: 60000,
         jobId,
@@ -92,7 +95,7 @@ class NextJsAdapter extends BaseAdapter {
       const parsed = parseNodeTestMetrics(`${res.stdout}\n${res.stderr}`, res.exitCode, "jest/playwright");
       return {
         ...parsed,
-        command: "npm test",
+        command: `${cmd} ${args.join(" ")}`,
         durationMs: res.durationMs,
       };
     } catch (e) {
@@ -102,21 +105,22 @@ class NextJsAdapter extends BaseAdapter {
 
   async start(projectDir, port, options = {}) {
     const { onLog, jobId, sandboxEnv = {} } = options;
-    const sanitizedEnv = getSanitizedEnv({ ...sandboxEnv, PORT: port });
-
-    const child = spawn("npx", ["next", "start", "-p", String(port)], {
+    const args = ["--no-install", "next", "start", "-H", "127.0.0.1", "-p", String(port)];
+    const proc = spawnLongRunning("npx", args, {
       cwd: projectDir,
-      env: sanitizedEnv,
-      detached: process.platform !== "win32",
-      stdio: ["ignore", "pipe", "pipe"],
+      env: { ...sandboxEnv, PORT: port },
+      jobId,
+      onLog,
+      stage: "STARTING_APPLICATION",
+      timeoutMs: options.timeoutMs || 120000,
+      _spawn: options._spawn,
+      _execFile: options._execFile,
     });
-    attachStreamLogging(child, { jobId, stage: "STARTING_APPLICATION", onLog });
 
-    if (onLog) onLog({ level: "info", stage: "STARTING_APPLICATION", message: `Started Next.js app (PID: ${child.pid}) on port ${port}` });
+    if (onLog) onLog({ level: "info", stage: "STARTING_APPLICATION", message: `Started Next.js app (PID: ${proc.pid}) on port ${port}` });
 
     return {
-      childProcess: child,
-      pid: child.pid,
+      ...proc,
       port,
       reachabilityUrl: `http://127.0.0.1:${port}`,
       entryPoint: "next start",

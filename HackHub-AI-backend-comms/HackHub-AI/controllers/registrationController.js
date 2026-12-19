@@ -76,6 +76,14 @@ const registerForHackathon = async (req, res, next) => {
       return res.status(err.statusCode || 400).json({ success: false, message: err.message });
     }
 
+    // Paid hackathons MUST go through the registration wizard + verified payment flow
+    if (Number(hackathon.registrationFee || 0) > 0) {
+      return res.status(400).json({
+        success: false,
+        message: "This hackathon requires registration fee payment. Complete the registration wizard checkout to register.",
+      });
+    }
+
     // ------------------------------------------
     // GUARD 5: Registration count must not have
     // already reached max (belt-and-suspenders check)

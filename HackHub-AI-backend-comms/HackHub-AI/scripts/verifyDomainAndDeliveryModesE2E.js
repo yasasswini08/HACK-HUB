@@ -18,6 +18,7 @@
 
 const axios = require("axios");
 const mongoose = require("mongoose");
+const { connectSafeTestDB } = require("../utils/testDbGuard");
 const path = require("path");
 require("dotenv").config({ path: path.join(__dirname, "../.env") });
 
@@ -61,7 +62,7 @@ async function run() {
   console.log("   HACKHUB DOMAIN & DELIVERY MODE E2E VALIDATION SUITE");
   console.log("=======================================================\n");
 
-  await mongoose.connect(process.env.MONGODB_URI);
+  await connectSafeTestDB(mongoose, { purpose: "scripts/verifyDomainAndDeliveryModesE2E.js" });
   console.log(" Connected to MongoDB.");
 
   // Authenticate organizer

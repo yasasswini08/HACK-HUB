@@ -120,6 +120,27 @@ export function Round2RepoSubmissionForm({
 
   useEffect(() => {
     loadRepoAccessStatus();
+    // Handle return from GitHub OAuth callback (?githubOAuth=connected|error)
+    const params = new URLSearchParams(window.location.search);
+    const oauthState = params.get("githubOAuth");
+    if (oauthState === "connected") {
+      toast(
+        params.get("hasRepoAccessToken") === "true"
+          ? "GitHub private repository OAuth access connected successfully."
+          : "GitHub account connected.",
+        "success"
+      );
+      params.delete("githubOAuth");
+      params.delete("hasRepoAccessToken");
+      const next = `${window.location.pathname}${params.toString() ? `?${params.toString()}` : ""}${window.location.hash}`;
+      window.history.replaceState({}, "", next);
+    } else if (oauthState === "error") {
+      toast(params.get("message") || "GitHub OAuth connection failed.", "error");
+      params.delete("githubOAuth");
+      params.delete("message");
+      const next = `${window.location.pathname}${params.toString() ? `?${params.toString()}` : ""}${window.location.hash}`;
+      window.history.replaceState({}, "", next);
+    }
   }, []);
 
   // Reset inline validation preview when switching rounds
@@ -431,6 +452,7 @@ export function Round2RepoSubmissionForm({
               onChange={(e) => {
                 onChangeForm({ githubLink: e.target.value });
                 if (validationResult) setValidationResult(null);
+                if (validationError) setValidationError("");
               }}
               className="border-2 border-[var(--hackhub-ink)]/20 rounded-xl text-xs font-mono flex-1"
             />
@@ -465,7 +487,11 @@ export function Round2RepoSubmissionForm({
               placeholder="main"
               value={form.branch}
               disabled={disableFields}
-              onChange={(e) => onChangeForm({ branch: e.target.value })}
+              onChange={(e) => {
+                onChangeForm({ branch: e.target.value });
+                if (validationResult) setValidationResult(null);
+                if (validationError) setValidationError("");
+              }}
               className="mt-1 border-2 border-[var(--hackhub-ink)]/15 rounded-xl text-xs font-mono"
             />
           </div>
@@ -481,7 +507,11 @@ export function Round2RepoSubmissionForm({
               placeholder="Auto-resolved from branch HEAD"
               value={form.commitSha}
               disabled={disableFields}
-              onChange={(e) => onChangeForm({ commitSha: e.target.value })}
+              onChange={(e) => {
+                onChangeForm({ commitSha: e.target.value });
+                if (validationResult) setValidationResult(null);
+                if (validationError) setValidationError("");
+              }}
               className="mt-1 border-2 border-[var(--hackhub-ink)]/15 rounded-xl text-xs font-mono"
             />
           </div>
@@ -558,7 +588,10 @@ export function Round2RepoSubmissionForm({
                   aria-label="Pin a Recent Commit"
                   disabled={disableFields}
                   value={form.commitSha}
-                  onChange={(e) => onChangeForm({ commitSha: e.target.value })}
+                  onChange={(e) => {
+                    onChangeForm({ commitSha: e.target.value });
+                    if (validationError) setValidationError("");
+                  }}
                   className="mt-1 w-full rounded-lg border border-emerald-300 bg-white px-2.5 py-1.5 text-[11px] font-mono text-slate-800"
                 >
                   {validationResult.recentCommits.map((c) => (

@@ -17,6 +17,7 @@
  */
 
 const mongoose = require("mongoose");
+const { connectSafeTestDB } = require("../utils/testDbGuard");
 const assert = require("assert");
 const path = require("path");
 require("dotenv").config({ path: path.join(__dirname, "../.env") });
@@ -40,7 +41,7 @@ async function runTimezoneSyncTests() {
   console.log("=========================================================================\n");
 
   const mongoUri = process.env.MONGODB_URI || "mongodb://127.0.0.1:27017/hackhub_test";
-  await mongoose.connect(mongoUri);
+  await connectSafeTestDB(mongoose, { purpose: "tests/timezone_submission_window_sync.test.js" });
   console.log("Connected to MongoDB successfully.\n");
 
   const timestamp = Date.now();

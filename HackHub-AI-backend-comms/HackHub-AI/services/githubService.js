@@ -16,8 +16,6 @@
 // All analysis is metadata-based (static).
 // =============================================
 
-const GITHUB_TOKEN = process.env.GITHUB_TOKEN || "";
-
 const GITHUB_API = "https://api.github.com";
 
 const PROJECT_MANIFEST_FILES = new Set([
@@ -41,9 +39,10 @@ const PROJECT_MANIFEST_FILES = new Set([
   "server.js",
 ]);
 
-// Helper: make authenticated GitHub API request (per-call OAuth token takes priority over global server token)
-const githubFetch = async (url, authToken = "") => {
-  const effectiveToken = authToken || GITHUB_TOKEN;
+// Helper: make authenticated GitHub API request (per-call OAuth token takes priority over global server token when allowed)
+const githubFetch = async (url, authToken = "", { allowServerFallback = true } = {}) => {
+  const callerToken = typeof authToken === "string" ? authToken.trim() : "";
+  const effectiveToken = callerToken || (allowServerFallback ? (process.env.GITHUB_TOKEN || "").trim() : "");
   const headers = {
     Accept: "application/vnd.github.v3+json",
     "User-Agent": "HackHub-AI",
@@ -164,7 +163,14 @@ const parseGithubUrl = (url) => {
 //     provenance: { ... }
 //   }
 const analyzeRepository = async (githubUrl, options = {}) => {
-  const { authToken = "", branch = "", commitSha = "", teamGithubUsernames = [] } = options;
+  const {
+    authToken = "",
+    branch = "",
+    commitSha = "",
+    teamGithubUsernames = [],
+    allowServerFallback = true,
+  } = options;
+  const fetchOpts = { allowServerFallback };
   const parsed = parseGithubUrl(githubUrl);
   if (!parsed) {
     const err = new Error("Invalid GitHub URL. Expected format: https://github.com/owner/repo");
@@ -179,27 +185,35 @@ const analyzeRepository = async (githubUrl, options = {}) => {
   const requestedCommit = String(commitSha || commitFromUrl || "").trim();
 
   // Fetch repo metadata first so invalid/private repositories fail fast cleanly
-  const r = await githubFetch(repoUrl, authToken);
+  const r = await githubFetch(repoUrl, authToken, fetchOpts);
   const resolvedBranch = requestedBranch || r.default_branch || "main";
   const targetRef = requestedCommit || resolvedBranch;
 
   const [languages, commitsData, contributorsData, readmeData, contentsData, headCommitData] =
     await Promise.allSettled([
-      githubFetch(`${repoUrl}/languages`, authToken),
-      githubFetch(`${repoUrl}/commits?sha=${encodeURIComponent(resolvedBranch)}&per_page=15`, authToken),
-      githubFetch(`${repoUrl}/contributors?per_page=20`, authToken),
-      githubFetch(`${repoUrl}/readme?ref=${encodeURIComponent(targetRef)}`, authToken),
-      githubFetch(`${repoUrl}/contents?ref=${encodeURIComponent(targetRef)}`, authToken),
-      githubFetch(`${repoUrl}/commits/${encodeURIComponent(targetRef)}`, authToken),
+      githubFetch(`${repoUrl}/languages`, authToken, fetchOpts),
+      githubFetch(`${repoUrl}/commits?sha=${encodeURIComponent(resolvedBranch)}&per_page=15`, authToken, fetchOpts),
+      githubFetch(`${repoUrl}/contributors?per_page=20`, authToken, fetchOpts),
+      githubFetch(`${repoUrl}/readme?ref=${encodeURIComponent(targetRef)}`, authToken, fetchOpts),
+      githubFetch(`${repoUrl}/contents?ref=${encodeURIComponent(targetRef)}`, authToken, fetchOpts),
+      githubFetch(`${repoUrl}/commits/${encodeURIComponent(targetRef)}`, authToken, fetchOpts),
     ]);
 
   if (requestedCommit && headCommitData.status === "rejected") {
+    const reason = headCommitData.reason;
+    if (reason && reason.statusCode && reason.statusCode !== 404) {
+      throw reason;
+    }
     const err = new Error(`Commit SHA '${requestedCommit}' was not found in repository ${owner}/${repo}.`);
     err.statusCode = 400;
     err.errorCode = "COMMIT_NOT_FOUND";
     throw err;
   }
   if (requestedBranch && headCommitData.status === "rejected" && commitsData.status === "rejected") {
+    const reason = headCommitData.reason || commitsData.reason;
+    if (reason && reason.statusCode && reason.statusCode !== 404) {
+      throw reason;
+    }
     const err = new Error(`Branch '${requestedBranch}' was not found in repository ${owner}/${repo}.`);
     err.statusCode = 400;
     err.errorCode = "BRANCH_NOT_FOUND";
@@ -214,9 +228,30 @@ const analyzeRepository = async (githubUrl, options = {}) => {
   const resolvedCommitObj = headCommitData.status === "fulfilled" ? headCommitData.value : (Array.isArray(commits) && commits[0]) || null;
   const resolvedCommitSha = resolvedCommitObj?.sha || requestedCommit || "";
 
-  const detectedProjectFiles = rootItems
+  let detectedProjectFiles = rootItems
     .map((item) => item?.name || "")
     .filter((n) => PROJECT_MANIFEST_FILES.has(String(n).toLowerCase()) || /\.(js|ts|py|java|go)$/i.test(n));
+
+  // Monorepo fallback: detect manifests up to depth 2 via git trees API if none found at root
+  if (detectedProjectFiles.length === 0 && resolvedCommitSha) {
+    try {
+      const treeData = await githubFetch(
+        `${repoUrl}/git/trees/${encodeURIComponent(resolvedCommitSha)}?recursive=1`,
+        authToken,
+        fetchOpts
+      );
+      const treeEntries = Array.isArray(treeData?.tree) ? treeData.tree : [];
+      detectedProjectFiles = treeEntries
+        .filter((e) => e?.type === "blob" && typeof e?.path === "string")
+        .filter((e) => e.path.split("/").length <= 3)
+        .filter((e) => {
+          const base = e.path.split("/").pop().toLowerCase();
+          return PROJECT_MANIFEST_FILES.has(base);
+        })
+        .slice(0, 25)
+        .map((e) => e.path);
+    } catch (_) {}
+  }
 
   // Verify team ownership / collaborator alignment if team usernames are provided
   const normalizedTeamLogins = (teamGithubUsernames || [])
@@ -224,13 +259,16 @@ const analyzeRepository = async (githubUrl, options = {}) => {
     .filter(Boolean);
   const contribLogins = (Array.isArray(contribs) ? contribs : []).map((c) => String(c.login || "").toLowerCase());
   const ownerLoginLower = String(owner || "").toLowerCase();
+  const hasTeamHandles = normalizedTeamLogins.length > 0;
   const ownershipMatched =
-    normalizedTeamLogins.length === 0 ||
-    normalizedTeamLogins.includes(ownerLoginLower) ||
-    normalizedTeamLogins.some((u) => contribLogins.includes(u));
-  const ownershipNote = ownershipMatched
-    ? `Verified against team GitHub identity (${normalizedTeamLogins.includes(ownerLoginLower) ? "repo owner" : "repository contributor"}).`
-    : `Repository owner '@${owner}' does not match verified team GitHub handle(s) (${normalizedTeamLogins.join(", ") || "none"}). Organizer review advised.`;
+    hasTeamHandles &&
+    (normalizedTeamLogins.includes(ownerLoginLower) ||
+      normalizedTeamLogins.some((u) => contribLogins.includes(u)));
+  const ownershipNote = !hasTeamHandles
+    ? "No verified team GitHub handles configured for ownership verification. Manual review recommended if required."
+    : ownershipMatched
+      ? `Verified against team GitHub identity (${normalizedTeamLogins.includes(ownerLoginLower) ? "repo owner" : "repository contributor"}).`
+      : `Repository owner '@${owner}' does not match verified team GitHub handle(s) (${normalizedTeamLogins.join(", ")}). Organizer review advised.`;
 
   // Decode README preview (first 500 chars)
   let readmePreview = "";

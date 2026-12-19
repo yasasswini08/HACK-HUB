@@ -104,7 +104,8 @@ const getTeamReport = async (req, res, next) => {
   try {
     const reports = await disqualificationService.getDisqualificationReport(
       req.params.teamId,
-      req.query.hackathonId
+      req.query.hackathonId,
+      req.user
     );
     res.status(200).json({ success: true, count: reports.length, reports });
   } catch (error) {
@@ -117,7 +118,7 @@ const getTeamReport = async (req, res, next) => {
 // @access Private — Organizer / Judge
 const listForHackathon = async (req, res, next) => {
   try {
-    const records = await disqualificationService.listForHackathon(req.params.hackathonId);
+    const records = await disqualificationService.listForHackathon(req.params.hackathonId, req.user);
     res.status(200).json({ success: true, count: records.length, records });
   } catch (error) {
     next(error);

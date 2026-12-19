@@ -12,6 +12,8 @@
 const Disqualification = require("../models/Disqualification");
 const Team = require("../models/Team");
 const Hackathon = require("../models/Hackathon");
+const JudgeAssignment = require("../models/JudgeAssignment");
+const User = require("../models/User");
 
 const Submission = require("../models/Submission");
 const ReviewRound = require("../models/ReviewRound");
@@ -20,6 +22,39 @@ const fail = (message, statusCode = 400) => {
   const err = new Error(message);
   err.statusCode = statusCode;
   return err;
+};
+
+const assertHackathonActorAccess = async (hackathonId, userOrId, { allowJudge = false } = {}) => {
+  const hackathon = await Hackathon.findById(hackathonId);
+  if (!hackathon) throw fail("Hackathon not found", 404);
+
+  let user = userOrId;
+  if (!user) throw fail("Authentication required", 401);
+  if (typeof userOrId === "string" || !userOrId.role) {
+    const uid = userOrId?._id || userOrId;
+    user = await User.findById(uid).select("_id role").lean();
+  }
+  if (!user) throw fail("User not found", 401);
+
+  if (user.role === "admin") return hackathon;
+  const uid = String(user._id);
+  if (user.role === "organizer" && hackathon.organizer && String(hackathon.organizer) === uid) {
+    return hackathon;
+  }
+
+  if (allowJudge && user.role === "judge") {
+    const isHackJudge = (hackathon.assignedJudges || []).some((j) => String(j) === uid);
+    if (isHackJudge) return hackathon;
+    const assigned = await JudgeAssignment.findOne({
+      hackathon: hackathonId,
+      judge: uid,
+      assignmentStatus: { $ne: "reassigned" },
+      roleMode: { $in: ["judge", "jury", "evaluator"] },
+    }).lean();
+    if (assigned) return hackathon;
+  }
+
+  throw fail("Not authorized to access disqualification records for this hackathon.", 403);
 };
 
 const validateMeaningfulReason = (reason) => {
@@ -68,16 +103,28 @@ const flagSuspicion = async ({
 }) => {
   const team = await Team.findById(teamId);
   if (!team) throw fail("Team not found", 404);
+  if (hackathonId && String(team.hackathon) !== String(hackathonId)) {
+    throw fail("Team does not belong to the specified hackathon", 400);
+  }
+  const resolvedHackathonId = hackathonId || team.hackathon;
+
+  let resolvedReason = exactReason;
+  if (flaggedByRole !== "system") {
+    await assertHackathonActorAccess(resolvedHackathonId, flaggedBy, { allowJudge: true });
+    resolvedReason = validateMeaningfulReason(exactReason);
+  } else if (!resolvedReason || typeof resolvedReason !== "string") {
+    resolvedReason = "Automated integrity violation detected";
+  }
 
   const disq = await Disqualification.create({
     team: teamId,
     teamName: team.teamName,
-    hackathon: hackathonId,
+    hackathon: resolvedHackathonId,
     reviewRound: roundId,
     status: "suspected",
     ruleId,
     ruleDescription,
-    exactReason,
+    exactReason: resolvedReason,
     evidence,
     aiFindings: aiFindings || { isAiFlagged: false },
     decidedBy: flaggedBy,
@@ -192,6 +239,9 @@ const createOrganizerDisqualification = async ({
 
   const team = await Team.findById(teamId);
   if (!team) throw fail("Team not found", 404);
+  if (String(team.hackathon) !== String(hackathonId)) {
+    throw fail("Team does not belong to this hackathon", 400);
+  }
 
   const formattedEvidence = (Array.isArray(evidence) ? evidence : [evidence]).filter(Boolean).map((ev) => {
     if (typeof ev === "string") {
@@ -382,7 +432,23 @@ const resolveAppeal = async (user, disqualificationId, { approved, notes = "" })
 // ---------------------------------------------
 // getDisqualificationReport — transparent report
 // ---------------------------------------------
-const getDisqualificationReport = async (teamId, hackathonId = null) => {
+const getDisqualificationReport = async (teamId, hackathonId = null, user = null) => {
+  const team = await Team.findById(teamId).select("hackathon leader members").lean();
+  if (!team) throw fail("Team not found", 404);
+  if (hackathonId && String(team.hackathon) !== String(hackathonId)) {
+    throw fail("Team does not belong to this hackathon", 404);
+  }
+
+  if (user) {
+    const uid = String(user._id || user);
+    const isTeamMember =
+      String(team.leader || "") === uid ||
+      (team.members || []).some((m) => String(m) === uid);
+    if (!isTeamMember) {
+      await assertHackathonActorAccess(team.hackathon, user, { allowJudge: true });
+    }
+  }
+
   const query = { team: teamId };
   if (hackathonId) query.hackathon = hackathonId;
 
@@ -397,7 +463,10 @@ const getDisqualificationReport = async (teamId, hackathonId = null) => {
 // ---------------------------------------------
 // listForHackathon — list for organizer dashboard
 // ---------------------------------------------
-const listForHackathon = async (hackathonId) => {
+const listForHackathon = async (hackathonId, user = null) => {
+  if (user) {
+    await assertHackathonActorAccess(hackathonId, user, { allowJudge: true });
+  }
   return Disqualification.find({ hackathon: hackathonId })
     .populate("team", "teamName teamNumber members")
     .populate("decidedBy", "name email role")

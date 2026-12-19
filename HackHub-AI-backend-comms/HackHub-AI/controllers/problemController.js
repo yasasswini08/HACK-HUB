@@ -123,7 +123,7 @@ const listLibrary = async (req, res, next) => {
 // @access Private — Student, Organizer, Judge, Admin
 const getLibraryProblem = async (req, res, next) => {
   try {
-    const problem = await problemService.getLibraryProblemById(req.params.id);
+    const problem = await problemService.getLibraryProblemById(req.params.id, req.user);
     res.status(200).json({ success: true, problem });
   } catch (error) {
     next(error);

@@ -162,13 +162,16 @@ it("Rejects tampered or mismatched Razorpay signatures", () => {
   assert.notStrictEqual(tamperedSignature, expectedSignature);
 });
 
-it("Verifies Razorpay webhook payload signature", () => {
-  const webhookSecret = "hackhub_ai_rzp_webhook_secret_2026";
+it("Verifies Razorpay webhook payload signature (valid and tampered)", () => {
+  const webhookSecret = crypto.randomBytes(24).toString("hex");
   const payload = JSON.stringify({ event: "payment.captured", id: "evt_123" });
   const signature = crypto.createHmac("sha256", webhookSecret).update(payload).digest("hex");
 
   const verifySignature = crypto.createHmac("sha256", webhookSecret).update(payload).digest("hex");
   assert.strictEqual(signature, verifySignature);
+
+  const tamperedSignature = signature.slice(0, -4) + (signature.endsWith("0000") ? "ffff" : "0000");
+  assert.notStrictEqual(tamperedSignature, verifySignature);
 });
 
 // ---------------------------------------------

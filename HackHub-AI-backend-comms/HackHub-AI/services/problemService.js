@@ -63,10 +63,12 @@ const createProblem = async (user, payload) => {
   if (hackathonId) {
     await assertCanManage(hackathonId, user);
 
+const escapeRegex = (s) => String(s || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
     // Duplicate detection within the same hackathon pool
     const existing = await ProblemStatement.findOne({
       hackathons: hackathonId,
-      title: { $regex: new RegExp(`^${title.trim()}$`, "i") },
+      title: { $regex: new RegExp(`^${escapeRegex(title.trim())}$`, "i") },
     });
     if (existing) {
       throw fail(`A problem statement titled "${title.trim()}" already exists in this hackathon.`, 409);
@@ -312,37 +314,43 @@ const listLibrary = async ({
     status: "active",
   };
 
+  const escRegex = (s) => String(s || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   if (domain && domain !== "All" && domain !== "all") {
-    query.domain = { $regex: new RegExp(`^${domain.trim()}$`, "i") };
+    query.domain = { $regex: new RegExp(`^${escRegex(domain.trim())}$`, "i") };
   }
 
   if (difficulty && difficulty !== "All" && difficulty !== "all") {
     query.difficulty = difficulty.toLowerCase().trim();
   }
 
+  const andClauses = [];
   if (tag) {
-    query.$or = [
-      { tags: { $in: [new RegExp(tag.trim(), "i")] } },
-      { requiredSkills: { $in: [new RegExp(tag.trim(), "i")] } },
-    ];
+    const tagRe = new RegExp(escRegex(tag.trim()), "i");
+    andClauses.push({
+      $or: [
+        { tags: { $in: [tagRe] } },
+        { requiredSkills: { $in: [tagRe] } },
+      ],
+    });
   }
 
   if (search && search.trim()) {
-    const term = search.trim();
+    const term = escRegex(search.trim());
     const regex = new RegExp(term, "i");
-    query.$and = [
-      {
-        $or: [
-          { title: regex },
-          { summary: regex },
-          { description: regex },
-          { domain: regex },
-          { tags: { $in: [regex] } },
-          { requiredSkills: { $in: [regex] } },
-          { code: regex },
-        ],
-      },
-    ];
+    andClauses.push({
+      $or: [
+        { title: regex },
+        { summary: regex },
+        { description: regex },
+        { domain: regex },
+        { tags: { $in: [regex] } },
+        { requiredSkills: { $in: [regex] } },
+        { code: regex },
+      ],
+    });
+  }
+  if (andClauses.length > 0) {
+    query.$and = andClauses;
   }
 
   const pageNum = Math.max(1, parseInt(page, 10) || 1);
@@ -385,9 +393,17 @@ const listLibrary = async ({
 // ---------------------------------------------
 // getLibraryProblemById — Detailed Problem Preview
 // ---------------------------------------------
-const getLibraryProblemById = async (problemId) => {
+const getLibraryProblemById = async (problemId, actorUser = null) => {
   const problem = await ProblemStatement.findById(problemId).populate("createdBy", "name email role");
   if (!problem) throw fail("Problem statement not found in library", 404);
+  if (actorUser && actorUser.role !== "admin") {
+    const uid = String(actorUser._id || actorUser.id || "");
+    const isPublicLibrary = Boolean((problem.isGlobal || problem.isPreset) && problem.publicationStatus === "published");
+    const isCreator = problem.createdBy && String(problem.createdBy._id || problem.createdBy) === uid;
+    if (!isPublicLibrary && !isCreator) {
+      throw fail("Not authorized to view this private problem statement", 403);
+    }
+  }
   return problem;
 };
 
@@ -409,8 +425,9 @@ const checkDuplicate = async (params) => {
     };
   }
 
+  const esc = (s) => String(s || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const normalized = title.trim();
-  const exactRegex = new RegExp(`^${normalized}$`, "i");
+  const exactRegex = new RegExp(`^${esc(normalized)}$`, "i");
 
   // Check in specific hackathon if provided
   let hackathonMatch = null;
@@ -435,11 +452,15 @@ const checkDuplicate = async (params) => {
   const words = normalized.split(/\s+/).filter((w) => w.length > 3);
   let similarMatches = [];
   if (words.length > 0) {
-    const keywordRegexes = words.map((w) => new RegExp(w, "i"));
-    similarMatches = await ProblemStatement.find({
+    const keywordRegexes = words.map((w) => new RegExp(esc(w), "i"));
+    const simQuery = {
       _id: { $ne: currentProblemId },
-      $or: [{ title: { $in: keywordRegexes } }, { tags: { $in: keywordRegexes } }],
-    })
+      $and: [
+        { $or: [{ isGlobal: true }, { isPreset: true }, ...(hackathonId ? [{ hackathons: hackathonId }] : [])] },
+        { $or: [{ title: { $in: keywordRegexes } }, { tags: { $in: keywordRegexes } }] },
+      ],
+    };
+    similarMatches = await ProblemStatement.find(simQuery)
       .select("title code domain difficulty isPreset")
       .limit(3);
   }

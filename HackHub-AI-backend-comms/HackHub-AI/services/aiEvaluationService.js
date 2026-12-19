@@ -50,6 +50,185 @@ const QualificationPreview = require("../models/QualificationPreview");
 const ModelVersion = require("../models/ModelVersion");
 const repositoryProvider = require("./repositoryProvider");
 const pythonAiClient = require("./pythonAiClient");
+const { round1ExtractionLimiter } = require("../utils/asyncConcurrencyLimiter");
+
+const MAX_EVAL_FILE_BYTES = 20 * 1024 * 1024; // 20 MB hard cap matching upload & Tigris policy
+
+const hasStructuredPptxSlides = (extraction) => {
+  const slides = extraction?.slides;
+  if (!Array.isArray(slides) || slides.length === 0) return false;
+  const pageCount = Number(extraction.pageCount || 0);
+  if (pageCount > 0 && slides.length !== Math.min(pageCount, 50)) {
+    return false;
+  }
+  return slides.every(
+    (s) =>
+      s &&
+      typeof s === "object" &&
+      typeof s.slideNumber === "number" &&
+      s.slideNumber >= 1 &&
+      typeof s.hasDiagrams === "boolean" &&
+      typeof s.visualDescription === "string" &&
+      typeof s.speakerNotes === "string" &&
+      Array.isArray(s.tables) &&
+      Array.isArray(s.headings) &&
+      typeof s.imageCount === "number" &&
+      typeof s.chartCount === "number"
+  );
+};
+
+/**
+ * Determines whether upload-time (or prior doc-intel) extracted text can be safely
+ * reused without re-downloading and base64-encoding the original presentation binary.
+ */
+const hasReusableExtractedText = (presFile, options = {}) => {
+  if (!presFile || options?.forceReextract === true) return false;
+  const extraction = presFile.extraction;
+  if (!extraction || typeof extraction !== "object") return false;
+  if (Array.isArray(extraction.errors) && extraction.errors.length > 0) return false;
+
+  const status = String(extraction.status || "").toLowerCase().trim();
+  const text = typeof extraction.extractedText === "string" ? extraction.extractedText.trim() : "";
+  const fileType = String(presFile.fileType || "").toLowerCase().trim();
+  const warnings = Array.isArray(extraction.warnings) ? extraction.warnings : [];
+
+  if (fileType === "pptx") {
+    if (status !== "completed" || text.length <= 20) return false;
+    return hasStructuredPptxSlides(extraction);
+  }
+
+  if (fileType === "pdf") {
+    if (status !== "completed") return false;
+    if (extraction.ocrRequired === true) return false;
+    const hasPartialWarning = warnings.some((w) =>
+      /partial|scanned|ocr|minimal selectable|basic server/i.test(String(w || ""))
+    );
+    if (hasPartialWarning) return false;
+
+    // Upload-time Node basic PDF regex scan must NEVER bypass Python pypdf/OCR merely for >20 chars
+    const source = String(extraction.extractorSource || "").trim();
+    if (source === "python_doc_intel") {
+      return text.length > 20;
+    }
+    if (source === "node_basic_pdf") {
+      return false;
+    }
+    const pages = Math.max(1, Number(extraction.pageCount || 1));
+    const slidesOk =
+      Array.isArray(extraction.slides) &&
+      extraction.slides.length >= Math.min(pages, 50) &&
+      extraction.slides.every((s) => s && typeof s.slideNumber === "number");
+    return slidesOk && text.length >= Math.max(200, Math.min(pages, 5) * 80);
+  }
+
+  if (fileType === "ppt") {
+    return (status === "completed" || status === "partial") && text.length > 30;
+  }
+  return status === "completed" && text.length > 20;
+};
+
+/**
+ * Validates and encodes a presentation binary for Python AI extraction.
+ * Returns { b64Field, errorStatus, errorMessage, reusedText } without retaining buffers.
+ */
+const preparePresentationPayloadBytes = async ({
+  hackathonId,
+  teamId,
+  presFile,
+  options = {},
+}) => {
+  const fileType = String(presFile?.fileType || "").toLowerCase().trim();
+  if (!presFile || !(presFile.storageKey || presFile.storedName)) {
+    return { b64Field: {}, errorStatus: "", errorMessage: "", reusedText: false };
+  }
+
+  if (hasReusableExtractedText(presFile, options)) {
+    return { b64Field: {}, errorStatus: "", errorMessage: "", reusedText: true };
+  }
+
+  if (options?.skipPresentationBinaryRead === true) {
+    const status = String(presFile?.extraction?.status || "").toLowerCase().trim();
+    if (status === "failed") {
+      const firstErr =
+        Array.isArray(presFile?.extraction?.errors) && presFile.extraction.errors.length > 0
+          ? presFile.extraction.errors[0]
+          : options?.retryExtractionErrorMessage || "Presentation extraction failed.";
+      return {
+        b64Field: {},
+        errorStatus: "failed",
+        errorMessage: firstErr,
+        reusedText: false,
+      };
+    }
+    const extractedText =
+      typeof presFile?.extraction?.extractedText === "string"
+        ? presFile.extraction.extractedText
+        : "";
+    if (extractedText.trim().length > 0) {
+      return { b64Field: {}, errorStatus: "", errorMessage: "", reusedText: true };
+    }
+    return {
+      b64Field: {},
+      errorStatus: status || "failed",
+      errorMessage:
+        options?.retryExtractionErrorMessage ||
+        "Presentation binary read skipped after prior extraction attempt.",
+      reusedText: false,
+    };
+  }
+
+  const declaredSize = Number(presFile.sizeBytes || 0);
+  if (Number.isFinite(declaredSize) && declaredSize > MAX_EVAL_FILE_BYTES) {
+    return {
+      b64Field: {},
+      errorStatus: "failed",
+      errorMessage: `Presentation file (${declaredSize} bytes) exceeds the 20 MB AI evaluation limit.`,
+      reusedText: false,
+    };
+  }
+
+  let buf = null;
+  try {
+    const { readSubmissionFileBuffer } = require("../utils/submissionFileStorage");
+    buf = await readSubmissionFileBuffer(String(hackathonId), String(teamId), presFile, null, {
+      maxBytes: MAX_EVAL_FILE_BYTES,
+    });
+    if (!buf || buf.length === 0) {
+      return {
+        b64Field: {},
+        errorStatus: "failed",
+        errorMessage: "Stored presentation file content is missing or empty (0 bytes).",
+        reusedText: false,
+      };
+    }
+    if (buf.length > MAX_EVAL_FILE_BYTES) {
+      return {
+        b64Field: {},
+        errorStatus: "failed",
+        errorMessage: `Presentation file (${buf.length} bytes) exceeds the 20 MB AI evaluation limit.`,
+        reusedText: false,
+      };
+    }
+    const b64 = buf.toString("base64");
+    buf = null;
+    if (fileType === "pptx") return { b64Field: { pptx_bytes_b64: b64 }, errorStatus: "", errorMessage: "", reusedText: false };
+    if (fileType === "pdf") return { b64Field: { pdf_bytes_b64: b64 }, errorStatus: "", errorMessage: "", reusedText: false };
+    if (fileType === "ppt") return { b64Field: { ppt_bytes_b64: b64 }, errorStatus: "", errorMessage: "", reusedText: false };
+    return { b64Field: {}, errorStatus: "", errorMessage: "", reusedText: false };
+  } catch (fileReadErr) {
+    buf = null;
+    console.warn(`[aiEvaluationService] Presentation file read note: ${fileReadErr.message}`);
+    const isOversized = fileReadErr.code === "FILE_TOO_LARGE" || fileReadErr.statusCode === 413;
+    return {
+      b64Field: {},
+      errorStatus: "failed",
+      errorMessage: isOversized
+        ? "Presentation file exceeds the 20 MB AI evaluation limit."
+        : `Presentation file could not be read: ${fileReadErr.message}`,
+      reusedText: false,
+    };
+  }
+};
 
 const syncEvaluationExceptions = async ({
   hackathonId,
@@ -77,16 +256,37 @@ const syncEvaluationExceptions = async ({
         "low_evidence_coverage",
         "low_confidence",
         "ai_service_failure",
+        "github_repo_missing",
+        "github_repo_unreachable",
+        "github_repo_private_unauthorized",
+        "github_commit_missing",
+        "execution_build_failed",
+        "execution_runtime_crashed",
+        "execution_timed_out",
+        "partial_evaluation_unverified_execution",
       ];
       const exceptionType = validTypes.includes(flag) ? flag : "invalid_output";
       const severity =
-        exceptionType === "extraction_failure" ||
-        exceptionType === "ai_service_failure" ||
-        exceptionType === "invalid_output" ||
-        exceptionType === "missing_problem_statement" ||
-        exceptionType === "missing_rubric"
+        [
+          "extraction_failure",
+          "ai_service_failure",
+          "invalid_output",
+          "missing_problem_statement",
+          "missing_rubric",
+          "execution_build_failed",
+          "execution_runtime_crashed",
+          "github_repo_private_unauthorized",
+        ].includes(exceptionType)
           ? "high"
-          : exceptionType === "agent_disagreement" || exceptionType === "suspected_duplicate"
+          : [
+              "agent_disagreement",
+              "suspected_duplicate",
+              "github_repo_missing",
+              "github_repo_unreachable",
+              "github_commit_missing",
+              "execution_timed_out",
+              "partial_evaluation_unverified_execution",
+            ].includes(exceptionType)
             ? "medium"
             : "low";
       const existing = await EvaluationException.findOne({
@@ -148,12 +348,87 @@ const markQualificationPreviewsStale = async (hackathonId, roundId, reason = "AI
   }
 };
 
+const resolveUpstreamErrorStatus = (err, fallbackStatus = 502) => {
+  const code = Number(err?.statusCode || err?.status || 0);
+  if (Number.isInteger(code) && code >= 400 && code < 600) {
+    return code;
+  }
+  if (err?.code === "ETIMEDOUT") return 504;
+  return fallbackStatus;
+};
+
+/**
+ * Shared failure handler ensuring:
+ * 1. Upstream HTTP statuses (413, 429, 502, 503, 504, etc.) are preserved.
+ * 2. syncEvaluationExceptions and markQualificationPreviewsStale always run on failure.
+ * 3. Existing completed/partial AIReport is preserved untouched when preservePriorReport is true.
+ */
+const handleAIReportFailure = async ({
+  error,
+  messagePrefix = "AI evaluation failed",
+  fallbackStatus = 502,
+  evalJob = null,
+  report = null,
+  preservePriorReport = false,
+  hackathonId,
+  roundId,
+  teamId,
+  teamName = "",
+  submissionId,
+  exceptionFlags = null,
+  clearTotalScore = false,
+}) => {
+  const finalStatusCode = resolveUpstreamErrorStatus(error, fallbackStatus);
+  const errMsg = error?.message || "Unknown AI evaluation failure.";
+  const flags = Array.isArray(exceptionFlags) && exceptionFlags.length > 0
+    ? exceptionFlags
+    : [error?.exceptionType || "ai_service_failure"];
+
+  const outErr = new Error(messagePrefix ? `${messagePrefix}: ${errMsg}` : errMsg);
+  outErr.statusCode = finalStatusCode;
+  if (error?.code) outErr.code = error.code;
+  if (error?.exceptionType) outErr.exceptionType = error.exceptionType;
+
+  if (evalJob) {
+    try { await evalJob.markFailed(outErr); } catch (_) {}
+  }
+
+  if (report?._id && !preservePriorReport) {
+    const updatePatch = {
+      status: "failed",
+      recommendation: "needs_manual_review",
+      exceptionFlags: flags,
+      failureReason: outErr.message,
+    };
+    if (clearTotalScore) updatePatch.totalScore = null;
+    await AIReport.findByIdAndUpdate(report._id, updatePatch).catch(() => {});
+  }
+
+  await syncEvaluationExceptions({
+    hackathonId,
+    roundId,
+    teamId,
+    submissionId,
+    aiReportId: report?._id || null,
+    exceptionFlags: flags,
+    reasonSuffix: errMsg,
+  });
+  await markQualificationPreviewsStale(
+    hackathonId,
+    roundId,
+    `Evaluation failure recorded for team ${teamName || teamId}`
+  );
+
+  throw outErr;
+};
+
 const normalizeRecommendation = (rec) => {
   if (!rec || typeof rec !== "string") return "needs_manual_review";
   const lower = rec.toLowerCase().trim();
   if (lower === "advance" || lower === "pass") return "advance";
   if (lower === "eliminate" || lower === "reject" || lower === "fail" || lower === "at_risk") return "eliminate";
   if (lower === "hold" || lower === "needs_improvement" || lower === "consider") return "hold";
+  if (lower === "partial_review" || lower === "partial") return "partial_review";
   if (lower === "needs_manual_review" || lower === "manual_review" || lower === "review") return "needs_manual_review";
   return "needs_manual_review";
 };
@@ -361,7 +636,7 @@ const verifyActiveReviewRound = async (hackathon, options = {}) => {
   // evaluationCriteria[] to build prompts
   const reviewRound = await ReviewRound.findById(roundId);
 
-  if (!reviewRound) {
+  if (!reviewRound || String(reviewRound.hackathon) !== String(hackathon._id)) {
     const err = new Error("Review round not found for this hackathon.");
     err.statusCode = 404;
     throw err;
@@ -639,6 +914,14 @@ const runEvaluationForTeam = async (team, submission, reviewRound, options = {})
 
   // 3. Attempt Multi-Agent AI Evaluation (new pipeline)
   // Falls back to legacy Autonomous AI Evaluation if multi-agent is unavailable
+  let criteriaPayload = (Array.isArray(reviewRound?.evaluationCriteria) ? reviewRound.evaluationCriteria : []).map((c) => ({
+    key: c.key || (c.criterion ? c.criterion.toLowerCase().replace(/[^a-z0-9]+/g, "_") : (c.name ? c.name.toLowerCase().replace(/[^a-z0-9]+/g, "_") : "criterion")),
+    name: c.criterion || c.name || "Criterion",
+    description: c.description || "",
+    maxScore: c.weight || c.maxScore || 20,
+    passingScore: c.passingScore || 0,
+    mandatory: c.mandatory || false,
+  }));
   try {
     let evaluationType = "fullstack";
     const roundTitleLower = (reviewRound.title || "").toLowerCase();
@@ -660,37 +943,37 @@ const runEvaluationForTeam = async (team, submission, reviewRound, options = {})
       (r) => r.roundNumber === reviewRound.roundNumber || String(r.round) === String(reviewRound._id)
     );
 
-    const activePresFile = roundSub?.presentationFile?.storedName
-      ? roundSub.presentationFile
-      : submission.presentationFile;
+    const activePresFile =
+      roundSub?.presentationFile?.storageKey || roundSub?.presentationFile?.storedName
+        ? roundSub.presentationFile
+        : submission.presentationFile;
 
-    let presentationExtractedText = activePresFile?.extraction?.extractedText || "";
-    let presentationBytesBase64 = "";
+    let presentationExtractedText =
+      typeof activePresFile?.extraction?.extractedText === "string"
+        ? activePresFile.extraction.extractedText
+        : "";
     let presentationFormat = activePresFile?.fileType || "";
-    if (activePresFile?.storedName) {
-      try {
-        const { readSubmissionFileBuffer } = require("../utils/submissionFileStorage");
-        const buf = await readSubmissionFileBuffer(
-          String(reviewRound.hackathon),
-          String(team._id),
-          activePresFile.storedName
-        );
-        if (buf && buf.length <= 20 * 1024 * 1024) {
-          presentationBytesBase64 = buf.toString("base64");
-        }
-      } catch (fileReadErr) {
-        console.warn(`[aiEvaluationService] Presentation file read note: ${fileReadErr.message}`);
-      }
-    }
+    let presentationExtractionStatus = activePresFile?.extraction?.status || "";
+    let presentationExtractionErrors = Array.isArray(activePresFile?.extraction?.errors)
+      ? [...activePresFile.extraction.errors]
+      : [];
 
+    // Avoid duplicating presentationExtractedText across description, readmeContent, and presentationExtractedText.
+    // Only include presentationExtractedText once as its dedicated field when a presentation format is present.
+    const rawDescription = submission.description || "";
+    const rawReadme = submission.readmeContent || "";
+    const hasDeckFormat = ["pptx", "ppt", "pdf"].includes(String(presentationFormat || "").toLowerCase());
     const submissionPayload = {
       title: submission.title,
-      description: [submission.description || "", presentationExtractedText].filter(Boolean).join("\n\n"),
+      description:
+        !hasDeckFormat && presentationExtractedText
+          ? [rawDescription, presentationExtractedText].filter(Boolean).join("\n\n")
+          : rawDescription,
       githubLink: submission.githubLink || "",
       demoLink: submission.demoLink || "",
       presentationLink: submission.presentationLink || "",
       videoLink: submission.videoLink || "",
-      readmeContent: [submission.description || "", presentationExtractedText].filter(Boolean).join("\n\n"),
+      readmeContent: rawReadme,
       files: repoFiles,
       problemStatementText: roundSub?.problemStatementText || submission.problemStatementText || "",
       proposedSolution: roundSub?.proposedSolution || submission.proposedSolution || "",
@@ -704,12 +987,20 @@ const runEvaluationForTeam = async (team, submission, reviewRound, options = {})
       architectureDocumentUrl: roundSub?.architectureDocumentUrl || submission.architectureDocumentUrl || "",
       presentationFormat,
       presentationExtractedText,
+      ...((hasReusableExtractedText(activePresFile, options) ||
+        (options?.skipPresentationBinaryRead === true &&
+          String(activePresFile?.extraction?.status || "").toLowerCase() !== "failed")) &&
+      Array.isArray(activePresFile?.extraction?.slides) &&
+      activePresFile.extraction.slides.length > 0
+        ? {
+            presentationSlides: activePresFile.extraction.slides,
+            presentationPageCount: Number(activePresFile.extraction.pageCount || activePresFile.extraction.slides.length) || undefined,
+            presentationNotesIncluded: Boolean(activePresFile.extraction.notesIncluded),
+          }
+        : {}),
       presentationFileName: activePresFile?.originalName || "",
-      presentationExtractionStatus: activePresFile?.extraction?.status || "",
-      presentationExtractionErrors: activePresFile?.extraction?.errors || [],
-      ...(presentationFormat === "pptx" && presentationBytesBase64 ? { pptx_bytes_b64: presentationBytesBase64 } : {}),
-      ...(presentationFormat === "pdf" && presentationBytesBase64 ? { pdf_bytes_b64: presentationBytesBase64 } : {}),
-      ...(presentationFormat === "ppt" && presentationBytesBase64 ? { ppt_bytes_b64: presentationBytesBase64 } : {}),
+      presentationExtractionStatus,
+      presentationExtractionErrors,
     };
 
     // Resolve evaluation criteria: for Round 1 Idea Evaluation strictly preserve organizer-configured round rubric first
@@ -727,7 +1018,7 @@ const runEvaluationForTeam = async (team, submission, reviewRound, options = {})
           ? problemCriteriaList
           : roundCriteriaList;
 
-    const criteriaPayload = rawCriteria.map((c) => ({
+    criteriaPayload = rawCriteria.map((c) => ({
       key: c.key || (c.criterion ? c.criterion.toLowerCase().replace(/[^a-z0-9]+/g, "_") : (c.name ? c.name.toLowerCase().replace(/[^a-z0-9]+/g, "_") : "criterion")),
       name: c.criterion || c.name || "Criterion",
       description: c.description || "",
@@ -787,19 +1078,54 @@ const runEvaluationForTeam = async (team, submission, reviewRound, options = {})
           requireAssignedProblem: hasProblemPool,
         };
 
-        const r1Resp = await pythonAiClient.runRound1MultiAgentEvaluation({
-          hackathonId: String(reviewRound.hackathon),
-          roundId: String(reviewRound._id),
-          teamId: String(team._id),
-          submissionId: String(submission._id),
-          domain: resolvedDomain,
-          scoringScale: resolvedScale,
-          modelVersion: deployedModel?.modelVersion || "hackhub-round1-7req-v2.0",
-          rubricVersion: reviewRound.rubricVersion || deployedModel?.rubricVersion || "rubric-v2.0",
-          problemStatement: problemPayload,
-          submission: submissionPayload,
-          criteria: r1CriteriaPayload.length > 0 ? r1CriteriaPayload : null,
-          exceptionRules: r1ExceptionRules,
+        // Serialize Round 1 extraction + multi-agent evaluation globally (default concurrency = 1)
+        // and avoid downloading/base64-encoding the presentation when upload-time text is already usable.
+        const r1Resp = await round1ExtractionLimiter.run(async () => {
+          const r1SubmissionPayload = { ...submissionPayload };
+          const prepared = await preparePresentationPayloadBytes({
+            hackathonId: reviewRound.hackathon,
+            teamId: team._id,
+            presFile: activePresFile,
+            options,
+          });
+          Object.assign(r1SubmissionPayload, prepared.b64Field);
+          if (prepared.errorStatus && !prepared.reusedText) {
+            r1SubmissionPayload.presentationExtractionStatus = prepared.errorStatus;
+            if (!hasReusableExtractedText(activePresFile, options)) {
+              r1SubmissionPayload.presentationExtractedText = "";
+              delete r1SubmissionPayload.presentationSlides;
+              delete r1SubmissionPayload.presentationPageCount;
+              delete r1SubmissionPayload.presentationNotesIncluded;
+            }
+            if (prepared.errorMessage) {
+              r1SubmissionPayload.presentationExtractionErrors = [
+                ...(Array.isArray(r1SubmissionPayload.presentationExtractionErrors)
+                  ? r1SubmissionPayload.presentationExtractionErrors
+                  : []),
+                prepared.errorMessage,
+              ];
+            }
+          }
+          try {
+            return await pythonAiClient.runRound1MultiAgentEvaluation({
+              hackathonId: String(reviewRound.hackathon),
+              roundId: String(reviewRound._id),
+              teamId: String(team._id),
+              submissionId: String(submission._id),
+              domain: resolvedDomain,
+              scoringScale: resolvedScale,
+              modelVersion: deployedModel?.modelVersion || "hackhub-round1-7req-v2.0",
+              rubricVersion: reviewRound.rubricVersion || deployedModel?.rubricVersion || "rubric-v2.0",
+              problemStatement: problemPayload,
+              submission: r1SubmissionPayload,
+              criteria: r1CriteriaPayload.length > 0 ? r1CriteriaPayload : null,
+              exceptionRules: r1ExceptionRules,
+            });
+          } finally {
+            delete r1SubmissionPayload.pptx_bytes_b64;
+            delete r1SubmissionPayload.pdf_bytes_b64;
+            delete r1SubmissionPayload.ppt_bytes_b64;
+          }
         });
 
         if (r1Resp && r1Resp.success && r1Resp.evaluation) {
@@ -946,12 +1272,29 @@ const runEvaluationForTeam = async (team, submission, reviewRound, options = {})
       const needsFreshExec =
         options.forceExecution ||
         (!execJob && (resolvedGithubLink || options.submissionFiles?.length)) ||
+        (execJob &&
+          resolvedGithubLink &&
+          execJob.sourceUrl &&
+          execJob.sourceUrl !== resolvedGithubLink &&
+          options.triggerExecutionIfMissing) ||
         (execJob && targetCommitSha && execJob.sourceRevision && execJob.sourceRevision !== targetCommitSha && options.triggerExecutionIfMissing);
 
       if (needsFreshExec && (resolvedGithubLink || options.submissionFiles?.length)) {
-        const actingUser = options.actingUser || await User.findById(options.actorId || reviewRound.hackathon).select("_id role name").lean().catch(() => ({ _id: options.actorId, role: "organizer", name: "Organizer" }));
+        let actingUser = options.actingUser || null;
+        if (!actingUser && options.actorId) {
+          actingUser = await User.findById(options.actorId).select("_id role name").lean().catch(() => null);
+        }
+        if (!actingUser) {
+          const hackDoc = await Hackathon.findById(reviewRound.hackathon).select("organizer").lean().catch(() => null);
+          if (hackDoc?.organizer) {
+            actingUser = await User.findById(hackDoc.organizer).select("_id role name").lean().catch(() => null);
+          }
+        }
+        if (!actingUser) {
+          actingUser = { _id: options.actorId || reviewRound.hackathon, role: "organizer", name: "Organizer" };
+        }
         try {
-          execJob = await executionService.startExecution(submission._id, actingUser, {
+          execJob = await executionService.startInternalExecution(submission._id, actingUser, {
             roundNumber: roundNum,
             sourceUrl: resolvedGithubLink,
             branch: resolvedBranch,
@@ -960,11 +1303,11 @@ const runEvaluationForTeam = async (team, submission, reviewRound, options = {})
             waitForCompletion: true,
             triggerSource: options.triggerSource || "organizer_batch",
             evaluationBatchId: options.evaluationBatchId || null,
-            preferLocalRunner: options.preferLocalRunner !== undefined ? options.preferLocalRunner : undefined,
           });
         } catch (execErr) {
           if (execErr.statusCode === 409) throw execErr;
-          console.warn(`[aiEvaluationService] Execution worker note for team ${team.teamName}: ${execErr.message}`);
+          console.error(`[aiEvaluationService] Execution worker start failed for team ${team.teamName}: ${execErr.message}`);
+          throw execErr;
         }
       }
 
@@ -984,12 +1327,12 @@ const runEvaluationForTeam = async (team, submission, reviewRound, options = {})
         } catch (_) {}
       }
 
-      // Load optional Mentor Observations STRICTLY from mentors assigned to THIS team & round
+      // Load optional Mentor Observations STRICTLY from mentors assigned to THIS team & round (shared only!)
       const assignedMentorRows = await JudgeAssignment.find({
         hackathon: reviewRound.hackathon,
         team: team._id,
         roleMode: "mentor",
-        status: { $ne: "removed" },
+        assignmentStatus: { $ne: "reassigned" },
         $or: [{ round: reviewRound._id }, { round: null }, { round: { $exists: false } }],
       }).select("judge").lean().catch(() => []);
       const assignedMentorIds = assignedMentorRows.map((a) => a.judge);
@@ -999,6 +1342,7 @@ const runEvaluationForTeam = async (team, submission, reviewRound, options = {})
             hackathon: reviewRound.hackathon,
             team: team._id,
             mentor: { $in: assignedMentorIds },
+            isSharedWithTeam: { $ne: false },
             $or: [{ reviewRound: reviewRound._id }, { roundNumber: roundNum }],
           }).populate("mentor", "name email").sort({ createdAt: -1 }).lean().catch(() => [])
         : [];
@@ -1120,7 +1464,9 @@ const runEvaluationForTeam = async (team, submission, reviewRound, options = {})
 
       return {
         criterionScores: mappedCriterionScores,
-        totalScore: typeof r2Res.totalScore === "number" ? r2Res.totalScore : 0,
+        totalScore: r2Res.totalScore === null || r2Res.totalScore === undefined ? null : Number(r2Res.totalScore),
+        normalizedScore100: r2Res.normalizedScore100 === null || r2Res.normalizedScore100 === undefined ? null : Number(r2Res.normalizedScore100),
+        modelVersion: `hackhub-round2-8agent-${r2Res.analysisMode || "heuristic_fallback"}`,
         statusOverride: r2Res.status === "partial" ? "partial" : "completed",
         overallFeedback: r2Res.overallFeedback || r2Res.executiveSummary || "Round 2 AI evaluation completed.",
         recommendation: r2Res.recommendation || "needs_manual_review",
@@ -1432,13 +1778,17 @@ const runEvaluationForTeam = async (team, submission, reviewRound, options = {})
     }
   } catch (pyErr) {
     console.warn(`[aiEvaluationService] Evaluation pipeline failed: ${pyErr.message}`);
+    const hasUpstreamHttpStatus = Number.isInteger(Number(pyErr?.statusCode)) && Number(pyErr.statusCode) >= 400;
+    if (hasUpstreamHttpStatus || pyErr?.exceptionType === "ai_service_failure" || pyErr?.code === "ETIMEDOUT") {
+      throw pyErr;
+    }
   }
 
-  // 4. Strict Failure Result — Zero Fabricated Scores
+  // 4. Strict Failure Result — Zero Fabricated Scores (null, never 0!)
   return {
     criterionScores: criteriaPayload.map((c) => ({
       key: c.key,
-      score: 0,
+      score: null,
       maxScore: c.maxScore || 20,
       feedback: `[EVALUATION BLOCKED] Autonomous Evaluation Agent service was unavailable. In accordance with platform integrity rules, no arbitrary or fabricated fallback scores were assigned.`,
       confidence: 0.0,
@@ -1448,7 +1798,8 @@ const runEvaluationForTeam = async (team, submission, reviewRound, options = {})
       concerns: ["Service unavailable during evaluation dispatch"],
       missingRequirements: ["Automated evaluation requires manual judge review"],
     })),
-    totalScore: 0,
+    totalScore: null,
+    evaluationCompleteness: "insufficient_evidence",
     recommendation: "needs_manual_review",
     overallFeedback: "Autonomous AI Evaluation could not complete because the evaluation engine service was unavailable. In accordance with platform integrity rules, no arbitrary or fabricated fallback scores were assigned. Manual judge review is required.",
     evaluationPrompt: "Unavailable",
@@ -1515,10 +1866,24 @@ const generateAIReport = async (hackathonId, teamId, judgeId, options = {}) => {
   // ──────────────────────────────────────────
   const reviewRound = await verifyActiveReviewRound(hackathon, options);
 
-  // Role-separation guard: Round 1 AI evaluation is controlled exclusively by Organizer/Admin
+  // Role-separation guard: Round 1 AI evaluation is controlled exclusively by Organizer/Admin,
+  // and Round 2+ judges must still pass mentor COI & round assignment validation unless caller is organizer/admin.
+  const actorUid = String(judgeId?._id || judgeId || "");
+  const isHackathonOwner = hackathon.organizer && String(hackathon.organizer) === actorUid;
+  const isActorAdmin = judgeId?.role === "admin";
   if (Number(reviewRound.roundNumber || 1) === 1 || reviewRound.roundType === "preliminary") {
     const { assertOrganizerCanControlAI } = require("./roundRoleService");
     await assertOrganizerCanControlAI(hackathonId, reviewRound, judgeId);
+  } else if (!isHackathonOwner && !isActorAdmin) {
+    const { hasMentorOrCOIConflict } = require("./roundRoleService");
+    const hasConflict = await hasMentorOrCOIConflict(hackathonId, actorUid, teamId);
+    if (hasConflict) {
+      const err = new Error(
+        "Conflict of interest: Round 1 mentors cannot evaluate or regenerate AI evaluations for teams they mentored."
+      );
+      err.statusCode = 403;
+      throw err;
+    }
   }
 
   // ──────────────────────────────────────────
@@ -1553,7 +1918,7 @@ const generateAIReport = async (hackathonId, teamId, judgeId, options = {}) => {
     submission &&
       (matchingRoundSub
         ? ["submitted", "evaluated"].includes(matchingRoundSub.status)
-        : submission.status !== "draft")
+        : roundNumForCheck === 1 && submission.status !== "draft")
   );
 
   if (!submission || !isRoundSubmitted) {
@@ -1576,7 +1941,14 @@ const generateAIReport = async (hackathonId, teamId, judgeId, options = {}) => {
   });
 
   if (existingReport && ["completed", "partial"].includes(existingReport.status)) {
-    const submissionModTime = submission.updatedAt ? new Date(submission.updatedAt).getTime() : 0;
+    // Compare round-scoped submission timestamp so editing a Round 2 draft never triggers Round 1 regeneration!
+    const roundSubForTime = (submission.roundSubmissions || []).find(
+      (rs) => Number(rs.roundNumber) === Number(reviewRound.roundNumber) || String(rs.round) === String(reviewRound._id)
+    );
+    const roundTimeRaw = roundSubForTime
+      ? (roundSubForTime.updatedAt || roundSubForTime.submittedAt || null)
+      : (Number(reviewRound.roundNumber || 1) === Number(submission.roundNumber || 1) ? submission.updatedAt : null);
+    const submissionModTime = roundTimeRaw ? new Date(roundTimeRaw).getTime() : 0;
     const reportGenTime = existingReport.generatedAt ? new Date(existingReport.generatedAt).getTime() : 0;
     const isSubmissionUpdated = submissionModTime > (reportGenTime + 1000);
 
@@ -1631,7 +2003,7 @@ const generateAIReport = async (hackathonId, teamId, judgeId, options = {}) => {
       submission: submission._id,
       status: "running",
       startedAt: new Date(),
-      createdBy: judgeId,
+      createdBy: judgeId?._id || judgeId,
     });
   } catch (jErr) {
     console.warn(`[aiEvaluationService] EvaluationJob create note: ${jErr.message}`);
@@ -1646,44 +2018,40 @@ const generateAIReport = async (hackathonId, teamId, judgeId, options = {}) => {
   try {
     evaluationResult = await runEvaluationForTeam(team, submission, reviewRound, { ...options, actorId: judgeId });
   } catch (evalError) {
-    if (evalJob) {
-      try { await evalJob.markFailed(evalError); } catch (_) {}
-    }
-    // Catastrophic failure — update report and surface error
-    await AIReport.findByIdAndUpdate(report._id, {
-      status: "failed",
-      recommendation: "needs_manual_review",
-      exceptionFlags: [evalError.exceptionType || "ai_service_failure"],
-    });
-    await syncEvaluationExceptions({
+    await handleAIReportFailure({
+      error: evalError,
+      messagePrefix: "AI evaluation failed",
+      fallbackStatus: 500,
+      evalJob,
+      report,
+      preservePriorReport: false,
       hackathonId,
       roundId: reviewRound._id,
       teamId,
+      teamName: team.teamName,
       submissionId: submission._id,
-      aiReportId: report._id,
-      exceptionFlags: [evalError.exceptionType || "ai_service_failure"],
-      reasonSuffix: evalError.message,
     });
-    await markQualificationPreviewsStale(hackathonId, reviewRound._id, `Evaluation failure recorded for team ${team.teamName}`);
-    const err = new Error(
-      `AI evaluation failed: ${evalError.message}`
-    );
-    err.statusCode = 500;
-    throw err;
   }
 
   // Validate response from AI service
   if (!evaluationResult || typeof evaluationResult !== "object") {
-    await AIReport.findByIdAndUpdate(report._id, {
-      status: "failed",
-      recommendation: "needs_manual_review",
+    await handleAIReportFailure({
+      error: Object.assign(new Error("AI evaluation returned an invalid or empty response payload."), { statusCode: 502 }),
+      messagePrefix: "",
+      fallbackStatus: 502,
+      evalJob,
+      report,
+      preservePriorReport: false,
+      hackathonId,
+      roundId: reviewRound._id,
+      teamId,
+      teamName: team.teamName,
+      submissionId: submission._id,
     });
-    const err = new Error("AI evaluation returned an invalid or empty response payload.");
-    err.statusCode = 502;
-    throw err;
   }
 
   // Determine raw score from response contracts (total_score, totalScore, score)
+  // Preserve explicit null on Round 2 insufficient-evidence reports!
   let rawScore = null;
   if (typeof evaluationResult.totalScore === "number" && !isNaN(evaluationResult.totalScore)) {
     rawScore = evaluationResult.totalScore;
@@ -1693,14 +2061,49 @@ const generateAIReport = async (hackathonId, teamId, judgeId, options = {}) => {
     rawScore = evaluationResult.score;
   }
 
-  if (rawScore === null || isNaN(rawScore) || !isFinite(rawScore)) {
-    await AIReport.findByIdAndUpdate(report._id, {
-      status: "failed",
-      recommendation: "needs_manual_review",
+  const isNullAllowed =
+    ["insufficient_evidence", "partial_unverified_execution", "not_assessed"].includes(
+      evaluationResult.evaluationCompleteness
+    ) && (evaluationResult.totalScore === null || evaluationResult.totalScore === undefined);
+
+  if (evaluationResult.status === "failed") {
+    await handleAIReportFailure({
+      error: Object.assign(new Error(evaluationResult.overallFeedback || "AI evaluation failed."), {
+        statusCode: evaluationResult.statusCode || 502,
+        exceptionType: "ai_service_failure",
+      }),
+      messagePrefix: "",
+      fallbackStatus: 502,
+      evalJob,
+      report,
+      preservePriorReport: false,
+      hackathonId,
+      roundId: reviewRound._id,
+      teamId,
+      teamName: team.teamName,
+      submissionId: submission._id,
+      clearTotalScore: true,
     });
-    const err = new Error("AI evaluation returned a missing or non-numeric total score.");
-    err.statusCode = 502;
-    throw err;
+  }
+
+  if (!isNullAllowed && (rawScore === null || isNaN(rawScore) || !isFinite(rawScore))) {
+    await handleAIReportFailure({
+      error: Object.assign(new Error("AI evaluation returned a missing or non-numeric total score."), {
+        statusCode: 502,
+        exceptionType: "invalid_output",
+      }),
+      messagePrefix: "",
+      fallbackStatus: 502,
+      evalJob,
+      report,
+      preservePriorReport: false,
+      hackathonId,
+      roundId: reviewRound._id,
+      teamId,
+      teamName: team.teamName,
+      submissionId: submission._id,
+      exceptionFlags: ["invalid_output"],
+    });
   }
 
   const maxRubricScore = (evaluationResult.criterionScores || []).reduce(
@@ -1711,7 +2114,9 @@ const generateAIReport = async (hackathonId, teamId, judgeId, options = {}) => {
     0
   ) || 100;
 
-  const normalizedTotalScore = Math.max(0, Math.min(maxRubricScore, Math.round(rawScore * 10) / 10));
+  const normalizedTotalScore = isNullAllowed
+    ? null
+    : Math.max(0, Math.min(maxRubricScore, Math.round(rawScore * 10) / 10));
 
   // Normalize criteria scores (preserve null score on unverified execution criteria — never blindly coerce to 0!)
   const normalizedCriterionScores = (evaluationResult.criterionScores || []).map((cs) => {
@@ -1722,6 +2127,7 @@ const generateAIReport = async (hackathonId, teamId, judgeId, options = {}) => {
       : (typeof cs.score === "number" && !isNaN(cs.score) ? Math.max(0, Math.min(max, Math.round(cs.score * 10) / 10)) : 0);
     return {
       key: String(cs.key || "criterion"),
+      name: String(cs.name || cs.criterion || cs.key || ""),
       score: scoreVal,
       maxScore: max,
       verified: cs.verified !== false,
@@ -1823,6 +2229,9 @@ const generateAIReport = async (hackathonId, teamId, judgeId, options = {}) => {
   if (!completedReport) {
     const dbErr = new Error("Database persistence failed: AI report could not be updated.");
     dbErr.statusCode = 500;
+    if (evalJob) {
+      try { await evalJob.markFailed(dbErr); } catch (_) {}
+    }
     throw dbErr;
   }
 
@@ -1830,6 +2239,9 @@ const generateAIReport = async (hackathonId, teamId, judgeId, options = {}) => {
   if (!verifiedReport || verifiedReport.totalScore !== normalizedTotalScore) {
     const verifyErr = new Error("Database persistence verification failed: saved score mismatch.");
     verifyErr.statusCode = 500;
+    if (evalJob) {
+      try { await evalJob.markFailed(verifyErr); } catch (_) {}
+    }
     throw verifyErr;
   }
 
@@ -1911,7 +2323,8 @@ const generateAllAIReports = async (hackathonId, judgeId, options = {}) => {
   // GUARD 2: Active round (or explicit round option)
   const reviewRound = await verifyActiveReviewRound(hackathon, options);
 
-  // Role-separation guard: Round 1 AI evaluation is controlled exclusively by Organizer/Admin
+  // Role-separation guard: Round 1 AI evaluation is controlled exclusively by Organizer/Admin;
+  // batch evaluation in any round checks round-role authorization per team during generateAIReport().
   if (Number(reviewRound.roundNumber || 1) === 1 || reviewRound.roundType === "preliminary") {
     const { assertOrganizerCanControlAI } = require("./roundRoleService");
     await assertOrganizerCanControlAI(hackathonId, reviewRound, judgeId);
@@ -2063,10 +2476,24 @@ const regenerateAIReport = async (hackathonId, teamId, judgeId, options = {}) =>
   // GUARD 2: Active round (with round options support)
   const reviewRound = await verifyActiveReviewRound(hackathon, options);
 
-  // Role-separation guard: Round 1 AI regeneration is controlled exclusively by Organizer/Admin
+  // Role-separation guard: Round 1 AI regeneration is controlled exclusively by Organizer/Admin,
+  // and Round 2+ judges must still pass mentor COI validation unless caller is organizer/admin.
+  const actorUid = String(judgeId?._id || judgeId || "");
+  const isHackathonOwner = hackathon.organizer && String(hackathon.organizer) === actorUid;
+  const isActorAdmin = judgeId?.role === "admin";
   if (Number(reviewRound.roundNumber || 1) === 1 || reviewRound.roundType === "preliminary") {
     const { assertOrganizerCanControlAI } = require("./roundRoleService");
     await assertOrganizerCanControlAI(hackathonId, reviewRound, judgeId);
+  } else if (!isHackathonOwner && !isActorAdmin) {
+    const { hasMentorOrCOIConflict } = require("./roundRoleService");
+    const hasConflict = await hasMentorOrCOIConflict(hackathonId, actorUid, teamId);
+    if (hasConflict) {
+      const err = new Error(
+        "Conflict of interest: Round 1 mentors cannot regenerate AI evaluations for teams they mentored."
+      );
+      err.statusCode = 403;
+      throw err;
+    }
   }
 
   // GUARD 3: Team exists
@@ -2092,7 +2519,7 @@ const regenerateAIReport = async (hackathonId, teamId, judgeId, options = {}) =>
     submission &&
       (matchingRegenSub
         ? ["submitted", "evaluated"].includes(matchingRegenSub.status)
-        : submission.status !== "draft")
+        : roundNumRegen === 1 && submission.status !== "draft")
   );
   if (!submission || !isRegenRoundSubmitted) {
     const err = new Error(
@@ -2102,28 +2529,46 @@ const regenerateAIReport = async (hackathonId, teamId, judgeId, options = {}) =>
     throw err;
   }
 
-  // Reset or create the report document to "pending"
-  const report = await AIReport.findOneAndUpdate(
-    { reviewRound: reviewRound._id, team: teamId },
-    {
-      $set: {
-        status: "pending",
-        criterionScores: [],
-        totalScore: 0,
-        overallFeedback: "",
-        recommendation: "needs_manual_review",
-        provider: AI_CONFIG.provider,
-        modelName: AI_CONFIG.modelName,
-        promptVersion: AI_CONFIG.promptVersion,
-        generatedAt: null,
-        evaluationPrompt: "",
-        providerResponseId: "",
-        generationTimeMs: 0,
-        retryCount: 0,
-      },
-    },
-    { upsert: true, new: true }
+  // Preserve any prior successful ("completed" / "partial") report untouched until replacement succeeds!
+  const priorReport = await AIReport.findOne({ reviewRound: reviewRound._id, team: teamId });
+  const preservePriorSuccessfulReport = Boolean(
+    priorReport && ["completed", "partial"].includes(priorReport.status)
   );
+
+  let report = priorReport;
+  if (!preservePriorSuccessfulReport) {
+    report = await AIReport.findOneAndUpdate(
+      { reviewRound: reviewRound._id, team: teamId },
+      {
+        $set: {
+          status: "pending",
+          criterionScores: [],
+          totalScore: null,
+          overallFeedback: "",
+          recommendation: "needs_manual_review",
+          provider: AI_CONFIG.provider,
+          modelName: AI_CONFIG.modelName,
+          promptVersion: AI_CONFIG.promptVersion,
+          generatedAt: null,
+          evaluationPrompt: "",
+          providerResponseId: "",
+          generationTimeMs: 0,
+          retryCount: 0,
+          executionJob: null,
+          executionSummary: null,
+          round2Report: null,
+          claimedVsImplementedMatrix: [],
+          mentorFeedbackUsed: null,
+          sourceAttributionSummary: null,
+          evaluationCompleteness: "",
+          scoredMax: null,
+          unverifiedMax: 0,
+          verifiedCoveragePct: 100,
+        },
+      },
+      { upsert: true, new: true }
+    );
+  }
 
   // Run the evaluation
   let evalJob = null;
@@ -2136,7 +2581,7 @@ const regenerateAIReport = async (hackathonId, teamId, judgeId, options = {}) =>
       submission: submission._id,
       status: "running",
       startedAt: new Date(),
-      createdBy: judgeId,
+      createdBy: judgeId?._id || judgeId,
     });
   } catch (jErr) {
     console.warn(`[aiEvaluationService] EvaluationJob create note: ${jErr.message}`);
@@ -2146,41 +2591,40 @@ const regenerateAIReport = async (hackathonId, teamId, judgeId, options = {}) =>
   try {
     evaluationResult = await runEvaluationForTeam(team, submission, reviewRound, { ...options, actorId: judgeId });
   } catch (evalError) {
-    if (evalJob) {
-      try { await evalJob.markFailed(evalError); } catch (_) {}
-    }
-    await AIReport.findByIdAndUpdate(report._id, {
-      status: "failed",
-      recommendation: "needs_manual_review",
-      exceptionFlags: [evalError.exceptionType || "ai_service_failure"],
-    });
-    await syncEvaluationExceptions({
+    await handleAIReportFailure({
+      error: evalError,
+      messagePrefix: "Regeneration failed",
+      fallbackStatus: 500,
+      evalJob,
+      report,
+      preservePriorReport: preservePriorSuccessfulReport,
       hackathonId,
       roundId: reviewRound._id,
       teamId,
+      teamName: team.teamName,
       submissionId: submission._id,
-      aiReportId: report._id,
-      exceptionFlags: [evalError.exceptionType || "ai_service_failure"],
-      reasonSuffix: evalError.message,
     });
-    await markQualificationPreviewsStale(hackathonId, reviewRound._id, `Regeneration failed for team ${team.teamName}`);
-    const err = new Error(`Regeneration failed: ${evalError.message}`);
-    err.statusCode = 500;
-    throw err;
   }
 
   // Validate response from AI service
   if (!evaluationResult || typeof evaluationResult !== "object") {
-    await AIReport.findByIdAndUpdate(report._id, {
-      status: "failed",
-      recommendation: "needs_manual_review",
+    await handleAIReportFailure({
+      error: Object.assign(new Error("AI evaluation returned an invalid or empty response payload."), { statusCode: 502 }),
+      messagePrefix: "",
+      fallbackStatus: 502,
+      evalJob,
+      report,
+      preservePriorReport: preservePriorSuccessfulReport,
+      hackathonId,
+      roundId: reviewRound._id,
+      teamId,
+      teamName: team.teamName,
+      submissionId: submission._id,
     });
-    const err = new Error("AI evaluation returned an invalid or empty response payload.");
-    err.statusCode = 502;
-    throw err;
   }
 
   // Determine raw score from response contracts (total_score, totalScore, score)
+  // Preserve explicit null on Round 2 insufficient-evidence reports!
   let rawScore = null;
   if (typeof evaluationResult.totalScore === "number" && !isNaN(evaluationResult.totalScore)) {
     rawScore = evaluationResult.totalScore;
@@ -2190,14 +2634,49 @@ const regenerateAIReport = async (hackathonId, teamId, judgeId, options = {}) =>
     rawScore = evaluationResult.score;
   }
 
-  if (rawScore === null || isNaN(rawScore) || !isFinite(rawScore)) {
-    await AIReport.findByIdAndUpdate(report._id, {
-      status: "failed",
-      recommendation: "needs_manual_review",
+  const isNullAllowed =
+    ["insufficient_evidence", "partial_unverified_execution", "not_assessed"].includes(
+      evaluationResult.evaluationCompleteness
+    ) && (evaluationResult.totalScore === null || evaluationResult.totalScore === undefined);
+
+  if (evaluationResult.status === "failed") {
+    await handleAIReportFailure({
+      error: Object.assign(new Error(evaluationResult.overallFeedback || "AI evaluation failed."), {
+        statusCode: evaluationResult.statusCode || 502,
+        exceptionType: "ai_service_failure",
+      }),
+      messagePrefix: "",
+      fallbackStatus: 502,
+      evalJob,
+      report,
+      preservePriorReport: preservePriorSuccessfulReport,
+      hackathonId,
+      roundId: reviewRound._id,
+      teamId,
+      teamName: team.teamName,
+      submissionId: submission._id,
+      clearTotalScore: true,
     });
-    const err = new Error("AI evaluation returned a missing or non-numeric total score.");
-    err.statusCode = 502;
-    throw err;
+  }
+
+  if (!isNullAllowed && (rawScore === null || isNaN(rawScore) || !isFinite(rawScore))) {
+    await handleAIReportFailure({
+      error: Object.assign(new Error("AI evaluation returned a missing or non-numeric total score."), {
+        statusCode: 502,
+        exceptionType: "invalid_output",
+      }),
+      messagePrefix: "",
+      fallbackStatus: 502,
+      evalJob,
+      report,
+      preservePriorReport: preservePriorSuccessfulReport,
+      hackathonId,
+      roundId: reviewRound._id,
+      teamId,
+      teamName: team.teamName,
+      submissionId: submission._id,
+      exceptionFlags: ["invalid_output"],
+    });
   }
 
   const maxRubricScore = (evaluationResult.criterionScores || []).reduce(
@@ -2208,7 +2687,9 @@ const regenerateAIReport = async (hackathonId, teamId, judgeId, options = {}) =>
     0
   ) || 100;
 
-  const normalizedTotalScore = Math.max(0, Math.min(maxRubricScore, Math.round(rawScore * 10) / 10));
+  const normalizedTotalScore = isNullAllowed
+    ? null
+    : Math.max(0, Math.min(maxRubricScore, Math.round(rawScore * 10) / 10));
 
   const normalizedCriterionScores = (evaluationResult.criterionScores || []).map((cs) => {
     const max = typeof cs.maxScore === "number" && cs.maxScore > 0 ? cs.maxScore : 25;
@@ -2218,6 +2699,7 @@ const regenerateAIReport = async (hackathonId, teamId, judgeId, options = {}) =>
       : (typeof cs.score === "number" && !isNaN(cs.score) ? Math.max(0, Math.min(max, Math.round(cs.score * 10) / 10)) : 0);
     return {
       key: String(cs.key || "criterion"),
+      name: String(cs.name || cs.criterion || cs.key || ""),
       score: scoreVal,
       maxScore: max,
       verified: cs.verified !== false,
@@ -2276,7 +2758,9 @@ const regenerateAIReport = async (hackathonId, teamId, judgeId, options = {}) =>
         multiAgentReport: evaluationResult.multiAgentReport || null,
         domain: evaluationResult.domain || reviewRound.evaluationDomain || "Full-stack Development",
         rubricVersion: evaluationResult.rubricVersion || reviewRound.rubricVersion || "rubric-v1.0",
-        modelVersion: evaluationResult.modelVersion || "hackhub-round1-8agent-v1.0",
+        modelVersion:
+          evaluationResult.modelVersion ||
+          (roundNumRegen >= 2 ? "hackhub-round2-8agent-heuristic_fallback" : "hackhub-round1-7req-v2.0"),
         agentOutputs: evaluationResult.agentOutputs || [],
         confidenceBreakdown: evaluationResult.confidenceBreakdown || {},
         agentDisagreementScore: evaluationResult.agentDisagreementScore || 0,
@@ -2308,6 +2792,9 @@ const regenerateAIReport = async (hackathonId, teamId, judgeId, options = {}) =>
   if (!completedReport) {
     const dbErr = new Error("Database persistence failed: AI report could not be updated.");
     dbErr.statusCode = 500;
+    if (evalJob) {
+      try { await evalJob.markFailed(dbErr); } catch (_) {}
+    }
     throw dbErr;
   }
 
@@ -2315,6 +2802,9 @@ const regenerateAIReport = async (hackathonId, teamId, judgeId, options = {}) =>
   if (!verifiedReport || verifiedReport.totalScore !== normalizedTotalScore) {
     const verifyErr = new Error("Database persistence verification failed: saved score mismatch.");
     verifyErr.statusCode = 500;
+    if (evalJob) {
+      try { await evalJob.markFailed(verifyErr); } catch (_) {}
+    }
     throw verifyErr;
   }
 
@@ -2459,4 +2949,8 @@ module.exports = {
   getAIReport,
   regenerateAIReport,
   getLeaderboard,
+  // Exported helpers for Phase 3 testing and reuse
+  MAX_EVAL_FILE_BYTES,
+  hasReusableExtractedText,
+  preparePresentationPayloadBytes,
 };

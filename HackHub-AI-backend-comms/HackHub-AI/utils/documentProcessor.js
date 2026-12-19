@@ -33,17 +33,29 @@ function decodeXmlEntities(str = "") {
  * Minimal ZIP central-directory / local-header reader using Node zlib.
  * Extracts requested XML entries (e.g., ppt/slides/slide1.xml, ppt/notesSlides/notesSlide1.xml).
  */
-function readZipXmlEntries(buffer, nameFilter) {
+function readZipXmlEntries(buffer, nameFilter, onEntry) {
   const entries = [];
+  const MAX_ZIP_ENTRIES = 500;
+  const MAX_ENTRY_BYTES = 10 * 1024 * 1024;
+  const MAX_TOTAL_BYTES = 25 * 1024 * 1024;
+  const MAX_COMPRESSION_RATIO = 100;
+  let totalUncompressed = 0;
+  let entryCount = 0;
   // Scan local file headers PK\x03\x04
   let pos = 0;
   while (pos + 30 < buffer.length) {
     const idx = buffer.indexOf(Buffer.from([0x50, 0x4b, 0x03, 0x04]), pos);
     if (idx === -1 || idx + 30 > buffer.length) break;
 
+    entryCount += 1;
+    if (entryCount > MAX_ZIP_ENTRIES) {
+      throw new Error(`ZIP archive exceeds maximum entry count (${MAX_ZIP_ENTRIES}; potential ZIP bomb).`);
+    }
+
     const flags = buffer.readUInt16LE(idx + 6);
     const method = buffer.readUInt16LE(idx + 8);
     let compSize = buffer.readUInt32LE(idx + 18);
+    const uncompSize = buffer.readUInt32LE(idx + 22);
     const nameLen = buffer.readUInt16LE(idx + 26);
     const extraLen = buffer.readUInt16LE(idx + 28);
     const nameStart = idx + 30;
@@ -64,18 +76,69 @@ function readZipXmlEntries(buffer, nameFilter) {
     const dataEnd = Math.min(buffer.length, dataStart + compSize);
     if (nameFilter(entryName) && compSize > 0) {
       const compressed = buffer.subarray(dataStart, dataEnd);
-      try {
-        let contentBuf = null;
-        if (method === 0) {
-          contentBuf = compressed;
-        } else if (method === 8) {
-          contentBuf = zlib.inflateRawSync(compressed);
+      const remainingTotal = MAX_TOTAL_BYTES - totalUncompressed;
+      if (remainingTotal <= 0) {
+        throw new Error("ZIP archive exceeds cumulative decompressed XML limit (25 MB; potential ZIP bomb).");
+      }
+      const entryCap = Math.min(MAX_ENTRY_BYTES, remainingTotal);
+
+      if ((flags & 0x08) === 0 && uncompSize > entryCap) {
+        throw new Error(`ZIP entry '${entryName}' exceeds safe decompressed limit (potential ZIP bomb).`);
+      }
+      if (
+        (flags & 0x08) === 0 &&
+        uncompSize > 256 * 1024 &&
+        uncompSize / Math.max(1, compressed.length) > MAX_COMPRESSION_RATIO
+      ) {
+        throw new Error(`ZIP entry '${entryName}' exceeds safe compression ratio (potential ZIP bomb).`);
+      }
+
+      let contentBuf = null;
+      if (method === 0) {
+        if (compressed.length > entryCap) {
+          throw new Error(`ZIP entry '${entryName}' exceeds safe decompressed limit (potential ZIP bomb).`);
         }
-        if (contentBuf) {
-          entries.push({ name: entryName, xml: contentBuf.toString("utf8") });
+        contentBuf = compressed;
+      } else if (method === 8) {
+        try {
+          contentBuf = zlib.inflateRawSync(compressed, { maxOutputLength: entryCap });
+        } catch (infErr) {
+          const msg = String(infErr && infErr.message ? infErr.message : infErr);
+          if (
+            (infErr && infErr.code === "ERR_BUFFER_TOO_LARGE") ||
+            /buffer length|output length|maxOutputLength|too large/i.test(msg)
+          ) {
+            throw new Error(`ZIP entry '${entryName}' exceeds decompressed XML limit (potential ZIP bomb).`);
+          }
+          // Non-bomb single-entry deflate glitch: skip entry cleanly
+          contentBuf = null;
         }
-      } catch (_) {
-        // Ignore single entry decompression glitches and continue
+      }
+
+      if (contentBuf) {
+        if (
+          contentBuf.length > 256 * 1024 &&
+          contentBuf.length / Math.max(1, compressed.length) > MAX_COMPRESSION_RATIO
+        ) {
+          throw new Error(`ZIP entry '${entryName}' exceeds safe compression ratio (potential ZIP bomb).`);
+        }
+        if (totalUncompressed + contentBuf.length > MAX_TOTAL_BYTES) {
+          throw new Error("ZIP archive exceeds cumulative decompressed XML limit (25 MB; potential ZIP bomb).");
+        }
+        totalUncompressed += contentBuf.length;
+        if (
+          totalUncompressed > 4 * 1024 * 1024 &&
+          totalUncompressed / Math.max(1, buffer.length) > MAX_COMPRESSION_RATIO
+        ) {
+          throw new Error("ZIP archive exceeds cumulative compression ratio (potential ZIP bomb).");
+        }
+        const xmlStr = contentBuf.toString("utf8");
+        contentBuf = null;
+        if (typeof onEntry === "function") {
+          onEntry(entryName, xmlStr);
+        } else {
+          entries.push({ name: entryName, xml: xmlStr });
+        }
       }
     }
 
@@ -86,7 +149,7 @@ function readZipXmlEntries(buffer, nameFilter) {
 
 function extractDrawingMlText(xml = "") {
   const texts = [];
-  const regex = /<a:t[^>]*>([\s\S]*?)<\/a:t>/g;
+  const regex = /<a:t(?:\s+[^>]*)?>([\s\S]*?)<\/a:t>/g;
   let match;
   while ((match = regex.exec(xml)) !== null) {
     const cleaned = decodeXmlEntities(match[1]).trim();
@@ -147,54 +210,168 @@ function extractPptxBuffer(buffer) {
       };
     }
 
-    const slideEntries = sortNumberedEntries(
-      readZipXmlEntries(buffer, (name) => /^ppt\/slides\/slide\d+\.xml$/i.test(name))
-    );
-    const noteEntries = sortNumberedEntries(
-      readZipXmlEntries(buffer, (name) => /^ppt\/notesSlides\/notesSlide\d+\.xml$/i.test(name))
+    const notesByPath = new Map();
+    const notesByIndex = new Map();
+    const chartsByPath = new Map();
+    const slideNoteTarget = new Map();
+    const slideChartTargets = new Map();
+    const parsedSlideEntries = [];
+
+    readZipXmlEntries(
+      buffer,
+      (name) =>
+        /^ppt\/slides\/slide\d+\.xml$/i.test(name) ||
+        /^ppt\/notesSlides\/notesSlide\d+\.xml$/i.test(name) ||
+        /^ppt\/slides\/_rels\/slide\d+\.xml\.rels$/i.test(name) ||
+        /^ppt\/charts\/chart\d+\.xml$/i.test(name),
+      (entryName, xml) => {
+        if (/^ppt\/notesSlides\/notesSlide\d+\.xml$/i.test(entryName)) {
+          const noteText = extractDrawingMlText(xml).join(" ").trim();
+          if (noteText) {
+            notesByPath.set(entryName, noteText);
+            const m = /notesSlide(\d+)\.xml$/i.exec(entryName);
+            if (m) notesByIndex.set(parseInt(m[1], 10), noteText);
+          }
+          return;
+        }
+        if (/^ppt\/charts\/chart\d+\.xml$/i.test(entryName)) {
+          const titleMatch = /<c:title\b[\s\S]*?<\/c:title>/i.exec(xml);
+          if (titleMatch) {
+            const cTitle = extractDrawingMlText(titleMatch[0]).join(" ").trim();
+            if (cTitle) chartsByPath.set(entryName, cTitle);
+          }
+          return;
+        }
+        if (/^ppt\/slides\/_rels\/slide\d+\.xml\.rels$/i.test(entryName)) {
+          const rm = /slide(\d+)\.xml\.rels$/i.exec(entryName);
+          if (!rm) return;
+          const sFileIdx = parseInt(rm[1], 10);
+          const relRegex = /<Relationship\b[^>]*>/gi;
+          let match;
+          while ((match = relRegex.exec(xml)) !== null) {
+            const tag = match[0];
+            const typeM = /\bType="([^"]+)"/i.exec(tag);
+            const targetM = /\bTarget="([^"]+)"/i.exec(tag);
+            if (!typeM || !targetM) continue;
+            const target = targetM[1].replace(/^\.\.\//, "ppt/").replace(/^\/+/, "");
+            if (/\/notesSlide$/i.test(typeM[1])) {
+              slideNoteTarget.set(sFileIdx, target);
+            } else if (/\/chart$/i.test(typeM[1])) {
+              if (!slideChartTargets.has(sFileIdx)) slideChartTargets.set(sFileIdx, []);
+              slideChartTargets.get(sFileIdx).push(target);
+            }
+          }
+          return;
+        }
+        if (/^ppt\/slides\/slide\d+\.xml$/i.test(entryName)) {
+          const m = /slide(\d+)\.xml$/i.exec(entryName);
+          const fileSlideIdx = m ? parseInt(m[1], 10) : parsedSlideEntries.length + 1;
+          const spTreeMatch = /<p:spTree\b[^>]*>([\s\S]*?)<\/p:spTree>/i.exec(xml);
+          const spTreeXml = spTreeMatch ? spTreeMatch[1] : xml;
+
+          const imageCount = (xml.match(/<p:pic\b/gi) || []).length;
+          const tableCount = (xml.match(/<a:tbl\b/gi) || []).length;
+          const chartCount = (xml.match(/<c:chart\b/gi) || []).length;
+          const groupCount = (spTreeXml.match(/<p:grpSp\b/gi) || []).length;
+
+          let nonPhSpCount = 0;
+          const spHeaderMatches = xml.match(/<p:nvSpPr\b[\s\S]*?<\/p:nvSpPr>/gi) || [];
+          for (const nv of spHeaderMatches) {
+            if (!/<p:ph\b/i.test(nv)) nonPhSpCount += 1;
+          }
+          const diagramCount = groupCount + nonPhSpCount;
+
+          const visParts = [];
+          if (imageCount) visParts.push(`${imageCount} image(s)`);
+          if (chartCount) visParts.push(`${chartCount} chart(s)`);
+          if (tableCount) visParts.push(`${tableCount} table(s)`);
+          if (diagramCount >= 2) visParts.push(`diagram layout (${diagramCount} shapes)`);
+          const visualDescription = visParts.length > 0 ? `Contains ${visParts.join(", ")}` : "";
+
+          const nonTableXml = xml.replace(/<a:tbl\b[\s\S]*?<\/a:tbl>/g, "");
+          const texts = extractDrawingMlText(nonTableXml);
+          const headings = [];
+          const titleShapeMatch = /<p:sp\b[\s\S]*?<p:ph\b[^>]*(?:type="(?:title|ctrTitle)"|idx="0")[\s\S]*?<\/p:sp>/i.exec(
+            nonTableXml
+          );
+          if (titleShapeMatch) {
+            const tTexts = extractDrawingMlText(titleShapeMatch[0]);
+            if (tTexts.length > 0) headings.push(tTexts[0].slice(0, 140));
+          } else if (texts.length > 0) {
+            headings.push(texts[0].slice(0, 140));
+          }
+
+          const tableRowsText = [];
+          const tables = [];
+          const rowMatches = xml.match(/<a:tr\b[\s\S]*?<\/a:tr>/g) || [];
+          for (const rowXml of rowMatches) {
+            const cellMatches = rowXml.match(/<a:tc\b[\s\S]*?<\/a:tc>/g) || [];
+            const rowCells = cellMatches
+              .map((cXml) => extractDrawingMlText(cXml).join(" ").trim())
+              .filter(Boolean);
+            if (rowCells.length > 0) {
+              tables.push(rowCells);
+              tableRowsText.push(rowCells.join(" | "));
+            }
+          }
+
+          parsedSlideEntries.push({
+            name: entryName,
+            fileSlideIdx,
+            visualDescription,
+            texts,
+            headings,
+            tableRowsText,
+            tables,
+            imageCount,
+            chartCount,
+          });
+        }
+      }
     );
 
+    const slideEntries = sortNumberedEntries(parsedSlideEntries);
     if (slideEntries.length === 0) {
       warnings.push("No slide XML entries could be parsed from this PPTX file. Original file preserved for manual review.");
     }
 
-    const notesByIndex = new Map();
-    for (const note of noteEntries) {
-      const m = /notesSlide(\d+)\.xml$/i.exec(note.name);
-      if (m) {
-        const noteText = extractDrawingMlText(note.xml).join(" ").trim();
-        if (noteText) {
-          notesByIndex.set(parseInt(m[1], 10), noteText);
-        }
-      }
-    }
-
+    const structuredSlides = [];
     slideEntries.forEach((entry, idx) => {
-      const m = /slide(\d+)\.xml$/i.exec(entry.name);
-      const slideNum = m ? parseInt(m[1], 10) : idx + 1;
-      const nonTableXml = entry.xml.replace(/<a:tbl\b[\s\S]*?<\/a:tbl>/g, "");
-      const texts = extractDrawingMlText(nonTableXml);
-      if (texts.length > 0) {
-        slideTitles.push(texts[0].slice(0, 140));
+      const fileSlideIdx = entry.fileSlideIdx;
+      const slideNum = idx + 1;
+      for (const h of entry.headings) {
+        slideTitles.push(h);
       }
-      const tableRows = [];
-      const rowMatches = entry.xml.match(/<a:tr\b[\s\S]*?<\/a:tr>/g) || [];
-      for (const rowXml of rowMatches) {
-        const cellMatches = rowXml.match(/<a:tc\b[\s\S]*?<\/a:tc>/g) || [];
-        const rowCells = cellMatches
-          .map((cXml) => extractDrawingMlText(cXml).join(" ").trim())
-          .filter(Boolean);
-        if (rowCells.length > 0) {
-          tableRows.push(rowCells.join(" | "));
-        }
+
+      const chartTitles = [];
+      for (const cPath of slideChartTargets.get(fileSlideIdx) || []) {
+        const ct = chartsByPath.get(cPath);
+        if (ct) chartTitles.push(ct);
       }
-      const noteText = notesByIndex.get(slideNum);
+
+      const noteTarget = slideNoteTarget.get(fileSlideIdx);
+      const noteText = (noteTarget && notesByPath.get(noteTarget)) || notesByIndex.get(fileSlideIdx) || "";
       if (noteText) notesIncluded = true;
-      const parts = [`[Slide ${slideNum}]`, ...texts, ...tableRows];
+
+      const slideTextOnly = [...entry.texts, ...entry.tableRowsText, ...chartTitles].join("\n").trim();
+      const parts = [`[Slide ${slideNum}]`, ...entry.texts, ...entry.tableRowsText, ...chartTitles];
       if (noteText) parts.push(`[Speaker Notes]: ${noteText}`);
-      if (texts.length > 0 || tableRows.length > 0 || noteText) {
+      if (entry.texts.length > 0 || entry.tableRowsText.length > 0 || chartTitles.length > 0 || noteText) {
         slideSections.push(parts.join("\n"));
       }
+
+      structuredSlides.push({
+        slideNumber: slideNum,
+        text: slideTextOnly,
+        visualDescription: entry.visualDescription,
+        speakerNotes: noteText,
+        extractionConfidence: slideTextOnly.length >= 35 ? 0.92 : slideTextOnly || entry.visualDescription ? 0.7 : 0.25,
+        hasDiagrams: Boolean(entry.visualDescription),
+        headings: entry.headings,
+        tables: entry.tables,
+        imageCount: entry.imageCount,
+        chartCount: entry.chartCount,
+      });
     });
 
     const extractedText = slideSections.join("\n\n").slice(0, 50000);
@@ -213,6 +390,8 @@ function extractPptxBuffer(buffer) {
       pageCount: slideEntries.length,
       charCount: extractedText.length,
       slideTitles: slideTitles.slice(0, 25),
+      slides: structuredSlides,
+      structuredMetadata: true,
       extractedText,
       extractedPreview: extractedText.slice(0, 1200),
       notesIncluded,
@@ -346,38 +525,120 @@ async function tryPdfOcrFallback(buffer) {
   }
 }
 
+function normalizePdfNameEscapes(text = "") {
+  if (!text || !text.includes("#")) return text;
+  return String(text).replace(/#([0-9A-Fa-f]{2})/g, (_, hex) =>
+    String.fromCharCode(parseInt(hex, 16))
+  );
+}
+
+function extractPdfStreamDictNormalized(buffer, streamIdx) {
+  const floor = Math.max(0, streamIdx - 32768);
+  const prevEnd = buffer.lastIndexOf("endstream", Math.max(0, streamIdx - 1), "latin1");
+  const searchFrom = Math.max(floor, prevEnd !== -1 ? prevEnd + 9 : floor);
+  const prevObj = buffer.lastIndexOf("obj", Math.max(0, streamIdx - 1), "latin1");
+  const dictStart = prevObj !== -1 && prevObj >= searchFrom ? prevObj : searchFrom;
+  return normalizePdfNameEscapes(buffer.subarray(dictStart, streamIdx).toString("latin1"));
+}
+
+function scanPdfMetadata(buffer) {
+  const CHUNK_SIZE = 256 * 1024;
+  const OVERLAP = 256;
+  const len = buffer.length;
+  let hasEncrypt = false;
+  let estimatedPages = 0;
+  let hasObjectStreams = false;
+  let hasImageStreams = false;
+  let hasComplexEncoding = false;
+
+  for (let pos = 0; pos < len; pos += CHUNK_SIZE) {
+    const end = Math.min(len, pos + CHUNK_SIZE + OVERLAP);
+    const windowStr = buffer.subarray(pos, end).toString("latin1");
+    const limitOffset = pos + CHUNK_SIZE >= len ? windowStr.length : CHUNK_SIZE;
+
+    const pageRe = /\/Type\s*\/Page\b(?!s)/g;
+    let m;
+    while ((m = pageRe.exec(windowStr)) !== null) {
+      if (m.index < limitOffset) estimatedPages += 1;
+    }
+
+    if (!hasEncrypt && /\/Encrypt\b/.test(normalizePdfNameEscapes(windowStr))) hasEncrypt = true;
+    if (!hasObjectStreams && /\/ObjStm\b/.test(windowStr)) hasObjectStreams = true;
+    if (!hasImageStreams && /\/Subtype\s*\/Image\b/.test(windowStr)) hasImageStreams = true;
+    if (
+      !hasComplexEncoding &&
+      /\/ToUnicode\b|\/CIDFont|\/Subtype\s*\/Type0\b|<[0-9A-Fa-f]{4,}>\s*Tj/.test(windowStr)
+    ) {
+      hasComplexEncoding = true;
+    }
+  }
+
+  return {
+    hasEncrypt,
+    estimatedPages: estimatedPages || 1,
+    hasObjectStreams,
+    hasImageStreams,
+    hasComplexEncoding,
+  };
+}
+
+function buildFailedPdfResult(errors, warnings = []) {
+  return {
+    status: "failed",
+    extractorSource: "node_basic_pdf",
+    pageCount: 0,
+    charCount: 0,
+    slideTitles: [],
+    extractedText: "",
+    extractedPreview: "",
+    notesIncluded: false,
+    ocrRequired: false,
+    ocrAttempted: false,
+    warnings,
+    errors,
+    processedAt: new Date(),
+  };
+}
+
+function isZlibLimitError(err) {
+  const msg = String(err && err.message ? err.message : err);
+  return (
+    (err && err.code === "ERR_BUFFER_TOO_LARGE") ||
+    /buffer length|output length|maxOutputLength|too large|decompression|bomb|ratio/i.test(msg)
+  );
+}
+
 async function extractPdfBuffer(buffer) {
   const warnings = [];
   const errors = [];
-  const rawLatin = buffer.toString("latin1");
+
+  if (!buffer || buffer.length === 0) {
+    return buildFailedPdfResult(["Uploaded PDF file is empty (0 bytes)."], [
+      "Original PDF preserved for manual review.",
+    ]);
+  }
+
+  const MAX_PDF_STREAM_BYTES = 10 * 1024 * 1024;
+  const MAX_PDF_TOTAL_BYTES = 25 * 1024 * 1024;
+  const MAX_PDF_COMPRESSION_RATIO = 100;
+
+  const meta = scanPdfMetadata(buffer);
 
   // Detect encrypted/password-protected PDF cleanly
-  if (/\/Encrypt\b/.test(rawLatin)) {
+  if (meta.hasEncrypt) {
     warnings.push(
       "PDF appears password-protected or encrypted; automated text extraction was skipped. Original PDF preserved for judge review."
     );
-    return {
-      status: "failed",
-      pageCount: 0,
-      charCount: 0,
-      slideTitles: [],
-      extractedText: "",
-      extractedPreview: "",
-      notesIncluded: false,
-      ocrRequired: false,
-      ocrAttempted: false,
-      warnings,
-      errors: ["Encrypted or password-protected PDF"],
-      processedAt: new Date(),
-    };
+    return buildFailedPdfResult(["Encrypted or password-protected PDF"], warnings);
   }
 
-  // Estimate page count from /Type /Page tokens
-  const pageTokens = rawLatin.match(/\/Type\s*\/Page\b(?!s)/g) || [];
-  let estimatedPages = pageTokens.length || 1;
+  let estimatedPages = meta.estimatedPages;
+  const { hasObjectStreams, hasImageStreams, hasComplexEncoding } = meta;
 
   const extractedPages = [];
-  // Scan PDF streams and decompress FlateDecode where present
+  let pagesWithText = 0;
+  let totalDecompressed = 0;
+  // Scan PDF streams and decompress FlateDecode with strict per-stream, cumulative, and ratio limits
   let cursor = 0;
   let streamIndex = 0;
   while (cursor < buffer.length) {
@@ -396,31 +657,120 @@ async function extractPdfBuffer(buffer) {
     const endIdx = buffer.indexOf("endstream", dataStart, "latin1");
     if (endIdx === -1) break;
 
-    const dictWindow = buffer
-      .subarray(Math.max(0, streamIdx - 250), streamIdx)
-      .toString("latin1");
+    const dictWindow = extractPdfStreamDictNormalized(buffer, streamIdx);
     const streamBytes = buffer.subarray(dataStart, endIdx);
 
+    const remainingTotal = MAX_PDF_TOTAL_BYTES - totalDecompressed;
+    if (remainingTotal <= 0) {
+      return buildFailedPdfResult(
+        ["PDF exceeds cumulative stream decompression limit (25 MB; potential decompression bomb)."],
+        ["Original PDF rejected due to unsafe decompression volume."]
+      );
+    }
+    const streamCap = Math.min(MAX_PDF_STREAM_BYTES, remainingTotal);
+
+    const isDeclaredFlate =
+      /\/FlateDecode\b/.test(dictWindow) ||
+      /\/ObjStm\b/.test(dictWindow) ||
+      /\/Filter\s*(?:\[[^\]]*)?\d+\s+\d+\s+R/.test(dictWindow);
+    const hasZlibHdr =
+      streamBytes.length >= 2 &&
+      (streamBytes[0] & 0x0f) === 8 &&
+      streamBytes[0] >> 4 <= 7 &&
+      (((streamBytes[0] << 8) + streamBytes[1]) % 31 === 0) &&
+      !/\/(DCTDecode|JPXDecode)\b/.test(dictWindow);
+
     let decodedText = "";
-    if (/\/FlateDecode\b/.test(dictWindow)) {
+    if (isDeclaredFlate || hasZlibHdr) {
+      let inflated = null;
+      let bombErr = null;
       try {
-        decodedText = zlib.inflateSync(streamBytes).toString("latin1");
-      } catch (_) {
-        try {
-          decodedText = zlib.inflateRawSync(streamBytes).toString("latin1");
-        } catch (_) {}
+        inflated = zlib.inflateSync(streamBytes, { maxOutputLength: streamCap });
+      } catch (err1) {
+        if (isZlibLimitError(err1)) {
+          bombErr = new Error(
+            "PDF stream exceeds per-stream or cumulative decompression limit (10 MB/25 MB; potential decompression bomb)."
+          );
+        } else if (isDeclaredFlate) {
+          try {
+            inflated = zlib.inflateRawSync(streamBytes, { maxOutputLength: streamCap });
+          } catch (err2) {
+            if (isZlibLimitError(err2)) {
+              bombErr = new Error(
+                "PDF stream exceeds per-stream or cumulative decompression limit (10 MB/25 MB; potential decompression bomb)."
+              );
+            }
+          }
+        }
       }
-    } else if (!/\/Image\b/.test(dictWindow)) {
-      decodedText = streamBytes.toString("latin1");
+
+      if (bombErr) {
+        return buildFailedPdfResult(
+          [bombErr.message],
+          ["Original PDF rejected due to unsafe stream decompression."]
+        );
+      }
+
+      if (inflated) {
+        if (
+          inflated.length > 256 * 1024 &&
+          inflated.length / Math.max(1, streamBytes.length) > MAX_PDF_COMPRESSION_RATIO
+        ) {
+          inflated = null;
+          return buildFailedPdfResult(
+            ["PDF stream exceeds safe compression ratio (>100x; potential decompression bomb)."],
+            ["Original PDF rejected due to unsafe stream compression ratio."]
+          );
+        }
+        if (totalDecompressed + inflated.length > MAX_PDF_TOTAL_BYTES) {
+          inflated = null;
+          return buildFailedPdfResult(
+            ["PDF exceeds cumulative stream decompression limit (25 MB; potential decompression bomb)."],
+            ["Original PDF rejected due to unsafe cumulative decompression."]
+          );
+        }
+        totalDecompressed += inflated.length;
+        if (
+          totalDecompressed > 4 * 1024 * 1024 &&
+          totalDecompressed / Math.max(1, buffer.length) > MAX_PDF_COMPRESSION_RATIO
+        ) {
+          inflated = null;
+          return buildFailedPdfResult(
+            ["PDF exceeds cumulative compression ratio limit (>100x; potential decompression bomb)."],
+            ["Original PDF rejected due to unsafe cumulative compression ratio."]
+          );
+        }
+        if (!/\/Image\b/.test(dictWindow) && pagesWithText < 50) {
+          decodedText = inflated.toString("latin1");
+        }
+        inflated = null;
+      } else {
+        totalDecompressed += streamBytes.length;
+      }
+    } else {
+      if (totalDecompressed + streamBytes.length > MAX_PDF_TOTAL_BYTES) {
+        return buildFailedPdfResult(
+          ["PDF exceeds cumulative stream size limit (25 MB)."],
+          ["Original PDF rejected due to excessive stream size."]
+        );
+      }
+      totalDecompressed += streamBytes.length;
+      if (!/\/Image\b/.test(dictWindow) && pagesWithText < 50) {
+        decodedText = streamBytes.subarray(0, streamCap).toString("latin1");
+      }
     }
 
     if (decodedText && (decodedText.includes("BT") || decodedText.includes("Tj") || decodedText.includes("TJ"))) {
       const segs = extractTextOperatorsFromPdfContent(decodedText);
       if (segs.length > 0) {
         streamIndex += 1;
-        extractedPages.push(`[Page ${streamIndex}]\n${segs.join(" ")}`);
+        pagesWithText += 1;
+        if (extractedPages.join("\n\n").length < 50000) {
+          extractedPages.push(`[Page ${streamIndex}]\n${segs.join(" ")}`);
+        }
       }
     }
+    decodedText = "";
 
     cursor = endIdx + 9;
   }
@@ -428,37 +778,54 @@ async function extractPdfBuffer(buffer) {
   let fullText = extractedPages.join("\n\n").slice(0, 50000);
   let ocrRequired = fullText.trim().length < 25;
   let ocrAttempted = false;
+  let ocrSucceeded = false;
 
-  if (ocrRequired) {
+  if (ocrRequired || pagesWithText < estimatedPages || hasObjectStreams || hasComplexEncoding) {
     const ocrResult = await tryPdfOcrFallback(buffer);
     ocrAttempted = ocrResult.attempted;
     if (ocrResult.text && ocrResult.text.trim().length > fullText.trim().length) {
       fullText = ocrResult.text.slice(0, 50000);
       if (ocrResult.pageCount > 0) estimatedPages = ocrResult.pageCount;
       ocrRequired = false;
-    } else if (!ocrResult.available) {
+      ocrSucceeded = true;
+    } else if (!ocrResult.available && ocrRequired) {
       warnings.push(
         "This PDF appears scanned or contains minimal selectable text, and server OCR tools are not available. Original PDF has been preserved for judges and will not be auto-rejected."
       );
     }
   }
 
+  const isPartialPdf =
+    !ocrSucceeded &&
+    (pagesWithText < estimatedPages ||
+      hasObjectStreams ||
+      hasComplexEncoding ||
+      (hasImageStreams && fullText.trim().length < Math.max(200, estimatedPages * 80)) ||
+      (estimatedPages > 1 && fullText.trim().length < estimatedPages * 80));
+
+  if (isPartialPdf && fullText.trim().length > 25) {
+    warnings.push(
+      "Basic server PDF scan captured partial text or complex streams; deep Python pypdf/OCR extraction is required during evaluation."
+    );
+  }
+
   const status =
-    fullText.trim().length > 25
+    fullText.trim().length > 25 && !isPartialPdf
       ? "completed"
-      : ocrRequired
+      : ocrRequired && !fullText.trim()
       ? "unsupported_ocr"
       : "partial";
 
   return {
     status,
+    extractorSource: "node_basic_pdf",
     pageCount: Math.max(estimatedPages, extractedPages.length || 1),
     charCount: fullText.length,
     slideTitles: [],
     extractedText: fullText,
     extractedPreview: fullText.slice(0, 1200),
     notesIncluded: false,
-    ocrRequired,
+    ocrRequired: Boolean(ocrRequired || isPartialPdf),
     ocrAttempted,
     warnings,
     errors,
@@ -489,19 +856,24 @@ function enrichStructuredExtraction(result) {
     }
   }
 
-  const slides = [];
-  const chunks = txt.split(/(?=\[(?:Slide|Page)\s+\d+\])/g).map((s) => s.trim()).filter(Boolean);
-  for (let i = 0; i < chunks.length; i++) {
-    const ch = chunks[i];
-    const m = /^\[(?:Slide|Page)\s+(\d+)\]\s*([\s\S]*)$/.exec(ch);
-    const num = m ? parseInt(m[1], 10) : i + 1;
-    const body = m ? m[2].trim() : ch;
-    slides.push({
-      slideNumber: num,
-      text: body,
-      visualDescription: "",
-      extractionConfidence: body.length >= 30 ? 0.9 : 0.6,
-    });
+  let slides = Array.isArray(result.slides) && result.slides.length > 0 ? result.slides : [];
+  if (slides.length === 0) {
+    const chunks = txt.split(/(?=\[(?:Slide|Page)\s+\d+\])/g).map((s) => s.trim()).filter(Boolean);
+    for (let i = 0; i < chunks.length; i++) {
+      const ch = chunks[i];
+      const m = /^\[(?:Slide|Page)\s+(\d+)\]\s*([\s\S]*)$/.exec(ch);
+      if (!m && chunks.some((c) => /^\[(?:Slide|Page)\s+\d+\]/.test(c))) {
+        continue;
+      }
+      const num = m ? parseInt(m[1], 10) : i + 1;
+      const body = m ? m[2].trim() : ch;
+      slides.push({
+        slideNumber: num,
+        text: body,
+        visualDescription: "",
+        extractionConfidence: body.length >= 30 ? 0.9 : 0.6,
+      });
+    }
   }
 
   return {

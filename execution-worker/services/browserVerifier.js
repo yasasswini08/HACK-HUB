@@ -55,10 +55,32 @@ async function captureBrowserEvidence(targetUrl, options = {}) {
       });
       const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
       const page = await context.newPage();
+      const allowedOrigin = (() => {
+        try { return new URL(targetUrl).origin; } catch { return ""; }
+      })();
+
+      // SSRF protection: restrict page requests strictly to the target local sandbox origin
+      await page.route("**/*", (route) => {
+        const reqUrl = route.request().url();
+        if (reqUrl.startsWith("data:") || reqUrl.startsWith("blob:")) return route.continue();
+        try {
+          if (allowedOrigin && new URL(reqUrl).origin === allowedOrigin) return route.continue();
+        } catch (_) {}
+        return route.abort("blockedbyclient");
+      });
 
       page.on("console", (msg) => {
         if (msg.type() === "error") {
           consoleErrors.push(msg.text());
+        }
+      });
+      page.on("pageerror", (err) => {
+        consoleErrors.push(`pageerror: ${err.message}`);
+      });
+      page.on("requestfailed", (req) => {
+        const reason = req.failure()?.errorText || "failed";
+        if (reason !== "net::ERR_BLOCKED_BY_CLIENT") {
+          consoleErrors.push(`requestfailed: ${req.url()} (${reason})`);
         }
       });
 

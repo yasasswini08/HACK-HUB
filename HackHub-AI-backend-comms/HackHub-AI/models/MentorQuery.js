@@ -16,6 +16,17 @@ const mentorQuerySchema = new mongoose.Schema(
       required: true,
       index: true,
     },
+    reviewRound: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "ReviewRound",
+      default: null,
+      index: true,
+    },
+    roundNumber: {
+      type: Number,
+      default: 1,
+      index: true,
+    },
     team: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "Team",

@@ -4,7 +4,7 @@ const { advanceTeams, getAdvancementStatus } = require("../controllers/advanceme
 const { protect } = require("../middleware/authMiddleware");
 const { authorize } = require("../middleware/roleMiddleware");
 
-router.post("/:hackathonId/advance", protect, authorize("organizer"), advanceTeams);
-router.get("/:hackathonId/status", protect, authorize("organizer", "judge"), getAdvancementStatus);
+router.post("/:hackathonId/advance", protect, authorize("organizer", "admin"), advanceTeams);
+router.get("/:hackathonId/status", protect, authorize("organizer", "judge", "admin"), getAdvancementStatus);
 
 module.exports = router;

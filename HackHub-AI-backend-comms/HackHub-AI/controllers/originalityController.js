@@ -8,7 +8,8 @@ const screenSubmission = async (req, res) => {
   try {
     const report = await originalityService.screenSubmission(
       req.params.hackathonId,
-      req.params.teamId
+      req.params.teamId,
+      req.user
     );
     res.json({
       success: true,
@@ -28,7 +29,8 @@ const screenSubmission = async (req, res) => {
 const screenAllSubmissions = async (req, res) => {
   try {
     const results = await originalityService.screenAllSubmissions(
-      req.params.hackathonId
+      req.params.hackathonId,
+      req.user
     );
     res.json({
       success: true,
@@ -49,7 +51,8 @@ const getReport = async (req, res) => {
   try {
     const report = await originalityService.getOriginalityReport(
       req.params.hackathonId,
-      req.params.teamId
+      req.params.teamId,
+      req.user
     );
     if (!report) {
       return res.status(404).json({
@@ -71,7 +74,8 @@ const getReport = async (req, res) => {
 const getAllReports = async (req, res) => {
   try {
     const reports = await originalityService.getAllOriginalityReports(
-      req.params.hackathonId
+      req.params.hackathonId,
+      req.user
     );
     res.json({
       success: true,
@@ -96,7 +100,7 @@ const updateDecision = async (req, res) => {
       req.params.teamId,
       decision,
       notes,
-      req.user.id
+      req.user
     );
     res.json({
       success: true,

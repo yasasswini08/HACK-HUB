@@ -4,6 +4,11 @@ Exposes the new multi-agent evaluation endpoint while preserving the
 existing autonomous_eval route for backward compatibility.
 """
 from fastapi import APIRouter, HTTPException, Depends
+from app.core.extraction_guard import (
+    strip_binary_keys,
+    take_submission_snapshot,
+    validate_submission_payload_limits,
+)
 from app.schemas.multi_agent import (
     MultiAgentEvaluationRequest,
     ConsolidatedReport,
@@ -27,14 +32,21 @@ async def run_multi_agent_evaluation(request: MultiAgentEvaluationRequest):
     Returns a ConsolidatedReport with per-agent sections,
     shared originality findings, and aggregate scores.
     """
+    validate_submission_payload_limits(request.submission)
+    sub_snapshot = take_submission_snapshot(request.submission, strip_source=True)
+    scoped_req = request.model_copy(update={"submission": sub_snapshot})
     try:
-        report = await multi_agent_orchestrator.evaluate(request)
+        report = await multi_agent_orchestrator.evaluate(scoped_req)
         return report
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(
             status_code=500,
             detail=f"Multi-agent evaluation failed: {str(e)}"
         )
+    finally:
+        strip_binary_keys(sub_snapshot)
 
 
 @router.post("/verify-fixtures", dependencies=[Depends(verify_internal_token)])

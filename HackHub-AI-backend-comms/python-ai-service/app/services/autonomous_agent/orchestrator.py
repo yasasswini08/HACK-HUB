@@ -13,6 +13,8 @@ from app.schemas.autonomous_eval import (
     RequirementVerificationStatus,
     Finding,
     FindingSeverity,
+    BuildAndExecutionReport,
+    AlgorithmAndModelReport,
     OriginalitySummary,
 )
 from app.schemas.evidence import EvidenceItem, EvidenceType
@@ -45,6 +47,61 @@ class AutonomousEvaluationOrchestrator:
             hasher.update(f.get("path", "").encode("utf-8"))
             hasher.update(f.get("content", "")[:2000].encode("utf-8"))
         source_hash = f"sha256:{hasher.hexdigest()[:16]}"
+
+        # Fail-closed gate: never score pitch text when supplied PDF is encrypted or extraction failed
+        from app.core.extraction_guard import check_blocked_presentation_extraction
+
+        blocked = check_blocked_presentation_extraction(sub_data)
+        if blocked is not None:
+            status_label, reason = blocked
+            msg = f"Not Assessed — {reason}"
+            return AutonomousEvaluationReport(
+                jobId=job_id,
+                status=JobStatus.FAILED,
+                evaluationTarget=EvaluationTarget(
+                    hackathonId=request.hackathonId,
+                    teamId=request.teamId,
+                    submissionId=request.submissionId or sub_data.get("_id", ""),
+                    problemStatementId=request.problemStatement.get("_id", "") if request.problemStatement else "",
+                    problemStatementTitle=request.problemStatement.get("title", "Hackathon Challenge") if request.problemStatement else "General Challenge",
+                    problemStatementVersion=request.problemStatement.get("version", 1) if request.problemStatement else 1,
+                    repositoryUrl=sub_data.get("githubLink", ""),
+                    commitSha=request.targetCommitSha or sub_data.get("commitSha", "HEAD"),
+                    submittedAt=sub_data.get("submittedAt", datetime.now(timezone.utc).isoformat()),
+                    sourceArchiveHash=source_hash,
+                    environment="HackHub Autonomous Sandbox v1.0 (Resource-Bounded)",
+                ),
+                executiveSummary=ExecutiveSummary(
+                    projectObjective="Document extraction blocked before evaluation",
+                    verifiedCapabilities=[],
+                    majorGaps=[msg],
+                    unverifiedClaims=[],
+                    overallLimitations=[msg],
+                ),
+                buildAndExecution=BuildAndExecutionReport(overallStatus="NOT_RUN"),
+                algorithmAndModel=AlgorithmAndModelReport(),
+                originality=OriginalitySummary(),
+                findings=[
+                    Finding(
+                        id="EXT-001",
+                        severity=FindingSeverity.HIGH,
+                        title=f"Document extraction blocked ({status_label})",
+                        description=msg,
+                        supportingEvidence=f"extraction_status={status_label}",
+                        impact="Evaluation halted; pitch text cannot substitute for unreadable or encrypted document.",
+                        recommendedReview="Re-upload an unencrypted, readable PDF/PPTX presentation.",
+                    )
+                ],
+                criteriaScores=[],
+                totalScore=0.0,
+                maxTotalScore=100.0,
+                percentage=0.0,
+                recommendation="needs_manual_review",
+                overallConfidence=0.0,
+                executionTimeMs=max(1, int((time.time() - t0) * 1000)),
+                limitations=[msg],
+                timestamp=datetime.now(timezone.utc).isoformat(),
+            )
         
         target = EvaluationTarget(
             hackathonId=request.hackathonId,

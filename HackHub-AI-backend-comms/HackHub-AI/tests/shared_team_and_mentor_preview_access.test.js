@@ -205,16 +205,28 @@ function buildPptxDeck(titleText, subtitleText, secondSlideText = "Architecture 
 }
 
 function makeMockRes() {
+  const { Writable } = require("stream");
   const headers = {};
-  return {
-    statusCode: 200,
-    headers,
-    body: null,
-    setHeader(k, v) { headers[k.toLowerCase()] = v; },
-    status(c) { this.statusCode = c; return this; },
-    json(payload) { this.body = payload; return this; },
-    send(payload) { this.body = payload; return this; },
-  };
+  const chunks = [];
+  const res = new Writable({
+    write(chunk, _enc, cb) {
+      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+      cb();
+    },
+  });
+  res.statusCode = 200;
+  res.headers = headers;
+  res.body = null;
+  res.setHeader = (k, v) => { headers[k.toLowerCase()] = v; };
+  res.status = (c) => { res.statusCode = c; return res; };
+  res.json = (payload) => { res.body = payload; return res; };
+  res.send = (payload) => { res.body = payload; return res; };
+  res.on("finish", () => {
+    if (res.body === null && chunks.length > 0) {
+      res.body = Buffer.concat(chunks);
+    }
+  });
+  return res;
 }
 
 let passed = 0;
@@ -653,6 +665,7 @@ async function main() {
     stub(OriginalityPreCheck, "findOne", () => makeChain(() => null));
     stub(OriginalityReport, "findOne", () => makeChain(() => null));
     stub(AIReport, "findOne", () => makeChain(() => null));
+    stub(AIReport, "find", () => makeChain(() => []));
     stub(Submission, "exists", async (q) => {
       const fid = q?.$or?.map((c) => Object.values(c)[0]).find(Boolean);
       const found = fid ? store.submissions.some((s) => JSON.stringify(s).includes(fid)) : false;

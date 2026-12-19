@@ -1,4 +1,5 @@
 import os
+import re
 import sys
 import time
 import shutil
@@ -12,9 +13,13 @@ RESTRICTED_ENV_VARS = [
     "RAZORPAY_KEY_ID", "RAZORPAY_KEY_SECRET",
     "JWT_SECRET", "GITHUB_TOKEN",
     "GEMINI_API_KEY", "OPENAI_API_KEY", "GROQ_API_KEY", "ANTHROPIC_API_KEY",
+    "GROK_API_KEY", "XAI_API_KEY", "SERVICE_API_KEY",
     "MONGO_URI", "MONGODB_URI", "DATABASE_URL",
     "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"
 ]
+
+SAFE_HOST_ENV_KEYS = ("PATH", "LANG", "LC_ALL", "TERM", "SYSTEMROOT", "WINDIR", "TMPDIR", "TEMP", "TMP")
+_SECRET_KEY_PATTERN = re.compile(r"(SECRET|KEY|TOKEN|PASSWORD|PASSWD|AUTH|URI|DSN|CREDENTIAL)", re.IGNORECASE)
 
 class SandboxRunner:
     """
@@ -62,8 +67,21 @@ class SandboxRunner:
             )
 
         container_available = self.is_container_runtime_available()
-        strict_container_mode = force_container_required or os.environ.get("HACKHUB_STRICT_CONTAINER_REQUIRED", "false").lower() in ("true", "1", "yes")
-        allow_host_fallback = os.environ.get("HACKHUB_ALLOW_HOST_SANDBOX", "true").lower() in ("true", "1", "yes")
+        is_prod_runtime = (
+            os.environ.get("ENVIRONMENT", "").lower() == "production"
+            or os.environ.get("NODE_ENV", "").lower() == "production"
+            or os.environ.get("RENDER", "").lower() == "true"
+        )
+        strict_container_mode = (
+            is_prod_runtime
+            or force_container_required
+            or os.environ.get("HACKHUB_STRICT_CONTAINER_REQUIRED", "true").lower() in ("true", "1", "yes")
+        )
+        allow_host_fallback = (
+            not is_prod_runtime
+            and not strict_container_mode
+            and os.environ.get("HACKHUB_ALLOW_HOST_SANDBOX", "false").lower() in ("true", "1", "yes")
+        )
 
         # When strict container mode is required and Docker is not available, fail safely
         if strict_container_mode and not container_available:
@@ -145,8 +163,8 @@ class SandboxRunner:
                     commands_executed, limitations,
                 )
 
-            # Prepare sanitized environment (host fallback path)
-            safe_env = {k: v for k, v in os.environ.items() if k not in RESTRICTED_ENV_VARS}
+            # Prepare strict allowlist environment (host fallback path)
+            safe_env = {k: os.environ[k] for k in SAFE_HOST_ENV_KEYS if k in os.environ}
             safe_env["PYTHONPATH"] = real_temp_dir
             safe_env["PYTHONDONTWRITEBYTECODE"] = "1"
             safe_env["CI"] = "true"
@@ -471,7 +489,11 @@ class SandboxRunner:
         if not text:
             return ""
         sanitized = text
-        for secret_name in RESTRICTED_ENV_VARS:
+        secret_keys = set(RESTRICTED_ENV_VARS)
+        for env_key in os.environ.keys():
+            if _SECRET_KEY_PATTERN.search(env_key):
+                secret_keys.add(env_key)
+        for secret_name in secret_keys:
             val = os.environ.get(secret_name)
             if val and len(val) > 4:
                 sanitized = sanitized.replace(val, "[REDACTED_SECRET]")

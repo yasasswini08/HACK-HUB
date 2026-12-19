@@ -63,6 +63,25 @@ async function main() {
   const fakeSubmissionId = new mongoose.Types.ObjectId();
   const fakeRoundId = new mongoose.Types.ObjectId();
 
+  const makeQuery = (val) => {
+    const q = {
+      populate() { return q; },
+      select() { return q; },
+      sort() { return q; },
+      limit() { return q; },
+      lean() { return Promise.resolve(val); },
+      then(res, rej) { return Promise.resolve(val).then(res, rej); },
+      catch(rej) { return Promise.resolve(val).catch(rej); },
+    };
+    return q;
+  };
+
+  // Safe default stubs for non-target Mongoose queries used by COI & reaping helpers
+  JudgeAssignment.findOne = () => makeQuery(null);
+  JudgeAssignment.exists = async () => false;
+  ExecutionJob.updateMany = async () => ({});
+  ExecutionJob.findOneAndUpdate = undefined;
+
   // Test 1: ExecutionJob Schema Definition
   await runTest("Test 1: ExecutionJob schema defines correct enum states and default fields", async () => {
     const job = new ExecutionJob({
@@ -86,12 +105,13 @@ async function main() {
 
   // Test 2: Access Control - Non-assigned judge rejected
   await runTest("Test 2: verifyJudgeExecutionAccess rejects judges not assigned to hackathon", async () => {
-    Hackathon.findById = async () => ({
+    Hackathon.findById = () => makeQuery({
       _id: fakeHackathonId,
       assignedJudges: [fakeJudgeId],
       organizer: fakeOrganizerId,
     });
-    JudgeAssignment.findOne = async () => null;
+    JudgeAssignment.findOne = () => makeQuery(null);
+    JudgeAssignment.exists = async () => false;
 
     let thrown = null;
     try {
@@ -107,11 +127,13 @@ async function main() {
 
   // Test 3: Access Control - Assigned judge permitted
   await runTest("Test 3: verifyJudgeExecutionAccess permits assigned judge", async () => {
-    Hackathon.findById = async () => ({
+    Hackathon.findById = () => makeQuery({
       _id: fakeHackathonId,
       assignedJudges: [fakeJudgeId],
       organizer: fakeOrganizerId,
     });
+    JudgeAssignment.findOne = () => makeQuery(null);
+    JudgeAssignment.exists = async () => false;
 
     const res = await verifyJudgeExecutionAccess(fakeHackathonId, fakeTeamId, fakeJudgeId, "judge");
     assert.ok(res);
@@ -120,7 +142,7 @@ async function main() {
 
   // Test 4: Access Control - Organizer permitted
   await runTest("Test 4: verifyJudgeExecutionAccess permits hackathon organizer", async () => {
-    Hackathon.findById = async () => ({
+    Hackathon.findById = () => makeQuery({
       _id: fakeHackathonId,
       assignedJudges: [],
       organizer: fakeOrganizerId,
@@ -133,23 +155,23 @@ async function main() {
 
   // Test 5: Reject submission with no source
   await runTest("Test 5: startExecution rejects submissions missing GitHub URL or files", async () => {
-    Hackathon.findById = async () => ({
+    Hackathon.findById = () => makeQuery({
       _id: fakeHackathonId,
       assignedJudges: [fakeJudgeId],
       organizer: fakeOrganizerId,
     });
-    Submission.findById = () => ({
-      populate: () => ({
-        _id: fakeSubmissionId,
-        hackathon: fakeHackathonId,
-        team: { _id: fakeTeamId, teamNumber: 1 },
-        githubLink: "",
-        demoLink: "",
-        roundSubmissions: [],
-      }),
+    JudgeAssignment.findOne = () => makeQuery(null);
+    JudgeAssignment.exists = async () => false;
+    Submission.findById = () => makeQuery({
+      _id: fakeSubmissionId,
+      hackathon: fakeHackathonId,
+      team: { _id: fakeTeamId, teamNumber: 1, hackathon: fakeHackathonId },
+      githubLink: "",
+      demoLink: "",
+      roundSubmissions: [],
     });
-    ExecutionJob.findOne = async () => null;
-    ReviewRound.findOne = async () => ({ _id: fakeRoundId, roundNumber: 2 });
+    ExecutionJob.findOne = () => makeQuery(null);
+    ReviewRound.findOne = () => makeQuery({ _id: fakeRoundId, roundNumber: 2 });
 
     let thrown = null;
     try {
@@ -165,20 +187,22 @@ async function main() {
 
   // Test 6: Concurrency Control - Block duplicate execution
   await runTest("Test 6: startExecution blocks duplicate concurrent execution for same submission", async () => {
-    Hackathon.findById = async () => ({
+    Hackathon.findById = () => makeQuery({
       _id: fakeHackathonId,
       assignedJudges: [fakeJudgeId],
       organizer: fakeOrganizerId,
     });
-    Submission.findById = () => ({
-      populate: () => ({
-        _id: fakeSubmissionId,
-        hackathon: fakeHackathonId,
-        team: { _id: fakeTeamId, teamNumber: 1 },
-        githubLink: "https://github.com/test/repo",
-      }),
+    JudgeAssignment.findOne = () => makeQuery(null);
+    JudgeAssignment.exists = async () => false;
+    Submission.findById = () => makeQuery({
+      _id: fakeSubmissionId,
+      hackathon: fakeHackathonId,
+      team: { _id: fakeTeamId, teamNumber: 1, hackathon: fakeHackathonId },
+      githubLink: "https://github.com/test/repo",
+      roundSubmissions: [],
     });
-    ExecutionJob.findOne = async () => ({
+    ReviewRound.findOne = () => makeQuery({ _id: fakeRoundId, roundNumber: 2 });
+    ExecutionJob.findOne = () => makeQuery({
       jobId: "exec_already_running",
       status: "BUILDING",
     });
@@ -197,11 +221,13 @@ async function main() {
 
   // Test 7: Cancellation
   await runTest("Test 7: cancelExecution transitions active job to CANCELLED", async () => {
-    Hackathon.findById = async () => ({
+    Hackathon.findById = () => makeQuery({
       _id: fakeHackathonId,
       assignedJudges: [fakeJudgeId],
       organizer: fakeOrganizerId,
     });
+    JudgeAssignment.findOne = () => makeQuery(null);
+    JudgeAssignment.exists = async () => false;
     const jobDoc = {
       _id: new mongoose.Types.ObjectId(),
       jobId: "job_to_cancel",
@@ -214,11 +240,7 @@ async function main() {
       save: async function () { return this; },
     };
 
-    ExecutionJob.findOne = () => ({
-      populate: () => ({
-        populate: () => jobDoc,
-      }),
-    });
+    ExecutionJob.findOne = () => makeQuery(jobDoc);
 
     const cancelled = await cancelExecution("job_to_cancel", { _id: fakeJudgeId, role: "judge" });
     assert.strictEqual(cancelled.status, "CANCELLED");
@@ -228,11 +250,13 @@ async function main() {
 
   // Test 8: Cancellation of terminal job rejected
   await runTest("Test 8: cancelExecution rejects jobs that are already in terminal state", async () => {
-    Hackathon.findById = async () => ({
+    Hackathon.findById = () => makeQuery({
       _id: fakeHackathonId,
       assignedJudges: [fakeJudgeId],
       organizer: fakeOrganizerId,
     });
+    JudgeAssignment.findOne = () => makeQuery(null);
+    JudgeAssignment.exists = async () => false;
     const completedJob = {
       jobId: "already_done",
       status: "COMPLETED",
@@ -240,11 +264,7 @@ async function main() {
       team: fakeTeamId,
     };
 
-    ExecutionJob.findOne = () => ({
-      populate: () => ({
-        populate: () => completedJob,
-      }),
-    });
+    ExecutionJob.findOne = () => makeQuery(completedJob);
 
     let thrown = null;
     try {
@@ -260,11 +280,13 @@ async function main() {
 
   // Test 9: Bounded & Paginated Log Retrieval
   await runTest("Test 9: getExecutionLogs respects pagination cursor and max limit bounds", async () => {
-    Hackathon.findById = async () => ({
+    Hackathon.findById = () => makeQuery({
       _id: fakeHackathonId,
       assignedJudges: [fakeJudgeId],
       organizer: fakeOrganizerId,
     });
+    JudgeAssignment.findOne = () => makeQuery(null);
+    JudgeAssignment.exists = async () => false;
     const fakeLogs = Array.from({ length: 50 }, (_, i) => ({
       timestamp: new Date(),
       stage: "RUNNING_TESTS",
@@ -282,11 +304,7 @@ async function main() {
       logs: fakeLogs,
     };
 
-    ExecutionJob.findOne = () => ({
-      populate: () => ({
-        populate: () => jobWithLogs,
-      }),
-    });
+    ExecutionJob.findOne = () => makeQuery(jobWithLogs);
 
     const res = await getExecutionLogs("job_logs_test", { _id: fakeJudgeId, role: "judge" }, { cursor: 10, limit: 15 });
     assert.strictEqual(res.logs.length, 15);
@@ -307,19 +325,24 @@ async function main() {
       sourceUrl: "https://github.com/hackhub/test",
       detectedRuntime: {},
       evidence: {},
+      logs: [],
       save: async function () {
         savedJob = this;
         return this;
       },
     };
 
-    ExecutionJob.findOne = () => ({
-      populate: () => mockJob,
-    });
-    Submission.findById = async () => ({
+    ExecutionJob.findOne = () => makeQuery(mockJob);
+    Submission.findById = () => makeQuery({
       title: "Sample App",
       description: "An app for hackathon.",
       techStack: ["React", "Express"],
+      roundSubmissions: [],
+    });
+    Hackathon.findById = () => makeQuery({
+      _id: fakeHackathonId,
+      title: "HackHub Test",
+      description: "Test hackathon",
     });
 
     const sampleWorkerReport = {

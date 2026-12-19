@@ -13,6 +13,7 @@
  */
 
 const mongoose = require("mongoose");
+const { connectSafeTestDB } = require("../utils/testDbGuard");
 const assert = require("assert");
 require("dotenv").config();
 
@@ -34,7 +35,7 @@ async function runComprehensiveTests() {
   console.log("  HACKHUB — COMPREHENSIVE PROBLEM ALLOCATION LIFECYCLE TEST      ");
   console.log("=================================================================\n");
 
-  await mongoose.connect(process.env.MONGODB_URI);
+  await connectSafeTestDB(mongoose, { purpose: "tests/comprehensive_problem_allocation_lifecycle.test.js" });
   console.log("Connected to MongoDB successfully.\n");
 
   let testOrgId, unauthOrgId, student1Id, student2Id, student3Id;

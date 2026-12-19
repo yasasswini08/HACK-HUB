@@ -20,5 +20,7 @@ async def evaluate_round2_submission(
     """
     try:
         return await round2_evaluation_service.evaluate(request)
+    except HTTPException:
+        raise
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Round 2 evaluation failed: {str(exc)}")

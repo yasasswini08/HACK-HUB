@@ -5,6 +5,7 @@
 
 const path = require("path");
 const mongoose = require("mongoose");
+const { connectSafeTestDB } = require("../utils/testDbGuard");
 const dotenv = require("dotenv");
 const jwt = require("jsonwebtoken");
 
@@ -79,7 +80,7 @@ async function runTestSuite() {
   console.log("🧪 STARTING COMPREHENSIVE MULTI-ROUND LIFECYCLE & QUALIFICATION TEST");
   console.log("========================================================================\n");
 
-  await mongoose.connect(process.env.MONGODB_URI);
+  await connectSafeTestDB(mongoose, { purpose: "scripts/verifyDynamicMultiRoundLifecycle.js" });
 
   // 1. Setup Test Users
   let organizer = await User.findOne({ role: "organizer" });

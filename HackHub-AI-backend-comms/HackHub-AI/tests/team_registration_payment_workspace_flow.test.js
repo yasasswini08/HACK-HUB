@@ -17,6 +17,7 @@
 
 require("dotenv").config({ path: require("path").resolve(__dirname, "../.env") });
 const mongoose = require("mongoose");
+const { connectSafeTestDB } = require("../utils/testDbGuard");
 const assert = require("assert");
 
 const Hackathon = require("../models/Hackathon");
@@ -80,7 +81,7 @@ async function runTests() {
     throw new Error("MONGO_URI not configured in .env");
   }
 
-  await mongoose.connect(mongoUri);
+  await connectSafeTestDB(mongoose, { purpose: "tests/team_registration_payment_workspace_flow.test.js" });
   console.log("Connected to MongoDB.");
 
   const testSuffix = `flow_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;

@@ -18,6 +18,7 @@
 
 require("dotenv").config({ path: require("path").resolve(__dirname, "../.env") });
 const mongoose = require("mongoose");
+const { connectSafeTestDB } = require("../utils/testDbGuard");
 const Hackathon = require("../models/Hackathon");
 const ReviewRound = require("../models/ReviewRound");
 const User = require("../models/User");
@@ -37,7 +38,7 @@ async function runVerification() {
   console.log("=======================================================\n");
 
   const mongoUri = process.env.MONGODB_URI || "mongodb://localhost:27017/hackhub";
-  await mongoose.connect(mongoUri);
+  await connectSafeTestDB(mongoose, { purpose: "scripts/verifyTeamLeaderSubmissions.js" });
   console.log(" Connected to MongoDB successfully.\n");
 
   let passed = 0;

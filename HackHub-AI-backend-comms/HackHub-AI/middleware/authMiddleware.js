@@ -79,7 +79,15 @@ const protect = async (req, res, next) => {
     //
     // If invalid or expired → throws an error
     //   which is caught by the catch block below
-    const decoded = jwt.verify(token, process.env.JWT_SECRET);
+    if (!process.env.JWT_SECRET) {
+      return res.status(503).json({
+        success: false,
+        message: "Server authentication configuration missing.",
+      });
+    }
+    const decoded = jwt.verify(token, process.env.JWT_SECRET, {
+      algorithms: ["HS256"],
+    });
 
     // -------------------------------------------
     // STEP 4: Fetch the user from MongoDB

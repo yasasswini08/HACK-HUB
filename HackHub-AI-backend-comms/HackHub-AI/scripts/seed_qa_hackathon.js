@@ -13,6 +13,7 @@
 
 require("dotenv").config({ path: require("path").resolve(__dirname, "../.env") });
 const mongoose = require("mongoose");
+const { connectSafeTestDB } = require("../utils/testDbGuard");
 const bcrypt = require("bcryptjs");
 
 // Models
@@ -32,7 +33,7 @@ const DEFAULT_PASSWORD = "Password@123";
 
 async function seed() {
   console.log("🔌 Connecting to MongoDB:", MONGODB_URI);
-  await mongoose.connect(MONGODB_URI);
+  await connectSafeTestDB(mongoose, { purpose: "scripts/seed_qa_hackathon.js" });
   console.log(" Connected to MongoDB");
 
   const salt = await bcrypt.genSalt(10);

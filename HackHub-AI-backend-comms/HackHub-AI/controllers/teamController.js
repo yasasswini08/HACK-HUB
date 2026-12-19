@@ -1008,7 +1008,7 @@ const replaceTeamMember = async (req, res, next) => {
     // Find new student (Requirement 1)
     const normalizedNewEmail = newMemberEmail.trim().toLowerCase();
     const newStudent = await User.findOne({
-      email: normalizedNewNewEmail = normalizedNewEmail,
+      email: normalizedNewEmail,
       role: "student",
     });
     if (!newStudent) {
@@ -1437,10 +1437,11 @@ const updateTeamName = async (req, res, next) => {
     }
 
     // Name uniqueness check within hackathon
+    const escapeRegex = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     const duplicate = await Team.findOne({
       hackathon: hackathonId,
       _id: { $ne: team._id },
-      teamName: { $regex: new RegExp(`^${trimmedName}$`, "i") },
+      teamName: { $regex: new RegExp(`^${escapeRegex(trimmedName)}$`, "i") },
     });
     if (duplicate) {
       return res.status(400).json({
@@ -1559,10 +1560,15 @@ const regenerateInviteCode = async (req, res, next) => {
 
     const leaderId = team.getLeaderId();
     const isLeader = leaderId && leaderId.toString() === req.user._id.toString();
-    const isOrganizer = req.user.role === "organizer" || req.user.role === "admin";
+    const isAdmin = req.user.role === "admin";
+    let isHackathonOrganizer = false;
+    if (req.user.role === "organizer") {
+      const hackathon = await Hackathon.findById(hackathonId).select("organizer").lean();
+      isHackathonOrganizer = Boolean(hackathon && String(hackathon.organizer) === String(req.user._id));
+    }
 
-    if (!isLeader && !isOrganizer) {
-      return res.status(403).json({ success: false, message: "Only the Team Leader can regenerate the team code." });
+    if (!isLeader && !isHackathonOrganizer && !isAdmin) {
+      return res.status(403).json({ success: false, message: "Only the Team Leader or Hackathon Organizer can regenerate the team code." });
     }
 
     if (team.isFinalized) {
@@ -1600,10 +1606,15 @@ const revokeInviteCode = async (req, res, next) => {
 
     const leaderId = team.getLeaderId();
     const isLeader = leaderId && leaderId.toString() === req.user._id.toString();
-    const isOrganizer = req.user.role === "organizer" || req.user.role === "admin";
+    const isAdmin = req.user.role === "admin";
+    let isHackathonOrganizer = false;
+    if (req.user.role === "organizer") {
+      const hackathon = await Hackathon.findById(hackathonId).select("organizer").lean();
+      isHackathonOrganizer = Boolean(hackathon && String(hackathon.organizer) === String(req.user._id));
+    }
 
-    if (!isLeader && !isOrganizer) {
-      return res.status(403).json({ success: false, message: "Only the Team Leader can revoke the team code." });
+    if (!isLeader && !isHackathonOrganizer && !isAdmin) {
+      return res.status(403).json({ success: false, message: "Only the Team Leader or Hackathon Organizer can revoke the team code." });
     }
 
     if (team.isFinalized) {
@@ -1633,6 +1644,19 @@ const getFinalizationStatus = async (req, res, next) => {
     const { hackathonId } = req.params;
     const hackathon = await Hackathon.findById(hackathonId);
     if (!hackathon) return res.status(404).json({ success: false, message: "Hackathon not found" });
+
+    const uid = String(req.user?._id || "");
+    const isAdmin = req.user?.role === "admin";
+    const isOwner = String(hackathon.organizer) === uid;
+    const isAssignedJudge =
+      req.user?.role === "judge" &&
+      (hackathon.assignedJudges || []).some((j) => String(j?._id || j) === uid);
+    if (!isAdmin && !isOwner && !isAssignedJudge) {
+      return res.status(403).json({
+        success: false,
+        message: "Not authorized to view finalization status for this hackathon.",
+      });
+    }
 
     const includeSingleMemberCreatedTeams = req.query?.includeSingleMemberCreatedTeams === "true";
     const [teams, poolData] = await Promise.all([

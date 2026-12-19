@@ -23,6 +23,7 @@
 
 require("dotenv").config({ path: require("path").resolve(__dirname, "../.env") });
 const mongoose = require("mongoose");
+const { connectSafeTestDB } = require("../utils/testDbGuard");
 const assert = require("assert");
 
 const { PERMISSIONS, FORBIDDEN, hasPermission } = require("../config/permissions");
@@ -212,7 +213,7 @@ async function runTests() {
 
   try {
     console.log("Connecting to MongoDB...");
-    await mongoose.connect(mongoUri, { serverSelectionTimeoutMS: 10000 });
+    await connectSafeTestDB(mongoose, { purpose: "tests/remove_problem_library_from_student_workspace.test.js" });
     console.log("Connected to MongoDB successfully.\n");
 
     const runId = Date.now();

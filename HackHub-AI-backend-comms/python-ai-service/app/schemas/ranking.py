@@ -5,9 +5,9 @@ from app.schemas.screening import CriterionEvaluationResult
 class CandidateEvaluation(BaseModel):
     teamId: str
     teamName: Optional[str] = "Team"
-    overallScore: float = 0.0
+    overallScore: Optional[float] = 0.0
     maxScore: float = 100.0
-    percentage: float = 0.0
+    percentage: Optional[float] = 0.0
     confidence: float = 0.85
     recommendation: str = "HOLD"
     criteriaScores: List[CriterionEvaluationResult] = Field(default_factory=list)

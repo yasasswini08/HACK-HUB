@@ -173,7 +173,7 @@ function readZipEntryBuffer(zipBuffer, entries, entryName) {
   const slice = zipBuffer.subarray(meta.dataStart, meta.dataEnd);
   try {
     if (meta.method === 0) return Buffer.from(slice);
-    if (meta.method === 8) return zlib.inflateRawSync(slice);
+    if (meta.method === 8) return zlib.inflateRawSync(slice, { maxOutputLength: 25 * 1024 * 1024 });
   } catch (_) {
     return null;
   }

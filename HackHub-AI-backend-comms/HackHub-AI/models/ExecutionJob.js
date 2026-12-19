@@ -115,6 +115,31 @@ const executionJobSchema = new mongoose.Schema(
       type: mongoose.Schema.Types.Mixed,
       default: null,
     },
+    isolation: {
+      type: mongoose.Schema.Types.Mixed,
+      default: null,
+    },
+    errorCode: {
+      type: String,
+      enum: [
+        "",
+        "ENVIRONMENT_UNAVAILABLE",
+        "SANDBOX_INITIALIZATION_FAILED",
+        "SECURITY_BLOCKED",
+        "INVALID_SUBMISSION",
+        "REPOSITORY_ACCESS_FAILED",
+        "COMMIT_VERIFICATION_FAILED",
+        "INSTALLATION_FAILED",
+        "BUILD_FAILED",
+        "STARTUP_FAILED",
+        "RUNTIME_UNHEALTHY",
+        "TESTS_FAILED",
+        "EXECUTION_TIMEOUT",
+        "AI_EVALUATION_FAILED",
+        "PARTIAL_REVIEW",
+      ],
+      default: "",
+    },
     status: {
       type: String,
       enum: [
@@ -150,6 +175,7 @@ const executionJobSchema = new mongoose.Schema(
       max: 100,
     },
     detectedRuntime: {
+      runtimeAdapter: { type: String, default: "" },
       language: { type: String, default: "" },
       framework: { type: String, default: "" },
       packageManager: { type: String, default: "" },
@@ -161,7 +187,7 @@ const executionJobSchema = new mongoose.Schema(
     buildResult: {
       status: {
         type: String,
-        enum: ["passed", "failed", "skipped", "not_applicable", "pending"],
+        enum: ["passed", "failed", "skipped", "skipped_install_failed", "unsupported", "not_applicable", "pending"],
         default: "pending",
       },
       command: { type: String, default: "" },
@@ -174,7 +200,7 @@ const executionJobSchema = new mongoose.Schema(
     testResult: {
       status: {
         type: String,
-        enum: ["passed", "failed", "no_tests_found", "unsupported", "skipped", "pending"],
+        enum: ["passed", "failed", "no_tests_found", "unsupported", "skipped", "skipped_build_failed", "pending"],
         default: "pending",
       },
       framework: { type: String, default: "" },
@@ -196,19 +222,34 @@ const executionJobSchema = new mongoose.Schema(
     runtimeResult: {
       status: {
         type: String,
-        enum: ["healthy", "started", "failed", "timeout", "skipped", "not_applicable", "pending"],
+        enum: [
+          "healthy",
+          "degraded",
+          "started",
+          "failed",
+          "timeout",
+          "skipped",
+          "skipped_build_failed",
+          "sandbox_restricted",
+          "unverified_sandbox",
+          "unsupported",
+          "not_applicable",
+          "pending",
+        ],
         default: "pending",
       },
       port: { type: Number, default: null },
       startupDurationMs: { type: Number, default: 0 },
       healthCheckStatus: {
         type: String,
-        enum: ["passed", "failed", "skipped", "pending"],
+        enum: ["passed", "partial", "failed", "skipped", "sandbox_blocked", "unverified_sandbox", "not_applicable", "pending"],
         default: "pending",
       },
       reachabilityUrl: { type: String, default: "" },
       exitCode: { type: Number, default: null },
       errors: { type: [String], default: [] },
+      consoleErrors: { type: [String], default: [] },
+      apiProbes: { type: [mongoose.Schema.Types.Mixed], default: [] },
     },
     evidence: {
       screenshots: [

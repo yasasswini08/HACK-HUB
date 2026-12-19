@@ -155,17 +155,17 @@ const leaderboardEntrySchema = new mongoose.Schema(
     // ------------------------------------------
     totalScore: {
       type: Number,
-      default: 0,
+      default: null,
     },
 
     judgeScore: {
       type: Number,
-      default: 0,
+      default: null,
     },
 
     aiScore: {
       type: Number,
-      default: 0,
+      default: null,
     },
 
     // ------------------------------------------
@@ -267,6 +267,7 @@ const statisticsSchema = new mongoose.Schema(
   {
     // Total active teams evaluated in this round
     totalTeams: { type: Number, default: 0 },
+    evaluatedTeams: { type: Number, default: 0 },
 
     // Breakdown by decision
     advanced:     { type: Number, default: 0 },
@@ -439,6 +440,11 @@ const roundResultSchema = new mongoose.Schema(
     isCorrection: {
       type: Boolean,
       default: false,
+    },
+    previousVersionId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "RoundResult",
+      default: null,
     },
     correctedBy: {
       type: mongoose.Schema.Types.ObjectId,

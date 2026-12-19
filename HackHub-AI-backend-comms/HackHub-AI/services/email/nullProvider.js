@@ -6,6 +6,19 @@
 // errors completely.
 // =============================================
 
+const crypto = require("crypto");
+
+function maskRecipient(addr) {
+  const s = String(addr || "").trim().toLowerCase();
+  if (!s) return "<empty>";
+  const digest = crypto.createHash("sha256").update(s).digest("hex").slice(0, 10);
+  const atIdx = s.lastIndexOf("@");
+  if (atIdx > 0 && atIdx < s.length - 1) {
+    return `***@${s.slice(atIdx + 1)}#${digest}`;
+  }
+  return `redacted#${digest}`;
+}
+
 class NullEmailProvider {
   constructor({ isProduction }) {
     this.name = "unconfigured";
@@ -13,13 +26,15 @@ class NullEmailProvider {
   }
 
   async send({ to, subject, text, html }) {
-    const recipients = Array.isArray(to) ? to.join(", ") : to;
+    const rawList = Array.isArray(to) ? to : [to];
+    const maskedRecipients = rawList.map(maskRecipient).join(", ");
+    const recipients = rawList.join(", ");
 
     if (this.isProduction) {
       console.error(
         `[emailService] Email provider is not configured. Outbound email skipped.\n` +
-          `  To: ${recipients}\n` +
-          `  Subject: ${subject}\n` +
+          `  Recipients: ${maskedRecipients} (count=${rawList.length})\n` +
+          `  Subject: <redacted len=${String(subject || "").length}>\n` +
           `  Configure BREVO_API_KEY in Render environment variables.`
       );
 

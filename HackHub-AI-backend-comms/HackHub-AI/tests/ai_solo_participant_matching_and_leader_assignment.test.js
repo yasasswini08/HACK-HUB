@@ -17,6 +17,7 @@ require("dotenv").config({ path: require("path").resolve(__dirname, "../.env") }
 const assert = require("assert");
 const crypto = require("crypto");
 const mongoose = require("mongoose");
+const { connectSafeTestDB } = require("../utils/testDbGuard");
 
 const matchingEngine = require("../services/matchingEngine");
 const {
@@ -227,7 +228,7 @@ async function runTestSuite() {
   let isConnected = false;
   try {
     if (process.env.MONGODB_URI) {
-      await mongoose.connect(process.env.MONGODB_URI);
+      await connectSafeTestDB(mongoose, { purpose: "tests/ai_solo_participant_matching_and_leader_assignment.test.js" });
       isConnected = true;
       console.log("  [CONNECTED] Successfully connected to MongoDB for live persistence tests.");
     }

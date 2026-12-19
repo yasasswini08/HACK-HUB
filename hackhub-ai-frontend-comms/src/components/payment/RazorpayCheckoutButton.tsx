@@ -24,8 +24,6 @@ export interface RazorpayCheckoutButtonProps {
 export const RazorpayCheckoutButton: React.FC<RazorpayCheckoutButtonProps> = ({
   amountInRupees,
   currency = "INR",
-  receipt,
-  notes,
   prefillName = "",
   prefillEmail = "",
   hackathonId,
@@ -45,35 +43,51 @@ export const RazorpayCheckoutButton: React.FC<RazorpayCheckoutButtonProps> = ({
     setVerified(false);
 
     try {
-      // 1. Calculate amount in paise (minimum 100 paise = 1 INR)
-      const amountPaise = Math.round(amountInRupees * 100);
-      if (amountPaise < 100) {
-        throw new Error("Amount must be at least ₹1.00 (100 paise)");
+      // Fail closed: standalone client-controlled amount orders are disabled for security.
+      // Payable amount must always be derived server-side from a valid hackathon registration.
+      if (!hackathonId) {
+        throw new Error(
+          "Standalone amount-based checkout is disabled. Please start payment from a hackathon registration so the server calculates the fee."
+        );
       }
 
-      // 2. Call backend to create Razorpay Order
-      const order = await paymentsApi.createStandardOrder({
-        amount: amountPaise,
-        currency,
-        receipt,
-        notes,
-        hackathonId,
-      });
+      // Call server-authoritative registration payment order (amount derived server-side from hackathonId)
+      const order = await paymentsApi.createOrder(hackathonId);
+      if ((order as any).alreadyPaid) {
+        setVerified(true);
+        toast((order as any).message || "Registration fee has already been paid.", "success");
+        if (onSuccess) onSuccess(order);
+        return;
+      }
 
       const keyId =
-        order.key_id ||
         order.keyId ||
+        order.key_id ||
         import.meta.env.VITE_RAZORPAY_KEY_ID ||
         "";
+      if (!keyId) {
+        throw new Error(
+          "Razorpay payment gateway is not configured. Missing public key ID (configure a test key on the server or VITE_RAZORPAY_KEY_ID)."
+        );
+      }
 
-      // 3. Open Razorpay Checkout modal
+      const orderId = order.orderId || order.order_id || "";
+      if (!orderId) {
+        throw new Error("Payment order could not be created by the server. Please try again.");
+      }
+
+      const amountPaiseForCheckout =
+        order.amount > 0 && order.amount < 100
+          ? Math.round(order.amount * 100)
+          : order.amount;
+
       const response = await openRazorpayCheckout({
         key: keyId,
-        amount: order.amount,
+        amount: amountPaiseForCheckout,
         currency: order.currency || currency,
         name: "HackHub AI",
-        description: `Payment for ₹${amountInRupees.toFixed(2)}`,
-        order_id: order.order_id || order.orderId || "",
+        description: `Registration fee for ₹${(amountPaiseForCheckout / 100).toFixed(2)}`,
+        order_id: orderId,
         prefill: {
           name: prefillName,
           email: prefillEmail,
@@ -83,14 +97,12 @@ export const RazorpayCheckoutButton: React.FC<RazorpayCheckoutButtonProps> = ({
         },
       });
 
-      // 4. Send payment details to backend for HMAC SHA256 signature verification
-      const verifyResult = await paymentsApi.verifyStandardPayment({
-        order_id: response.razorpay_order_id,
-        razorpay_order_id: response.razorpay_order_id,
-        razorpay_payment_id: response.razorpay_payment_id,
-        razorpay_signature: response.razorpay_signature,
+      const verifyResult = await paymentsApi.verifyOnline({
         hackathonId,
         paymentId: order.paymentId,
+        razorpayOrderId: response.razorpay_order_id,
+        razorpayPaymentId: response.razorpay_payment_id,
+        razorpaySignature: response.razorpay_signature,
       });
 
       setVerified(true);

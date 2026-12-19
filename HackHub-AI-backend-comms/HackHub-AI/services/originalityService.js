@@ -31,12 +31,22 @@ const { notify, notifyMany } = require("./notificationService");
 /**
  * Extracts and compares repository data for a submission against other submissions.
  */
-const screenSubmission = async (hackathonId, teamId) => {
+const screenSubmission = async (hackathonId, teamId, actorUser = null) => {
   const hackathon = await Hackathon.findById(hackathonId);
   if (!hackathon) {
     const err = new Error("Hackathon not found");
     err.statusCode = 404;
     throw err;
+  }
+  if (actorUser) {
+    const actorId = String(actorUser._id || actorUser.id || actorUser);
+    const isAdmin = actorUser.role === "admin";
+    const isOwner = String(hackathon.organizer) === actorId;
+    if (!isAdmin && !isOwner) {
+      const err = new Error("Not authorized to run originality screening for this hackathon.");
+      err.statusCode = 403;
+      throw err;
+    }
   }
 
   const team = await Team.findOne({ _id: teamId, hackathon: hackathonId }).populate("members", "_id name email");
@@ -296,12 +306,22 @@ const screenSubmission = async (hackathonId, teamId) => {
 /**
  * Runs screening for all eligible active submissions in a hackathon.
  */
-const screenAllSubmissions = async (hackathonId) => {
+const screenAllSubmissions = async (hackathonId, actorUser = null) => {
   const hackathon = await Hackathon.findById(hackathonId);
   if (!hackathon) {
     const err = new Error("Hackathon not found");
     err.statusCode = 404;
     throw err;
+  }
+  if (actorUser) {
+    const actorId = String(actorUser._id || actorUser.id || actorUser);
+    const isAdmin = actorUser.role === "admin";
+    const isOwner = String(hackathon.organizer) === actorId;
+    if (!isAdmin && !isOwner) {
+      const err = new Error("Not authorized to run batch originality screening for this hackathon.");
+      err.statusCode = 403;
+      throw err;
+    }
   }
 
   const teams = await Team.find({ hackathon: hackathonId, status: "active" });
@@ -510,10 +530,34 @@ const getStudentPreCheckHistory = async (hackathonId, studentId) => {
   }).sort({ createdAt: -1 });
 };
 
+const assertOriginalityReadAccess = async (hackathonId, actorUser) => {
+  if (!actorUser) return;
+  const hackathon = await Hackathon.findById(hackathonId).select("organizer assignedJudges").lean();
+  if (!hackathon) {
+    const err = new Error("Hackathon not found");
+    err.statusCode = 404;
+    throw err;
+  }
+  const actorId = String(actorUser._id || actorUser.id || actorUser);
+  const isAdmin = actorUser.role === "admin";
+  const isOwner = String(hackathon.organizer) === actorId;
+  const isAssignedJudge =
+    actorUser.role === "judge" &&
+    (hackathon.assignedJudges || []).some((j) => String(j?._id || j) === actorId);
+  if (!isAdmin && !isOwner && !isAssignedJudge) {
+    const err = new Error("Not authorized to view originality reports for this hackathon.");
+    err.statusCode = 403;
+    throw err;
+  }
+};
+
 /**
  * Retrieves a single team's originality report.
  */
-const getOriginalityReport = async (hackathonId, teamId) => {
+const getOriginalityReport = async (hackathonId, teamId, actorUser = null) => {
+  if (actorUser && actorUser.role !== "student") {
+    await assertOriginalityReadAccess(hackathonId, actorUser);
+  }
   return OriginalityReport.findOne({
     hackathon: hackathonId,
     team: teamId,
@@ -527,7 +571,8 @@ const getOriginalityReport = async (hackathonId, teamId) => {
 /**
  * Retrieves all originality reports for an organizer dashboard.
  */
-const getAllOriginalityReports = async (hackathonId) => {
+const getAllOriginalityReports = async (hackathonId, actorUser = null) => {
+  await assertOriginalityReadAccess(hackathonId, actorUser);
   return OriginalityReport.find({ hackathon: hackathonId })
     .populate("team", "teamName teamNumber members")
     .populate("submission", "title githubLink status submittedAt")
@@ -537,7 +582,24 @@ const getAllOriginalityReports = async (hackathonId) => {
 /**
  * Updates an organizer's screening decision (Advance, Manual Review, Eliminate).
  */
-const updateOrganizerDecision = async (hackathonId, teamId, decision, notes, userId) => {
+const updateOrganizerDecision = async (hackathonId, teamId, decision, notes, userOrId) => {
+  const actorId = typeof userOrId === "object" && userOrId !== null
+    ? String(userOrId._id || userOrId.id || "")
+    : String(userOrId || "");
+  const actorRole = typeof userOrId === "object" && userOrId !== null ? userOrId.role : null;
+
+  const hackathon = await Hackathon.findById(hackathonId).select("organizer").lean();
+  if (!hackathon) {
+    const err = new Error("Hackathon not found");
+    err.statusCode = 404;
+    throw err;
+  }
+  if (actorRole !== "admin" && String(hackathon.organizer) !== actorId) {
+    const err = new Error("Not authorized to update originality decisions for this hackathon.");
+    err.statusCode = 403;
+    throw err;
+  }
+
   const validDecisions = [
     "pending",
     "cleared",
@@ -564,7 +626,7 @@ const updateOrganizerDecision = async (hackathonId, teamId, decision, notes, use
 
   const decisionEntry = {
     decision,
-    decidedBy: userId,
+    decidedBy: actorId,
     decidedAt: new Date(),
     notes: notes || "",
   };
@@ -572,7 +634,7 @@ const updateOrganizerDecision = async (hackathonId, teamId, decision, notes, use
   const updateFields = {
     organizerDecision: decision,
     organizerNotes: notes || "",
-    decidedBy: userId,
+    decidedBy: actorId,
     decidedAt: new Date(),
     $push: { decisionHistory: decisionEntry },
   };
@@ -584,7 +646,7 @@ const updateOrganizerDecision = async (hackathonId, teamId, decision, notes, use
     { new: true }
   );
 
-  const team = await Team.findById(teamId).populate("members", "_id name email");
+  const team = await Team.findOne({ _id: teamId, hackathon: hackathonId }).populate("members", "_id name email");
   if (!team) {
     const err = new Error("Team not found");
     err.statusCode = 404;

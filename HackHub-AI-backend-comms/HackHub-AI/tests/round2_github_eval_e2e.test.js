@@ -790,11 +790,12 @@ async function main() {
         roundSubmissions: [{ roundNumber: 2, title: "Hidden AI", githubLink: "https://github.com/org/repo" }],
       })
     );
-    // Secret unpublished AI report
-    stub(AIReport, "findOne", () =>
-      makeQuery({ _id: oid(), totalScore: 91, status: "completed", overallFeedback: "SECRET_INTERNAL_REPORT" })
+    // Secret unpublished AI report (Round 2)
+    stub(AIReport, "find", () =>
+      makeQuery([{ _id: oid(), reviewRound: oid(), totalScore: 91, status: "completed", overallFeedback: "SECRET_INTERNAL_REPORT" }])
     );
     // Results NOT published yet
+    stub(RoundResult, "find", () => makeQuery([]));
     stub(RoundResult, "findOne", () => makeQuery(null));
 
     const ws = await studentWorkspaceService.getWorkspaceData(hackId, userId);

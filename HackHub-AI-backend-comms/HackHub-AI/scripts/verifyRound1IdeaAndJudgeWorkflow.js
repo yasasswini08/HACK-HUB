@@ -3,6 +3,7 @@
 // ==============================================================================
 require("dotenv").config({ path: require("path").resolve(__dirname, "../.env") });
 const mongoose = require("mongoose");
+const { connectSafeTestDB } = require("../utils/testDbGuard");
 const Hackathon = require("../models/Hackathon");
 const ReviewRound = require("../models/ReviewRound");
 const Team = require("../models/Team");
@@ -23,7 +24,7 @@ async function main() {
   console.log("   HACKHUB: ROUND 1 IDEA SUBMISSION & JUDGE EVALUATION VERIFICATION");
   console.log("==================================================================\n");
 
-  await mongoose.connect(MONGO_URI);
+  await connectSafeTestDB(mongoose, { purpose: "scripts/verifyRound1IdeaAndJudgeWorkflow.js" });
   console.log("✓ Connected to MongoDB");
 
   const runId = Date.now();

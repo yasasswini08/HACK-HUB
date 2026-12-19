@@ -12,6 +12,7 @@
 
 require("dotenv").config({ path: require("path").resolve(__dirname, "../.env") });
 const mongoose = require("mongoose");
+const { connectSafeTestDB } = require("../utils/testDbGuard");
 const Hackathon = require("../models/Hackathon");
 const User = require("../models/User");
 const Team = require("../models/Team");
@@ -75,7 +76,7 @@ async function runTestSuite() {
   console.log("=================================================================\n");
 
   const mongoUri = process.env.MONGODB_URI;
-  await mongoose.connect(mongoUri);
+  await connectSafeTestDB(mongoose, { purpose: "tests/complete_team_management_overhaul.test.js" });
   console.log(" Connected to MongoDB.\n");
 
   let passed = 0;

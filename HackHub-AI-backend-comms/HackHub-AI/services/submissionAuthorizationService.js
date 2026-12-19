@@ -18,6 +18,27 @@ const SubmissionDelegation = require("../models/SubmissionDelegation");
 const SubmissionApprovalRequest = require("../models/SubmissionApprovalRequest");
 const SubmissionAuditLog = require("../models/SubmissionAuditLog");
 const { notify } = require("./notificationService");
+const { sanitizeInternalFileMeta } = require("../utils/submissionFileStorage");
+
+function sanitizeApprovalRequestForClient(doc) {
+  if (!doc) return doc;
+  const plain = typeof doc.toObject === "function" ? doc.toObject() : { ...doc };
+  if (!plain.snapshot || typeof plain.snapshot !== "object") return plain;
+  const safePres = plain.snapshot.presentationFile
+    ? sanitizeInternalFileMeta(plain.snapshot.presentationFile)
+    : plain.snapshot.presentationFile;
+  const safeDocs = Array.isArray(plain.snapshot.supportingDocuments)
+    ? plain.snapshot.supportingDocuments.map((d) => sanitizeInternalFileMeta(d)).filter(Boolean)
+    : plain.snapshot.supportingDocuments;
+  return {
+    ...plain,
+    snapshot: {
+      ...plain.snapshot,
+      presentationFile: safePres,
+      supportingDocuments: safeDocs,
+    },
+  };
+}
 
 const fail = (message, statusCode = 400, extra = {}) => {
   const err = new Error(message);
@@ -84,6 +105,12 @@ function buildSubmissionHashInput(roundEntry = null, submission = null, override
     commitSha: pickStr("commitSha"),
     setupInstructions: pickStr("setupInstructions"),
     envDocs: pickStr("envDocs"),
+    problemStatementText: pickStr("problemStatementText"),
+    proposedSolution: pickStr("proposedSolution"),
+    coreInnovation: pickStr("coreInnovation"),
+    expectedImpact: pickStr("expectedImpact"),
+    modelDetails: overrides.modelDetails !== undefined ? overrides.modelDetails : (srcA.modelDetails ?? srcB.modelDetails),
+    attachments: pickArr("attachments"),
   };
 }
 
@@ -134,6 +161,28 @@ function computeSubmissionContentHash(entry = {}) {
     normalized.commitSha = String(entry.commitSha || "").trim();
     normalized.setupInstructions = String(entry.setupInstructions || "").trim();
     normalized.envDocs = String(entry.envDocs || "").trim();
+  }
+
+  if (
+    entry.problemStatementText ||
+    entry.proposedSolution ||
+    entry.coreInnovation ||
+    entry.expectedImpact ||
+    entry.modelDetails ||
+    (Array.isArray(entry.attachments) && entry.attachments.length > 0)
+  ) {
+    normalized.problemStatementText = String(entry.problemStatementText || "").trim();
+    normalized.proposedSolution = String(entry.proposedSolution || "").trim();
+    normalized.coreInnovation = String(entry.coreInnovation || "").trim();
+    normalized.expectedImpact = String(entry.expectedImpact || "").trim();
+    normalized.modelDetails = entry.modelDetails ? JSON.stringify(entry.modelDetails) : "";
+    normalized.attachments = Array.isArray(entry.attachments)
+      ? entry.attachments.map((a) => ({
+          label: String(a.label || "").trim(),
+          url: String(a.url || "").trim(),
+          type: String(a.type || "").trim(),
+        }))
+      : [];
   }
 
   return crypto
@@ -371,14 +420,17 @@ async function invalidateActiveApprovalsOnEdit({
   if (submissionId && invalidatedIds.length > 0) {
     try {
       const subDoc = await Submission.findById(submissionId);
-      if (subDoc && subDoc.status !== "submitted") {
+      if (subDoc) {
         const rsIdx = (subDoc.roundSubmissions || []).findIndex(
           (rs) => Number(rs.roundNumber) === Number(roundNumber || 1)
         );
         if (rsIdx >= 0 && subDoc.roundSubmissions[rsIdx].status !== "submitted") {
           subDoc.roundSubmissions[rsIdx].approvalStatus = "invalidated";
         }
-        subDoc.approvalStatus = "invalidated";
+        const preserveTopLevel = Number(roundNumber || 1) >= 2 && Number(subDoc.roundNumber || 1) === 1;
+        if (!preserveTopLevel && subDoc.status !== "submitted") {
+          subDoc.approvalStatus = "invalidated";
+        }
         await subDoc.save();
       }
     } catch (_) {}
@@ -777,7 +829,7 @@ async function createApprovalRequest({ hackathonId, actorId, roundNumber = 1, ru
     });
   }
 
-  return approvalReq;
+  return sanitizeApprovalRequestForClient(approvalReq);
 }
 
 async function computeAuthoritativeApprovalSummary({
@@ -960,11 +1012,7 @@ async function listApprovalRequests(hackathonId, actorId, roundNumber = 1) {
   return {
     isLeader,
     approvalSummary,
-    requests: requests.map((r) => ({
-      ...r,
-      // Keep full details visible for Leader & requester, safe read summary for teammates
-      snapshot: r.snapshot,
-    })),
+    requests: requests.map((r) => sanitizeApprovalRequestForClient(r)),
   };
 }
 
@@ -1081,7 +1129,7 @@ async function reviewApprovalRequest({
       actionUrl: `/student/hackathons/${hackathonId}/workspace/base`,
     });
 
-    return reqDoc;
+    return sanitizeApprovalRequestForClient(reqDoc);
   }
 
   // Reject path
@@ -1128,7 +1176,7 @@ async function reviewApprovalRequest({
     actionUrl: `/student/hackathons/${hackathonId}/workspace/base`,
   });
 
-  return reqDoc;
+  return sanitizeApprovalRequestForClient(reqDoc);
 }
 
 async function getSubmissionAuditTrail(hackathonId, teamId, requesterUser, roundNumber = null) {
@@ -1136,18 +1184,40 @@ async function getSubmissionAuditTrail(hackathonId, teamId, requesterUser, round
   const userId = idToString(requesterUser?._id);
 
   let isLeader = false;
-  if (role === "student") {
+  if (role !== "admin") {
+    const hackathon = await Hackathon.findById(hackathonId).select("organizer assignedJudges").lean();
+    if (!hackathon) throw fail("Hackathon not found.", 404);
+
     const team = await Team.findOne({ _id: teamId, hackathon: hackathonId }).lean();
-    if (!team) throw fail("Team not found.", 404);
-    const isMember = (team.members || []).some((m) => idToString(m) === userId) ||
-      idToString(team.leader) === userId;
-    if (!isMember) {
-      throw fail("Unauthorized: you do not belong to this team.", 403);
+    if (!team) throw fail("Team not found in this hackathon.", 404);
+
+    if (role === "student") {
+      const isMember = (team.members || []).some((m) => idToString(m) === userId) ||
+        idToString(team.leader) === userId;
+      if (!isMember) {
+        throw fail("Unauthorized: you do not belong to this team.", 403);
+      }
+      const resolvedLeader = Team.resolveLeaderId ? Team.resolveLeaderId(team) : team.leader;
+      isLeader = idToString(resolvedLeader) === userId;
+    } else if (role === "organizer") {
+      if (!hackathon.organizer || idToString(hackathon.organizer) !== userId) {
+        throw fail("Forbidden: you are not the organizer of this hackathon.", 403);
+      }
+    } else if (role === "judge") {
+      const JudgeAssignment = require("../models/JudgeAssignment");
+      const hasAssignment = await JudgeAssignment.exists({
+        hackathon: hackathonId,
+        judge: requesterUser._id,
+        team: teamId,
+        assignmentStatus: { $ne: "reassigned" },
+      });
+      const isHackathonJudge = (hackathon.assignedJudges || []).some((j) => idToString(j) === userId);
+      if (!hasAssignment && !isHackathonJudge) {
+        throw fail("Forbidden: you are not assigned to this hackathon or team.", 403);
+      }
+    } else {
+      throw fail("Unauthorized access to submission audit trail.", 403);
     }
-    const resolvedLeader = Team.resolveLeaderId ? Team.resolveLeaderId(team) : team.leader;
-    isLeader = idToString(resolvedLeader) === userId;
-  } else if (!["organizer", "admin", "judge"].includes(role)) {
-    throw fail("Unauthorized access to submission audit trail.", 403);
   }
 
   const query = { hackathonId, teamId };
@@ -1339,6 +1409,7 @@ module.exports = {
   createApprovalRequest,
   listApprovalRequests,
   reviewApprovalRequest,
+  sanitizeApprovalRequestForClient,
   getSubmissionAuditTrail,
   computeRound1Readiness,
 };

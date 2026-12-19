@@ -17,6 +17,7 @@
  */
 
 const mongoose = require("mongoose");
+const { connectSafeTestDB } = require("../utils/testDbGuard");
 const assert = require("assert");
 require("dotenv").config();
 
@@ -46,7 +47,7 @@ async function runTests() {
   console.log("  TEST SUITE: PROBLEM ALLOCATION AT CURRENT LIFECYCLE STAGE      ");
   console.log("=================================================================\n");
 
-  await mongoose.connect(process.env.MONGODB_URI);
+  await connectSafeTestDB(mongoose, { purpose: "tests/problem_allocation_at_current_lifecycle_stage.test.js" });
   console.log("Connected to MongoDB successfully.\n");
 
   try {

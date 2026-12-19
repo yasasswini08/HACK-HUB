@@ -28,6 +28,7 @@ import logging
 import hashlib
 from typing import List, Dict, Any, Optional, Tuple
 from dataclasses import dataclass, field, asdict
+from fastapi import HTTPException
 
 from app.services.idea_evaluation.submission_extractor import (
     SubmissionExtractor,
@@ -154,6 +155,7 @@ class IdeaEvaluator:
         submission: Dict[str, Any],
         criteria: Optional[List[Dict[str, Any]]] = None,
         submission_format: Optional[str] = None,
+        clear_input_binaries: bool = False,
     ) -> IdeaEvaluationReport:
         """
         Main evaluation entry point.
@@ -172,15 +174,60 @@ class IdeaEvaluator:
         )
 
         try:
-            # ── Stage 0: Extract submission content ──
-            extraction = self.extractor.extract(submission, submission_format)
+            # ── Stage 0: Extract submission content under global concurrency & thread-lifetime guard ──
+            from app.core.extraction_guard import (
+                extraction_coordinator,
+                strip_binary_keys,
+                take_submission_snapshot,
+            )
+
+            sub_for_extract = take_submission_snapshot(submission, strip_source=clear_input_binaries)
+            try:
+                extraction = await extraction_coordinator.run(
+                    self.extractor.extract,
+                    sub_for_extract,
+                    submission_format,
+                    binary_cleanup_dicts=[sub_for_extract],
+                )
+            finally:
+                strip_binary_keys(sub_for_extract)
+                if clear_input_binaries:
+                    strip_binary_keys(submission)
             report.extraction_format = extraction.format_type
             report.extraction_warnings = extraction.extraction_warnings
 
-            if not extraction.success:
+            has_document_passages = any(
+                getattr(p, "slide_number", None)
+                and str(getattr(p, "source_type", "")) not in ("text_pitch", "proposed_solution")
+                for p in (extraction.passages or [])
+            )
+            blocked_status = (
+                extraction.extraction_status in SubmissionExtractor.FAILED_PRE_STATUSES
+                and not (extraction.extraction_status == "password_protected" and has_document_passages)
+            )
+            if not extraction.success or blocked_status:
                 report.evaluation_status = "failed"
                 report.recommendation = "reject"
-                report.errors = extraction.extraction_errors
+                report.errors = list(extraction.extraction_errors or [])
+                if not report.errors:
+                    report.errors = (
+                        [w for w in (extraction.extraction_warnings or []) if w]
+                        or [
+                            f"Document extraction blocked ({extraction.extraction_status or 'failed'}). "
+                            "Cannot evaluate pitch text as a substitute for an unreadable or encrypted presentation."
+                        ]
+                    )
+                if extraction.extraction_status == "password_protected":
+                    msg = "Not Assessed — Password-protected/encrypted PDF cannot be evaluated from pitch text alone."
+                    report.review_flags.append(msg)
+                    report.overall_weaknesses.append(msg)
+                else:
+                    report.review_flags.append(
+                        f"Not Assessed — Extraction failed ({extraction.extraction_status or 'failed'})."
+                    )
+                report.validation_checks.append(
+                    f"Extraction status: {extraction.extraction_status or 'failed'} (Not Assessed)"
+                )
                 report.total_score = 0.0
                 report.percentage = 0.0
                 report.execution_time_ms = int((time.time() - t0) * 1000)
@@ -352,6 +399,8 @@ class IdeaEvaluator:
                 f"Evidence citations verified: {evidence_stats.get('verified_citations', 0)}/{evidence_stats.get('total_evidence_citations', 0)}",
             ]
 
+        except HTTPException:
+            raise
         except Exception as e:
             logger.error(f"Idea evaluation error: {e}", exc_info=True)
             report.evaluation_status = "failed"
@@ -603,7 +652,7 @@ class IdeaEvaluator:
 
             cs["evidence"] = verified_evidence
 
-            if len(evidence_list) > 0 and criterion_verified_count == 0:
+            if criterion_verified_count == 0:
                 if cs.get("confidence", 0.5) > 0.4:
                     cs["confidence"] = round(cs.get("confidence", 0.5) * 0.8, 2)
                 if "missing_info" not in cs or not cs["missing_info"]:
@@ -659,7 +708,13 @@ class IdeaEvaluator:
             fallback["is_llm_success"] = False
             return fallback
 
-        parsed = self._parse_llm_response(result, requirements, official_criteria)
+        try:
+            parsed = self._parse_llm_response(result, requirements, official_criteria)
+        except Exception as e:
+            logger.error(f"LLM response parsing failed: {e}")
+            fallback = self._evaluate_deterministic(prob_title, prob_desc, extraction, requirements, official_criteria)
+            fallback["is_llm_success"] = False
+            return fallback
         parsed["is_llm_success"] = True
         return parsed
 

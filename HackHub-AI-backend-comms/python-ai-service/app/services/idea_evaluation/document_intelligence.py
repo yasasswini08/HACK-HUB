@@ -199,8 +199,6 @@ class DocumentIntelligenceAgent:
             }
             return res
 
-        pptx_bytes = submission_extractor._decode_bytes(submission, "pptx_bytes", "pptx_bytes_b64")
-        pdf_bytes = submission_extractor._decode_bytes(submission, "pdf_bytes", "pdf_bytes_b64")
         if res.extractionStatus == "password_protected" and res.formatType == "pdf" and not [
             p for p in ext.passages if p.slide_number
         ]:
@@ -221,7 +219,8 @@ class DocumentIntelligenceAgent:
             }
             return res
 
-        visual_map = self._inspect_pptx_visuals(pptx_bytes) if pptx_bytes else {}
+        # Reuse slide visual metadata collected during the single PPTX pass (avoids double decode & double parse)
+        visual_map = ext.slide_visuals or {}
 
         # Group passages cleanly by slide/page number preserving ordering and headings/tables
         slide_buckets: Dict[int, Dict[str, Any]] = {}
@@ -267,10 +266,17 @@ class DocumentIntelligenceAgent:
                     imageCount=int(vis_info.get("images", 0)) if isinstance(vis_info, dict) else 0,
                     chartCount=int(vis_info.get("charts", 0)) if isinstance(vis_info, dict) else 0,
                 ))
-        elif res.formatType == "pdf" and pdf_bytes and len(ext.full_text.strip()) < 30:
-            # Attempt OCR on scanned PDF when available
-            ocr_slides = self._run_ocr_if_available(pdf_bytes)
-            res.ocrAttempted = True
+        elif res.formatType == "pdf" and len(ext.full_text.strip()) < 30:
+            # Decode PDF bytes lazily only when OCR is actually available and text extraction yielded < 30 chars
+            ocr_slides = None
+            if res.ocrAvailable:
+                pdf_bytes = submission_extractor._decode_bytes(submission, "pdf_bytes", "pdf_bytes_b64")
+                if pdf_bytes:
+                    try:
+                        ocr_slides = self._run_ocr_if_available(pdf_bytes)
+                        res.ocrAttempted = True
+                    finally:
+                        del pdf_bytes
             if ocr_slides:
                 res.slides = ocr_slides
                 ext.full_text = "\n\n".join(
@@ -285,16 +291,23 @@ class DocumentIntelligenceAgent:
                 )]
         elif ext.full_text.strip():
             # Split text or pre-extracted [Slide N]/[Page N] markers into ordered slides
-            slide_chunks = re.split(r"(?=\[(?:Slide|Page)\s+\d+\])", ext.full_text.strip())
+            cleaned_full = ext.full_text.strip()
+            has_slide_markers = bool(re.search(r"\[(?:Slide|Page)\s+\d+\]", cleaned_full))
+            slide_chunks = re.split(r"(?=\[(?:Slide|Page)\s+\d+\])", cleaned_full)
             idx_counter = 0
             for ch in slide_chunks:
                 ch_clean = ch.strip()
                 if not ch_clean:
                     continue
                 m = re.match(r"^\[(?:Slide|Page)\s+(\d+[^\]]*)\]\s*", ch_clean)
+                if has_slide_markers and not m:
+                    general_passages.append(ch_clean)
+                    continue
                 idx_counter += 1
                 slide_no = int(re.match(r"\d+", m.group(1)).group(0)) if m else idx_counter
                 body = ch_clean[m.end():].strip() if m else ch_clean
+                if has_slide_markers:
+                    body = re.split(r"\n\n(?:Proposed Solution:|Description:)\s*\n?", body, maxsplit=1)[0].strip()
                 vis_info = visual_map.get(slide_no) or {}
                 vis = vis_info.get("summary", "") if isinstance(vis_info, dict) else str(vis_info)
                 first_line = body.splitlines()[0].strip() if body.splitlines() else ""
@@ -367,13 +380,19 @@ class DocumentIntelligenceAgent:
                 3,
             ) if res.slides else 0.85
 
+        reported_slide_count = len(res.slides)
+        if isinstance(ext.slide_count, int) and ext.slide_count > reported_slide_count and not (
+            res.formatType == "pdf" and len(ext.full_text.strip()) < 30
+        ):
+            reported_slide_count = ext.slide_count
         res.metadata = {
-            "slideCount": len(res.slides),
+            "slideCount": reported_slide_count,
             "charCount": len(combined_text),
             "projectTitle": submission.get("title") or ext.project_title or "",
             "contentHash": ext.content_hash,
             "missingTopicCount": len(res.missingSections),
             "extractionStatus": res.extractionStatus,
+            "extractorEngine": "pypdf" if (res.formatType == "pdf" and ext.success) else ("python-pptx" if res.formatType == "pptx" else ""),
         }
         return res
 

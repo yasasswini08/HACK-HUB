@@ -4,8 +4,19 @@
 import pytest
 from fastapi.testclient import TestClient
 from app.main import app
+from app.core.config import settings
 
 client = TestClient(app)
+TEST_API_KEY = "test-service-api-key-ai-service"
+AUTH_HEADERS = {"X-API-Key": TEST_API_KEY}
+
+
+@pytest.fixture(autouse=True)
+def configure_test_api_key(monkeypatch):
+    monkeypatch.setattr(settings, "SERVICE_API_KEY", TEST_API_KEY)
+    client.headers.update(AUTH_HEADERS)
+    yield
+    client.headers.pop("X-API-Key", None)
 
 def test_health_check():
     """Verify service health endpoint"""

@@ -79,6 +79,8 @@ class ExtractionResult:
     team_authored_text: str = ""          # Concatenation of purely solution-oriented fields
     deduplicated_text: str = ""           # Text with verbatim repeated blocks collapsed
     repeated_blocks_count: int = 0        # Count of identical/near-identical blocks repeated across fields
+    # Visual metadata collected during the single PPTX parse (prevents second decode/parse)
+    slide_visuals: Dict[int, Dict[str, Any]] = field(default_factory=dict)
 
     def get_passages_by_type(self, source_type: str) -> List[ExtractedPassage]:
         return [p for p in self.passages if p.source_type == source_type]
@@ -90,9 +92,49 @@ class SubmissionExtractor:
     Supports PPTX, PPT, PDF, and text pitches.
     """
 
-    # Maximum content limits to prevent abuse
+    # Maximum content limits to prevent abuse and OOM on RAM-constrained deployments
     MAX_SLIDES = 50
     MAX_TEXT_LENGTH = 50000  # chars
+    MAX_FILE_BYTES = 20 * 1024 * 1024  # 20 MB decoded payload cap
+    MAX_ZIP_ENTRIES = 500
+    MAX_ZIP_ENTRY_BYTES = 25 * 1024 * 1024
+    MAX_ZIP_UNCOMPRESSED_BYTES = 100 * 1024 * 1024
+    MAX_PDF_DECOMPRESSED_BYTES = 50 * 1024 * 1024
+    MAX_PPT_SCAN_BYTES = 5 * 1024 * 1024
+    FAILED_PRE_STATUSES = frozenset({
+        "failed",
+        "corrupted",
+        "malformed",
+        "password_protected",
+        "empty",
+        "unsupported",
+        "dependency_missing",
+        "unsupported_ocr",
+    })
+
+    def _apply_pre_extraction_failure(
+        self,
+        submission: Dict[str, Any],
+        result: ExtractionResult,
+        format_label: str,
+    ) -> Optional[ExtractionResult]:
+        """Block text-pitch fallback when presentation metadata records an extraction failure and no valid binary exists."""
+        pre_status = str(submission.get("presentationExtractionStatus") or "").lower().strip()
+        pre_errors = submission.get("presentationExtractionErrors") or []
+        if pre_status in self.FAILED_PRE_STATUSES or (
+            isinstance(pre_errors, list) and any(str(e or "").strip() for e in pre_errors)
+            and not (submission.get("presentationExtractedText") or "").strip()
+        ):
+            result.success = False
+            result.extraction_status = pre_status if pre_status in self.FAILED_PRE_STATUSES else "failed"
+            if isinstance(pre_errors, list) and pre_errors:
+                result.extraction_errors.extend(str(e) for e in pre_errors if e)
+            else:
+                result.extraction_errors.append(
+                    f"{format_label} presentation document could not be extracted (status: {result.extraction_status})."
+                )
+            return result
+        return None
 
     def extract(
         self,
@@ -197,40 +239,158 @@ class SubmissionExtractor:
         # Default: text pitch
         return "text"
 
-    def _decode_bytes(self, submission: Dict[str, Any], raw_key: str, b64_key: str) -> Optional[bytes]:
+    def _decode_bytes_checked(
+        self, submission: Dict[str, Any], raw_key: str, b64_key: str
+    ) -> Tuple[Optional[bytes], Optional[str], Optional[str]]:
+        """
+        Decode binary submission content with strict pre-decode and post-decode size caps.
+        Returns (decoded_bytes, error_status, error_message).
+        """
+        max_bytes = self.MAX_FILE_BYTES
+        max_b64_chars = ((max_bytes * 4) // 3) + 64
+
         raw = submission.get(raw_key)
         if isinstance(raw, (bytes, bytearray)):
-            return bytes(raw)
+            if len(raw) > max_bytes:
+                return None, "failed", f"Uploaded file ({len(raw)} bytes) exceeds the 20 MB extraction limit."
+            return bytes(raw), None, None
+
         b64 = submission.get(b64_key)
         if isinstance(b64, str):
             stripped = b64.strip()
             if stripped == "":
-                return b""
+                return b"", None, None
+            if len(stripped) > max_b64_chars:
+                return None, "failed", f"Encoded file payload exceeds the 20 MB extraction limit."
             try:
-                return base64.b64decode(stripped, validate=True)
+                decoded = base64.b64decode(stripped, validate=True)
             except Exception:
-                return None
-        return None
+                return None, "corrupted", "Uploaded payload could not be decoded (corrupted or invalid binary upload)."
+            if len(decoded) > max_bytes:
+                return None, "failed", f"Uploaded file ({len(decoded)} bytes) exceeds the 20 MB extraction limit."
+            return decoded, None, None
+        return None, None, None
+
+    def _decode_bytes(self, submission: Dict[str, Any], raw_key: str, b64_key: str) -> Optional[bytes]:
+        data, _, _ = self._decode_bytes_checked(submission, raw_key, b64_key)
+        return data
+
+    def _validate_pptx_zip(self, pptx_bytes: bytes) -> Optional[Tuple[str, str]]:
+        """
+        Validate OOXML ZIP structure and enforce streaming decompression bomb limits.
+        Does NOT trust declared ZIP directory file_size/compress_size metadata alone.
+        Returns (error_status, error_message) on failure, or None when valid.
+        """
+        bio = io.BytesIO(pptx_bytes)
+        archive_len = max(1, len(pptx_bytes))
+        try:
+            if not zipfile.is_zipfile(bio):
+                return (
+                    "corrupted",
+                    "Uploaded PPTX file is corrupted (not a valid OOXML ZIP archive).",
+                )
+            bio.seek(0)
+            with zipfile.ZipFile(bio, "r") as zf:
+                infos = zf.infolist()
+                if len(infos) > self.MAX_ZIP_ENTRIES:
+                    return (
+                        "malformed",
+                        f"Uploaded PPTX archive contains too many entries ({len(infos)} > {self.MAX_ZIP_ENTRIES}).",
+                    )
+                names = set()
+                total_uncompressed = 0
+                for info in infos:
+                    names.add(info.filename)
+                    fsize = int(info.file_size or 0)
+                    csize = max(1, int(info.compress_size or 0))
+                    if fsize > self.MAX_ZIP_ENTRY_BYTES:
+                        return (
+                            "corrupted",
+                            f"Uploaded PPTX archive entry '{info.filename}' exceeds maximum uncompressed size ({self.MAX_ZIP_ENTRY_BYTES} bytes).",
+                        )
+                    if fsize > 512 * 1024 and (fsize / csize) > 100.0:
+                        return (
+                            "corrupted",
+                            "Uploaded PPTX archive rejected due to excessive compression ratio (potential zip bomb).",
+                        )
+
+                    # Stream-read actual uncompressed bytes to defeat forged ZIP headers & multi-entry split bombs
+                    actual_entry_bytes = 0
+                    with zf.open(info, "r") as member_stream:
+                        while True:
+                            chunk = member_stream.read(65536)
+                            if not chunk:
+                                break
+                            chunk_len = len(chunk)
+                            actual_entry_bytes += chunk_len
+                            total_uncompressed += chunk_len
+
+                            if fsize >= 0 and actual_entry_bytes > fsize + 64:
+                                return (
+                                    "corrupted",
+                                    f"Uploaded PPTX archive entry '{info.filename}' exceeds declared ZIP header size (forged metadata / zip bomb).",
+                                )
+                            if actual_entry_bytes > self.MAX_ZIP_ENTRY_BYTES:
+                                return (
+                                    "corrupted",
+                                    f"Uploaded PPTX archive entry '{info.filename}' exceeds maximum uncompressed size ({self.MAX_ZIP_ENTRY_BYTES} bytes).",
+                                )
+                            if total_uncompressed > self.MAX_ZIP_UNCOMPRESSED_BYTES:
+                                return (
+                                    "corrupted",
+                                    f"Uploaded PPTX archive exceeds maximum total uncompressed size ({self.MAX_ZIP_UNCOMPRESSED_BYTES} bytes).",
+                                )
+                            if actual_entry_bytes > 512 * 1024 and (actual_entry_bytes / csize) > 100.0:
+                                return (
+                                    "corrupted",
+                                    "Uploaded PPTX archive rejected due to excessive actual compression ratio (potential zip bomb).",
+                                )
+                            if total_uncompressed > 10 * 1024 * 1024 and (total_uncompressed / archive_len) > 120.0:
+                                return (
+                                    "corrupted",
+                                    "Uploaded PPTX archive rejected due to excessive cumulative compression ratio (potential zip bomb).",
+                                )
+
+                if "[Content_Types].xml" not in names or "ppt/presentation.xml" not in names:
+                    return (
+                        "malformed",
+                        "Uploaded PPTX archive is malformed (missing [Content_Types].xml or ppt/presentation.xml).",
+                    )
+            return None
+        except zipfile.BadZipFile:
+            return ("corrupted", "Uploaded PPTX ZIP container is corrupted and could not be opened.")
+        except Exception as zerr:
+            err_msg = str(zerr)
+            status = (
+                "password_protected"
+                if any(w in err_msg.lower() for w in ("encrypt", "password"))
+                else "corrupted"
+            )
+            return (status, f"PPTX container validation failed: {err_msg}")
+        finally:
+            bio.close()
 
     def _extract_pptx(
         self, submission: Dict[str, Any], result: ExtractionResult
     ) -> ExtractionResult:
-        """Extract text content cleanly in slide order from a PowerPoint (.pptx) file."""
+        """Extract text content and visual metadata in a single pass over a PowerPoint (.pptx) file."""
         result.format_type = "pptx"
         has_raw_field = (
             submission.get("pptx_bytes") is not None
             or submission.get("pptx_bytes_b64") is not None
         )
-        pptx_bytes = self._decode_bytes(submission, "pptx_bytes", "pptx_bytes_b64")
+        pptx_bytes, decode_err_status, decode_err_msg = self._decode_bytes_checked(
+            submission, "pptx_bytes", "pptx_bytes_b64"
+        )
         pre_extracted = (submission.get("presentationExtractedText") or "").strip()
         pre_status = str(submission.get("presentationExtractionStatus") or "").lower().strip()
         pre_errors = submission.get("presentationExtractionErrors") or []
 
         if has_raw_field and pptx_bytes is None:
             result.success = False
-            result.extraction_status = "corrupted"
+            result.extraction_status = decode_err_status or "corrupted"
             result.extraction_errors.append(
-                "PPTX payload could not be decoded (corrupted or invalid binary upload)."
+                decode_err_msg or "PPTX payload could not be decoded (corrupted or invalid binary upload)."
             )
             return result
 
@@ -243,25 +403,119 @@ class SubmissionExtractor:
             return result
 
         if pptx_bytes is None:
-            if pre_status in ("failed", "corrupted", "malformed", "password_protected", "empty", "unsupported"):
-                result.success = False
-                result.extraction_status = pre_status
-                if isinstance(pre_errors, list) and pre_errors:
-                    result.extraction_errors.extend(str(e) for e in pre_errors if e)
-                else:
-                    result.extraction_errors.append(
-                        f"Presentation document could not be extracted (status: {pre_status})."
-                    )
+            prior_fail = self._apply_pre_extraction_failure(submission, result, "PPTX")
+            if prior_fail is not None:
+                return prior_fail
+            pre_slides = submission.get("presentationSlides")
+            if isinstance(pre_slides, list) and len(pre_slides) > 0:
+                valid_slides = [s for s in pre_slides if isinstance(s, dict)]
+                max_slide_no = 0
+                slide_blocks: List[str] = []
+                for idx, sl in enumerate(valid_slides[:self.MAX_SLIDES], start=1):
+                    s_no = int(sl.get("slideNumber") or idx)
+                    max_slide_no = max(max_slide_no, s_no)
+                    headings = [str(h or "").strip() for h in (sl.get("headings") or []) if str(h or "").strip()]
+                    body_txt = str(sl.get("text") or "").strip()
+                    notes_txt = str(sl.get("speakerNotes") or "").strip()
+                    tables = sl.get("tables") or []
+                    vis_desc = str(sl.get("visualDescription") or "").strip()
+
+                    # Avoid duplicating headings or table lines inside passages when reconstructing from structured slides
+                    body_lines = body_txt.splitlines() if body_txt else []
+                    table_row_lines = []
+                    for row in tables:
+                        if isinstance(row, list) and row:
+                            rl = " | ".join(str(c).strip() for c in row if str(c).strip())
+                            if rl:
+                                table_row_lines.append(rl)
+
+                    if headings:
+                        for h_str in headings:
+                            result.passages.append(ExtractedPassage(
+                                text=h_str,
+                                source_type="slide_title",
+                                slide_number=s_no,
+                                location_label=f"Slide {s_no}",
+                            ))
+
+                    heading_set = set(headings)
+                    table_set = set(table_row_lines)
+                    remaining_body = [
+                        ln for ln in body_lines
+                        if ln.strip() and ln.strip() not in heading_set and ln.strip() not in table_set
+                    ]
+                    if remaining_body:
+                        result.passages.append(ExtractedPassage(
+                            text="\n".join(remaining_body),
+                            source_type="slide_body",
+                            slide_number=s_no,
+                            location_label=f"Slide {s_no}",
+                        ))
+                    for row_line in table_row_lines:
+                        result.passages.append(ExtractedPassage(
+                            text=row_line,
+                            source_type="table_cell",
+                            slide_number=s_no,
+                            location_label=f"Slide {s_no} (table)",
+                        ))
+                    if notes_txt:
+                        result.passages.append(ExtractedPassage(
+                            text=notes_txt,
+                            source_type="speaker_notes",
+                            slide_number=s_no,
+                            location_label=f"Slide {s_no} (notes)",
+                        ))
+                    if vis_desc or sl.get("imageCount") or sl.get("chartCount") or tables:
+                        result.slide_visuals[s_no] = {
+                            "summary": vis_desc,
+                            "images": int(sl.get("imageCount") or 0),
+                            "charts": int(sl.get("chartCount") or 0),
+                            "tables": len(tables),
+                            "diagrams": 2 if (sl.get("hasDiagrams") and "diagram layout" in vis_desc) else 0,
+                        }
+                    if body_txt or notes_txt:
+                        blk = f"[Slide {s_no}]\n{body_txt}"
+                        if notes_txt:
+                            blk += f"\n[Speaker Notes]: {notes_txt}"
+                        slide_blocks.append(blk)
+
+                page_cnt = int(submission.get("presentationPageCount") or 0)
+                result.slide_count = max(page_cnt, max_slide_no, len(valid_slides))
+                result.full_text = (pre_extracted or "\n\n".join(slide_blocks))[:self.MAX_TEXT_LENGTH]
+                result.total_chars = len(result.full_text)
+                result.extraction_status = "completed"
+                self._add_supplementary_text(submission, result)
                 return result
+
             if pre_extracted:
                 result.full_text = pre_extracted[:self.MAX_TEXT_LENGTH]
                 result.total_chars = len(result.full_text)
+                slide_chunks = re.split(r"(?=\[(?:Slide|Page)\s+\d+\])", result.full_text.strip())
+                parsed_count = 0
+                for ch in slide_chunks:
+                    ch_clean = ch.strip()
+                    if not ch_clean:
+                        continue
+                    m = re.match(r"^\[(?:Slide|Page)\s+(\d+)[^\]]*\]\s*", ch_clean)
+                    if m:
+                        s_no = int(m.group(1))
+                        body = ch_clean[m.end():].strip()
+                        parsed_count += 1
+                        if body:
+                            result.passages.append(ExtractedPassage(
+                                text=body,
+                                source_type="slide_body",
+                                slide_number=s_no,
+                                location_label=f"Slide {s_no}",
+                            ))
+                result.slide_count = parsed_count if parsed_count > 0 else 1
+                if parsed_count == 0:
+                    result.passages.append(ExtractedPassage(
+                        text=result.full_text,
+                        source_type="slide_body",
+                        location_label="Presentation Slides",
+                    ))
                 result.extraction_status = "completed"
-                result.passages.append(ExtractedPassage(
-                    text=result.full_text,
-                    source_type="slide_body",
-                    location_label="Presentation Slides",
-                ))
                 self._add_supplementary_text(submission, result)
                 return result
             # No raw bytes & no uploaded PPTX failure flag — fall back to text pitch with warning
@@ -272,83 +526,59 @@ class SubmissionExtractor:
             result.extraction_status = "partial"
             return self._extract_text_pitch(submission, result)
 
-        # Verify magic signatures & container integrity before parsing
-        if pptx_bytes.startswith(b"\xd0\xcf\x11\xe0"):
-            result.success = False
-            result.extraction_status = "password_protected"
-            result.extraction_errors.append(
-                "Uploaded PPTX file appears to be password-protected or encrypted (OLE2 container). Remove encryption and re-upload."
-            )
-            return result
-
-        if pptx_bytes.lstrip().startswith(b"%PDF-"):
-            result.success = False
-            result.extraction_status = "unsupported"
-            result.extraction_errors.append(
-                "Uploaded file contains PDF data despite a .pptx extension/format."
-            )
-            return result
-
+        prs = None
+        bio = None
         try:
-            from pptx import Presentation
-            from pptx.enum.shapes import MSO_SHAPE_TYPE
-        except ImportError:
-            result.extraction_errors.append(
-                "python-pptx library not installed. Cannot extract PPT content."
-            )
-            result.success = False
-            result.extraction_status = "dependency_missing"
-            return result
-
-        # Inspect ZIP / OOXML structure first to classify corrupted vs malformed files explicitly
-        try:
-            if not zipfile.is_zipfile(io.BytesIO(pptx_bytes)):
+            # Verify magic signatures & container integrity before parsing
+            if pptx_bytes.startswith(b"\xd0\xcf\x11\xe0"):
                 result.success = False
-                result.extraction_status = "corrupted"
+                result.extraction_status = "password_protected"
                 result.extraction_errors.append(
-                    "Uploaded PPTX file is corrupted (not a valid OOXML ZIP archive)."
+                    "Uploaded PPTX file appears to be password-protected or encrypted (OLE2 container). Remove encryption and re-upload."
                 )
                 return result
-            with zipfile.ZipFile(io.BytesIO(pptx_bytes), "r") as zf:
-                names = set(zf.namelist())
-                if "[Content_Types].xml" not in names or "ppt/presentation.xml" not in names:
-                    result.success = False
-                    result.extraction_status = "malformed"
-                    result.extraction_errors.append(
-                        "Uploaded PPTX archive is malformed (missing [Content_Types].xml or ppt/presentation.xml)."
-                    )
-                    return result
-        except zipfile.BadZipFile:
-            result.success = False
-            result.extraction_status = "corrupted"
-            result.extraction_errors.append(
-                "Uploaded PPTX ZIP container is corrupted and could not be opened."
-            )
-            return result
-        except Exception as zerr:
-            err_msg = str(zerr)
-            result.success = False
-            result.extraction_status = (
-                "password_protected"
-                if any(w in err_msg.lower() for w in ("encrypt", "password"))
-                else "corrupted"
-            )
-            result.extraction_errors.append(f"PPTX container validation failed: {err_msg}")
-            return result
 
-        def _iter_shapes(shape_collection):
-            for shp in shape_collection:
-                yield shp
-                try:
-                    if shp.shape_type == MSO_SHAPE_TYPE.GROUP and hasattr(shp, "shapes"):
-                        yield from _iter_shapes(shp.shapes)
-                except Exception:
-                    pass
+            if pptx_bytes.lstrip().startswith(b"%PDF-"):
+                result.success = False
+                result.extraction_status = "unsupported"
+                result.extraction_errors.append(
+                    "Uploaded file contains PDF data despite a .pptx extension/format."
+                )
+                return result
 
-        try:
-            prs = Presentation(io.BytesIO(pptx_bytes))
+            try:
+                from pptx import Presentation
+                from pptx.enum.shapes import MSO_SHAPE_TYPE
+            except ImportError:
+                result.extraction_errors.append(
+                    "python-pptx library not installed. Cannot extract PPT content."
+                )
+                result.success = False
+                result.extraction_status = "dependency_missing"
+                return result
+
+            # Inspect ZIP / OOXML structure & bomb limits before python-pptx parses XML
+            zip_err = self._validate_pptx_zip(pptx_bytes)
+            if zip_err:
+                result.success = False
+                result.extraction_status, msg = zip_err
+                result.extraction_errors.append(msg)
+                return result
+
+            def _iter_shapes(shape_collection):
+                for shp in shape_collection:
+                    yield shp
+                    try:
+                        if shp.shape_type == MSO_SHAPE_TYPE.GROUP and hasattr(shp, "shapes"):
+                            yield from _iter_shapes(shp.shapes)
+                    except Exception:
+                        pass
+
+            bio = io.BytesIO(pptx_bytes)
+            prs = Presentation(bio)
             slide_num = 0
             all_text_parts = []
+            total_text_chars = 0
 
             for slide in prs.slides:
                 slide_num += 1
@@ -360,11 +590,41 @@ class SubmissionExtractor:
                     break
 
                 slide_texts = []
+                visual_counts = {"images": 0, "tables": 0, "charts": 0, "diagrams": 0}
                 title_shape = None
                 try:
                     title_shape = slide.shapes.title
                 except Exception:
                     title_shape = None
+
+                # Collect visual metadata on top-level shapes (matching prior _inspect_pptx_visuals behavior)
+                for top_shape in slide.shapes:
+                    try:
+                        if top_shape.shape_type == MSO_SHAPE_TYPE.PICTURE:
+                            visual_counts["images"] += 1
+                        elif top_shape.has_table:
+                            visual_counts["tables"] += 1
+                        elif getattr(top_shape, "has_chart", False):
+                            visual_counts["charts"] += 1
+                        elif top_shape.shape_type in (MSO_SHAPE_TYPE.GROUP, MSO_SHAPE_TYPE.AUTO_SHAPE):
+                            visual_counts["diagrams"] += 1
+                    except Exception:
+                        pass
+
+                vis_parts = []
+                if visual_counts["images"]:
+                    vis_parts.append(f"{visual_counts['images']} image(s)")
+                if visual_counts["charts"]:
+                    vis_parts.append(f"{visual_counts['charts']} chart(s)")
+                if visual_counts["tables"]:
+                    vis_parts.append(f"{visual_counts['tables']} table(s)")
+                if visual_counts["diagrams"] >= 2:
+                    vis_parts.append(f"diagram layout ({visual_counts['diagrams']} shapes)")
+                if vis_parts:
+                    result.slide_visuals[slide_num] = {
+                        "summary": "Contains " + ", ".join(vis_parts),
+                        **visual_counts,
+                    }
 
                 # Extract shapes in visual/slide order (text boxes, titles, placeholders, groups, tables, chart titles)
                 for shape in _iter_shapes(slide.shapes):
@@ -448,9 +708,11 @@ class SubmissionExtractor:
                     pass
 
                 if slide_texts:
-                    all_text_parts.append(
-                        f"[Slide {slide_num}]\n" + "\n".join(slide_texts)
-                    )
+                    block = f"[Slide {slide_num}]\n" + "\n".join(slide_texts)
+                    if total_text_chars < self.MAX_TEXT_LENGTH:
+                        remaining = self.MAX_TEXT_LENGTH - total_text_chars
+                        all_text_parts.append(block[:remaining])
+                        total_text_chars += min(len(block), remaining)
 
             result.slide_count = slide_num
             result.full_text = "\n\n".join(all_text_parts)[:self.MAX_TEXT_LENGTH]
@@ -477,6 +739,14 @@ class SubmissionExtractor:
             result.extraction_errors.append(f"PPTX extraction failed: {err_msg}")
             result.success = False
             return result
+        finally:
+            if bio is not None:
+                try:
+                    bio.close()
+                except Exception:
+                    pass
+            prs = None
+            pptx_bytes = None
 
         # Only after genuine slide text is extracted, include supplementary submission context cleanly
         self._add_supplementary_text(submission, result)
@@ -487,68 +757,349 @@ class SubmissionExtractor:
     ) -> ExtractionResult:
         """Extract readable text segments from a legacy .ppt binary file gracefully."""
         result.format_type = "ppt"
-        ppt_bytes = self._decode_bytes(submission, "ppt_bytes", "ppt_bytes_b64")
+        has_raw_field = (
+            submission.get("ppt_bytes") is not None
+            or submission.get("ppt_bytes_b64") is not None
+        )
+        ppt_bytes, decode_err_status, decode_err_msg = self._decode_bytes_checked(
+            submission, "ppt_bytes", "ppt_bytes_b64"
+        )
         pre_extracted = (submission.get("presentationExtractedText") or "").strip()
 
-        if pre_extracted:
-            result.full_text = pre_extracted[:self.MAX_TEXT_LENGTH]
-            result.total_chars = len(result.full_text)
-            result.passages.append(ExtractedPassage(
-                text=result.full_text,
-                source_type="slide_body",
-                location_label="Legacy PPT Presentation",
-            ))
-            result.extraction_warnings.append(
-                "Legacy .ppt presentation processed using server text extractor; original file preserved."
+        if has_raw_field and ppt_bytes is None:
+            result.success = False
+            result.extraction_status = decode_err_status or "corrupted"
+            result.extraction_errors.append(
+                decode_err_msg or "Legacy .ppt payload could not be decoded."
             )
-            self._add_supplementary_text(submission, result)
             return result
 
-        if not ppt_bytes:
+        if ppt_bytes is not None and len(ppt_bytes) == 0:
+            result.success = False
+            result.extraction_status = "empty"
+            result.extraction_errors.append("Uploaded legacy .ppt file is empty (0 bytes).")
+            return result
+
+        if ppt_bytes is None:
+            prior_fail = self._apply_pre_extraction_failure(submission, result, "Legacy .ppt")
+            if prior_fail is not None:
+                return prior_fail
+
+            if pre_extracted:
+                result.full_text = pre_extracted[:self.MAX_TEXT_LENGTH]
+                result.total_chars = len(result.full_text)
+                result.passages.append(ExtractedPassage(
+                    text=result.full_text,
+                    source_type="slide_body",
+                    location_label="Legacy PPT Presentation",
+                ))
+                result.extraction_warnings.append(
+                    "Legacy .ppt presentation processed using server text extractor; original file preserved."
+                )
+                self._add_supplementary_text(submission, result)
+                return result
+
             result.extraction_warnings.append("Legacy .ppt file bytes unavailable; using text context.")
             return self._extract_text_pitch(submission, result)
 
-        latin = ppt_bytes.decode("latin1", errors="ignore")
-        segments = re.findall(r"[A-Za-z0-9][A-Za-z0-9 ,.;:!?()/'%+-]{6,}", latin)
-        unique_segs = []
-        seen = set()
-        for seg in segments:
-            s = seg.strip()
-            if s.lower() not in seen and not re.match(r"^(Root Entry|PowerPoint Document|SummaryInformation)$", s, re.I):
-                seen.add(s.lower())
-                unique_segs.append(s)
-        combined = "\n".join(unique_segs[:250])[:self.MAX_TEXT_LENGTH]
-        if combined:
-            result.passages.append(ExtractedPassage(
-                text=combined,
-                source_type="slide_body",
-                slide_number=1,
-                location_label="Legacy PPT Content",
-            ))
-        else:
-            result.extraction_warnings.append("No selectable text segments found in .ppt binary; original file preserved.")
-        result.slide_count = 1
-        result.full_text = combined
-        result.total_chars = len(combined)
-        result.extraction_warnings.append("Legacy .ppt binary uploaded; original file preserved for judge review.")
-        self._add_supplementary_text(submission, result)
+        try:
+            latin = ppt_bytes[:self.MAX_PPT_SCAN_BYTES].decode("latin1", errors="ignore")
+            unique_segs = []
+            seen = set()
+            for m in re.finditer(r"[A-Za-z0-9][A-Za-z0-9 ,.;:!?()/'%+-]{6,}", latin):
+                s = m.group(0).strip()
+                if s.lower() not in seen and not re.match(r"^(Root Entry|PowerPoint Document|SummaryInformation)$", s, re.I):
+                    seen.add(s.lower())
+                    unique_segs.append(s)
+                    if len(unique_segs) >= 250:
+                        break
+            combined = "\n".join(unique_segs)[:self.MAX_TEXT_LENGTH]
+            if combined:
+                result.passages.append(ExtractedPassage(
+                    text=combined,
+                    source_type="slide_body",
+                    slide_number=1,
+                    location_label="Legacy PPT Content",
+                ))
+                result.slide_count = 1
+                result.full_text = combined
+                result.total_chars = len(combined)
+                result.extraction_warnings.append("Legacy .ppt binary uploaded; original file preserved for judge review.")
+            else:
+                result.success = False
+                result.extraction_status = "empty"
+                result.extraction_errors.append(
+                    "No selectable text segments found in .ppt binary; original file preserved for manual review."
+                )
+                return result
+        finally:
+            ppt_bytes = None
+        if result.total_chars > 0:
+            self._add_supplementary_text(submission, result)
         return result
+
+    @staticmethod
+    def _extract_stream_dict_normalized(pdf_bytes: bytes, stream_idx: int) -> bytes:
+        """
+        Return the enclosing stream object dictionary bytes (scanning backwards to the
+        nearest enclosing 'obj'/'endstream' within 32 KB) with PDF #xx hex name escapes
+        normalized so padded dictionaries or /#46lateDecode obfuscations cannot bypass checks.
+        """
+        floor = max(0, stream_idx - 32768)
+        prev_end = pdf_bytes.rfind(b"endstream", floor, stream_idx)
+        search_from = max(floor, prev_end + 9 if prev_end != -1 else floor)
+        prev_obj = pdf_bytes.rfind(b"obj", search_from, stream_idx)
+        dict_start = prev_obj if prev_obj != -1 else search_from
+        dict_raw = pdf_bytes[dict_start:stream_idx]
+        if b"#" not in dict_raw:
+            return dict_raw
+        return re.sub(
+            rb"#([0-9A-Fa-f]{2})",
+            lambda m: bytes([int(m.group(1), 16)]),
+            dict_raw,
+        )
+
+    def _check_pdf_decompression_bounds(self, pdf_bytes: bytes) -> Optional[str]:
+        """
+        Pre-scan PDF streams with bounded incremental decompression so compressed
+        bombs (> MAX_PDF_DECOMPRESSED_BYTES) are rejected regardless of dictionary padding,
+        hex-escaped /#46lateDecode filters, or multi-stream whitespace payloads.
+        Returns an error message if bounds are exceeded, otherwise None.
+        """
+        cursor = 0
+        total_decompressed = 0
+        max_bytes = self.MAX_PDF_DECOMPRESSED_BYTES
+        max_single_stream = 25 * 1024 * 1024
+        pdf_len = len(pdf_bytes)
+
+        while cursor < pdf_len:
+            s_idx = pdf_bytes.find(b"stream", cursor)
+            if s_idx == -1:
+                break
+            d_start = s_idx + 6
+            if pdf_bytes[d_start:d_start + 2] == b"\r\n":
+                d_start += 2
+            elif pdf_bytes[d_start:d_start + 1] in (b"\n", b"\r"):
+                d_start += 1
+            else:
+                cursor = s_idx + 6
+                continue
+            e_idx = pdf_bytes.find(b"endstream", d_start)
+            if e_idx == -1:
+                break
+
+            dict_norm = self._extract_stream_dict_normalized(pdf_bytes, s_idx)
+            stream_bytes = pdf_bytes[d_start:e_idx]
+            is_declared_flate = (
+                b"/FlateDecode" in dict_norm
+                or b"/Fl" in dict_norm and bool(re.search(rb"/Fl\b", dict_norm))
+                or b"/ObjStm" in dict_norm
+                or bool(re.search(rb"/Filter\s*(?:\[[^\]]*)?\d+\s+\d+\s+R", dict_norm))
+            )
+            has_zlib_header = (
+                len(stream_bytes) >= 2
+                and (stream_bytes[0] & 0x0F) == 8
+                and (stream_bytes[0] >> 4) <= 7
+                and (((stream_bytes[0] << 8) + stream_bytes[1]) % 31 == 0)
+                and b"/DCTDecode" not in dict_norm
+                and b"/JPXDecode" not in dict_norm
+            )
+
+            if is_declared_flate or has_zlib_header:
+                wbits_candidates = (zlib.MAX_WBITS, -zlib.MAX_WBITS) if is_declared_flate else (zlib.MAX_WBITS,)
+                decompressed_ok = False
+                for wbits in wbits_candidates:
+                    try:
+                        decomp = zlib.decompressobj(wbits)
+                        stream_decompressed = 0
+                        pos = 0
+                        s_len = len(stream_bytes)
+                        pending = b""
+                        while pending or pos < s_len:
+                            in_chunk = pending if pending else stream_bytes[pos:pos + 65536]
+                            if not pending:
+                                pos += 65536
+                            out = decomp.decompress(in_chunk, 65536)
+                            next_pending = decomp.unconsumed_tail
+                            stream_decompressed += len(out)
+                            if stream_decompressed > max_single_stream:
+                                return (
+                                    f"PDF stream exceeds maximum single decompressed stream limit ({max_single_stream} bytes)."
+                                )
+                            if total_decompressed + stream_decompressed > max_bytes:
+                                return (
+                                    f"PDF exceeds maximum cumulative decompressed size ({max_bytes} bytes; potential decompression bomb)."
+                                )
+                            if decomp.eof:
+                                break
+                            if not out and (not next_pending or next_pending == in_chunk):
+                                break
+                            pending = next_pending
+                        flushed = decomp.flush()
+                        stream_decompressed += len(flushed)
+                        if stream_decompressed > max_single_stream:
+                            return (
+                                f"PDF stream exceeds maximum single decompressed stream limit ({max_single_stream} bytes)."
+                            )
+                        if total_decompressed + stream_decompressed > max_bytes:
+                            return (
+                                f"PDF exceeds maximum cumulative decompressed size ({max_bytes} bytes; potential decompression bomb)."
+                            )
+                        total_decompressed += stream_decompressed
+                        decompressed_ok = True
+                        break
+                    except Exception:
+                        stream_decompressed = 0
+                if not decompressed_ok:
+                    total_decompressed += len(stream_bytes)
+                    if total_decompressed > max_bytes:
+                        return (
+                            f"PDF exceeds maximum cumulative stream size ({max_bytes} bytes)."
+                        )
+            else:
+                total_decompressed += len(stream_bytes)
+                if total_decompressed > max_bytes:
+                    return (
+                        f"PDF exceeds maximum cumulative stream size ({max_bytes} bytes)."
+                    )
+
+            cursor = e_idx + 9
+        return None
+
+    def _extract_pdf_streams_bounded(
+        self,
+        pdf_bytes: bytes,
+        result: ExtractionResult,
+    ) -> Tuple[List[str], int, Optional[str]]:
+        """Bounded built-in PDF FlateDecode / content stream text operator extractor."""
+        page_tokens = re.findall(rb"/Type\s*/Page\b(?!s)", pdf_bytes)
+        result.slide_count = max(1, len(page_tokens))
+        extracted_pages: List[str] = []
+        total_chars = 0
+        cursor = 0
+        page_idx = 0
+        total_decompressed = 0
+        max_single_stream = 10 * 1024 * 1024
+
+        while cursor < len(pdf_bytes) and page_idx < self.MAX_SLIDES and total_chars < self.MAX_TEXT_LENGTH:
+            if total_decompressed >= self.MAX_PDF_DECOMPRESSED_BYTES:
+                return (
+                    [],
+                    0,
+                    "PDF exceeded cumulative stream decompression limit (50 MB).",
+                )
+            s_idx = pdf_bytes.find(b"stream", cursor)
+            if s_idx == -1:
+                break
+            d_start = s_idx + 6
+            if pdf_bytes[d_start:d_start+2] == b"\r\n":
+                d_start += 2
+            elif pdf_bytes[d_start:d_start+1] in (b"\n", b"\r"):
+                d_start += 1
+            else:
+                cursor = s_idx + 6
+                continue
+            e_idx = pdf_bytes.find(b"endstream", d_start)
+            if e_idx == -1:
+                break
+            dict_norm = self._extract_stream_dict_normalized(pdf_bytes, s_idx)
+            dict_win = dict_norm.decode("latin1", errors="ignore")
+            stream_bytes = pdf_bytes[d_start:e_idx]
+            decoded = ""
+            stream_cap = min(max_single_stream, self.MAX_PDF_DECOMPRESSED_BYTES - total_decompressed)
+            if "/FlateDecode" in dict_win:
+                raw_dec = b""
+                flate_ok = False
+                try:
+                    raw_dec = zlib.decompressobj().decompress(stream_bytes, stream_cap + 1)
+                    flate_ok = True
+                except Exception:
+                    try:
+                        raw_dec = zlib.decompressobj(-zlib.MAX_WBITS).decompress(stream_bytes, stream_cap + 1)
+                        flate_ok = True
+                    except Exception:
+                        raw_dec = b""
+                if not flate_ok and len(stream_bytes) > 0:
+                    return ([], 0, "Uploaded PDF contains a corrupted FlateDecode stream.")
+                if len(raw_dec) > stream_cap:
+                    return ([], 0, "PDF exceeded stream decompression limit.")
+                total_decompressed += len(raw_dec)
+                decoded = raw_dec.decode("latin1", errors="ignore")
+            elif "/Image" not in dict_win:
+                raw_slice = stream_bytes[:stream_cap]
+                total_decompressed += len(raw_slice)
+                decoded = raw_slice.decode("latin1", errors="ignore")
+
+            if decoded and ("BT" in decoded or "Tj" in decoded or "TJ" in decoded):
+                segs: List[str] = []
+                for m in re.finditer(r"\(((?:\\.|[^\\()])*)\)\s*Tj", decoded):
+                    t = m.group(1).replace("\\n", "\n").replace("\\(", "(").replace("\\)", ")").replace("\\\\", "\\").strip()
+                    if t:
+                        segs.append(t)
+                for m in re.finditer(r"\[([\s\S]*?)\]\s*TJ", decoded):
+                    parts = [
+                        pm.group(1).replace("\\n", "\n").replace("\\(", "(").replace("\\)", ")").replace("\\\\", "\\")
+                        for pm in re.finditer(r"\(((?:\\.|[^\\()])*)\)", m.group(1))
+                    ]
+                    joined = "".join(parts).strip()
+                    if joined:
+                        segs.append(joined)
+                if segs:
+                    page_idx += 1
+                    remaining = self.MAX_TEXT_LENGTH - total_chars
+                    page_text = " ".join(segs)[:remaining]
+                    result.passages.append(ExtractedPassage(
+                        text=page_text,
+                        source_type="slide_body",
+                        slide_number=page_idx,
+                        location_label=f"Page {page_idx}",
+                    ))
+                    extracted_pages.append(f"[Page {page_idx}]\n{page_text}")
+                    total_chars += len(page_text)
+            cursor = e_idx + 9
+
+        return extracted_pages, total_chars, None
 
     def _extract_pdf(
         self, submission: Dict[str, Any], result: ExtractionResult
     ) -> ExtractionResult:
         """
         Extract page-ordered selectable text (or OCR where available) from PDF uploads.
-        Never rejects encrypted, scanned, or unextractable PDFs; preserves original for judges.
+        Enforces signature, byte/page/decompression bounds and marks corrupt PDFs cleanly.
         """
         result.format_type = "pdf"
-        pdf_bytes = self._decode_bytes(submission, "pdf_bytes", "pdf_bytes_b64")
+        has_raw_field = (
+            submission.get("pdf_bytes") is not None
+            or submission.get("pdf_bytes_b64") is not None
+        )
+        pdf_bytes, decode_err_status, decode_err_msg = self._decode_bytes_checked(
+            submission, "pdf_bytes", "pdf_bytes_b64"
+        )
         pre_extracted = (submission.get("presentationExtractedText") or "").strip()
 
-        if not pdf_bytes:
+        if has_raw_field and pdf_bytes is None:
+            result.success = False
+            result.extraction_status = decode_err_status or "corrupted"
+            result.extraction_errors.append(
+                decode_err_msg or "PDF payload could not be decoded (corrupted or invalid binary upload)."
+            )
+            return result
+
+        if pdf_bytes is not None and len(pdf_bytes) == 0:
+            result.success = False
+            result.extraction_status = "empty"
+            result.extraction_errors.append("Uploaded PDF file is empty (0 bytes).")
+            return result
+
+        if pdf_bytes is None:
+            prior_fail = self._apply_pre_extraction_failure(submission, result, "PDF")
+            if prior_fail is not None:
+                return prior_fail
             if pre_extracted:
                 result.full_text = pre_extracted[:self.MAX_TEXT_LENGTH]
                 result.total_chars = len(result.full_text)
+                markers = re.findall(r"\[(?:Slide|Page)\s+\d+", result.full_text)
+                result.slide_count = len(markers) if markers else 1
                 result.passages.append(ExtractedPassage(
                     text=result.full_text,
                     source_type="slide_body",
@@ -561,104 +1112,164 @@ class SubmissionExtractor:
             )
             return self._extract_text_pitch(submission, result)
 
-        latin = pdf_bytes.decode("latin1", errors="ignore")
-        if re.search(r"/Encrypt\b", latin):
-            result.extraction_status = "password_protected"
-            result.extraction_warnings.append(
-                "Uploaded PDF is password-protected or encrypted. Extraction skipped; original file preserved for judge review."
+        # Verify PDF magic header signature before invoking any parser or supplementary text scoring
+        if b"%PDF-" not in pdf_bytes[:1024]:
+            result.success = False
+            result.extraction_status = "corrupted"
+            result.extraction_errors.append(
+                "Uploaded PDF file is corrupted or missing the %PDF- header signature."
             )
-            self._add_supplementary_text(submission, result)
             return result
 
-        extracted_pages: List[str] = []
-        # Try pypdf / fitz if available in deployment environment
+        bio = None
+        reader = None
         try:
-            import pypdf  # type: ignore
-            reader = pypdf.PdfReader(io.BytesIO(pdf_bytes))
-            for idx, page in enumerate(reader.pages[:self.MAX_SLIDES], start=1):
-                txt = (page.extract_text() or "").strip()
-                if txt:
-                    result.passages.append(ExtractedPassage(
-                        text=txt,
-                        source_type="slide_body",
-                        slide_number=idx,
-                        location_label=f"Page {idx}",
-                    ))
-                    extracted_pages.append(f"[Page {idx}]\n{txt}")
-            result.slide_count = len(reader.pages)
-        except ImportError:
-            # Built-in PDF FlateDecode / content stream text operator extractor
-            page_tokens = re.findall(r"/Type\s*/Page\b(?!s)", latin)
-            result.slide_count = max(1, len(page_tokens))
-            cursor = 0
-            page_idx = 0
-            while cursor < len(pdf_bytes):
-                s_idx = pdf_bytes.find(b"stream", cursor)
-                if s_idx == -1:
-                    break
-                d_start = s_idx + 6
-                if pdf_bytes[d_start:d_start+2] == b"\r\n":
-                    d_start += 2
-                elif pdf_bytes[d_start:d_start+1] in (b"\n", b"\r"):
-                    d_start += 1
-                else:
-                    cursor = s_idx + 6
-                    continue
-                e_idx = pdf_bytes.find(b"endstream", d_start)
-                if e_idx == -1:
-                    break
-                dict_win = pdf_bytes[max(0, s_idx - 250):s_idx].decode("latin1", errors="ignore")
-                stream_bytes = pdf_bytes[d_start:e_idx]
-                decoded = ""
-                if "/FlateDecode" in dict_win:
+            # Scan raw bytes for /Encrypt with #xx hex-escape normalization (bounded 256 KB chunks)
+            from app.core.extraction_guard import contains_pdf_encrypt_token
+            if contains_pdf_encrypt_token(pdf_bytes):
+                result.extraction_status = "password_protected"
+                result.extraction_warnings.append(
+                    "Uploaded PDF is password-protected or encrypted. Extraction skipped; original file preserved for judge review."
+                )
+                self._add_supplementary_text(submission, result)
+                return result
+
+            bomb_err = self._check_pdf_decompression_bounds(pdf_bytes)
+            if bomb_err:
+                result.success = False
+                result.extraction_status = "corrupted"
+                result.extraction_errors.append(bomb_err)
+                return result
+
+            extracted_pages: List[str] = []
+            total_chars = 0
+            # Try pypdf if available in deployment environment
+            try:
+                import pypdf  # type: ignore
+                bio = io.BytesIO(pdf_bytes)
+                reader = pypdf.PdfReader(bio)
+                if getattr(reader, "is_encrypted", False):
+                    result.extraction_status = "password_protected"
+                    result.extraction_warnings.append(
+                        "Uploaded PDF is password-protected or encrypted. Extraction skipped; original file preserved for judge review."
+                    )
+                    self._add_supplementary_text(submission, result)
+                    return result
+                result.slide_count = len(reader.pages)
+                cumulative_page_bytes = 0
+                for idx, page in enumerate(reader.pages[:self.MAX_SLIDES], start=1):
+                    if total_chars >= self.MAX_TEXT_LENGTH:
+                        break
+                    raw_page_bytes = 0
                     try:
-                        decoded = zlib.decompress(stream_bytes).decode("latin1", errors="ignore")
+                        content_obj = page.get_contents()
+                        if content_obj is not None:
+                            raw_stream_bytes = content_obj.get_data() or b""
+                            raw_page_bytes = len(raw_stream_bytes)
+                            if cumulative_page_bytes + raw_page_bytes > self.MAX_PDF_DECOMPRESSED_BYTES:
+                                result.success = False
+                                result.extraction_status = "corrupted"
+                                result.extraction_errors.append(
+                                    "PDF exceeded cumulative content-stream decompression limit during extraction."
+                                )
+                                return result
                     except Exception:
-                        try:
-                            decoded = zlib.decompress(stream_bytes, -zlib.MAX_WBITS).decode("latin1", errors="ignore")
-                        except Exception:
-                            decoded = ""
-                elif "/Image" not in dict_win:
-                    decoded = stream_bytes.decode("latin1", errors="ignore")
-
-                if decoded and ("BT" in decoded or "Tj" in decoded or "TJ" in decoded):
-                    segs: List[str] = []
-                    for m in re.finditer(r"\(((?:\\.|[^\\()])*)\)\s*Tj", decoded):
-                        t = m.group(1).replace("\\n", "\n").replace("\\(", "(").replace("\\)", ")").replace("\\\\", "\\").strip()
-                        if t:
-                            segs.append(t)
-                    for m in re.finditer(r"\[([\s\S]*?)\]\s*TJ", decoded):
-                        parts = [
-                            pm.group(1).replace("\\n", "\n").replace("\\(", "(").replace("\\)", ")").replace("\\\\", "\\")
-                            for pm in re.finditer(r"\(((?:\\.|[^\\()])*)\)", m.group(1))
-                        ]
-                        joined = "".join(parts).strip()
-                        if joined:
-                            segs.append(joined)
-                    if segs:
-                        page_idx += 1
-                        page_text = " ".join(segs)
+                        pass
+                    txt = (page.extract_text() or "").strip()
+                    txt_bytes = len(txt.encode("utf-8", errors="ignore"))
+                    cumulative_page_bytes += max(raw_page_bytes, txt_bytes)
+                    if cumulative_page_bytes > self.MAX_PDF_DECOMPRESSED_BYTES:
+                        result.success = False
+                        result.extraction_status = "corrupted"
+                        result.extraction_errors.append(
+                            "PDF exceeded cumulative text/stream decompression limit during extraction."
+                        )
+                        return result
+                    if txt:
+                        remaining = self.MAX_TEXT_LENGTH - total_chars
+                        trimmed = txt[:remaining]
                         result.passages.append(ExtractedPassage(
-                            text=page_text,
+                            text=trimmed,
                             source_type="slide_body",
-                            slide_number=page_idx,
-                            location_label=f"Page {page_idx}",
+                            slide_number=idx,
+                            location_label=f"Page {idx}",
                         ))
-                        extracted_pages.append(f"[Page {page_idx}]\n{page_text}")
-                cursor = e_idx + 9
-        except Exception as e:
-            result.extraction_warnings.append(
-                f"PDF parsing encountered an error ({str(e)}); original PDF preserved for manual judge review."
-            )
+                        extracted_pages.append(f"[Page {idx}]\n{trimmed}")
+                        total_chars += len(trimmed)
+            except ImportError:
+                extracted_pages, total_chars, stream_err = self._extract_pdf_streams_bounded(
+                    pdf_bytes, result
+                )
+                if stream_err:
+                    result.success = False
+                    result.extraction_status = "corrupted"
+                    result.extraction_errors.append(stream_err)
+                    return result
+            except Exception as e:
+                err_str = str(e)
+                err_lower = err_str.lower()
+                if any(w in err_lower for w in ("encrypt", "password")):
+                    result.success = False
+                    result.extraction_status = "password_protected"
+                    result.extraction_errors.append(
+                        f"Uploaded PDF file is corrupted or unreadable ({err_str})."
+                    )
+                    return result
 
-        result.full_text = "\n\n".join(extracted_pages)[:self.MAX_TEXT_LENGTH]
-        result.total_chars = len(result.full_text)
-        if result.total_chars < 20:
-            result.extraction_warnings.append(
-                "Uploaded PDF contains no or minimal selectable text (possibly scanned slides). OCR not available; original PDF preserved for judge review."
-            )
+                # Bounded recovery only for synthetic/xref-less PDFs that still have valid EOF, object/page structure, and selectable text
+                can_recover_xrefless = (
+                    ("startxref" in err_lower or "xref" in err_lower)
+                    and b"%%EOF" in pdf_bytes[-1024:]
+                    and b"endobj" in pdf_bytes
+                    and re.search(rb"/Type\s*/Page\b(?!s)", pdf_bytes) is not None
+                )
+                if can_recover_xrefless:
+                    rec_pages, rec_chars, stream_err = self._extract_pdf_streams_bounded(
+                        pdf_bytes, result
+                    )
+                    if stream_err:
+                        result.success = False
+                        result.extraction_status = "corrupted"
+                        result.extraction_errors.append(stream_err)
+                        return result
+                    if rec_pages and rec_chars >= 5:
+                        extracted_pages = rec_pages
+                        total_chars = rec_chars
+                        result.extraction_warnings.append(
+                            "PDF lacks an xref table; selectable text was recovered using the bounded stream parser."
+                        )
+                    else:
+                        result.success = False
+                        result.extraction_status = "corrupted"
+                        result.extraction_errors.append(
+                            f"Uploaded PDF file is corrupted or unreadable ({err_str})."
+                        )
+                        return result
+                else:
+                    result.success = False
+                    result.extraction_status = "corrupted"
+                    result.extraction_errors.append(
+                        f"Uploaded PDF file is corrupted or unreadable ({err_str})."
+                    )
+                    return result
 
-        self._add_supplementary_text(submission, result)
+            result.full_text = "\n\n".join(extracted_pages)[:self.MAX_TEXT_LENGTH]
+            result.total_chars = len(result.full_text)
+            if result.total_chars < 20:
+                result.extraction_warnings.append(
+                    "Uploaded PDF contains no or minimal selectable text (possibly scanned slides). OCR not available; original PDF preserved for judge review."
+                )
+        finally:
+            if bio is not None:
+                try:
+                    bio.close()
+                except Exception:
+                    pass
+            reader = None
+            pdf_bytes = None
+
+        if result.total_chars > 0:
+            self._add_supplementary_text(submission, result)
         return result
 
     def _extract_text_pitch(

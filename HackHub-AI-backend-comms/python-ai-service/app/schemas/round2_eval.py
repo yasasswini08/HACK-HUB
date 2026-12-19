@@ -93,6 +93,7 @@ class AgentVerdictSummary(BaseModel):
     agentName: str
     role: str
     status: str = "completed"  # completed | partial | skipped | error
+    analysisMode: str = "heuristic_fallback"  # llm | hybrid_llm_heuristic | heuristic_fallback
     score: Optional[float] = None
     confidence: float = 0.75
     summary: str = ""
@@ -103,8 +104,9 @@ class AgentVerdictSummary(BaseModel):
 class Round2EvaluationResponse(BaseModel):
     status: str = "completed"  # completed | partial | failed
     evaluationCompleteness: str = "full"  # full | partial_unverified_execution | insufficient_evidence
-    totalScore: float = 0.0
-    normalizedScore100: float = 0.0
+    analysisMode: str = "heuristic_fallback"  # llm | hybrid_llm_heuristic | heuristic_fallback
+    totalScore: Optional[float] = None
+    normalizedScore100: Optional[float] = None
     scoredMax: float = 100.0
     unverifiedMax: float = 0.0
     verifiedCoveragePct: float = 100.0

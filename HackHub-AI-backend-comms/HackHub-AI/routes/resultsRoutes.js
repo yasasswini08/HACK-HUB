@@ -98,11 +98,11 @@ router.get(
 // =============================================
 // GET /api/results/:hackathonId/student-results
 // =============================================
-// Accessible to student (or organizer/judge viewing student status).
+// Accessible to students viewing their own team's round-by-round results.
 router.get(
   "/:hackathonId/student-results",
   protect,
-  authorize("student", "organizer", "judge"),
+  authorize("student"),
   getStudentRoundResults
 );
 

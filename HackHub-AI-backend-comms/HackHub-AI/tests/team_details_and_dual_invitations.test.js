@@ -10,6 +10,7 @@
 
 require("dotenv").config({ path: require("path").resolve(__dirname, "../.env") });
 const mongoose = require("mongoose");
+const { connectSafeTestDB } = require("../utils/testDbGuard");
 const assert = require("assert");
 
 const Hackathon = require("../models/Hackathon");
@@ -84,7 +85,7 @@ async function runTestSuite() {
     process.exit(1);
   }
 
-  await mongoose.connect(mongoUri);
+  await connectSafeTestDB(mongoose, { purpose: "tests/team_details_and_dual_invitations.test.js" });
   console.log("✓ Connected to MongoDB Atlas.\n");
 
   let passed = 0;

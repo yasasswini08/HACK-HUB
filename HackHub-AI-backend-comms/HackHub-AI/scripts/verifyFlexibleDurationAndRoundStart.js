@@ -4,6 +4,7 @@
 
 const path = require("path");
 const mongoose = require("mongoose");
+const { connectSafeTestDB } = require("../utils/testDbGuard");
 const dotenv = require("dotenv");
 
 dotenv.config({ path: path.resolve(__dirname, "../.env") });
@@ -42,7 +43,7 @@ async function run() {
   if (!mongoUri) {
     throw new Error("MONGODB_URI is not defined in environment");
   }
-  await mongoose.connect(mongoUri);
+  await connectSafeTestDB(mongoose, { purpose: "scripts/verifyFlexibleDurationAndRoundStart.js" });
   console.log("Connected to MongoDB successfully.\n");
 
   const timestamp = Date.now();

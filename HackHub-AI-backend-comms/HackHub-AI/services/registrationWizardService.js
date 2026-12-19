@@ -859,9 +859,18 @@ const submitPaymentReference = async (hackathonId, studentId, transactionReferen
   if (!registration || !registration.payment) {
     throw fail("Initiate payment before submitting a transaction reference", 400);
   }
+  if (registration.status === "withdrawn" || registration.status === "rejected") {
+    throw fail(`Cannot submit payment reference for a ${registration.status} registration`, 400);
+  }
+  if (registration.status === "registered") {
+    throw fail("Registration is already completed", 400);
+  }
 
   const payment = await Payment.findById(registration.payment);
   if (!payment) throw fail("Payment record not found", 404);
+  if (payment.status === "verified") {
+    throw fail("Payment has already been verified", 400);
+  }
 
   payment.transactionReference = transactionReference.trim();
   payment.status = "submitted";
@@ -963,8 +972,8 @@ const finalizeRegistration = async (hackathonId, studentId) => {
   if (!registration) {
     throw fail("No registration found for this hackathon. Please start registration first.", 404);
   }
-  if (registration.status === "withdrawn") {
-    throw fail("This registration has been withdrawn.", 400);
+  if (registration.status === "withdrawn" || registration.status === "rejected") {
+    throw fail(`This registration has been ${registration.status}.`, 400);
   }
 
   const wasRegistered = registration.status === "registered";
@@ -994,14 +1003,28 @@ const finalizeRegistration = async (hackathonId, studentId) => {
     }
   }
 
+  // Atomic capacity check & increment BEFORE marking registration complete
+  if (!wasRegistered) {
+    if (Number(hackathon.maxRegistrations || 0) > 0) {
+      const capUpdated = await Hackathon.findOneAndUpdate(
+        {
+          _id: hackathonId,
+          registrationCount: { $lt: Number(hackathon.maxRegistrations) },
+        },
+        { $inc: { registrationCount: 1 } },
+        { new: true }
+      );
+      if (!capUpdated) {
+        throw fail("Hackathon registration capacity has been reached", 400);
+      }
+    } else {
+      await Hackathon.findByIdAndUpdate(hackathonId, { $inc: { registrationCount: 1 } });
+    }
+  }
+
   registration.status = "registered";
   registration.currentStep = "done";
   await registration.save();
-
-  // Atomic increment, ONLY if not already registered (prevents double-counting)
-  if (!wasRegistered) {
-    await Hackathon.findByIdAndUpdate(hackathonId, { $inc: { registrationCount: 1 } });
-  }
 
   // ------------------------------------------
   // Auto-team creation for individual hackathons

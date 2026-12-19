@@ -39,7 +39,9 @@ const parseGithubUrl = (url) => {
 
   try {
     const parsed = new URL(cleaned);
-    if (!parsed.hostname.toLowerCase().includes("github.com")) return null;
+    if (parsed.username || parsed.password) return null;
+    const host = parsed.hostname.toLowerCase();
+    if (host !== "github.com" && host !== "www.github.com") return null;
 
     const parts = parsed.pathname.split("/").filter(Boolean);
     if (parts.length < 2) return null;

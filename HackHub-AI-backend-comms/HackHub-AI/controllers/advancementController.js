@@ -32,8 +32,9 @@ const advanceTeams = async (req, res) => {
       return res.status(404).json({ success: false, message: "Hackathon not found" });
     }
 
-    // Verify organizer owns this hackathon
-    if (hackathon.organizer.toString() !== req.user.id) {
+    // Verify organizer owns this hackathon (or admin)
+    const uid = String(req.user._id || req.user.id || "");
+    if (hackathon.organizer.toString() !== uid && req.user.role !== "admin") {
       return res.status(403).json({ success: false, message: "Not authorized" });
     }
 
@@ -114,6 +115,17 @@ const advanceTeams = async (req, res) => {
 const getAdvancementStatus = async (req, res) => {
   try {
     const { hackathonId } = req.params;
+    const hackathon = await Hackathon.findById(hackathonId).select("organizer assignedJudges").lean();
+    if (!hackathon) {
+      return res.status(404).json({ success: false, message: "Hackathon not found" });
+    }
+
+    const uid = String(req.user._id || req.user.id || "");
+    const isOwner = hackathon.organizer && String(hackathon.organizer) === uid;
+    const isAssignedJudge = (hackathon.assignedJudges || []).some((j) => String(j) === uid);
+    if (req.user.role !== "admin" && !isOwner && !(req.user.role === "judge" && isAssignedJudge)) {
+      return res.status(403).json({ success: false, message: "Not authorized to access advancement status for this hackathon." });
+    }
 
     const teams = await Team.find({ hackathon: hackathonId })
       .populate("members", "name email experienceLevel")

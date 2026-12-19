@@ -3,10 +3,18 @@ HackHub AI — Idea Evaluation API Route
 Endpoint for evaluating student idea submissions (PPT or text pitch)
 against the assigned problem statement.
 """
+import asyncio
 import logging
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
 from typing import List, Dict, Any, Optional
+from app.core.config import settings
+from app.core.extraction_guard import (
+    extraction_coordinator,
+    strip_binary_keys,
+    take_submission_snapshot,
+    validate_submission_payload_limits,
+)
 from app.core.security import verify_internal_token as verify_internal_api_key
 from app.services.idea_evaluation.idea_evaluator import idea_evaluator
 from app.services.idea_evaluation.document_intelligence import document_intelligence_agent
@@ -16,6 +24,9 @@ from app.services.idea_evaluation.benchmark_engine import run_blind_benchmark
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+
+_validate_submission_payload_limits = validate_submission_payload_limits
+_strip_binary_keys = strip_binary_keys
 
 
 class IdeaEvalRequest(BaseModel):
@@ -59,17 +70,23 @@ async def evaluate_idea(
         f"hackathon={req.hackathon_id}, format={req.submission_format}"
     )
 
-    # Inject team/submission IDs into submission dict
-    sub = dict(req.submission)
+    validate_submission_payload_limits(req.submission)
+
+    # Inject team/submission IDs into isolated snapshot and clear req.submission immediately
+    sub = take_submission_snapshot(req.submission, strip_source=True)
     sub["team_id"] = req.team_id
     sub["_id"] = req.submission_id
 
-    report = await idea_evaluator.evaluate(
-        problem_statement=req.problem_statement,
-        submission=sub,
-        criteria=req.criteria,
-        submission_format=req.submission_format,
-    )
+    try:
+        report = await idea_evaluator.evaluate(
+            problem_statement=req.problem_statement,
+            submission=sub,
+            criteria=req.criteria,
+            submission_format=req.submission_format,
+            clear_input_binaries=True,
+        )
+    finally:
+        strip_binary_keys(sub)
 
     logger.info(
         f"Idea evaluation complete: team={req.team_id}, "
@@ -98,10 +115,14 @@ async def extract_document_intelligence(
     req: Round1DocIntelRequest,
     _api_key: str = Depends(verify_internal_api_key),
 ):
-    doc = document_intelligence_agent.process(
-        submission=req.submission,
-        submission_id=req.submission_id,
-        submission_format=req.submission_format,
+    validate_submission_payload_limits(req.submission)
+    sub = take_submission_snapshot(req.submission, strip_source=True)
+    doc = await extraction_coordinator.run(
+        document_intelligence_agent.process,
+        sub,
+        req.submission_id,
+        req.submission_format,
+        binary_cleanup_dicts=[sub],
     )
     return {"success": True, "documentIntelligence": doc.to_dict()}
 
@@ -126,18 +147,24 @@ async def evaluate_round1_multi_agent(
     req: Round1MultiAgentRequest,
     _api_key: str = Depends(verify_internal_api_key),
 ):
-    report = await round1_multi_agent_evaluator.evaluate(
-        submission=req.submission,
-        problem_statement=req.problem_statement,
-        criteria=req.criteria,
-        domain=req.domain,
-        scoring_scale=req.scoring_scale,
-        exception_rules=req.exception_rules,
-        model_version=req.model_version,
-        rubric_version=req.rubric_version,
-        team_id=req.team_id,
-        submission_id=req.submission_id,
-    )
+    validate_submission_payload_limits(req.submission)
+    sub = take_submission_snapshot(req.submission, strip_source=True)
+    try:
+        report = await round1_multi_agent_evaluator.evaluate(
+            submission=sub,
+            problem_statement=req.problem_statement,
+            criteria=req.criteria,
+            domain=req.domain,
+            scoring_scale=req.scoring_scale,
+            exception_rules=req.exception_rules,
+            model_version=req.model_version,
+            rubric_version=req.rubric_version,
+            team_id=req.team_id,
+            submission_id=req.submission_id,
+            clear_input_binaries=True,
+        )
+    finally:
+        strip_binary_keys(sub)
     return {"success": True, "evaluation": report}
 
 
@@ -155,6 +182,9 @@ async def run_round1_benchmark(
     req: BlindBenchmarkRequest,
     _api_key: str = Depends(verify_internal_api_key),
 ):
+    for sample in req.samples or []:
+        if isinstance(sample, dict):
+            validate_submission_payload_limits(sample)
     return await run_blind_benchmark(
         samples=req.samples,
         qualifying_cutoff=req.qualifying_cutoff,

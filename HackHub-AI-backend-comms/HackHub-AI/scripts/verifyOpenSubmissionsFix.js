@@ -5,6 +5,7 @@
 
 const path = require("path");
 const mongoose = require("mongoose");
+const { connectSafeTestDB } = require("../utils/testDbGuard");
 const dotenv = require("dotenv");
 const jwt = require("jsonwebtoken");
 
@@ -65,7 +66,7 @@ async function runTests() {
   console.log("🧪 STARTING OPEN SUBMISSIONS END-TO-END VERIFICATION TEST SUITE");
   console.log("==============================================================\n");
 
-  await mongoose.connect(process.env.MONGODB_URI);
+  await connectSafeTestDB(mongoose, { purpose: "scripts/verifyOpenSubmissionsFix.js" });
 
   // 1. Authenticate Golden Organizer
   const orgLogin = await request(API_BASE, "/auth/login", {

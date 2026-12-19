@@ -362,11 +362,15 @@ const getWorkspaceData = async (hackathonId, studentId, options = {}) => {
     );
 
     teamQueries.push(
-      AIReport.findOne({ hackathon: hackathonId, team: team._id, status: "completed" })
+      AIReport.find({
+        hackathon: hackathonId,
+        team: team._id,
+        status: { $in: ["completed", "partial"] },
+      })
         .sort({ createdAt: -1 })
         .lean()
-        .then((aiRep) => {
-          aiReport = aiRep;
+        .then((aiReps) => {
+          aiReport = Array.isArray(aiReps) ? aiReps : [];
         })
     );
 
@@ -460,9 +464,11 @@ const getWorkspaceData = async (hackathonId, studentId, options = {}) => {
     }
   }
 
+  const { sanitizeInternalFileMeta } = require("../utils/submissionFileStorage");
   const stripStoredPathFromPres = (pf, fallbackVersion = null) => {
     if (!pf || !pf.fileId) return null;
-    const { storedName, ...safe } = pf;
+    const safe = sanitizeInternalFileMeta(pf);
+    if (!safe) return null;
     const uploaderId = safe.uploadedBy ? String(safe.uploadedBy) : "";
     return {
       ...safe,
@@ -471,11 +477,14 @@ const getWorkspaceData = async (hackathonId, studentId, options = {}) => {
     };
   };
   const stripStoredPathFromDocs = (docs = []) =>
-    (Array.isArray(docs) ? docs : []).map(({ storedName, ...safe }) => ({
-      ...safe,
-      uploadedByName: safe.uploadedByName || (safe.uploadedBy ? teamNameLookup.get(String(safe.uploadedBy)) : null) || null,
-      documentVersion: safe.documentVersion || 1,
-    }));
+    (Array.isArray(docs) ? docs : [])
+      .map((d) => sanitizeInternalFileMeta(d))
+      .filter(Boolean)
+      .map((safe) => ({
+        ...safe,
+        uploadedByName: safe.uploadedByName || (safe.uploadedBy ? teamNameLookup.get(String(safe.uploadedBy)) : null) || null,
+        documentVersion: safe.documentVersion || 1,
+      }));
 
   // 5. Determine assigned Problem Statement
   let assignedProblem = null;
@@ -851,7 +860,7 @@ const getWorkspaceData = async (hackathonId, studentId, options = {}) => {
 
   const submissionConfig = {
     maxTitleLength: hackathon.submissionConfig?.maxTitleLength || 120,
-    maxFileSizeMb: hackathon.submissionConfig?.maxFileSizeMb || 25,
+    maxFileSizeMb: Math.min(20, hackathon.submissionConfig?.maxFileSizeMb || 20),
     allowedFileTypes:
       Array.isArray(hackathon.submissionConfig?.allowedFileTypes) &&
       hackathon.submissionConfig.allowedFileTypes.length > 0
@@ -861,21 +870,34 @@ const getWorkspaceData = async (hackathonId, studentId, options = {}) => {
     maxSupportingFileSizeMb: hackathon.submissionConfig?.maxSupportingFileSizeMb || 15,
   };
 
-  // Enforce publication privacy: do NOT expose AIReport scores/feedback before the round's results are officially published
-  let isAiReportRoundPublished = false;
-  if (aiReport && aiReport.reviewRound) {
-    const repRound = reviewRounds.find((r) => String(r._id) === String(aiReport.reviewRound));
-    isAiReportRoundPublished = Boolean(repRound && (repRound.resultsPublished || repRound.isPublished));
-    if (!isAiReportRoundPublished) {
-      const pubDoc = await RoundResult.findOne({
+  // Enforce publication privacy WITHOUT letting an unpublished later round hide an already-published earlier round
+  let safeAiReport = null;
+  const candidateReports = Array.isArray(aiReport) ? aiReport : (aiReport ? [aiReport] : []);
+  if (candidateReports.length > 0) {
+    const publishedRoundIds = new Set(
+      reviewRounds
+        .filter((r) => Boolean(r.resultsPublished || r.isPublished))
+        .map((r) => String(r._id))
+    );
+    const unpublishedRoundIds = candidateReports
+      .map((r) => r?.reviewRound)
+      .filter((id) => id && !publishedRoundIds.has(String(id)));
+    if (unpublishedRoundIds.length > 0) {
+      const pubDocs = await RoundResult.find({
         hackathon: hackathonId,
-        reviewRound: aiReport.reviewRound,
+        reviewRound: { $in: unpublishedRoundIds },
         status: "published",
-      }).select("_id").lean().catch(() => null);
-      isAiReportRoundPublished = Boolean(pubDoc);
+      })
+        .select("reviewRound")
+        .lean()
+        .catch(() => []);
+      for (const pd of pubDocs || []) {
+        if (pd?.reviewRound) publishedRoundIds.add(String(pd.reviewRound));
+      }
     }
+    safeAiReport =
+      candidateReports.find((r) => r?.reviewRound && publishedRoundIds.has(String(r.reviewRound))) || null;
   }
-  const safeAiReport = isAiReportRoundPublished ? aiReport : null;
 
   // Return full aggregated workspace payload
   return {

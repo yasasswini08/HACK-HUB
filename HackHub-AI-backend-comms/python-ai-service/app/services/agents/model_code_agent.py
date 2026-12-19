@@ -11,6 +11,7 @@ Responsibilities:
   6. Evaluate ML models where applicable
   7. Incorporate originality and safe execution findings
 """
+import re
 import time
 import logging
 from typing import List, Dict, Any, Optional
@@ -238,10 +239,20 @@ class ModelCodeAgent:
 
             content_lower = content.lower()
 
-            # Exposed secrets or committed secret files
+            # Exposed secrets or committed secret files (regex prevents false positives like "flask-", "task-", "risk-", "mask-", "disk-")
             path_lower = path.lower()
             is_env_example = ".env" in path_lower and ("example" in path_lower or "template" in path_lower or "sample" in path_lower)
             if not is_env_example:
+                secret_pattern = re.compile(
+                    r"(?:api[_-]?key|secret[_-]?key|password|private[_-]?key)\s*[:=]\s*[\"'][^\"'\n]{6,}[\"']"
+                    r"|\bAIza[0-9A-Za-z_-]{20,}"
+                    r"|\bAKIA[0-9A-Z]{16}"
+                    r"|\bgh[pousr]_[A-Za-z0-9_]{12,}"
+                    r"|\bgithub_pat_[A-Za-z0-9_]{12,}"
+                    r"|\bsk-(?:proj-|ant-)?[A-Za-z0-9_-]{16,}"
+                    r"|-----BEGIN\s+[A-Z0-9\s]*PRIVATE\s+KEY-----",
+                    re.IGNORECASE,
+                )
                 if ".env" in path_lower and not path_lower.endswith(".md"):
                     findings.append(StaticAnalysisFinding(
                         file_path=path,
@@ -249,11 +260,7 @@ class ModelCodeAgent:
                         severity="high",
                         description="Committed environment file (.env) may contain credentials",
                     ))
-                elif any(pattern in content_lower for pattern in [
-                    "api_key = \"", "api_key = '", "secret_key = \"", "secret_key = '",
-                    "password = \"", "password = '", "apikey = \"", "private_key = \"",
-                    "aiza", "ghp_", "sk-"
-                ]):
+                elif secret_pattern.search(content):
                     findings.append(StaticAnalysisFinding(
                         file_path=path,
                         finding_type="exposed_secret",

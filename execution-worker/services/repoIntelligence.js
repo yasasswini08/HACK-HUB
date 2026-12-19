@@ -85,13 +85,84 @@ const MANIFEST_NAMES = new Set([
   "readme.md",
 ]);
 
-const SECRET_FILE_NAMES = new Set([".env", ".env.local", ".env.production", "id_rsa", "id_ed25519"]);
+const SECRET_FILE_NAMES = new Set([
+  ".env",
+  ".env.local",
+  ".env.production",
+  ".env.staging",
+  ".env.dev",
+  ".env.development",
+  ".env.test",
+  "id_rsa",
+  "id_ed25519",
+  "credentials.json",
+  "serviceaccount.json",
+]);
+
+const SECRET_FILE_EXTS = new Set([".pem", ".key", ".p12", ".pfx", ".jks"]);
+
+const SECRET_SCAN_RULES = [
+  { id: "openai_or_provider_sk", severity: "critical", re: /\bsk-(?:proj-|ant-|live_|test_)?[A-Za-z0-9_-]{16,}\b/g, replacement: "[REDACTED_KEY]" },
+  { id: "xai_api_key", severity: "critical", re: /\bxai-[A-Za-z0-9_-]{16,}\b/g, replacement: "[REDACTED_KEY]" },
+  { id: "github_token", severity: "critical", re: /\b(?:gh[pousr]_[A-Za-z0-9_]{12,}|github_pat_[A-Za-z0-9_]{12,})\b/g, replacement: "[REDACTED_KEY]" },
+  { id: "google_api_key", severity: "critical", re: /\bAIza[0-9A-Za-z_-]{20,}\b/g, replacement: "[REDACTED_KEY]" },
+  { id: "aws_access_key", severity: "critical", re: /\bAKIA[0-9A-Z]{16}\b/g, replacement: "[REDACTED_KEY]" },
+  { id: "stripe_key", severity: "critical", re: /\b(?:pk_live|sk_live|rk_live)_[A-Za-z0-9]{16,}\b/g, replacement: "[REDACTED_KEY]" },
+  { id: "private_key_block", severity: "critical", re: /-----BEGIN (?:RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----[\s\S]*?-----END (?:RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----/g, replacement: "[REDACTED_PRIVATE_KEY]" },
+  { id: "db_uri_credentials", severity: "high", re: /\b(?:mongodb(?:\+srv)?|postgres(?:ql)?|mysql|redis):\/\/[^/\s:@]+:[^/\s@]+@/gi, replacement: "[REDACTED_DB_URI]@" },
+];
+
+const GENERIC_ASSIGN_SECRET_RE = /([A-Z0-9_]*(?:SECRET|PASSWORD|PASSWD|TOKEN|API_KEY|AUTH_KEY)[A-Z0-9_]*\s*[:=]\s*["'])(?!\[REDACTED)([^"'\n]{6,})(["'])/gi;
+
+function isSensitiveFilename(lowerBase) {
+  if (SECRET_FILE_NAMES.has(lowerBase)) return true;
+  if (lowerBase.startsWith(".env.") && lowerBase !== ".env.example" && lowerBase !== ".env.template" && lowerBase !== ".env.sample") {
+    return true;
+  }
+  return SECRET_FILE_EXTS.has(path.extname(lowerBase));
+}
+
+function scanAndRedactSnippetSecrets(text, relPath = "", hitsOut = null) {
+  if (!text) return "";
+  let out = String(text);
+  for (const rule of SECRET_SCAN_RULES) {
+    rule.re.lastIndex = 0;
+    const matches = out.match(rule.re);
+    if (matches && matches.length > 0) {
+      if (hitsOut) {
+        hitsOut.push({
+          file: relPath,
+          rule: rule.id,
+          severity: rule.severity,
+          count: matches.length,
+          evidence: rule.replacement,
+        });
+      }
+      out = out.replace(rule.re, rule.replacement);
+    }
+  }
+  GENERIC_ASSIGN_SECRET_RE.lastIndex = 0;
+  let assignCount = 0;
+  out = out.replace(GENERIC_ASSIGN_SECRET_RE, (_m, prefix, val, suffix) => {
+    const trimmed = String(val || "").trim();
+    if (/^(?:your_|changeme|example|placeholder|xxx+|dummy|test_)/i.test(trimmed)) return _m;
+    assignCount += 1;
+    return `${prefix}[REDACTED]${suffix}`;
+  });
+  if (assignCount > 0 && hitsOut) {
+    hitsOut.push({
+      file: relPath,
+      rule: "hardcoded_secret_assignment",
+      severity: "high",
+      count: assignCount,
+      evidence: "[REDACTED]",
+    });
+  }
+  return out;
+}
 
 function redactSnippetSecrets(text) {
-  if (!text) return "";
-  return String(text)
-    .replace(/(sk-[A-Za-z0-9]{16,}|gh[pousr]_[A-Za-z0-9_]{12,}|AIza[0-9A-Za-z_-]{20,}|AKIA[0-9A-Z]{16})/g, "[REDACTED_KEY]")
-    .replace(/([A-Z0-9_]*(?:SECRET|PASSWORD|TOKEN|API_KEY)[A-Z0-9_]*\s*[:=]\s*["'])[^"'\n]{6,}(["'])/gi, "$1[REDACTED]$2");
+  return scanAndRedactSnippetSecrets(text, "", null);
 }
 
 function priorityScore(relPath) {
@@ -123,6 +194,7 @@ async function inspectRepositoryWorkspace(projectDir, options = {}) {
   const detectedComponents = new Set();
   const candidateSnippets = [];
   const committedSecretFiles = [];
+  const redactedSecretHits = [];
   let totalLinesOfCode = 0;
   let readmeContent = "";
 
@@ -154,7 +226,7 @@ async function inspectRepositoryWorkspace(projectDir, options = {}) {
         const lowerRel = relPath.toLowerCase();
         const ext = path.extname(lowerBase);
 
-        if (SECRET_FILE_NAMES.has(lowerBase)) {
+        if (isSensitiveFilename(lowerBase)) {
           committedSecretFiles.push(relPath);
           continue; // Never read private secret file contents into snippets!
         }
@@ -194,7 +266,7 @@ async function inspectRepositoryWorkspace(projectDir, options = {}) {
               totalLinesOfCode += lineCount;
 
               if (lowerBase === "readme.md" && !readmeContent) {
-                readmeContent = redactSnippetSecrets(raw.slice(0, 6000));
+                readmeContent = scanAndRedactSnippetSecrets(raw.slice(0, 6000), relPath, null);
               }
 
               // Capture env variable KEY names cleanly (never values!)
@@ -210,12 +282,17 @@ async function inspectRepositoryWorkspace(projectDir, options = {}) {
                 }
               }
 
+              const fileSecretHits = [];
+              const redactedFull = scanAndRedactSnippetSecrets(raw, relPath, fileSecretHits);
+              if (fileSecretHits.length > 0) {
+                redactedSecretHits.push(...fileSecretHits);
+              }
               candidateSnippets.push({
                 path: relPath,
                 score: priorityScore(relPath),
                 size: raw.length,
                 lineCount,
-                content: redactSnippetSecrets(raw.slice(0, 4500)),
+                content: redactedFull.slice(0, 4500),
               });
             }
           } catch (_) {}
@@ -305,6 +382,8 @@ async function inspectRepositoryWorkspace(projectDir, options = {}) {
     testFiles: testFiles.slice(0, 40),
     envRequiredKeys: Array.from(envRequiredKeys).slice(0, 50),
     committedSecretFiles,
+    redactedSecretHits: redactedSecretHits.slice(0, 100),
+    secretPatternsFound: Array.from(new Set(redactedSecretHits.map((h) => `${h.rule}:${h.file}`))).slice(0, 100),
     readmeSummary: readmeContent.slice(0, 3000),
     selectedFiles,
   };

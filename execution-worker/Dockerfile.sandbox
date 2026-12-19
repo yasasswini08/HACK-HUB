@@ -1,0 +1,63 @@
+# Dedicated Multi-Runtime Sandbox Image for HackHub Round 2 (`hackhub-sandbox:latest`)
+# Strictly isolated from HackHub Execution Worker HTTP service code, backend source, and secrets.
+# Native multi-arch (linux/arm64 on Apple Silicon & linux/amd64) base image.
+FROM node:20-bookworm-slim
+
+ARG GRADLE_VERSION=8.10.2
+ARG GRADLE_SHA256=31c55713e40233a8303827ceb42ca48a47267a0ad4bab9177123121e71524c26
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates \
+    curl \
+    git \
+    default-jdk-headless \
+    maven \
+    python3 \
+    python3-pip \
+    python3-venv \
+    unzip \
+  && rm -rf /var/lib/apt/lists/*
+
+RUN npm install -g pnpm@9.15.4 \
+  && npm cache clean --force \
+  && curl -fsSL "https://services.gradle.org/distributions/gradle-${GRADLE_VERSION}-bin.zip" -o /tmp/gradle.zip \
+  && echo "${GRADLE_SHA256}  /tmp/gradle.zip" | sha256sum -c - \
+  && unzip -q /tmp/gradle.zip -d /opt \
+  && ln -s "/opt/gradle-${GRADLE_VERSION}" /opt/gradle \
+  && ln -s /opt/gradle/bin/gradle /usr/local/bin/gradle \
+  && chmod -R a+rX "/opt/gradle-${GRADLE_VERSION}" \
+  && rm -f /tmp/gradle.zip \
+  && apt-get purge -y --auto-remove curl unzip \
+  && rm -rf /var/lib/apt/lists/* /root/.npm
+
+# Create non-root unprivileged execution user matching --user=10001:10001
+RUN groupadd -g 10001 hackhub \
+  && useradd -u 10001 -g hackhub -m -d /home/hackhub -s /usr/sbin/nologin hackhub \
+  && mkdir -p /workspace /home/hackhub /tmp \
+  && chown -R 10001:10001 /workspace /home/hackhub \
+  && chmod 1777 /tmp
+
+ENV HOME=/home/hackhub \
+    TMPDIR=/tmp \
+    JAVA_HOME=/usr/lib/jvm/default-java \
+    GRADLE_HOME=/opt/gradle \
+    GRADLE_USER_HOME=/workspace/.gradle-cache \
+    GRADLE_OPTS="-Djava.io.tmpdir=/workspace/.gradle-cache/tmp" \
+    CI=true \
+    GIT_TERMINAL_PROMPT=0 \
+    PIP_NO_INPUT=1 \
+    NPM_CONFIG_UPDATE_NOTIFIER=false \
+    NPM_CONFIG_FUND=false \
+    NPM_CONFIG_AUDIT=false \
+    NPM_CONFIG_CACHE=/tmp/npm-cache \
+    PIP_CACHE_DIR=/tmp/pip-cache \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
+
+USER 10001:10001
+WORKDIR /workspace
+
+# Inert default command compatible with per-job `startContainerSession()` (`docker run -d ...`).
+# Never contains or launches the HackHub Execution Worker HTTP server.
+ENTRYPOINT []
+CMD ["sh", "-c", "trap 'exit 0' TERM INT; while true; do sleep 1; done"]

@@ -24,30 +24,53 @@ services:
         value: 5000
       - key: MONGODB_URI
         sync: false
+      # Private Tigris S3-compatible object storage (configure secrets in Render dashboard)
+      - key: TIGRIS_BUCKET
+        sync: false
+      - key: TIGRIS_ENDPOINT
+        sync: false
+      - key: TIGRIS_REGION
+        sync: false
+      - key: TIGRIS_ACCESS_KEY_ID
+        sync: false
+      - key: TIGRIS_SECRET_ACCESS_KEY
+        sync: false
       - key: JWT_SECRET
+        generateValue: true
+      # Distinct encryption key required for GitHub private-repo OAuth tokens (must differ from JWT_SECRET)
+      - key: GITHUB_TOKEN_ENCRYPTION_KEY
         generateValue: true
       - key: FRONTEND_URL
         value: https://hack-hub-gules.vercel.app
-      # Service-to-service discovery: Automatically injects the public URL of the Python AI service
+      # Service-to-service discovery: bare hostname normalized to https:// by utils/serviceUrl.js
       - key: PYTHON_AI_SERVICE_URL
         fromService:
           type: web
           name: hackhub-python-ai-service
           property: host
+      # Shares exact generated/configured SERVICE_API_KEY from hackhub-python-ai-service
       - key: PYTHON_AI_SERVICE_KEY
-        sync: false
+        fromService:
+          type: web
+          name: hackhub-python-ai-service
+          envVarKey: SERVICE_API_KEY
       - key: PYTHON_AI_HEALTH_TIMEOUT_MS
         value: "10000"
       - key: GITHUB_CALLBACK_URL
         value: https://hack-hub-0ort.onrender.com/api/auth/github/callback
-      # Service-to-service discovery: Injects execution worker URL and secret
+      # Service-to-service discovery: bare hostname normalized to https:// by utils/serviceUrl.js
       - key: EXECUTION_WORKER_URL
         fromService:
           type: web
           name: hackhub-execution-worker
           property: host
+      # Shares exact generated/configured EXECUTION_WORKER_SECRET from hackhub-execution-worker
       - key: EXECUTION_WORKER_SECRET
-        generateValue: true
+        fromService:
+          type: web
+          name: hackhub-execution-worker
+          envVarKey: EXECUTION_WORKER_SECRET
+      # Explicit callback endpoint on the backend (update if backend custom domain changes)
       - key: BACKEND_INTERNAL_URL
         value: https://hack-hub-0ort.onrender.com/api/internal/executions
 
@@ -74,11 +97,17 @@ services:
         sync: false
       - key: XAI_API_KEY
         sync: false
+      # Single source of truth for internal Python AI authentication (fail-closed if unset)
       - key: SERVICE_API_KEY
-        sync: false
+        generateValue: true
 
   # ─────────────────────────────────────────────────────────────
-  # 3. HackHub AI — Isolated Remote Execution Worker
+  # 3. HackHub AI — Execution Worker (FAIL-CLOSED ON FREE NODE TIER)
+  # IMPORTANT: Render free-tier runtime:node provides NO Docker daemon,
+  # NO gVisor/Firecracker isolation, NO Java/Maven/Gradle, and NO Chromium.
+  # This worker intentionally fails closed (503 ENVIRONMENT_UNAVAILABLE)
+  # unless deployed via execution-worker/Dockerfile on an isolated
+  # container/microVM host (see docs/ROUND2_EXECUTION_ISOLATION.md).
   # ─────────────────────────────────────────────────────────────
   - type: web
     name: hackhub-execution-worker
@@ -94,3 +123,11 @@ services:
         value: 5050
       - key: EXECUTION_WORKER_SECRET
         generateValue: true
+      - key: ALLOWED_ORIGINS
+        value: https://hack-hub-0ort.onrender.com
+      - key: BACKEND_INTERNAL_URL
+        value: https://hack-hub-0ort.onrender.com/api/internal/executions
+      - key: EXECUTION_ISOLATION_MODE
+        value: unavailable
+      - key: CONTAINER_ISOLATION_VERIFIED
+        value: "false"

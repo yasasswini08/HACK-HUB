@@ -9,6 +9,9 @@
 
 const mongoose = require("mongoose");
 const User = require("../models/User");
+const Hackathon = require("../models/Hackathon");
+const Registration = require("../models/Registration");
+const Team = require("../models/Team");
 const GithubChangeRequest = require("../models/GithubChangeRequest");
 const AuditLog = require("../models/AuditLog");
 const { verifyVerificationTicket } = require("./githubOAuthService");
@@ -150,19 +153,76 @@ async function cancelStudentRequest(requestId, studentId) {
 }
 
 /**
+ * Resolves student IDs belonging to hackathons owned by this organizer.
+ * Returns null for admin (unrestricted access).
+ */
+async function getOrganizerAllowedStudentIds(organizerUser) {
+  if (!organizerUser) {
+    const err = new Error("Authentication required to access change requests.");
+    err.statusCode = 401;
+    throw err;
+  }
+
+  let actor = organizerUser;
+  if (typeof organizerUser === "string" || organizerUser instanceof mongoose.Types.ObjectId) {
+    actor = await User.findById(organizerUser).select("_id role").lean();
+  } else if (!actor.role && actor._id) {
+    actor = await User.findById(actor._id).select("_id role").lean();
+  }
+
+  if (!actor || !["organizer", "admin"].includes(actor.role)) {
+    const err = new Error("Not authorized to review student GitHub change requests.");
+    err.statusCode = 403;
+    throw err;
+  }
+
+  if (actor.role === "admin") {
+    return { actor, allowedStudentIds: null };
+  }
+
+  const hackathons = await Hackathon.find({ organizer: actor._id }).select("_id").lean();
+  const hackathonIds = hackathons.map((h) => h._id);
+  if (hackathonIds.length === 0) {
+    return { actor, allowedStudentIds: [] };
+  }
+
+  const [registeredStudents, teams] = await Promise.all([
+    Registration.distinct("student", { hackathon: { $in: hackathonIds } }),
+    Team.find({ hackathon: { $in: hackathonIds } }).select("leader members").lean(),
+  ]);
+
+  const idSet = new Set(registeredStudents.map((id) => String(id)));
+  for (const t of teams) {
+    if (t.leader) idSet.add(String(t.leader));
+    for (const m of t.members || []) {
+      if (m) idSet.add(String(m));
+    }
+  }
+
+  const allowedStudentIds = Array.from(idSet)
+    .filter((id) => mongoose.Types.ObjectId.isValid(id))
+    .map((id) => new mongoose.Types.ObjectId(id));
+
+  return { actor, allowedStudentIds };
+}
+
+/**
  * Organizer queries change requests with filters, search, and counts.
  */
-async function getOrganizerRequests({ status, search, page = 1, limit = 50 } = {}) {
-  const query = {};
+async function getOrganizerRequests({ status, search, page = 1, limit = 50, organizerUser = null } = {}) {
+  const { allowedStudentIds } = await getOrganizerAllowedStudentIds(organizerUser);
+
+  const scopeFilter = allowedStudentIds === null ? {} : { student: { $in: allowedStudentIds } };
+  const query = { ...scopeFilter };
   if (status && ["pending", "approved", "rejected", "cancelled"].includes(status)) {
     query.status = status;
   }
 
   const [pendingCount, approvedCount, rejectedCount, cancelledCount] = await Promise.all([
-    GithubChangeRequest.countDocuments({ status: "pending" }),
-    GithubChangeRequest.countDocuments({ status: "approved" }),
-    GithubChangeRequest.countDocuments({ status: "rejected" }),
-    GithubChangeRequest.countDocuments({ status: "cancelled" }),
+    GithubChangeRequest.countDocuments({ ...scopeFilter, status: "pending" }),
+    GithubChangeRequest.countDocuments({ ...scopeFilter, status: "approved" }),
+    GithubChangeRequest.countDocuments({ ...scopeFilter, status: "rejected" }),
+    GithubChangeRequest.countDocuments({ ...scopeFilter, status: "cancelled" }),
   ]);
 
   let requests = await GithubChangeRequest.find(query)
@@ -206,7 +266,10 @@ async function getOrganizerRequests({ status, search, page = 1, limit = 50 } = {
 /**
  * Organizer approves or rejects a change request.
  */
-async function reviewChangeRequest(requestId, reviewerId, { decision, decisionReason = "" }) {
+async function reviewChangeRequest(requestId, reviewerOrId, { decision, decisionReason = "" }) {
+  const { actor: reviewer, allowedStudentIds } = await getOrganizerAllowedStudentIds(reviewerOrId);
+  const reviewerId = reviewer._id;
+
   if (!decision || !["approve", "reject"].includes(decision)) {
     const err = new Error("Decision must be either 'approve' or 'reject'");
     err.statusCode = 400;
@@ -226,6 +289,15 @@ async function reviewChangeRequest(requestId, reviewerId, { decision, decisionRe
     throw err;
   }
 
+  if (
+    allowedStudentIds !== null &&
+    !allowedStudentIds.some((id) => String(id) === String(request.student))
+  ) {
+    const err = new Error("Not authorized: this student does not belong to any hackathon organized by you.");
+    err.statusCode = 403;
+    throw err;
+  }
+
   if (request.status !== "pending") {
     const err = new Error(`This request has already been ${request.status} and cannot be reviewed again.`);
     err.statusCode = 400;
@@ -238,8 +310,6 @@ async function reviewChangeRequest(requestId, reviewerId, { decision, decisionRe
     err.statusCode = 404;
     throw err;
   }
-
-  const reviewer = await User.findById(reviewerId);
 
   if (decision === "approve") {
     // 1. Re-check that proposed GitHub ID is not actively linked to another user (anti-race condition)

@@ -17,11 +17,87 @@ const crypto = require("crypto");
 const jwt = require("jsonwebtoken");
 const User = require("../models/User");
 
-const getJwtSecret = () => process.env.JWT_SECRET || "hackhub_super_secret_jwt_key_2024";
+const { getFrontendUrl } = require("../utils/frontendUrl");
+const { isHardenedEnv } = require("../config/env");
+
+// Bounded in-memory nonce replay cache (TTL 20 min)
+const usedStateNonces = new Map();
+function consumeStateNonce(nonce) {
+  if (!nonce || typeof nonce !== "string") return false;
+  const now = Date.now();
+  for (const [k, exp] of usedStateNonces.entries()) {
+    if (exp < now) usedStateNonces.delete(k);
+  }
+  if (usedStateNonces.has(nonce)) return false;
+  if (usedStateNonces.size > 5000) {
+    const oldest = usedStateNonces.keys().next().value;
+    if (oldest) usedStateNonces.delete(oldest);
+  }
+  usedStateNonces.set(nonce, now + 20 * 60 * 1000);
+  return true;
+}
+
+function getJwtSecret() {
+  const secret = process.env.JWT_SECRET;
+  if (!secret) {
+    const err = new Error("Server misconfiguration: JWT_SECRET environment variable is required.");
+    err.statusCode = 503;
+    throw err;
+  }
+  return secret;
+}
 
 function getTokenEncryptionKey() {
-  const raw = process.env.GITHUB_TOKEN_ENCRYPTION_KEY || getJwtSecret();
+  const raw = process.env.GITHUB_TOKEN_ENCRYPTION_KEY;
+  if (!raw || String(raw).trim().length < 16) {
+    const err = new Error(
+      "Server misconfiguration: GITHUB_TOKEN_ENCRYPTION_KEY (>= 16 chars, distinct from JWT_SECRET) is required for private repository token encryption."
+    );
+    err.statusCode = 503;
+    throw err;
+  }
+  if (process.env.JWT_SECRET && raw === process.env.JWT_SECRET) {
+    const err = new Error("Server misconfiguration: GITHUB_TOKEN_ENCRYPTION_KEY must be distinct from JWT_SECRET.");
+    err.statusCode = 503;
+    throw err;
+  }
   return crypto.createHash("sha256").update(String(raw)).digest();
+}
+
+function getAllowedRedirectOrigins() {
+  const origins = new Set();
+  try {
+    const fe = getFrontendUrl();
+    if (fe) origins.add(new URL(fe).origin);
+  } catch (_) {}
+  for (const item of (process.env.ALLOWED_OAUTH_REDIRECT_ORIGINS || "").split(",")) {
+    const trimmed = item.trim();
+    if (!trimmed) continue;
+    try {
+      origins.add(new URL(trimmed).origin);
+    } catch (_) {}
+  }
+  if (!isHardenedEnv()) {
+    origins.add("http://localhost:5173");
+    origins.add("http://127.0.0.1:5173");
+    origins.add("http://localhost:3000");
+    origins.add("http://127.0.0.1:3000");
+  }
+  return origins;
+}
+
+function validateFrontendRedirect(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== "string") return "";
+  let parsed;
+  try {
+    parsed = new URL(rawUrl.trim());
+  } catch {
+    return "";
+  }
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return "";
+  const allowed = getAllowedRedirectOrigins();
+  if (!allowed.has(parsed.origin)) return "";
+  return parsed.toString();
 }
 
 function encryptGithubToken(plainToken) {
@@ -58,26 +134,28 @@ function getAuthorizationUrl({ intent = "register", redirectUri = "", userId = n
   const clientId = process.env.GITHUB_CLIENT_ID || "";
   const clientSecret = process.env.GITHUB_CLIENT_SECRET || "";
   const configuredCallback = process.env.GITHUB_CALLBACK_URL || "";
-  const isProduction = process.env.NODE_ENV === "production";
+  const isHardened = isHardenedEnv();
+  const safeFrontendRedirect = redirectUri ? validateFrontendRedirect(redirectUri) : "";
+  if (redirectUri && !safeFrontendRedirect) {
+    const err = new Error("Redirect URI is not in the allowed HackHub frontend origins list.");
+    err.statusCode = 400;
+    throw err;
+  }
 
   // Always prioritize configuredCallback (GITHUB_CALLBACK_URL) because that is the registered
   // Authorization callback URL configured in the GitHub OAuth App settings.
-  // Using a client-provided redirectUri here causes GitHub to reject with:
-  // "The redirect_uri is not associated with this application."
-  // Fall back to client redirectUri only if GITHUB_CALLBACK_URL is not configured.
-  const effectiveCallback = configuredCallback || redirectUri;
+  const effectiveCallback = configuredCallback || safeFrontendRedirect;
 
   const nonce = crypto.randomBytes(24).toString("hex");
 
   // Sign state token to ensure tamper-proof roundtrip
-  // Store frontendRedirect so the backend GET callback knows which frontend URL to redirect back to
   const stateToken = jwt.sign(
     {
       nonce,
       intent,
       userId: userId ? String(userId) : null,
       redirectUri: effectiveCallback,
-      frontendRedirect: redirectUri || "",
+      frontendRedirect: safeFrontendRedirect || "",
       timestamp: Date.now(),
     },
     getJwtSecret(),
@@ -86,7 +164,7 @@ function getAuthorizationUrl({ intent = "register", redirectUri = "", userId = n
 
   // If GITHUB_CLIENT_ID is not configured, do not output a bogus client_id that causes GitHub to 404
   if (!clientId) {
-    if (isProduction) {
+    if (isHardened) {
       const err = new Error("GitHub OAuth is not configured on the server. GITHUB_CLIENT_ID is missing.");
       err.statusCode = 503;
       throw err;
@@ -140,13 +218,13 @@ async function handleOAuthCallback({ code, state, redirectUri = "" }) {
   const clientId = process.env.GITHUB_CLIENT_ID || "";
   const clientSecret = process.env.GITHUB_CLIENT_SECRET || "";
   const configuredCallback = process.env.GITHUB_CALLBACK_URL || "";
-  const isProduction = process.env.NODE_ENV === "production";
+  const isHardened = isHardenedEnv();
   const isTest = process.env.NODE_ENV === "test";
   const allowDevSimulation =
-    !isProduction &&
+    !isHardened &&
     (process.env.ALLOW_DEV_SIMULATION === "true" || isTest || !clientId || process.env.NODE_ENV === "development");
 
-  // 1. Verify CSRF state signature and expiry
+  // 1. Verify CSRF state signature, expiry, and one-time nonce replay
   let decodedState;
   try {
     decodedState = jwt.verify(state, jwtSecret);
@@ -155,15 +233,21 @@ async function handleOAuthCallback({ code, state, redirectUri = "" }) {
     stateErr.statusCode = 400;
     throw stateErr;
   }
+  if (!decodedState.nonce || !consumeStateNonce(decodedState.nonce)) {
+    const replayErr = new Error("OAuth state token has already been used or is invalid (replay rejected).");
+    replayErr.statusCode = 400;
+    throw replayErr;
+  }
 
   const intent = decodedState.intent || "register";
   const targetUserId = decodedState.userId || null;
   let githubUser = null;
   let capturedRepoAccessToken = "";
+  let grantedScopes = "";
 
-  // Strict check: Simulation must NEVER run in production
-  if (isProduction && (code.startsWith("sim_") || code.startsWith("test_"))) {
-    const err = new Error("Development simulation is strictly forbidden in production. Real GitHub OAuth authorization is required.");
+  // Strict check: Simulation must NEVER run in hardened envs (staging or production)
+  if (isHardened && (code.startsWith("sim_") || code.startsWith("test_"))) {
+    const err = new Error("Development simulation is strictly forbidden in staging and production. Real GitHub OAuth authorization is required.");
     err.statusCode = 403;
     throw err;
   }
@@ -204,6 +288,7 @@ async function handleOAuthCallback({ code, state, redirectUri = "" }) {
     }
 
     const accessToken = tokenData.access_token;
+    grantedScopes = String(tokenData.scope || "").trim();
     if (!accessToken) {
       const err = new Error("No access token returned by GitHub authorization server");
       err.statusCode = 502;
@@ -282,8 +367,8 @@ async function handleOAuthCallback({ code, state, redirectUri = "" }) {
       email: `${username}@dev.local`,
     };
   } else {
-    if (isProduction) {
-      const err = new Error("GitHub OAuth is not configured on the production server. Real OAuth is required.");
+    if (isHardened) {
+      const err = new Error("GitHub OAuth is not configured on the server. Real OAuth is required in staging and production.");
       err.statusCode = 500;
       throw err;
     }
@@ -330,10 +415,28 @@ async function handleOAuthCallback({ code, state, redirectUri = "" }) {
   );
 
   if (intent === "repo_access" && targetUserId && capturedRepoAccessToken) {
+    const existingUser = await User.findById(targetUserId).select("githubId githubUserId githubVerified").lean();
+    const linkedId = String(existingUser?.githubId || existingUser?.githubUserId || "");
+    if (linkedId && linkedId !== String(githubUser.id)) {
+      const mismatchErr = new Error(
+        `GitHub account mismatch: authorized @${githubUser.username}, but your HackHub account is linked to a different GitHub identity.`
+      );
+      mismatchErr.statusCode = 403;
+      throw mismatchErr;
+    }
+    const scopeTokens = grantedScopes.split(/[\s,]+/).filter(Boolean);
+    const hasRepoScope = scopeTokens.includes("repo");
+    if (!hasRepoScope) {
+      const scopeErr = new Error(
+        `GitHub did not grant the required 'repo' scope for private repository access (granted: '${grantedScopes || "none"}').`
+      );
+      scopeErr.statusCode = 400;
+      throw scopeErr;
+    }
     await User.findByIdAndUpdate(targetUserId, {
       $set: {
         githubAccessTokenEncrypted: encryptGithubToken(capturedRepoAccessToken),
-        githubTokenScope: "repo",
+        githubTokenScope: grantedScopes,
         githubTokenUpdatedAt: new Date(),
       },
     });
@@ -367,27 +470,33 @@ async function getDecryptedGithubToken(userId) {
 /**
  * Resolves the best available OAuth token among team leader + members + requesting actor.
  */
-async function resolveTeamGithubToken({ actorUserId = null, team = null } = {}) {
+async function resolveTeamGithubTokens({ actorUserId = null, team = null } = {}) {
   const candidates = [];
   if (actorUserId) candidates.push(String(actorUserId));
   if (team?.leader) candidates.push(String(team.leader._id || team.leader));
   for (const m of team?.members || []) {
-    candidates.push(String(m._id || m));
+    candidates.push(String(m.user?._id || m.user || m._id || m));
   }
   const uniqueIds = Array.from(new Set(candidates.filter(Boolean)));
-  if (uniqueIds.length === 0) return "";
+  if (uniqueIds.length === 0) return [];
   const users = await User.find({
     _id: { $in: uniqueIds },
     githubAccessTokenEncrypted: { $exists: true, $ne: "" },
   }).select("+githubAccessTokenEncrypted").lean();
+  const tokens = [];
   for (const uid of uniqueIds) {
     const match = users.find((u) => String(u._id) === uid);
     if (match?.githubAccessTokenEncrypted) {
       const dec = decryptGithubToken(match.githubAccessTokenEncrypted);
-      if (dec) return dec;
+      if (dec) tokens.push({ userId: uid, token: dec });
     }
   }
-  return "";
+  return tokens;
+}
+
+async function resolveTeamGithubToken(opts = {}) {
+  const tokens = await resolveTeamGithubTokens(opts);
+  return tokens[0]?.token || "";
 }
 
 async function getRepoAccessStatus(userId) {
@@ -402,6 +511,28 @@ async function getRepoAccessStatus(userId) {
 }
 
 async function disconnectGithubRepoAccess(userId) {
+  let revokedOnGithub = false;
+  const clientId = process.env.GITHUB_CLIENT_ID || "";
+  const clientSecret = process.env.GITHUB_CLIENT_SECRET || "";
+  if (clientId && clientSecret) {
+    try {
+      const plainToken = await getDecryptedGithubToken(userId);
+      if (plainToken) {
+        const basic = Buffer.from(`${clientId}:${clientSecret}`).toString("base64");
+        const revRes = await fetch(`https://api.github.com/applications/${clientId}/grant`, {
+          method: "DELETE",
+          headers: {
+            Accept: "application/vnd.github+json",
+            Authorization: `Basic ${basic}`,
+            "Content-Type": "application/json",
+            "User-Agent": "HackHub-AI",
+          },
+          body: JSON.stringify({ access_token: plainToken }),
+        });
+        revokedOnGithub = revRes.status === 204 || revRes.ok;
+      }
+    } catch (_) {}
+  }
   await User.findByIdAndUpdate(userId, {
     $set: {
       githubAccessTokenEncrypted: "",
@@ -409,7 +540,7 @@ async function disconnectGithubRepoAccess(userId) {
       githubTokenUpdatedAt: null,
     },
   });
-  return { success: true };
+  return { success: true, revokedOnGithub };
 }
 
 /**
@@ -447,6 +578,8 @@ module.exports = {
   decryptGithubToken,
   getDecryptedGithubToken,
   resolveTeamGithubToken,
+  resolveTeamGithubTokens,
   getRepoAccessStatus,
   disconnectGithubRepoAccess,
+  validateFrontendRedirect,
 };

@@ -75,6 +75,20 @@ const criterionScoreSchema = new mongoose.Schema(
       required: [true, "Criterion key is required"],
       trim: true,
     },
+    name: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+    mandatory: {
+      type: Boolean,
+      default: false,
+    },
+    passingScore: {
+      type: Number,
+      default: 0,
+      min: [0, "Passing score cannot be negative"],
+    },
 
     // ------------------------------------------
     // score: The AI-generated numeric score for
@@ -291,7 +305,7 @@ const aiReportSchema = new mongoose.Schema(
     // ------------------------------------------
     totalScore: {
       type: Number,
-      default: 0,
+      default: null,
       min: [0, "Total score cannot be negative"],
     },
 

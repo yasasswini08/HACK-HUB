@@ -3,13 +3,74 @@
 // =============================================
 const fs = require("fs").promises;
 const path = require("path");
-const { validateUrl } = require("../security/ssrfValidator");
+const { validateUrl, createDnsPinnedProxy } = require("../security/ssrfValidator");
 const { validateEntryPath, validateArchiveStats } = require("../security/archiveValidator");
 const { runCommand } = require("../security/processManager");
 const { redactSecretValues } = require("../security/envSanitizer");
 
-const SAFE_BRANCH_RE = /^[A-Za-z0-9._\/-]{1,120}$/;
+const SAFE_BRANCH_RE = /^(?!-)[A-Za-z0-9._\/-]{1,120}$/;
 const SAFE_SHA_RE = /^[a-fA-F0-9]{7,40}$/;
+const MAX_CLONE_BYTES = 250 * 1024 * 1024; // 250MB disk quota for cloned repos
+
+function shellSingleQuote(str) {
+  return `'${String(str).replace(/'/g, `'\\''`)}'`;
+}
+
+async function verifyNoEscapingSymlinks(rootDir) {
+  const resolvedRoot = path.resolve(rootDir);
+  const stack = [resolvedRoot];
+  while (stack.length > 0) {
+    const cur = stack.pop();
+    let entries = [];
+    try {
+      entries = await fs.readdir(cur, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      if (entry.name === ".git") continue;
+      const full = path.join(cur, entry.name);
+      if (entry.isSymbolicLink()) {
+        const real = await fs.realpath(full).catch(() => null);
+        if (!real || (!real.startsWith(resolvedRoot + path.sep) && real !== resolvedRoot)) {
+          return {
+            safe: false,
+            error: `Repository contains symbolic link '${path.relative(resolvedRoot, full)}' pointing outside the workspace root.`,
+          };
+        }
+      } else if (entry.isDirectory()) {
+        stack.push(full);
+      }
+    }
+  }
+  return { safe: true };
+}
+
+async function computeDirectorySize(dir, maxBytes = MAX_CLONE_BYTES) {
+  let total = 0;
+  const stack = [dir];
+  while (stack.length > 0) {
+    const cur = stack.pop();
+    let entries = [];
+    try {
+      entries = await fs.readdir(cur, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      const full = path.join(cur, entry.name);
+      if (entry.isSymbolicLink()) continue;
+      if (entry.isDirectory()) {
+        stack.push(full);
+      } else if (entry.isFile()) {
+        const st = await fs.stat(full).catch(() => null);
+        if (st) total += st.size;
+        if (total > maxBytes) return total;
+      }
+    }
+  }
+  return total;
+}
 
 /**
  * Safely acquires project source code into targetDir.
@@ -31,9 +92,20 @@ async function acquireSource(params, options = {}) {
   await fs.mkdir(targetDir, { recursive: true });
 
   if (sourceType === "github" && sourceUrl) {
+    const rawBranch = branch ? String(branch).trim() : "";
+    const rawSha = targetCommitSha ? String(targetCommitSha).trim() : "";
+    if (rawBranch && !SAFE_BRANCH_RE.test(rawBranch)) {
+      return { success: false, revision: "", error: `Invalid branch name format: '${rawBranch.slice(0, 40)}'.` };
+    }
+    if (rawSha && !SAFE_SHA_RE.test(rawSha)) {
+      return { success: false, revision: "", error: `Invalid commit SHA format: '${rawSha.slice(0, 40)}'.` };
+    }
+    const requestedBranch = rawBranch;
+    const requestedSha = rawSha;
+
     if (onLog) onLog({ level: "info", stage: "CLONING_SOURCE", message: `Validating repository URL: ${sourceUrl}` });
 
-    const ssrfCheck = await validateUrl(sourceUrl);
+    const ssrfCheck = await validateUrl(sourceUrl, { requireDnsResolution: true });
     if (!ssrfCheck.valid) {
       return { success: false, revision: "", error: ssrfCheck.error };
     }
@@ -42,89 +114,174 @@ async function acquireSource(params, options = {}) {
     const gitBaseArgs = [
       "-c", "protocol.file.allow=never",
       "-c", "core.symlinks=false",
+      "-c", "core.hooksPath=/dev/null",
+      "-c", "http.followRedirects=false",
+      "-c", "credential.helper=",
       "-c", "advice.detachedHead=false",
     ];
 
-    if (ephemeralAuthToken && typeof ephemeralAuthToken === "string") {
-      const basicToken = Buffer.from(`x-access-token:${ephemeralAuthToken}`).toString("base64");
-      secretValues.push(ephemeralAuthToken, basicToken);
-      gitBaseArgs.push("-c", `http.https://github.com/.extraheader=AUTHORIZATION: basic ${basicToken}`);
-    }
-
-    const requestedBranch = branch && SAFE_BRANCH_RE.test(String(branch).trim()) ? String(branch).trim() : "";
-    const requestedSha = targetCommitSha && SAFE_SHA_RE.test(String(targetCommitSha).trim()) ? String(targetCommitSha).trim() : "";
-
-    const cloneArgs = [...gitBaseArgs, "clone", "--no-recurse-submodules", "--depth", requestedSha ? "50" : "1"];
-    if (requestedBranch) {
-      cloneArgs.push("--branch", requestedBranch, "--single-branch");
-    } else if (!requestedSha) {
-      cloneArgs.push("--single-branch");
-    }
-    cloneArgs.push("--", sourceUrl, targetDir);
-
-    if (onLog) {
-      onLog({
-        level: "info",
-        stage: "CLONING_SOURCE",
-        message: `Cloning repository${requestedBranch ? ` (branch: ${requestedBranch})` : ""}${requestedSha ? ` targeting commit ${requestedSha.slice(0, 7)}` : ""}...`,
+    let pinnedProxy = null;
+    if (ssrfCheck.resolvedAddress && ssrfCheck.hostname) {
+      pinnedProxy = await createDnsPinnedProxy({
+        targetHost: ssrfCheck.hostname,
+        targetPort: ssrfCheck.port,
+        pinnedIp: ssrfCheck.resolvedAddress,
+        family: ssrfCheck.family,
       });
+      gitBaseArgs.push("-c", `http.proxy=${pinnedProxy.proxyUrl}`);
     }
 
-    const cloneRes = await runCommand("git", cloneArgs, {
-      timeoutMs: 60000,
-      jobId,
-      onLog,
-      stage: "CLONING_SOURCE",
-      env: sandboxEnv,
-      secretValues,
-    });
-
-    if (cloneRes.exitCode !== 0) {
-      const cleanErr = redactSecretValues(cloneRes.stderr || cloneRes.stdout || "Clone failed", secretValues);
-      return {
-        success: false,
-        revision: "",
-        error: `Git clone failed (exit code ${cloneRes.exitCode}): ${cleanErr}`,
-      };
+    // Pass OAuth token via ephemeral 0600 credential file read by 0700 GIT_ASKPASS script.
+    // Token is NEVER placed in argv (/proc/<pid>/cmdline), process env (envSanitizer stays strict), or inside targetDir.
+    let askPassScriptPath = "";
+    let askPassTokenPath = "";
+    const gitEnv = {
+      ...sandboxEnv,
+      GIT_LFS_SKIP_SMUDGE: "1",
+      GIT_TERMINAL_PROMPT: "0",
+    };
+    if (ephemeralAuthToken && typeof ephemeralAuthToken === "string") {
+      secretValues.push(ephemeralAuthToken);
+      const tmpRoot = sandboxEnv.__SANDBOX_TMP__ || path.dirname(targetDir);
+      await fs.mkdir(tmpRoot, { recursive: true });
+      const nonce = `${Date.now()}_${Math.random().toString(36).slice(2)}`;
+      askPassTokenPath = path.join(tmpRoot, `hh_cred_${nonce}`);
+      askPassScriptPath = path.join(tmpRoot, `hh_askpass_${nonce}.sh`);
+      await fs.writeFile(askPassTokenPath, `${ephemeralAuthToken}\n`, { mode: 0o600 });
+      const scriptBody =
+        `#!/bin/sh\n` +
+        `case "$1" in\n` +
+        `  *Username*) printf 'x-access-token\\n' ;;\n` +
+        `  *Password*) cat ${shellSingleQuote(askPassTokenPath)} ;;\n` +
+        `  *) printf '\\n' ;;\n` +
+        `esac\n`;
+      await fs.writeFile(askPassScriptPath, scriptBody, { mode: 0o700 });
+      gitEnv.GIT_ASKPASS = askPassScriptPath;
     }
 
-    // If an exact commit SHA was requested, verify or fetch it explicitly
-    if (requestedSha) {
-      const checkoutTry = await runCommand("git", ["checkout", "--detach", requestedSha], {
-        cwd: targetDir,
-        timeoutMs: 15000,
+    const cleanupAskPass = async () => {
+      if (askPassTokenPath) {
+        await fs.writeFile(askPassTokenPath, "", { mode: 0o600 }).catch(() => {});
+        await fs.rm(askPassTokenPath, { force: true }).catch(() => {});
+        askPassTokenPath = "";
+      }
+      if (askPassScriptPath) {
+        await fs.rm(askPassScriptPath, { force: true }).catch(() => {});
+        askPassScriptPath = "";
+      }
+      delete gitEnv.GIT_ASKPASS;
+    };
+
+    try {
+      const cloneArgs = [...gitBaseArgs, "clone", "--no-recurse-submodules", "--depth", requestedSha ? "50" : "1"];
+      if (requestedBranch) {
+        cloneArgs.push("--branch", requestedBranch, "--single-branch");
+      } else if (!requestedSha) {
+        cloneArgs.push("--single-branch");
+      }
+      cloneArgs.push("--", sourceUrl, targetDir);
+
+      if (onLog) {
+        onLog({
+          level: "info",
+          stage: "CLONING_SOURCE",
+          message: `Cloning repository${requestedBranch ? ` (branch: ${requestedBranch})` : ""}${requestedSha ? ` targeting commit ${requestedSha.slice(0, 7)}` : ""}...`,
+        });
+      }
+
+      const cloneRes = await runCommand("git", cloneArgs, {
+        timeoutMs: 60000,
         jobId,
-        env: sandboxEnv,
+        onLog,
+        stage: "CLONING_SOURCE",
+        env: gitEnv,
         secretValues,
       });
 
-      if (checkoutTry.exitCode !== 0) {
-        await runCommand("git", [...gitBaseArgs, "fetch", "--depth", "1", "origin", requestedSha], {
-          cwd: targetDir,
-          timeoutMs: 30000,
-          jobId,
-          env: sandboxEnv,
-          secretValues,
-        });
-        const retryCheckout = await runCommand("git", ["checkout", "--detach", requestedSha], {
+      if (cloneRes.exitCode !== 0) {
+        const cleanErr = redactSecretValues(cloneRes.stderr || cloneRes.stdout || "Clone failed", secretValues);
+        return {
+          success: false,
+          revision: "",
+          error: `Git clone failed (exit code ${cloneRes.exitCode}): ${cleanErr}`,
+        };
+      }
+
+      // If an exact commit SHA was requested, verify or fetch it explicitly (hardened gitBaseArgs on every call)
+      if (requestedSha) {
+        const checkoutTry = await runCommand("git", [...gitBaseArgs, "checkout", "--detach", requestedSha], {
           cwd: targetDir,
           timeoutMs: 15000,
           jobId,
-          env: sandboxEnv,
+          env: gitEnv,
           secretValues,
         });
-        if (retryCheckout.exitCode !== 0) {
-          return {
-            success: false,
-            revision: "",
-            error: `Requested commit SHA '${requestedSha}' could not be checked out from repository.`,
-          };
+
+        if (checkoutTry.exitCode !== 0) {
+          const fetchRes = await runCommand("git", [...gitBaseArgs, "fetch", "--depth", "1", "origin", requestedSha], {
+            cwd: targetDir,
+            timeoutMs: 30000,
+            jobId,
+            env: gitEnv,
+            secretValues,
+          });
+          if (fetchRes.exitCode !== 0) {
+            return {
+              success: false,
+              revision: "",
+              error: `Requested commit SHA '${requestedSha}' could not be fetched from repository.`,
+            };
+          }
+          const retryCheckout = await runCommand("git", [...gitBaseArgs, "checkout", "--detach", requestedSha], {
+            cwd: targetDir,
+            timeoutMs: 15000,
+            jobId,
+            env: gitEnv,
+            secretValues,
+          });
+          if (retryCheckout.exitCode !== 0) {
+            return {
+              success: false,
+              revision: "",
+              error: `Requested commit SHA '${requestedSha}' could not be checked out from repository.`,
+            };
+          }
         }
+      }
+    } finally {
+      await cleanupAskPass();
+      if (pinnedProxy) {
+        await pinnedProxy.close().catch(() => {});
+        pinnedProxy = null;
       }
     }
 
-    // Capture commit provenance before removing .git
-    const revRes = await runCommand("git", ["rev-parse", "HEAD"], {
+    // Enforce disk quota on cloned workspace (including .git pack before cleanup)
+    const repoBytes = await computeDirectorySize(targetDir, MAX_CLONE_BYTES);
+    if (repoBytes > MAX_CLONE_BYTES) {
+      await fs.rm(targetDir, { recursive: true, force: true }).catch(() => {});
+      await fs.mkdir(targetDir, { recursive: true }).catch(() => {});
+      return {
+        success: false,
+        revision: "",
+        error: `Cloned repository exceeds maximum allowed workspace size (${Math.round(MAX_CLONE_BYTES / (1024 * 1024))} MB).`,
+      };
+    }
+
+    // Verify no symbolic links escape workspace root
+    const symlinkCheck = await verifyNoEscapingSymlinks(targetDir);
+    if (!symlinkCheck.safe) {
+      await fs.rm(targetDir, { recursive: true, force: true }).catch(() => {});
+      await fs.mkdir(targetDir, { recursive: true }).catch(() => {});
+      return {
+        success: false,
+        revision: "",
+        error: symlinkCheck.error,
+      };
+    }
+
+    // Capture commit provenance before removing .git (hardened gitBaseArgs on every call)
+    const revRes = await runCommand("git", [...gitBaseArgs, "rev-parse", "HEAD"], {
       cwd: targetDir,
       timeoutMs: 5000,
       jobId,
@@ -140,26 +297,25 @@ async function acquireSource(params, options = {}) {
       };
     }
 
-    const branchRes = await runCommand("git", ["rev-parse", "--abbrev-ref", "HEAD"], {
+    const branchRes = await runCommand("git", [...gitBaseArgs, "rev-parse", "--abbrev-ref", "HEAD"], {
       cwd: targetDir,
       timeoutMs: 5000,
       jobId,
       env: sandboxEnv,
     });
-    const resolvedBranch = requestedBranch || (branchRes.stdout && branchRes.stdout.trim() !== "HEAD" ? branchRes.stdout.trim() : "");
+    const rawResolvedBranch = branchRes.stdout ? branchRes.stdout.trim() : "";
+    const resolvedBranch = requestedBranch || (rawResolvedBranch && rawResolvedBranch !== "HEAD" ? rawResolvedBranch : "detached");
 
-    const metaRes = await runCommand("git", ["log", "-1", "--format=%an|%aI|%s"], {
+    const metaRes = await runCommand("git", [...gitBaseArgs, "log", "-1", "--format=%an%x1f%aI%x1f%s"], {
       cwd: targetDir,
       timeoutMs: 5000,
       jobId,
       env: sandboxEnv,
     });
-    const [commitAuthor = "", committedAt = "", ...msgParts] = (metaRes.stdout || "").split("|");
+    const [commitAuthor = "", committedAt = "", commitMessage = ""] = (metaRes.stdout || "").split("\x1f");
 
     // Strip .git completely so untrusted code cannot inspect git config/remote headers
-    try {
-      await fs.rm(path.join(targetDir, ".git"), { recursive: true, force: true });
-    } catch (e) {}
+    await fs.rm(path.join(targetDir, ".git"), { recursive: true, force: true }).catch(() => {});
 
     return {
       success: true,
@@ -170,7 +326,7 @@ async function acquireSource(params, options = {}) {
         branch: resolvedBranch,
         commitAuthor: commitAuthor.trim(),
         committedAt: committedAt.trim(),
-        commitMessage: msgParts.join("|").trim().slice(0, 240),
+        commitMessage: commitMessage.trim().slice(0, 240),
       },
     };
   }
@@ -224,4 +380,7 @@ async function acquireSource(params, options = {}) {
 
 module.exports = {
   acquireSource,
+  verifyNoEscapingSymlinks,
+  computeDirectorySize,
+  MAX_CLONE_BYTES,
 };

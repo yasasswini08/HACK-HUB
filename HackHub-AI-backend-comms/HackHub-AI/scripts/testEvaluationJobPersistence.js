@@ -3,6 +3,7 @@
 // =============================================
 require("dotenv").config();
 const mongoose = require("mongoose");
+const { connectSafeTestDB } = require("../utils/testDbGuard");
 const EvaluationJob = require("../models/EvaluationJob");
 
 const MONGO_URI = process.env.MONGODB_URI || process.env.MONGO_URI || "mongodb://127.0.0.1:27017/hackhub";
@@ -10,7 +11,7 @@ const MONGO_URI = process.env.MONGODB_URI || process.env.MONGO_URI || "mongodb:/
 async function run() {
   console.log("\n━━ Testing EvaluationJob Mongoose Model ━━");
   try {
-    await mongoose.connect(MONGO_URI);
+    await connectSafeTestDB(mongoose, { purpose: "scripts/testEvaluationJobPersistence.js" });
     console.log("  ✓ Connected to MongoDB");
 
     const testJobId = `test-job-${Date.now()}`;

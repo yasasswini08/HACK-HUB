@@ -47,7 +47,7 @@ export function SettingsPage() {
   );
 
   const { data: requestData, isLoading: requestsLoading, refetch: refetchRequests } =
-    useMyGithubChangeRequests();
+    useMyGithubChangeRequests(user?.role === "student");
   const cancelMut = useCancelGithubChangeRequest();
 
   useEffect(() => {

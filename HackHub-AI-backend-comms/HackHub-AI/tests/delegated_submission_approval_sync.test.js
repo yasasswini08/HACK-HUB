@@ -219,6 +219,25 @@ async function main() {
 
     stub(Submission, "findOne", (q) => wrapChain(() => store.submissions.find((s) => matchFields(s, q)) || null));
     stub(Submission, "findById", (id) => wrapChain(() => store.submissions.find((s) => String(s._id) === String(id)) || null));
+    stub(Submission, "exists", async (q) => {
+      const refs = (q?.$or || []).map((c) => Object.values(c)[0]).filter(Boolean);
+      const hit = store.submissions.find((s) => {
+        if (q.hackathon && String(s.hackathon) !== String(q.hackathon)) return false;
+        if (q.team && String(s.team) !== String(q.team)) return false;
+        const vals = [
+          s.presentationFile?.storedName,
+          s.presentationFile?.storageKey,
+          ...(s.supportingDocuments || []).flatMap((d) => [d?.storedName, d?.storageKey]),
+          ...(s.roundSubmissions || []).flatMap((rs) => [
+            rs.presentationFile?.storedName,
+            rs.presentationFile?.storageKey,
+            ...(rs.supportingDocuments || []).flatMap((d) => [d?.storedName, d?.storageKey]),
+          ]),
+        ].filter(Boolean);
+        return refs.some((r) => vals.includes(r));
+      });
+      return hit ? { _id: hit._id } : false;
+    });
     stub(Submission, "create", async (data) => {
       const created = wrapDoc({ _id: oid(), ...data });
       store.submissions.push(created);
@@ -395,21 +414,22 @@ async function main() {
         roundNumber: 1,
         runWindowCheckFn: evaluateSubmissionAvailability,
       });
-      await reviewApprovalRequest({
+      const reviewed2 = await reviewApprovalRequest({
         hackathonId: hackId,
         requestId: req2._id,
         actorId: leaderId,
         decision: "approve",
         runWindowCheckFn: evaluateSubmissionAvailability,
       });
-      assert.strictEqual(req2.status, "approved");
+      assert.strictEqual(reviewed2.status, "approved");
 
-      // Edit title -> must invalidate req2
+      // Edit title -> must invalidate req2 in store (re-fetch instead of relying on stale object mutation)
       await submissionService.createOrUpdateDraft(hackId, delegatedId, {
         title: "Quantum Grid v2 Edited",
         roundNumber: 1,
       });
-      assert.strictEqual(req2.status, "invalidated");
+      const persistedReq2 = store.approvals.find((a) => String(a._id) === String(req2._id));
+      assert.strictEqual(persistedReq2.status, "invalidated");
 
       const listRes = await listApprovalRequests(hackId, delegatedId, 1);
       assert.strictEqual(listRes.approvalSummary.status, "invalidated");
@@ -427,14 +447,14 @@ async function main() {
         roundNumber: 1,
         runWindowCheckFn: evaluateSubmissionAvailability,
       });
-      await reviewApprovalRequest({
+      const reviewed3 = await reviewApprovalRequest({
         hackathonId: hackId,
         requestId: req3._id,
         actorId: leaderId,
         decision: "approve",
         runWindowCheckFn: evaluateSubmissionAvailability,
       });
-      assert.strictEqual(req3.status, "approved");
+      assert.strictEqual(reviewed3.status, "approved");
     });
 
     await runTest("10-11. Replacing presentation PPT invalidates approval", async () => {

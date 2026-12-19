@@ -4,11 +4,202 @@
 // Controls isolated execution of child commands with bounded timeouts,
 // memory/output protection, process group separation, and tree-kill.
 
-const { spawn } = require("child_process");
+const { spawn, execFile } = require("child_process");
+const path = require("path");
 const { getSanitizedEnv, redactSecretValues } = require("./envSanitizer");
+const {
+  buildHardenedDockerArgs,
+  buildDockerExecArgs,
+  getDockerCommand,
+  getDockerCliEnv,
+} = require("./isolationRuntime");
 
-// Active jobs and their associated process group PIDs
+// Active jobs and their associated process group PIDs / Docker container names
 const activeProcessesByJob = new Map();
+const activeContainersByJob = new Map();
+
+function mapWorkspacePath(value, workspaceDir) {
+  if (!value || !workspaceDir || typeof value !== "string") return value;
+  const resolvedRoot = path.resolve(workspaceDir);
+  if (value === workspaceDir || path.resolve(value) === resolvedRoot) {
+    return "/workspace";
+  }
+  const absVal = path.isAbsolute(value) ? path.resolve(value) : "";
+  if (absVal && absVal.startsWith(resolvedRoot + path.sep)) {
+    const rel = path.relative(resolvedRoot, absVal).split(path.sep).join("/");
+    return path.posix.join("/workspace", rel);
+  }
+  return value;
+}
+
+function buildContainerName(jobId = "job", prefix = "hh_exec") {
+  const safeJob = String(jobId || "job").replace(/[^a-zA-Z0-9_.-]/g, "").slice(0, 24) || "job";
+  return `${prefix}_${safeJob}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+}
+
+function buildDockerCommandInvocation({ command, args = [], cwd = "", dockerConfig, jobId = null, env = {}, detached = false }) {
+  const workspaceDir = dockerConfig.workspaceDir;
+  let containerWorkdir = "/workspace";
+  if (cwd) {
+    const mappedCwd = mapWorkspacePath(cwd, workspaceDir);
+    if (mappedCwd.startsWith("/workspace")) containerWorkdir = mappedCwd;
+  }
+  const mappedCmd = mapWorkspacePath(command, workspaceDir);
+  const mappedArgs = (args || []).map((a) => mapWorkspacePath(String(a), workspaceDir));
+
+  if (dockerConfig.containerName) {
+    const containerName = dockerConfig.containerName;
+    const execEnv = {};
+    for (const key of ["PORT", "SERVER_PORT", "API_URL", "VITE_API_URL", "NEXT_PUBLIC_API_URL", "HOST"]) {
+      if (env && env[key] !== undefined && env[key] !== null) {
+        execEnv[key] = env[key];
+      }
+    }
+    const execArgs = buildDockerExecArgs({
+      containerName,
+      workdir: containerWorkdir,
+      cmd: [mappedCmd, ...mappedArgs],
+      env: execEnv,
+    });
+    return { command: getDockerCommand(), args: execArgs, containerName, isExec: true };
+  }
+
+  const containerName = buildContainerName(jobId || dockerConfig.jobId);
+  const dockerArgs = buildHardenedDockerArgs({
+    image: dockerConfig.image || "hackhub-sandbox:latest",
+    workspaceDir,
+    workdir: containerWorkdir,
+    envFilePath: dockerConfig.envFilePath || "",
+    containerName,
+    detached,
+    cmd: [mappedCmd, ...mappedArgs],
+  });
+  return { command: getDockerCommand(), args: dockerArgs, containerName, isExec: false };
+}
+
+function registerContainerName(jobId, containerName) {
+  if (!jobId || !containerName) return;
+  if (!activeContainersByJob.has(jobId)) activeContainersByJob.set(jobId, new Set());
+  activeContainersByJob.get(jobId).add(containerName);
+}
+
+const inFlightContainerRemovals = new Map();
+
+function removeDockerContainer(containerName, execFn = execFile) {
+  if (!containerName) return Promise.resolve();
+  if (inFlightContainerRemovals.has(containerName)) {
+    return inFlightContainerRemovals.get(containerName);
+  }
+  const dockerCmd = getDockerCommand();
+  const dockerCliEnv = getDockerCliEnv();
+  const isRealDocker = execFn === execFile;
+  const p = new Promise((resolve) => {
+    const startMs = Date.now();
+    const waitUntilGone = () => {
+      if (!isRealDocker || Date.now() - startMs > 5000) return resolve();
+      try {
+        execFn(dockerCmd, ["inspect", containerName], { timeout: 2000, env: dockerCliEnv }, (insErr) => {
+          if (insErr) return resolve();
+          setTimeout(waitUntilGone, 120);
+        });
+      } catch (_) {
+        resolve();
+      }
+    };
+
+    try {
+      execFn(dockerCmd, ["rm", "-f", containerName], { timeout: 5000, env: dockerCliEnv }, (rmErr, _stdout, stderr) => {
+        if (!isRealDocker) return resolve();
+        const msg = `${rmErr?.message || ""} ${stderr || ""}`;
+        if (/no such container|not found/i.test(msg)) {
+          return resolve();
+        }
+        waitUntilGone();
+      });
+    } catch (_) {
+      resolve();
+    }
+  }).finally(() => {
+    inFlightContainerRemovals.delete(containerName);
+  });
+  inFlightContainerRemovals.set(containerName, p);
+  return p;
+}
+
+function assertExecutionEnvironmentSafe(dockerConfig, command) {
+  if (dockerConfig && dockerConfig.enabled) return;
+  if (command === "git" || command === "docker") return;
+  if (process.env.NODE_ENV === "production") {
+    const isContainerSelf =
+      String(process.env.EXECUTION_ISOLATION_MODE || "").trim().toLowerCase() === "container_self" &&
+      process.env.CONTAINER_ISOLATION_VERIFIED === "true";
+    if (!isContainerSelf) {
+      throw new Error(
+        "ENVIRONMENT_UNAVAILABLE: Refusing to execute student command directly on host without verified Docker or container_self isolation."
+      );
+    }
+  }
+}
+
+/**
+ * Starts one long-lived hardened container session for an entire job (`docker run -d ...`)
+ * so install, build, test, app startup, and in-container health probing all share
+ * the same `--network=none`, `--read-only`, `--cap-drop=ALL`, non-root sandbox.
+ */
+async function startContainerSession({
+  image,
+  workspaceDir,
+  envFilePath = "",
+  jobId = "job",
+  _spawn = spawn,
+  _execFile = execFile,
+} = {}) {
+  const containerName = buildContainerName(jobId, "hh_job");
+  const args = buildHardenedDockerArgs({
+    image: image || "hackhub-sandbox:latest",
+    workspaceDir,
+    workdir: "/workspace",
+    envFilePath,
+    containerName,
+    detached: true,
+    cmd: ["sh", "-c", "trap 'exit 0' TERM INT; while true; do sleep 1; done"],
+  });
+
+  registerContainerName(jobId, containerName);
+
+  const initRes = await new Promise((resolve) => {
+    let stdout = "";
+    let stderr = "";
+    const child = _spawn(getDockerCommand(), args, {
+      env: getDockerCliEnv(),
+      stdio: ["ignore", "pipe", "pipe"],
+      detached: false,
+    });
+    if (child.stdout) child.stdout.on("data", (c) => { stdout += c.toString(); });
+    if (child.stderr) child.stderr.on("data", (c) => { stderr += c.toString(); });
+    child.on("close", (code) => resolve({ exitCode: code ?? 1, stdout: stdout.trim(), stderr: stderr.trim() }));
+    child.on("error", (err) => resolve({ exitCode: 1, stdout: "", stderr: err.message }));
+  });
+
+  if (initRes.exitCode !== 0) {
+    await removeDockerContainer(containerName, _execFile);
+    if (jobId && activeContainersByJob.has(jobId)) {
+      activeContainersByJob.get(jobId).delete(containerName);
+    }
+    throw new Error(`SANDBOX_INITIALIZATION_FAILED: Failed to start isolated Docker container: ${initRes.stderr || initRes.stdout || "docker run failed"}`);
+  }
+
+  return { containerName, containerId: initRes.stdout };
+}
+
+async function stopContainerSession({ containerName, jobId = null, _execFile = execFile } = {}) {
+  if (!containerName) return;
+  await removeDockerContainer(containerName, _execFile);
+  if (jobId && activeContainersByJob.has(jobId)) {
+    activeContainersByJob.get(jobId).delete(containerName);
+    if (activeContainersByJob.get(jobId).size === 0) activeContainersByJob.delete(jobId);
+  }
+}
 
 function registerJobProcess(jobId, child) {
   if (!jobId || !child || !child.pid) return;
@@ -71,9 +262,12 @@ function runCommand(command, args = [], options = {}) {
     onLog = null,
     stage = "RUNNING",
     secretValues = [],
+    removeContainerOnTimeout = true,
+    _spawn = spawn,
+    _execFile = execFile,
   } = options;
 
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     const startTime = Date.now();
     let stdout = "";
     let stderr = "";
@@ -81,10 +275,33 @@ function runCommand(command, args = [], options = {}) {
     let finished = false;
 
     const sanitizedEnv = getSanitizedEnv(env);
+    const dockerConfig = env && env.__DOCKER_CONFIG__ && env.__DOCKER_CONFIG__.enabled ? env.__DOCKER_CONFIG__ : null;
+    const effectiveSpawn = _spawn !== spawn ? _spawn : (dockerConfig?._spawn || spawn);
+    const effectiveExecFile = _execFile !== execFile ? _execFile : (dockerConfig?._execFile || execFile);
+    try {
+      assertExecutionEnvironmentSafe(dockerConfig, command);
+    } catch (isoErr) {
+      return reject(isoErr);
+    }
 
-    const child = spawn(command, args, {
-      cwd,
-      env: sanitizedEnv,
+    let spawnCmd = command;
+    let spawnArgs = args;
+    let containerName = "";
+    let isExec = false;
+    const dockerCmd = getDockerCommand();
+    const isDockerCli = Boolean((dockerConfig && command !== "git") || command === "docker" || command === dockerCmd);
+    if (dockerConfig && command !== "git") {
+      const wrapped = buildDockerCommandInvocation({ command, args, cwd, dockerConfig, jobId, env });
+      spawnCmd = wrapped.command;
+      spawnArgs = wrapped.args;
+      containerName = wrapped.containerName;
+      isExec = wrapped.isExec;
+      registerContainerName(jobId, containerName);
+    }
+
+    const child = effectiveSpawn(spawnCmd, spawnArgs, {
+      cwd: dockerConfig && command !== "git" ? undefined : cwd,
+      env: isDockerCli ? getDockerCliEnv() : sanitizedEnv,
       detached: process.platform !== "win32", // create separate process group on POSIX
       stdio: ["ignore", "pipe", "pipe"],
     });
@@ -99,6 +316,9 @@ function runCommand(command, args = [], options = {}) {
           stage,
           message: `Command timed out after ${timeoutMs / 1000}s. Terminating process tree...`,
         });
+      }
+      if (containerName && !isExec && removeContainerOnTimeout) {
+        removeDockerContainer(containerName, effectiveExecFile);
       }
       killProcessTree(child.pid);
     }, timeoutMs);
@@ -133,6 +353,11 @@ function runCommand(command, args = [], options = {}) {
       if (finished) return;
       finished = true;
       clearTimeout(timer);
+
+      if (containerName && !isExec && jobId && activeContainersByJob.has(jobId)) {
+        activeContainersByJob.get(jobId).delete(containerName);
+        if (activeContainersByJob.get(jobId).size === 0) activeContainersByJob.delete(jobId);
+      }
 
       if (jobId && activeProcessesByJob.has(jobId)) {
         activeProcessesByJob.get(jobId).delete(child.pid);
@@ -196,25 +421,150 @@ function killProcessTree(pid) {
 }
 
 /**
- * Cancels all active processes registered for a specific execution jobId.
+ * Spawns a long-running application server through the active isolation boundary.
+ * Inside `docker_container` mode, runs inside the hardened per-job container (`docker exec`
+ * into the session container, or standalone hardened `docker run`); NEVER spawns student code
+ * directly on the host unless running in verified `container_self` microVM or non-prod local_dev.
+ */
+function spawnLongRunning(command, args = [], options = {}) {
+  const {
+    cwd,
+    env = {},
+    jobId = null,
+    onLog = null,
+    stage = "STARTING_APPLICATION",
+    secretValues = [],
+    timeoutMs = 120000,
+    _spawn = spawn,
+    _execFile = execFile,
+  } = options;
+
+  const sanitizedEnv = getSanitizedEnv(env);
+  const dockerConfig = env && env.__DOCKER_CONFIG__ && env.__DOCKER_CONFIG__.enabled ? env.__DOCKER_CONFIG__ : null;
+  const effectiveSpawn = _spawn !== spawn ? _spawn : (dockerConfig?._spawn || spawn);
+  const effectiveExecFile = _execFile !== execFile ? _execFile : (dockerConfig?._execFile || execFile);
+  assertExecutionEnvironmentSafe(dockerConfig, command);
+
+  let spawnCmd = command;
+  let spawnArgs = args;
+  let containerName = "";
+  let isExec = false;
+  let networkIsolatedInContainer = false;
+  const dockerCmd = getDockerCommand();
+  const isDockerCli = Boolean(dockerConfig || command === "docker" || command === dockerCmd);
+
+  if (dockerConfig) {
+    const wrapped = buildDockerCommandInvocation({ command, args, cwd, dockerConfig, jobId, env });
+    spawnCmd = wrapped.command;
+    spawnArgs = wrapped.args;
+    containerName = wrapped.containerName;
+    isExec = Boolean(wrapped.isExec);
+    networkIsolatedInContainer = true;
+    registerContainerName(jobId, containerName);
+  }
+
+  const child = effectiveSpawn(spawnCmd, spawnArgs, {
+    cwd: dockerConfig ? undefined : cwd,
+    env: isDockerCli ? getDockerCliEnv() : sanitizedEnv,
+    detached: process.platform !== "win32",
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+
+  attachStreamLogging(child, { jobId, stage, onLog, secretValues });
+
+  let timeoutHandle = null;
+  const terminateApp = () => {
+    if (timeoutHandle) clearTimeout(timeoutHandle);
+    if (containerName && !isExec) {
+      removeDockerContainer(containerName, effectiveExecFile);
+    }
+    if (child && child.pid) {
+      killProcessTree(child.pid);
+    }
+  };
+
+  if (timeoutMs && timeoutMs > 0) {
+    timeoutHandle = setTimeout(() => {
+      if (onLog) {
+        onLog({
+          level: "warn",
+          stage,
+          message: `Application runtime exceeded ${Math.round(timeoutMs / 1000)}s limit; terminating sandboxed container/process.`,
+        });
+      }
+      terminateApp();
+    }, timeoutMs);
+    if (typeof timeoutHandle.unref === "function") timeoutHandle.unref();
+  }
+
+  child.once("close", () => {
+    if (timeoutHandle) clearTimeout(timeoutHandle);
+  });
+
+  const origKill = typeof child.kill === "function" ? child.kill.bind(child) : () => {};
+  const wrappedChildProcess = {
+    pid: child.pid,
+    stdout: child.stdout,
+    stderr: child.stderr,
+    on: (...a) => child.on(...a),
+    once: (...a) => child.once(...a),
+    kill: (...kArgs) => {
+      terminateApp();
+      try {
+        return origKill(...kArgs);
+      } catch (_) {
+        return false;
+      }
+    },
+  };
+
+  return {
+    childProcess: wrappedChildProcess,
+    pid: child.pid,
+    containerName,
+    networkIsolatedInContainer,
+    command: spawnCmd,
+    args: spawnArgs,
+  };
+}
+
+/**
+ * Cancels all active processes and removes all containers registered for a specific jobId.
  * @param {string} jobId
  */
-function cancelJobProcesses(jobId) {
-  const pids = activeProcessesByJob.get(jobId);
-  if (!pids || pids.size === 0) return false;
-
-  for (const pid of pids) {
-    killProcessTree(pid);
+function cancelJobProcesses(jobId, _execFile = execFile) {
+  const containers = activeContainersByJob.get(jobId);
+  let cancelled = false;
+  if (containers && containers.size > 0) {
+    for (const cname of containers) {
+      removeDockerContainer(cname, _execFile);
+    }
+    activeContainersByJob.delete(jobId);
+    cancelled = true;
   }
-  activeProcessesByJob.delete(jobId);
-  return true;
+
+  const pids = activeProcessesByJob.get(jobId);
+  if (pids && pids.size > 0) {
+    for (const pid of pids) {
+      killProcessTree(pid);
+    }
+    activeProcessesByJob.delete(jobId);
+    cancelled = true;
+  }
+  return cancelled;
 }
 
 module.exports = {
   runCommand,
+  spawnLongRunning,
+  startContainerSession,
+  stopContainerSession,
+  removeDockerContainer,
   registerJobProcess,
   attachStreamLogging,
   killProcessTree,
   cancelJobProcesses,
   activeProcessesByJob,
+  activeContainersByJob,
+  buildDockerCommandInvocation,
 };

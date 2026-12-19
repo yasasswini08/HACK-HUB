@@ -139,7 +139,7 @@ export function Round1IdeaSubmissionFlow({
 
   const config = hackathon.submissionConfig || {};
   const maxTitleLength = config.maxTitleLength || 120;
-  const maxFileSizeMb = config.maxFileSizeMb || 25;
+  const maxFileSizeMb = Math.min(20, config.maxFileSizeMb || 20);
   const allowedFileTypes =
     config.allowedFileTypes && config.allowedFileTypes.length > 0
       ? config.allowedFileTypes

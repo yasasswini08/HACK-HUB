@@ -55,10 +55,23 @@ async function autoAssignJudgesBalanced(hackathonId, roundId, organizerId, optio
   const enforceCOI = opts.enforceCOI !== false;
 
   const hackathon = await Hackathon.findById(hackathonId).populate("assignedJudges", "_id name email expertise");
-  if (!organizerId && hackathon) {
+  if (!hackathon) {
+    const err = new Error("Hackathon not found.");
+    err.statusCode = 404;
+    throw err;
+  }
+  if (organizerId && String(hackathon.organizer) !== String(organizerId)) {
+    const actor = await User.findById(organizerId).select("role").lean();
+    if (!actor || actor.role !== "admin") {
+      const err = new Error("Not authorized: only the hackathon organizer can manage judge assignments.");
+      err.statusCode = 403;
+      throw err;
+    }
+  }
+  if (!organizerId) {
     organizerId = hackathon.organizer;
   }
-  if (!hackathon || !hackathon.assignedJudges || hackathon.assignedJudges.length === 0) {
+  if (!hackathon.assignedJudges || hackathon.assignedJudges.length === 0) {
     const err = new Error("No judges are assigned to this hackathon.");
     err.statusCode = 400;
     throw err;
@@ -234,10 +247,28 @@ async function autoAssignJudgesBalanced(hackathonId, roundId, organizerId, optio
   };
 }
 
+async function assertOrganizerOwnerOrAdmin(hackathonId, actorUser) {
+  if (!actorUser) return;
+  const hackathon = await Hackathon.findById(hackathonId).select("organizer").lean();
+  if (!hackathon) {
+    const err = new Error("Hackathon not found");
+    err.statusCode = 404;
+    throw err;
+  }
+  const uid = String(actorUser._id || actorUser);
+  if (actorUser.role === "admin" || (hackathon.organizer && String(hackathon.organizer) === uid)) {
+    return;
+  }
+  const err = new Error("Not authorized: only the hackathon organizer can access this resource.");
+  err.statusCode = 403;
+  throw err;
+}
+
 /**
  * Lists persisted round-specific evaluator/jury/mentor allocations for organizer oversight.
  */
-async function getRoundAllocations(hackathonId, roundId) {
+async function getRoundAllocations(hackathonId, roundId, actorUser = null) {
+  await assertOrganizerOwnerOrAdmin(hackathonId, actorUser);
   const assignments = await JudgeAssignment.find({ hackathon: hackathonId, round: roundId })
     .populate("judge", "name email expertise")
     .populate("team", "teamName teamNumber currentQualifiedRound")
@@ -249,7 +280,8 @@ async function getRoundAllocations(hackathonId, roundId) {
 /**
  * Detects scoring calibration variance across multiple judges for the same team.
  */
-async function detectJudgeCalibrationVariance(hackathonId, roundId, varianceThreshold = 15) {
+async function detectJudgeCalibrationVariance(hackathonId, roundId, varianceThreshold = 15, actorUser = null) {
+  await assertOrganizerOwnerOrAdmin(hackathonId, roundId ? actorUser : actorUser);
   // Aggregate EvaluationScores per team
   const scores = await EvaluationScore.find({ hackathon: hackathonId, reviewRound: roundId })
     .populate("judge", "name email")

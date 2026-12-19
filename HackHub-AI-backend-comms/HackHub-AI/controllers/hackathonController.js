@@ -329,10 +329,10 @@ const updateHackathon = async (req, res, next) => {
       }
     }
 
-    const nextRegStart = req.body.registrationStartAt !== undefined
+    let nextRegStart = req.body.registrationStartAt !== undefined
       ? (req.body.registrationStartAt ? new Date(req.body.registrationStartAt) : null)
       : hackathon.registrationStartAt;
-    const nextRegDeadline = req.body.registrationDeadline !== undefined
+    let nextRegDeadline = req.body.registrationDeadline !== undefined
       ? (req.body.registrationDeadline ? new Date(req.body.registrationDeadline) : null)
       : hackathon.registrationDeadline;
     const nextHackathonStart = req.body.hackathonStart !== undefined
@@ -411,6 +411,11 @@ const updateHackathon = async (req, res, next) => {
     delete req.body.lifecycleStage;
     delete req.body.lifecycleStageEnteredAt;
     delete req.body.problemAllocationStatus;
+    delete req.body.status;
+    delete req.body.teamsFormed;
+    delete req.body.currentReviewRound;
+    delete req.body.reviewRoundsCreated;
+    delete req.body.submissionStatus;
 
     // ------------------------------------------
     // Audit trail for deadline/schedule changes
@@ -438,7 +443,7 @@ const updateHackathon = async (req, res, next) => {
       }
       req.body.submissionConfig = {
         maxTitleLength: Math.min(300, Math.max(20, Number(cfg.maxTitleLength || hackathon.submissionConfig?.maxTitleLength || 120))),
-        maxFileSizeMb: Math.min(100, Math.max(1, Number(cfg.maxFileSizeMb || hackathon.submissionConfig?.maxFileSizeMb || 25))),
+        maxFileSizeMb: Math.min(20, Math.max(1, Number(cfg.maxFileSizeMb || hackathon.submissionConfig?.maxFileSizeMb || 20))),
         allowedFileTypes: [...new Set(validTypes.map((t) => String(t).toLowerCase()))],
         maxSupportingFiles: Math.min(20, Math.max(1, Number(cfg.maxSupportingFiles || hackathon.submissionConfig?.maxSupportingFiles || 5))),
         maxSupportingFileSizeMb: Math.min(50, Math.max(1, Number(cfg.maxSupportingFileSizeMb || hackathon.submissionConfig?.maxSupportingFileSizeMb || 15))),

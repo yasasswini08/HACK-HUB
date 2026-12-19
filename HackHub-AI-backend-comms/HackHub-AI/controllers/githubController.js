@@ -19,7 +19,13 @@ const analyzeRepository = async (req, res) => {
     const authToken = req.user?._id
       ? await githubOAuthService.getDecryptedGithubToken(req.user._id)
       : "";
-    const analysis = await githubService.analyzeRepository(url, { authToken, branch, commitSha });
+    const allowServerFallback = ["organizer", "judge", "admin"].includes(req.user?.role);
+    const analysis = await githubService.analyzeRepository(url, {
+      authToken,
+      branch,
+      commitSha,
+      allowServerFallback,
+    });
     res.json({ success: true, analysis });
   } catch (error) {
     const statusCode = error.statusCode || 500;
@@ -48,7 +54,12 @@ const validateRepository = async (req, res) => {
     if (hackathonId && req.user?._id) {
       team = await Team.findOne({
         hackathon: hackathonId,
-        members: req.user._id,
+        $or: [
+          { leader: req.user._id },
+          { members: req.user._id },
+          { "members._id": req.user._id },
+          { "members.user": req.user._id },
+        ],
         status: { $nin: ["forming", "deleted"] },
       }).populate("leader members", "githubUsername githubVerified");
     }
@@ -63,22 +74,48 @@ const validateRepository = async (req, res) => {
       teamLogins.push(req.user.githubUsername);
     }
 
-    const authToken = await githubOAuthService.resolveTeamGithubToken({
-      actorUserId: req.user?._id,
-      team,
-    });
+    const rawCandidates = typeof githubOAuthService.resolveTeamGithubTokens === "function"
+      ? await githubOAuthService.resolveTeamGithubTokens({ actorUserId: req.user?._id, team })
+      : [await githubOAuthService.resolveTeamGithubToken({ actorUserId: req.user?._id, team })].filter(Boolean);
 
-    const analysis = await githubService.analyzeRepository(githubUrl, {
-      authToken,
-      branch,
-      commitSha,
-      teamGithubUsernames: teamLogins,
-    });
+    // resolveTeamGithubTokens returns Array<{ userId, token }> — always unwrap to non-empty token strings.
+    const candidateTokens = Array.from(
+      new Set(
+        (rawCandidates || [])
+          .map((entry) => (typeof entry === "string" ? entry.trim() : typeof entry?.token === "string" ? entry.token.trim() : ""))
+          .filter(Boolean)
+      )
+    );
+
+    const allowServerFallback = ["organizer", "judge", "admin"].includes(req.user?.role);
+    const tokensToTry = candidateTokens.length > 0 ? candidateTokens : [""];
+    let analysis = null;
+    let lastError = null;
+    let usedToken = "";
+    for (const tok of tokensToTry) {
+      try {
+        analysis = await githubService.analyzeRepository(githubUrl, {
+          authToken: tok,
+          branch,
+          commitSha,
+          teamGithubUsernames: teamLogins,
+          allowServerFallback,
+        });
+        usedToken = tok;
+        break;
+      } catch (err) {
+        lastError = err;
+        if (!["REPO_NOT_FOUND_OR_PRIVATE", "REPO_NOT_FOUND", "REPO_PRIVATE_OAUTH_REQUIRED"].includes(err.errorCode)) {
+          throw err;
+        }
+      }
+    }
+    if (!analysis) throw lastError || new Error("Repository validation failed.");
 
     res.json({
       success: true,
       validation: analysis,
-      hasPrivateRepoAccess: Boolean(authToken),
+      hasPrivateRepoAccess: Boolean(usedToken || candidateTokens.length > 0),
     });
   } catch (error) {
     const statusCode = error.statusCode || 500;

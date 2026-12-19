@@ -14,21 +14,16 @@ const {
 } = require("../controllers/paymentController");
 const { protect } = require("../middleware/authMiddleware");
 const { authorize } = require("../middleware/roleMiddleware");
+const { paymentRateLimit, webhookRateLimit } = require("../middleware/rateLimitMiddleware");
 
-// Public webhook endpoint for Razorpay notifications
-router.post("/webhook", handleWebhook);
+// Public webhook endpoint for Razorpay notifications (raw-body HMAC signature verified inside handler)
+router.post("/webhook", webhookRateLimit, handleWebhook);
 
-// Razorpay Standard Web Checkout endpoints
-router.post("/create-order", (req, res, next) => {
-  if (req.body.amount !== undefined) {
-    return createStandardOrder(req, res, next);
-  }
-  // Otherwise, hackathon student registration checkout
-  return protect(req, res, () => authorize("student")(req, res, () => createOrder(req, res, next)));
-});
+// Hackathon student registration checkout endpoints (always require authenticated student)
+router.post("/create-order", paymentRateLimit, protect, authorize("student"), createOrder);
 
-router.post("/verify-payment", verifyStandardPayment);
-router.post("/verify", verifyStandardPayment);
+router.post("/verify-payment", paymentRateLimit, protect, authorize("student"), verifyPayment);
+router.post("/verify", paymentRateLimit, protect, authorize("student"), verifyPayment);
 
 router.get("/:hackathonId/status", protect, authorize("student"), getPaymentStatus);
 

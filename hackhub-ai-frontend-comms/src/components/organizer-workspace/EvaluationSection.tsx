@@ -200,7 +200,7 @@ export function EvaluationSection({
             );
           })}
         </div>
-        {activeTab === "eval-center" && allRounds.length > 1 && (
+        {["eval-center", "mentorship", "ai-evaluation", "rubrics"].includes(activeTab) && allRounds.length > 1 && (
           <div className="mt-4 pt-3 border-t border-slate-100 flex flex-wrap items-center gap-2">
             <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 mr-1">
               Active Round:
@@ -252,7 +252,14 @@ export function EvaluationSection({
           onNavigateToQualification={() => onNavigate?.("results-finalists", "qualification")}
         />
       )}
-      {activeTab === "mentorship" && <OrganizerMentorshipPanel hackathon={hackathon} toast={toast} />}
+      {activeTab === "mentorship" && (
+        <OrganizerMentorshipPanel
+          hackathon={hackathon}
+          roundId={selectedRound?._id}
+          roundNumber={selectedRound?.roundNumber}
+          toast={toast}
+        />
+      )}
     </div>
   );
 }

@@ -5,10 +5,11 @@ import {
   type ReviewChangeRequestPayload,
 } from "@/api/githubChangeRequests";
 
-export function useMyGithubChangeRequests() {
+export function useMyGithubChangeRequests(enabled = true) {
   return useQuery({
     queryKey: ["my-github-change-requests"],
     queryFn: () => githubChangeRequestsApi.getMy(),
+    enabled,
   });
 }
 

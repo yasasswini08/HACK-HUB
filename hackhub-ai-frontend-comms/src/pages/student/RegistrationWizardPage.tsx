@@ -655,7 +655,22 @@ export function RegistrationWizardPage() {
         await initiatePaymentMut.mutateAsync();
       }
       const order = await createOrderMut.mutateAsync();
+      if ((order as any).alreadyPaid) {
+        toast((order as any).message || "Registration fee for your team has already been paid.", "success");
+        try {
+          await finalizeMut.mutateAsync();
+          toast("Registration completed! Welcome aboard.", "success");
+          navigate(`/student/hackathons/${hackathonId}`, { replace: true });
+          return;
+        } catch (_) {
+          refetch();
+          return;
+        }
+      }
       const rzpKey = order.keyId || order.key_id || import.meta.env.VITE_RAZORPAY_KEY_ID || "";
+      if (!rzpKey) {
+        throw new Error("Razorpay payment gateway is not configured. Missing public key ID (configure a test key on the server or VITE_RAZORPAY_KEY_ID).");
+      }
       const orderId = order.orderId || order.order_id || "";
       if (!orderId) {
         throw new Error("Payment order could not be created by the server. Please try again.");

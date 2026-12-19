@@ -395,6 +395,16 @@ const stopGlobalLifecycleScheduler = () => {
   }
 };
 
+const clearAllRoundTimers = () => {
+  let cleared = 0;
+  for (const timer of activeTimers.values()) {
+    clearInterval(timer);
+    cleared += 1;
+  }
+  activeTimers.clear();
+  return cleared;
+};
+
 module.exports = {
   getTimeRemaining,
   isRoundExpired,
@@ -404,6 +414,7 @@ module.exports = {
   autoCompleteExpiredRound,
   startTimerCheck,
   clearRoundTimer,
+  clearAllRoundTimers,
   restoreActiveTimers,
   runGlobalLifecycleSweep,
   startGlobalLifecycleScheduler,

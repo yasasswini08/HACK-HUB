@@ -18,7 +18,8 @@
 // It reads the .env file and loads all variables
 // into process.env so every other file can
 // access them (e.g., process.env.PORT).
-require("dotenv").config();
+const { loadBackendEnv, isHardenedEnv, assertSafeStagingConfig } = require("./config/env");
+loadBackendEnv();
 
 
 // ---------------------------------------------
@@ -120,6 +121,14 @@ const evaluationCenterRoutes = require("./routes/evaluationCenterRoutes");
 // Round 1 Mentorship routes → handles /api/mentorship/*
 const mentorshipRoutes = require("./routes/mentorshipRoutes");
 
+const { protect } = require("./middleware/authMiddleware");
+const { authorize } = require("./middleware/roleMiddleware");
+const {
+  paymentRateLimit,
+  githubRateLimit,
+  evaluationRateLimit,
+} = require("./middleware/rateLimitMiddleware");
+
 // Future routes will be imported here as we
 // build each module:
 // const adminRoutes = require("./routes/adminRoutes");
@@ -127,12 +136,9 @@ const mentorshipRoutes = require("./routes/mentorshipRoutes");
 
 
 // ---------------------------------------------
-// STEP 4: Connect to MongoDB
+// STEP 4: MongoDB connection happens inside startServer()
+//         BEFORE app.listen() and background schedulers.
 // ---------------------------------------------
-// Call connectDB() to establish the database
-// connection. If it fails, the server shuts
-// down automatically (handled inside db.js).
-connectDB();
 
 
 // ---------------------------------------------
@@ -141,6 +147,19 @@ connectDB();
 // app is our Express application instance.
 // All middleware and routes are registered on it.
 const app = express();
+app.disable("x-powered-by");
+if (isHardenedEnv()) {
+  app.set("trust proxy", 1);
+}
+app.use((req, res, next) => {
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("X-Frame-Options", "DENY");
+  res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+  if (isHardenedEnv()) {
+    res.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
+  }
+  next();
+});
 
 
 // ---------------------------------------------
@@ -168,7 +187,7 @@ const rawAllowed = [
   "http://localhost:3000",
   "http://127.0.0.1:5173",
   "https://hack-hub-gules.vercel.app",
-  "https://hackhub-ai.vercel.app",
+
 ]
   .filter(Boolean)
   .map((s) => s.trim().replace(/\/+$/, ""));
@@ -185,13 +204,16 @@ const corsOptions = {
       return callback(null, true);
     }
 
-    // Allow any Vercel preview deployment for this project (*.vercel.app)
-    if (/^https:\/\/hack-hub(-[a-z0-9-]+)?\.vercel\.app$/.test(origin) || origin.endsWith(".vercel.app")) {
+    // Allow only project-scoped Vercel preview deployments (never arbitrary third-party *.vercel.app origins)
+    if (/^https:\/\/hack-hub(-[a-z0-9-]+)?\.vercel\.app$/.test(origin)) {
       return callback(null, true);
     }
 
     // Origin not allowed
-    return callback(new Error(`CORS blocked request from origin: ${origin}`));
+    const err = new Error(`CORS blocked request from origin: ${origin}`);
+    err.statusCode = 403;
+    err.code = "CORS_ORIGIN_FORBIDDEN";
+    return callback(err);
   },
   credentials: true,
   methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
@@ -202,11 +224,16 @@ const corsOptions = {
 app.use(cors(corsOptions));
 app.options("*", cors(corsOptions));
 
+// Allow larger JSON payloads strictly for internal execution worker completion webhooks
+// (screenshots + bounded logs) while keeping public API endpoints on Express's strict 100kb default.
+app.use("/api/internal/executions/complete", express.json({ limit: "25mb" }));
+
 // express.json() reads the request body and
 // converts it from raw JSON text to a JavaScript
 // object available as req.body.
 app.use(
   express.json({
+    limit: "100kb",
     verify: (req, res, buf) => {
       req.rawBody = buf;
     },
@@ -231,6 +258,22 @@ app.get("/", (req, res) => {
   res.json({
     success: true,
     message: "HackHub AI Backend is Running",
+  });
+});
+
+app.get("/health", (req, res) => {
+  const mongoose = require("mongoose");
+  const { getStorageMode, getMissingTigrisKeys } = require("./services/objectStorageService");
+  const dbReady = mongoose.connection.readyState === 1;
+  const storageMode = getStorageMode();
+  const storageConfigured =
+    storageMode === "local" ? true : getMissingTigrisKeys().length === 0;
+  res.status(dbReady ? 200 : 503).json({
+    success: dbReady,
+    status: dbReady ? "ok" : "degraded",
+    dbConnected: dbReady,
+    storageProvider: storageMode,
+    storageConfigured,
   });
 });
 
@@ -285,6 +328,9 @@ app.use("/api/review-rounds", reviewRoundRoutes);
 //   GET  /api/ai-reports/:hackathonId/team/:teamId
 //   POST /api/ai-reports/:hackathonId/team/:teamId
 //   POST /api/ai-reports/:hackathonId/team/:teamId/regenerate
+app.post("/api/ai-reports/:hackathonId/generate-all", evaluationRateLimit);
+app.post("/api/ai-reports/:hackathonId/team/:teamId", evaluationRateLimit);
+app.post("/api/ai-reports/:hackathonId/team/:teamId/regenerate", evaluationRateLimit);
 app.use("/api/ai-reports", aiEvaluationRoutes);
 
 // Judgment routes
@@ -373,11 +419,11 @@ app.use("/api/judge-accounts", judgeAccountRoutes);
 
 // GitHub repository analysis
 const githubRoutes = require("./routes/githubRoutes");
-app.use("/api/github", githubRoutes);
+app.use("/api/github", githubRateLimit, githubRoutes);
 
 // GitHub Account Change Requests (student requests, organizer review)
 const githubChangeRequestRoutes = require("./routes/githubChangeRequestRoutes");
-app.use("/api/github-change-requests", githubChangeRequestRoutes);
+app.use("/api/github-change-requests", githubRateLimit, githubChangeRequestRoutes);
 
 // Originality / plagiarism screening
 const originalityRoutes = require("./routes/originalityRoutes");
@@ -391,10 +437,10 @@ app.use("/api/advancement", advancementRoutes);
 const paymentRoutes = require("./routes/paymentRoutes");
 app.use("/api/payments", paymentRoutes);
 
-// Razorpay Standard Web Checkout direct root endpoints
+// Razorpay Standard Web Checkout direct root endpoints (authenticated + rate-limited; amount derived server-side)
 const { createStandardOrder, verifyStandardPayment } = require("./controllers/paymentController");
-app.post("/api/create-order", createStandardOrder);
-app.post("/api/verify-payment", verifyStandardPayment);
+app.post("/api/create-order", paymentRateLimit, protect, authorize("student"), createStandardOrder);
+app.post("/api/verify-payment", paymentRateLimit, protect, authorize("student"), verifyStandardPayment);
 
 // Disqualifications (evidence-backed, audit-logged, appeals)
 const disqualificationRoutes = require("./routes/disqualificationRoutes");
@@ -473,15 +519,20 @@ app.use((err, req, res, next) => {
   //   err.statusCode = 404;
   //   next(err);
   const statusCode = err.statusCode || 500;
+  const isCorsForbidden = err.code === "CORS_ORIGIN_FORBIDDEN";
 
   res.status(statusCode).json({
     success: false,
-    message: err.message || "An unexpected server error occurred",
+    message: isCorsForbidden
+      ? "CORS origin not allowed"
+      : statusCode >= 500 && isHardenedEnv()
+        ? "An unexpected server error occurred"
+        : err.message || "An unexpected server error occurred",
     ...(err.code ? { code: err.code } : {}),
     ...(err.requiresConfirmation ? { requiresConfirmation: true } : {}),
-    // Show stack trace in development, hide it in production.
-    // Set NODE_ENV=production in your .env for deployment.
-    stack: process.env.NODE_ENV === "production" ? undefined : err.stack,
+    // Show stack trace in development, hide it in staging and production.
+    // Set NODE_ENV=production (or staging) for deployment.
+    stack: isHardenedEnv() ? undefined : err.stack,
   });
 });
 
@@ -492,40 +543,192 @@ app.use((err, req, res, next) => {
 // this port. Once listening, we log a message.
 const PORT = process.env.PORT || 5000;
 
-app.listen(PORT, async () => {
-  console.log(`🚀 Server is running on http://localhost:${PORT}`);
+async function startServer({ connect = connectDB, listen = true } = {}) {
+  // Fail closed before connecting, binding HTTP port, or launching any background scheduler
+  assertSafeStagingConfig();
+  await connect();
   validateEnvironment();
 
-  // Restore active round timers that may have been lost on restart & start global lifecycle scheduler
-  try {
-    const { restoreActiveTimers, startGlobalLifecycleScheduler } = require("./services/roundTimerService");
-    await restoreActiveTimers();
-    startGlobalLifecycleScheduler(30000);
-  } catch (err) {
-    console.warn("⚠️  Round timer restoration skipped:", err.message);
+  if (!listen) {
+    return { app };
   }
 
-  // Initialize Phase 6: 10-Minute In-App Deadline Reminder Scheduler
-  try {
-    const { initDeadlineReminderScheduler } = require("./services/deadlineReminderService");
-    initDeadlineReminderScheduler(30000);
-  } catch (err) {
-    console.warn("⚠️  Deadline reminder scheduler initialization skipped:", err.message);
-  }
+  return new Promise((resolve) => {
+    const server = app.listen(PORT, async () => {
+      console.log(`🚀 Server is running on http://localhost:${PORT}`);
 
-  // Check Python AI service connectivity
-  try {
-    const pythonAiClient = require("./services/pythonAiClient");
-    const healthResult = await pythonAiClient.getPythonAiHealthStatus();
-    if (healthResult.ok) {
-      console.log(`✅ Python AI Evaluation Agent is connected and healthy (${healthResult.url}, ${healthResult.latencyMs}ms)`);
-    } else {
-      console.warn(`⚠️  Python AI Evaluation Agent is not reachable at ${healthResult.url} (${healthResult.error}) — AI evaluation will use fallback scoring`);
-      if (process.env.NODE_ENV === "production" && (healthResult.url.includes("127.0.0.1") || healthResult.url.includes("localhost"))) {
-        console.warn("💡 Tip: On Render, configure the PYTHON_AI_SERVICE_URL environment variable to your deployed Python service URL (e.g. https://<service-name>.onrender.com or internal service URL).");
+      // Restore active round timers that may have been lost on restart & start global lifecycle scheduler
+      try {
+        const { restoreActiveTimers, startGlobalLifecycleScheduler } = require("./services/roundTimerService");
+        await restoreActiveTimers();
+        startGlobalLifecycleScheduler(30000);
+      } catch (err) {
+        console.warn("⚠️  Round timer restoration skipped:", err.message);
       }
+
+      // Initialize Phase 6: 10-Minute In-App Deadline Reminder Scheduler
+      try {
+        const { initDeadlineReminderScheduler } = require("./services/deadlineReminderService");
+        initDeadlineReminderScheduler(30000);
+      } catch (err) {
+        console.warn("⚠️  Deadline reminder scheduler initialization skipped:", err.message);
+      }
+
+      // Resume any interrupted AI evaluation batches using persisted checkpoints
+      try {
+        const { resumePendingBatches } = require("./services/evaluationCenterService");
+        if (typeof resumePendingBatches === "function") {
+          await resumePendingBatches();
+        }
+      } catch (err) {
+        console.warn("⚠️  Evaluation batch recovery skipped:", err.message);
+      }
+
+      // Check Tigris object storage configuration/connectivity (non-fatal, credential-safe)
+      try {
+        const objectStorage = require("./services/objectStorageService");
+        const storageHealth = await objectStorage.checkStorageHealth();
+        if (storageHealth.ok && storageHealth.provider === "tigris") {
+          console.log("✅ Tigris object storage is configured and reachable");
+        } else if (storageHealth.provider === "local") {
+          console.log("ℹ️  Object storage mode: local disk (non-production)");
+        } else {
+          console.warn(
+            `⚠️  Tigris object storage health check warning (configured=${storageHealth.configured}${storageHealth.code ? `, code=${storageHealth.code}` : ""})`
+          );
+        }
+      } catch (_) {
+        console.warn("⚠️  Object storage health check skipped");
+      }
+
+      // Check Python AI service connectivity
+      try {
+        const pythonAiClient = require("./services/pythonAiClient");
+        const healthResult = await pythonAiClient.getPythonAiHealthStatus();
+        if (healthResult.ok) {
+          console.log(`✅ Python AI Evaluation Agent is connected and healthy (${healthResult.url}, ${healthResult.latencyMs}ms)`);
+        } else {
+          console.warn(`⚠️  Python AI Evaluation Agent is not reachable at ${healthResult.url || "<unconfigured>"} (${healthResult.error}) — AI evaluation will remain blocked (no fabricated scores)`);
+          if (isHardenedEnv() && (healthResult.url.includes("127.0.0.1") || healthResult.url.includes("localhost"))) {
+            console.warn("💡 Tip: On Render, configure the PYTHON_AI_SERVICE_URL environment variable to your deployed Python service URL (e.g. https://<service-name>.onrender.com or internal service URL).");
+          }
+        }
+      } catch (err) {
+        console.warn("⚠️  Python AI service check failed:", err.message);
+      }
+
+      resolve(server);
+    });
+  });
+}
+
+function createGracefulShutdown({
+  server = null,
+  timeoutMs = 10000,
+  disconnectDb = async () => {
+    const mongoose = require("mongoose");
+    if (mongoose.connection.readyState !== 0) {
+      await mongoose.disconnect();
     }
-  } catch (err) {
-    console.warn("⚠️  Python AI service check failed:", err.message);
-  }
-});
+  },
+  stopSchedulers = () => {
+    try {
+      const { stopGlobalLifecycleScheduler, clearAllRoundTimers } = require("./services/roundTimerService");
+      if (typeof stopGlobalLifecycleScheduler === "function") stopGlobalLifecycleScheduler();
+      if (typeof clearAllRoundTimers === "function") clearAllRoundTimers();
+    } catch (_) {}
+    try {
+      const { stopDeadlineReminderScheduler } = require("./services/deadlineReminderService");
+      if (typeof stopDeadlineReminderScheduler === "function") stopDeadlineReminderScheduler();
+    } catch (_) {}
+  },
+  onComplete = null,
+} = {}) {
+  let shutdownPromise = null;
+
+  return function shutdown(signal = "SIGTERM") {
+    if (shutdownPromise) {
+      return shutdownPromise;
+    }
+
+    shutdownPromise = (async () => {
+      const safeSignal = String(signal || "SIGTERM").replace(/[^A-Z0-9_]/gi, "").slice(0, 16) || "SIGTERM";
+      console.log(`[Shutdown] Received ${safeSignal}; initiating graceful shutdown...`);
+      let exitCode = 0;
+
+      try {
+        stopSchedulers();
+      } catch (_) {
+        exitCode = 1;
+        console.warn("[Shutdown] Scheduler stop encountered an error.");
+      }
+
+      if (server && typeof server.close === "function") {
+        let timedOut = false;
+        await new Promise((resolve) => {
+          const timer = setTimeout(() => {
+            timedOut = true;
+            exitCode = 1;
+            console.warn(`[Shutdown] HTTP drain timed out after ${timeoutMs}ms; forcing socket close.`);
+            if (typeof server.closeAllConnections === "function") {
+              server.closeAllConnections();
+            }
+            resolve();
+          }, Math.max(50, Number(timeoutMs) || 10000));
+
+          try {
+            if (typeof server.closeIdleConnections === "function") {
+              server.closeIdleConnections();
+            }
+            server.close((err) => {
+              clearTimeout(timer);
+              if (err && err.code !== "ERR_SERVER_NOT_RUNNING") {
+                exitCode = 1;
+                console.warn("[Shutdown] HTTP server close error.");
+              }
+              if (!timedOut) resolve();
+            });
+          } catch (_) {
+            clearTimeout(timer);
+            exitCode = 1;
+            resolve();
+          }
+        });
+      }
+
+      try {
+        await disconnectDb();
+        console.log("[Shutdown] Database connection closed.");
+      } catch (_) {
+        exitCode = 1;
+        console.warn("[Shutdown] Database disconnect encountered an error.");
+      }
+
+      console.log(`[Shutdown] Graceful shutdown complete (signal=${safeSignal}, exitCode=${exitCode}).`);
+      if (typeof onComplete === "function") {
+        onComplete(exitCode);
+      }
+      return exitCode;
+    })();
+
+    return shutdownPromise;
+  };
+}
+
+if (require.main === module) {
+  startServer()
+    .then((server) => {
+      const shutdown = createGracefulShutdown({
+        server,
+        onComplete: (code) => process.exit(code),
+      });
+      process.once("SIGTERM", () => { shutdown("SIGTERM"); });
+      process.once("SIGINT", () => { shutdown("SIGINT"); });
+    })
+    .catch((err) => {
+      console.error(`❌ Server startup aborted: ${err.message}`);
+      process.exit(1);
+    });
+}
+
+module.exports = { app, startServer, createGracefulShutdown };

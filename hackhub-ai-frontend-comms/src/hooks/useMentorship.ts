@@ -106,6 +106,7 @@ export function useRecordMentorFeedback(hackathonId: string) {
       followUpActions?: Array<{ actionText: string; addressed?: boolean } | string>;
       overallGuidanceNote?: string;
       isSharedWithTeam?: boolean;
+      attachmentIds?: string[];
       attachments?: any[];
     }) => mentorshipApi.recordFeedback(hackathonId, teamId, payload),
     onSuccess: () => qc.invalidateQueries({ queryKey: ["mentorship"] }),

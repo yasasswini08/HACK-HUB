@@ -500,16 +500,24 @@ const createReviewRound = async (hackathonId, organizerId, data) => {
   }
 
   // ──────────────────────────────────────────
-  // GUARD 6: Assigned judges must already be assigned
-  // to the hackathon
+  // Auto-assign roundNumber and reviewOrder
   // ──────────────────────────────────────────
-  // Per-round judge assignment (spec Part H "Assign
-  // Judges") narrows WHO evaluates THIS round, but a
-  // judge must first be a hackathon-level assigned
-  // judge (see hackathonController.assignJudges) — this
-  // just scopes their round-level access, it doesn't
-  // grant hackathon access on its own.
-  const roundJudges = assignedJudges && assignedJudges.length > 0 ? assignedJudges : hackathon.assignedJudges;
+  // roundNumber is always one more than the current count.
+  // reviewOrder mirrors roundNumber by default —
+  // it can be changed later without affecting the ID.
+  const roundNumber = hackathon.reviewRoundsCreated + 1;
+  const reviewOrder = roundNumber;
+
+  // ──────────────────────────────────────────
+  // GUARD 6: Assigned judges must already be assigned
+  // to the hackathon (Round 1 is AI-only: never assign judges)
+  // ──────────────────────────────────────────
+  const roundJudges =
+    roundNumber === 1
+      ? []
+      : assignedJudges && assignedJudges.length > 0
+      ? assignedJudges
+      : hackathon.assignedJudges;
   const invalidJudges = roundJudges.filter(
     (jid) => !hackathon.assignedJudges.some((hj) => hj.toString() === jid.toString())
   );
@@ -520,15 +528,6 @@ const createReviewRound = async (hackathonId, organizerId, data) => {
     err.statusCode = 400;
     throw err;
   }
-
-  // ──────────────────────────────────────────
-  // Auto-assign roundNumber and reviewOrder
-  // ──────────────────────────────────────────
-  // roundNumber is always one more than the current count.
-  // reviewOrder mirrors roundNumber by default —
-  // it can be changed later without affecting the ID.
-  const roundNumber = hackathon.reviewRoundsCreated + 1;
-  const reviewOrder = roundNumber;
 
   const createdRound = await runInTransaction(async (session) => {
     const createOpts = session ? { session } : {};
@@ -1656,8 +1655,8 @@ const updateRoundDeliveryMode = async (roundId, hackathonId, organizerId, modeDa
 
     const [hasSubmissions, hasAiReports, hasJudgments] = await Promise.all([
       Submission.countDocuments({ hackathon: hackathonId, roundNumber: round.roundNumber }),
-      AIReport.countDocuments({ hackathon: hackathonId, round: round._id }),
-      Judgment.countDocuments({ hackathon: hackathonId, round: round._id }),
+      AIReport.countDocuments({ hackathon: hackathonId, reviewRound: round._id }),
+      Judgment.countDocuments({ hackathon: hackathonId, reviewRound: round._id }),
     ]);
 
     const hasExistingData = hasSubmissions > 0 || hasAiReports > 0 || hasJudgments > 0;

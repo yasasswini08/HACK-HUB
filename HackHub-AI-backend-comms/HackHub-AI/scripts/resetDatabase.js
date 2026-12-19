@@ -21,6 +21,7 @@ const path = require("path");
 const backendDir = path.resolve(__dirname, "..");
 require("dotenv").config({ path: path.join(backendDir, ".env") });
 const mongoose = require("mongoose");
+const { assertDestructiveScriptAllowed, connectSafeTestDB } = require("../utils/testDbGuard");
 
 // Configuration and Preservation Lists
 const PRIMARY_ORGANIZER_EMAIL = "organizer@hackhub.ai";
@@ -103,32 +104,29 @@ async function runReset() {
   console.log(`Execution Mode: ${isExecute ? "🚨 LIVE DESTRUCTIVE RESET" : "🔍 DRY RUN (Simulation Only)"}`);
   console.log(`Timestamp:      ${new Date().toISOString()}`);
 
-  if (isExecute) {
-    if (confirmValue !== "RESET_HACKHUB_DATA") {
-      console.error("\n❌ ABORTED: Missing or invalid confirmation value.");
-      console.error("To execute the destructive database reset, you MUST provide:");
-      console.error("  --execute --confirm=RESET_HACKHUB_DATA\n");
-      process.exit(1);
-    }
-  }
-
-  const uri = process.env.MONGODB_URI;
-  if (!uri) {
-    console.error("❌ Fatal: MONGODB_URI is not set in environment.");
+  let guardConfig;
+  try {
+    guardConfig = assertDestructiveScriptAllowed({
+      argv: args,
+      env: process.env,
+      expectedConfirm: "RESET_HACKHUB_DATA",
+      scriptName: "resetDatabase.js",
+    });
+  } catch (guardErr) {
+    console.error(`\n❌ ${guardErr.message}\n`);
     process.exit(1);
   }
 
   // Parse host without revealing credentials
   try {
-    const parsed = new URL(uri.replace("mongodb+srv://", "https://").replace("mongodb://", "https://"));
+    const parsed = new URL(guardConfig.uri.replace("mongodb+srv://", "https://").replace("mongodb://", "https://"));
     console.log(`Target Host:    ${parsed.host}`);
   } catch (_) {
     console.log("Target Host:    (Masked MongoDB cluster)");
   }
 
-  await mongoose.connect(uri);
+  const { dbName } = await connectSafeTestDB(mongoose, { purpose: "resetDatabase.js" });
   const db = mongoose.connection.db;
-  const dbName = mongoose.connection.name;
   console.log(`Target Database: ${dbName}`);
   console.log("========================================================================\n");
 

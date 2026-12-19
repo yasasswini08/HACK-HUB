@@ -115,13 +115,21 @@ const recordFeedback = async (req, res, next) => {
   try {
     const { hackathonId, teamId } = req.params;
     const payload = { ...(req.body || {}) };
-    for (const key of ["strengthsObserved", "technicalSuggestions", "improvementRecommendations", "concernsRaised", "technologyRecommendations", "followUpActions", "attachments"]) {
+    for (const key of ["strengthsObserved", "technicalSuggestions", "improvementRecommendations", "concernsRaised", "technologyRecommendations", "followUpActions", "attachmentIds"]) {
       if (typeof payload[key] === "string") {
         try {
           payload[key] = JSON.parse(payload[key]);
         } catch (_) {}
       }
     }
+    // Parse multipart string booleans safely ("false" MUST become false, NOT Boolean("false") === true!)
+    if (typeof payload.isSharedWithTeam === "string") {
+      const low = payload.isSharedWithTeam.trim().toLowerCase();
+      if (low === "false" || low === "0" || low === "no") payload.isSharedWithTeam = false;
+      else if (low === "true" || low === "1" || low === "yes") payload.isSharedWithTeam = true;
+    }
+    // Never accept client-supplied storageKey / extractedText
+    delete payload.attachments;
     const feedback = await mentorshipService.recordMentorFeedback(
       hackathonId,
       teamId,
@@ -148,7 +156,6 @@ const uploadMentorAttachment = async (req, res, next) => {
     res.status(201).json({
       success: true,
       attachment: result.attachment,
-      internalAttachment: result._internalRecord,
     });
   } catch (err) {
     next(err);
@@ -158,10 +165,44 @@ const uploadMentorAttachment = async (req, res, next) => {
 const downloadMentorAttachment = async (req, res, next) => {
   try {
     const { feedbackId, attachmentId } = req.params;
-    const fileData = await mentorshipService.getMentorAttachmentBuffer(feedbackId, attachmentId, req.user);
-    res.setHeader("Content-Type", fileData.mimeType);
-    res.setHeader("Content-Disposition", `inline; filename="${encodeURIComponent(fileData.fileName)}"`);
-    res.send(fileData.buffer);
+    const fileData = await mentorshipService.getMentorAttachmentStream(feedbackId, attachmentId, req.user);
+    res.setHeader("Content-Type", fileData.mimeType || "application/octet-stream");
+    if (fileData.sizeBytes && fileData.sizeBytes > 0) {
+      res.setHeader("Content-Length", String(fileData.sizeBytes));
+    }
+    res.setHeader("Cache-Control", "private, no-store, max-age=0");
+    res.setHeader("Pragma", "no-cache");
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Content-Security-Policy", "sandbox; default-src 'none'");
+    const isSafeInline = String(fileData.mimeType || "").toLowerCase() === "application/pdf";
+    const disposition = isSafeInline ? "inline" : "attachment";
+    res.setHeader("Content-Disposition", `${disposition}; filename="${encodeURIComponent(fileData.fileName)}"`);
+    await new Promise((resolve) => {
+      let settled = false;
+      const done = () => {
+        if (!settled) {
+          settled = true;
+          resolve();
+        }
+      };
+      res.on("close", () => {
+        if (!res.writableEnded && typeof fileData.stream.destroy === "function") {
+          fileData.stream.destroy();
+        }
+        done();
+      });
+      res.on("finish", done);
+      fileData.stream.on("error", () => {
+        if (!res.headersSent) {
+          res.status(502).json({ success: false, message: "Failed to stream mentor attachment." });
+        } else if (!res.writableEnded) {
+          res.destroy();
+        }
+        done();
+      });
+      res.status(200);
+      fileData.stream.pipe(res);
+    });
   } catch (err) {
     next(err);
   }

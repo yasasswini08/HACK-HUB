@@ -8,11 +8,17 @@ const crypto = require("crypto");
 const { acquireSource } = require("./sourceAcquisition");
 const { inspectRepositoryWorkspace } = require("./repoIntelligence");
 const { detectAdapter } = require("../adapters");
-const { getAvailablePort } = require("./portManager");
+const { getAvailablePort, releasePort } = require("./portManager");
 const { probeHealth, probeApiEndpoints, runSafeSmokeTests } = require("./healthChecker");
 const { captureBrowserEvidence } = require("./browserVerifier");
-const { killProcessTree, cancelJobProcesses } = require("../security/processManager");
+const {
+  killProcessTree,
+  cancelJobProcesses,
+  startContainerSession,
+  stopContainerSession,
+} = require("../security/processManager");
 const { redactSecretValues } = require("../security/envSanitizer");
+const { resolveIsolationProvider } = require("../security/isolationProvider");
 
 /**
  * Executes a full code execution job in an isolated disposable sandbox.
@@ -32,7 +38,14 @@ async function executeSandboxJob(jobData, onProgress = null) {
     roundNumber = 2,
     teamId = "",
     hackathonId = "",
+    _abortState = null,
+    _isolation = null,
+    _dockerSpawn = undefined,
+    _dockerExecFile = undefined,
+    _executionTimeoutMs = null,
   } = jobData;
+
+  const isAborted = () => Boolean(_abortState && _abortState.aborted);
 
   const startTime = Date.now();
   const logs = [];
@@ -58,18 +71,15 @@ async function executeSandboxJob(jobData, onProgress = null) {
     }
   };
 
+  const provider = resolveIsolationProvider(_isolation);
   const tempBase = path.join(os.tmpdir(), "hackhub-sandboxes");
   await fs.mkdir(tempBase, { recursive: true });
   const safeId = String(jobId || "job").replace(/[^a-zA-Z0-9_-]/g, "");
-  const jobRoot = path.join(tempBase, `job_${safeId}_${Date.now()}`);
-  const sandboxDir = path.join(jobRoot, "repo");
-  const sandboxHome = path.join(jobRoot, "home");
-  const sandboxTmp = path.join(jobRoot, "tmp");
-  await Promise.all([
-    fs.mkdir(sandboxDir, { recursive: true }),
-    fs.mkdir(sandboxHome, { recursive: true }),
-    fs.mkdir(sandboxTmp, { recursive: true }),
-  ]);
+  const jobRoot = path.join(tempBase, `job_${safeId}_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`);
+  let sandboxDir = path.join(jobRoot, "repo");
+  let sandboxHome = path.join(jobRoot, "home");
+  let sandboxTmp = path.join(jobRoot, "tmp");
+  let envFilePath = "";
 
   const sandboxEnv = {
     __SANDBOX_HOME__: sandboxHome,
@@ -77,11 +87,17 @@ async function executeSandboxJob(jobData, onProgress = null) {
   };
 
   let appHandle = null;
+  let allocatedPort = null;
+  let dockerSession = null;
+  let deadlineTimer = null;
+  let timedOut = false;
   let status = "COMPLETED";
+  let errorCode = "";
   let failureReason = "";
 
   const report = {
     jobId,
+    errorCode: "",
     sourceRevision: "",
     gitProvenance: {
       commitSha: targetCommitSha || "",
@@ -96,7 +112,7 @@ async function executeSandboxJob(jobData, onProgress = null) {
       framework: "",
       packageManager: "",
       runtimeAdapter: "",
-      runtimeVersion: process.version,
+      runtimeVersion: "",
       buildSystem: "",
       testFramework: "",
       entryPoint: "",
@@ -147,9 +163,11 @@ async function executeSandboxJob(jobData, onProgress = null) {
       healthCheckStatus: "pending",
       reachabilityUrl: "",
       apiProbes: [],
+      consoleErrors: [],
       exitCode: null,
       errors: [],
     },
+    isolation: _isolation || null,
     repoIntelligence: null,
     evidence: {
       screenshots: [],
@@ -165,10 +183,84 @@ async function executeSandboxJob(jobData, onProgress = null) {
 
   try {
     // ----------------------------------------------------
+    // FAIL-CLOSED ISOLATION PROVIDER GATE (Never execute on unverified host)
+    // ----------------------------------------------------
+    let prepared;
+    try {
+      prepared = await provider.prepareJob({ jobRoot });
+    } catch (isoErr) {
+      const isoMsg = isoErr.message || "ENVIRONMENT_UNAVAILABLE: Verified OS/container isolation runtime is required.";
+      status = "UNSUPPORTED";
+      errorCode = "ENVIRONMENT_UNAVAILABLE";
+      failureReason = isoMsg;
+      limitations.push(isoMsg);
+      addLog({ stage: "PREPARING", level: "error", message: isoMsg });
+      return finalizeReport(status, failureReason);
+    }
+    sandboxDir = prepared.sandboxDir;
+    sandboxHome = prepared.sandboxHome;
+    sandboxTmp = prepared.sandboxTmp;
+    envFilePath = prepared.envFilePath || "";
+    sandboxEnv.__SANDBOX_HOME__ = sandboxHome;
+    sandboxEnv.__SANDBOX_TMP__ = sandboxTmp;
+    if (prepared.provider === "docker_container") {
+      sandboxEnv.__DOCKER_CONFIG__ = {
+        enabled: true,
+        image: prepared.image || process.env.SANDBOX_CONTAINER_IMAGE || "hackhub-sandbox:latest",
+        workspaceDir: sandboxDir,
+        envFilePath,
+        jobId,
+        _spawn: _dockerSpawn,
+        _execFile: _dockerExecFile,
+      };
+    }
+    report.isolation = {
+      ...(report.isolation || {}),
+      provider: prepared.provider,
+      mode: prepared.mode,
+      isolated: prepared.isolated,
+      limits: prepared.limits,
+    };
+
+    const effectiveTimeoutMs =
+      Number(_executionTimeoutMs) > 0
+        ? Number(_executionTimeoutMs)
+        : Number(prepared.limits?.executionTimeoutMs) || 180000;
+
+    const triggerTimeout = () => {
+      if (timedOut) return;
+      timedOut = true;
+      status = "TIMED_OUT";
+      errorCode = "EXECUTION_TIMEOUT";
+      failureReason = `Execution exceeded maximum timeout (${Math.round(effectiveTimeoutMs / 1000)}s) and sandbox was terminated.`;
+      addLog({ stage: "GENERAL", level: "error", message: failureReason });
+      if (appHandle) {
+        try {
+          if (Array.isArray(appHandle.allHandles)) {
+            for (const h of appHandle.allHandles) {
+              if (h.childProcess && typeof h.childProcess.kill === "function") h.childProcess.kill();
+            }
+          } else if (appHandle.childProcess && typeof appHandle.childProcess.kill === "function") {
+            appHandle.childProcess.kill();
+          }
+        } catch (_) {}
+      }
+      cancelJobProcesses(jobId, _dockerExecFile);
+      if (dockerSession?.containerName) {
+        stopContainerSession({ containerName: dockerSession.containerName, jobId, _execFile: _dockerExecFile }).catch(() => {});
+      }
+    };
+    deadlineTimer = setTimeout(triggerTimeout, effectiveTimeoutMs);
+    if (typeof deadlineTimer.unref === "function") deadlineTimer.unref();
+
+    // ----------------------------------------------------
     // STAGE 1: PREPARING & CLONING SOURCE (PINNED COMMIT)
     // ----------------------------------------------------
     updateStage("PREPARING", 8);
     addLog({ stage: "PREPARING", message: "Initializing isolated disposable sandbox workspace..." });
+
+    if (timedOut) return finalizeReport("TIMED_OUT", failureReason);
+    if (isAborted()) return finalizeReport("CANCELLED", "Job cancelled before source acquisition.");
 
     updateStage("CLONING_SOURCE", 16);
     const acq = await acquireSource(
@@ -176,11 +268,50 @@ async function executeSandboxJob(jobData, onProgress = null) {
       { onLog: addLog, jobId, sandboxEnv }
     );
 
+    if (timedOut) return finalizeReport("TIMED_OUT", failureReason);
+    if (isAborted()) return finalizeReport("CANCELLED", "Job cancelled during source acquisition.");
+
     if (!acq.success) {
       status = "FAILED";
+      errorCode = /commit|sha/i.test(acq.error || "")
+        ? "COMMIT_VERIFICATION_FAILED"
+        : /security|blocked|ssrf|symlink|traversal/i.test(acq.error || "")
+        ? "SECURITY_BLOCKED"
+        : "REPOSITORY_ACCESS_FAILED";
       failureReason = redactSecretValues(`Source acquisition failed: ${acq.error}`, secretList);
       addLog({ stage: "CLONING_SOURCE", level: "error", message: failureReason });
       return finalizeReport(status, failureReason);
+    }
+
+    if (prepared.provider === "docker_container") {
+      try {
+        dockerSession = await startContainerSession({
+          image: sandboxEnv.__DOCKER_CONFIG__.image,
+          workspaceDir: sandboxDir,
+          envFilePath,
+          jobId,
+          _spawn: _dockerSpawn,
+          _execFile: _dockerExecFile,
+        });
+        sandboxEnv.__DOCKER_CONFIG__.containerName = dockerSession.containerName;
+        report.isolation = {
+          ...(report.isolation || {}),
+          containerName: dockerSession.containerName,
+          containerId: dockerSession.containerId || "",
+          networkMode: "none",
+        };
+        addLog({
+          stage: "PREPARING",
+          message: `Started isolated --network=none per-job container (${dockerSession.containerName}).`,
+        });
+      } catch (initErr) {
+        status = "FAILED";
+        errorCode = "SANDBOX_INITIALIZATION_FAILED";
+        failureReason = redactSecretValues(initErr.message || "SANDBOX_INITIALIZATION_FAILED", secretList);
+        limitations.push(failureReason);
+        addLog({ stage: "PREPARING", level: "error", message: failureReason });
+        return finalizeReport(status, failureReason);
+      }
     }
 
     report.sourceRevision = acq.revision;
@@ -227,8 +358,18 @@ async function executeSandboxJob(jobData, onProgress = null) {
     // ----------------------------------------------------
     // STAGE 3: INSTALLING DEPENDENCIES
     // ----------------------------------------------------
+    if (timedOut) return finalizeReport("TIMED_OUT", failureReason);
+    if (isAborted()) return finalizeReport("CANCELLED", "Job cancelled before dependency installation.");
     updateStage("INSTALLING_DEPENDENCIES", 48);
-    const installRes = await adapter.install(sandboxDir, { onLog: addLog, jobId, sandboxEnv });
+    const adapterOpts = {
+      onLog: addLog,
+      jobId,
+      sandboxEnv,
+      timeoutMs: effectiveTimeoutMs,
+      _spawn: _dockerSpawn,
+      _execFile: _dockerExecFile,
+    };
+    const installRes = await adapter.install(sandboxDir, adapterOpts);
     report.installResult = {
       status: installRes.environmentLimitation
         ? "environment_limitation"
@@ -239,46 +380,73 @@ async function executeSandboxJob(jobData, onProgress = null) {
       packageManager: installRes.packageManager || report.detectedRuntime.packageManager || "",
       durationMs: installRes.durationMs || 0,
       exitCode: installRes.exitCode,
-      outputSummary: String(installRes.output || "").slice(0, 600),
-      environmentLimitation: installRes.environmentLimitation || "",
-      errors: Array.isArray(installRes.errors) ? installRes.errors : [],
+      outputSummary: redactSecretValues(String(installRes.output || "").slice(0, 600), secretList),
+      environmentLimitation: redactSecretValues(installRes.environmentLimitation || "", secretList),
+      errors: Array.isArray(installRes.errors) ? installRes.errors.map((e) => redactSecretValues(String(e), secretList)) : [],
     };
     if (installRes.packageManager) {
       report.detectedRuntime.packageManager = installRes.packageManager;
     }
 
+    if (timedOut) return finalizeReport("TIMED_OUT", failureReason);
+
     if (installRes.exitCode !== 0) {
-      status = "PARTIAL_SUCCESS";
-      failureReason = installRes.environmentLimitation || "Dependency installation exited with non-zero status.";
+      status = installRes.environmentLimitation ? "UNSUPPORTED" : "PARTIAL_SUCCESS";
+      if (!installRes.environmentLimitation) errorCode = errorCode || "INSTALLATION_FAILED";
+      failureReason = redactSecretValues(
+        installRes.environmentLimitation || "Dependency installation exited with non-zero status.",
+        secretList
+      );
       addLog({ stage: "INSTALLING_DEPENDENCIES", level: "warn", message: failureReason });
-      limitations.push(installRes.environmentLimitation || "Some dependencies could not be installed in the sandbox environment.");
+      limitations.push(failureReason);
+      if (installRes.environmentLimitation) {
+        report.buildResult.status = "skipped";
+        report.testResult.status = "skipped";
+        report.runtimeResult.status = "unsupported";
+        report.runtimeResult.healthCheckStatus = "skipped";
+        return finalizeReport("UNSUPPORTED", failureReason);
+      }
     }
 
     // ----------------------------------------------------
     // STAGE 4: BUILDING PROJECT
     // ----------------------------------------------------
+    if (timedOut) return finalizeReport("TIMED_OUT", failureReason);
+    if (isAborted()) return finalizeReport("CANCELLED", "Job cancelled before build.");
     updateStage("BUILDING", 62);
-    const buildRes = await adapter.build(sandboxDir, { onLog: addLog, jobId, sandboxEnv });
-    report.buildResult = buildRes;
+    const buildRes = await adapter.build(sandboxDir, adapterOpts);
+    report.buildResult = {
+      ...buildRes,
+      outputSummary: redactSecretValues(String(buildRes.outputSummary || ""), secretList),
+      errors: Array.isArray(buildRes.errors) ? buildRes.errors.map((e) => redactSecretValues(String(e), secretList)) : [],
+    };
+
+    if (timedOut) return finalizeReport("TIMED_OUT", failureReason);
 
     if (buildRes.status === "failed") {
       status = "PARTIAL_SUCCESS";
+      errorCode = errorCode || "BUILD_FAILED";
       failureReason = "Project compilation/build command failed.";
-      addLog({ stage: "BUILDING", level: "error", message: `Build failed: ${buildRes.outputSummary}` });
+      addLog({ stage: "BUILDING", level: "error", message: `Build failed: ${report.buildResult.outputSummary}` });
     }
 
     // ----------------------------------------------------
     // STAGE 5: RUNNING TEAM AUTOMATED TESTS
     // ----------------------------------------------------
+    if (timedOut) return finalizeReport("TIMED_OUT", failureReason);
+    if (isAborted()) return finalizeReport("CANCELLED", "Job cancelled before tests.");
     updateStage("RUNNING_TESTS", 74);
-    const testRes = await adapter.test(sandboxDir, { onLog: addLog, jobId, sandboxEnv });
+    const testRes = await adapter.test(sandboxDir, adapterOpts);
     report.testResult = testRes;
     if (testRes.framework && testRes.framework !== "none") {
       report.detectedRuntime.testFramework = testRes.framework;
     }
 
+    if (timedOut) return finalizeReport("TIMED_OUT", failureReason);
+
     if (testRes.status === "failed") {
       if (status === "COMPLETED") status = "PARTIAL_SUCCESS";
+      errorCode = errorCode || "TESTS_FAILED";
       addLog({ stage: "RUNNING_TESTS", level: "warn", message: `Test failures detected: ${testRes.failedTests} failed.` });
     } else if (testRes.status === "no_tests_found") {
       addLog({ stage: "RUNNING_TESTS", message: "No team-authored test suite discovered in repository." });
@@ -289,8 +457,11 @@ async function executeSandboxJob(jobData, onProgress = null) {
     // ----------------------------------------------------
     // STAGE 6: STARTING APPLICATION, HEALTH & API PROBES
     // ----------------------------------------------------
+    if (timedOut) return finalizeReport("TIMED_OUT", failureReason);
+    if (isAborted()) return finalizeReport("CANCELLED", "Job cancelled before application startup.");
     updateStage("STARTING_APPLICATION", 84);
     const port = await getAvailablePort(4200);
+    allocatedPort = port;
     report.runtimeResult.port = port;
 
     if (buildRes.status === "failed" && adapter.name !== "StaticHtmlAdapter") {
@@ -300,15 +471,33 @@ async function executeSandboxJob(jobData, onProgress = null) {
       addLog({ stage: "STARTING_APPLICATION", level: "warn", message: "Skipping server startup because build failed." });
     } else {
       try {
-        appHandle = await adapter.start(sandboxDir, port, { onLog: addLog, jobId, sandboxEnv });
-        if (appHandle) {
+        appHandle = await adapter.start(sandboxDir, port, adapterOpts);
+        if (appHandle && !appHandle.noMainHandle) {
           report.runtimeResult.reachabilityUrl = appHandle.reachabilityUrl;
           report.detectedRuntime.entryPoint = appHandle.entryPoint;
 
-          addLog({ stage: "STARTING_APPLICATION", message: `Probing HTTP health on http://127.0.0.1:${port}...` });
-          const health = await probeHealth(port, 12000, ["/health", "/api/health", "/"]);
+          const activeContainerName = appHandle.containerName || dockerSession?.containerName || "";
+          const isContainerIsolated = Boolean(appHandle.networkIsolatedInContainer || prepared.provider === "docker_container");
+          const probeOpts = activeContainerName ? { containerName: activeContainerName, _execFile: _dockerExecFile } : null;
 
-          if (health.healthy) {
+          addLog({
+            stage: "STARTING_APPLICATION",
+            message: probeOpts
+              ? `Probing HTTP health inside isolated container ${activeContainerName} on 127.0.0.1:${port}...`
+              : `Probing HTTP health on http://127.0.0.1:${port}...`,
+          });
+          const health = await probeHealth(port, 12000, ["/health", "/api/health", "/"], probeOpts);
+          if (timedOut) return finalizeReport("TIMED_OUT", failureReason);
+          const multiSvcUnhealthy = Array.isArray(appHandle.serviceHealth)
+            ? appHandle.serviceHealth.filter((s) => !s.healthy)
+            : [];
+          if (multiSvcUnhealthy.length > 0) {
+            report.runtimeResult.serviceHealth = appHandle.serviceHealth;
+            const badList = multiSvcUnhealthy.map((s) => `${s.name}(${s.error || s.statusCode || "down"})`).join(", ");
+            limitations.push(`Multi-service partial health: unhealthy service(s) — ${badList}`);
+          }
+
+          if (health.healthy && multiSvcUnhealthy.length === 0) {
             report.runtimeResult.status = "healthy";
             report.runtimeResult.healthCheckStatus = "passed";
             report.runtimeResult.startupDurationMs = health.durationMs;
@@ -322,8 +511,17 @@ async function executeSandboxJob(jobData, onProgress = null) {
               });
             }
 
-            // Non-destructive endpoint probes + labeled smoke tests
-            const apiProbes = await probeApiEndpoints(port, ["/health", "/api/health", "/api", "/"]);
+            // Non-destructive endpoint probes + labeled smoke tests (include discovered literal GET paths)
+            const discoveredPaths = new Set(["/health", "/api/health", "/api", "/"]);
+            for (const f of repoIntel.selectedFiles || []) {
+              const matches = String(f.content || "").matchAll(/\.(?:get)\(\s*["'](\/[a-zA-Z0-9/_-]{1,50})["']/g);
+              for (const m of matches) {
+                if (!m[1].includes(":") && !/delete|logout|admin|reset|seed/i.test(m[1])) {
+                  discoveredPaths.add(m[1]);
+                }
+              }
+            }
+            const apiProbes = await probeApiEndpoints(port, Array.from(discoveredPaths).slice(0, 8), probeOpts);
             report.runtimeResult.apiProbes = apiProbes;
             report.smokeTestResult = await runSafeSmokeTests({ port, healthCheck: health, endpointProbes: apiProbes });
 
@@ -331,29 +529,46 @@ async function executeSandboxJob(jobData, onProgress = null) {
             // STAGE 7: CAPTURING EVIDENCE (SCREENSHOT)
             // ----------------------------------------------------
             updateStage("CAPTURING_EVIDENCE", 92);
-            const browserRes = await captureBrowserEvidence(appHandle.reachabilityUrl, {
-              onLog: addLog,
-              timeoutMs: 10000,
-            });
-
-            if (browserRes.success && browserRes.screenshotBase64) {
-              report.evidence.screenshots.push({
-                id: `snap_${Date.now()}`,
-                name: "Application UI Preview",
-                url: appHandle.reachabilityUrl,
-                dataBase64: browserRes.screenshotBase64,
-                caption: `Captured on port ${port} at ${new Date().toISOString()}`,
-                capturedAt: new Date(),
+            if (isContainerIsolated) {
+              const isoScreenshotMsg =
+                "Headless browser screenshot skipped: application executes inside strict --network=none container without host port forwarding; HTTP health and API probes ran inside the container namespace.";
+              limitations.push(isoScreenshotMsg);
+              addLog({ stage: "CAPTURING_EVIDENCE", message: isoScreenshotMsg });
+            } else {
+              const browserRes = await captureBrowserEvidence(appHandle.reachabilityUrl, {
+                onLog: addLog,
+                timeoutMs: 10000,
               });
+              if (Array.isArray(browserRes.consoleErrors) && browserRes.consoleErrors.length > 0) {
+                report.runtimeResult.consoleErrors = browserRes.consoleErrors.slice(0, 20);
+              }
+
+              if (browserRes.success && browserRes.screenshotBase64) {
+                report.evidence.screenshots.push({
+                  id: `snap_${Date.now()}`,
+                  name: "Application UI Preview",
+                  url: appHandle.reachabilityUrl,
+                  dataBase64: browserRes.screenshotBase64,
+                  caption: `Captured on port ${port} at ${new Date().toISOString()}`,
+                  capturedAt: new Date(),
+                });
+              }
+              if (browserRes.limitations && browserRes.limitations.length > 0) {
+                limitations.push(...browserRes.limitations);
+              }
             }
-            if (browserRes.limitations && browserRes.limitations.length > 0) {
-              limitations.push(...browserRes.limitations);
-            }
+          } else if (health.healthy && multiSvcUnhealthy.length > 0) {
+            report.runtimeResult.status = "degraded";
+            report.runtimeResult.healthCheckStatus = "partial";
+            report.runtimeResult.startupDurationMs = health.durationMs;
+            if (status === "COMPLETED") status = "PARTIAL_SUCCESS";
+            addLog({ stage: "STARTING_APPLICATION", level: "warn", message: "Primary service healthy, but one or more dependent services failed health checks." });
           } else {
             report.runtimeResult.status = health.sandboxBlocked ? "sandbox_restricted" : "failed";
             report.runtimeResult.healthCheckStatus = health.sandboxBlocked ? "unverified_sandbox" : "failed";
             report.runtimeResult.errors.push(health.error);
             if (status === "COMPLETED") status = "PARTIAL_SUCCESS";
+            errorCode = errorCode || "RUNTIME_UNHEALTHY";
             addLog({ stage: "STARTING_APPLICATION", level: "warn", message: health.error });
             limitations.push(health.error);
           }
@@ -363,23 +578,32 @@ async function executeSandboxJob(jobData, onProgress = null) {
           addLog({ stage: "STARTING_APPLICATION", message: "Application does not expose an HTTP web server. Startup skipped." });
         }
       } catch (startErr) {
+        if (timedOut) return finalizeReport("TIMED_OUT", failureReason);
+        const cleanStartErr = redactSecretValues(startErr.message || "Startup error", secretList);
         report.runtimeResult.status = "failed";
         report.runtimeResult.healthCheckStatus = "failed";
-        report.runtimeResult.errors.push(startErr.message);
+        report.runtimeResult.errors.push(cleanStartErr);
         if (status === "COMPLETED") status = "PARTIAL_SUCCESS";
-        addLog({ stage: "STARTING_APPLICATION", level: "warn", message: `Application startup failed: ${startErr.message}` });
-        limitations.push(`Startup failed: ${startErr.message}`);
+        errorCode = errorCode || "STARTUP_FAILED";
+        addLog({ stage: "STARTING_APPLICATION", level: "warn", message: `Application startup failed: ${cleanStartErr}` });
+        limitations.push(`Startup failed: ${cleanStartErr}`);
       }
     }
 
+    if (timedOut) return finalizeReport("TIMED_OUT", failureReason);
+    if (isAborted()) return finalizeReport("CANCELLED", "Job cancelled before completion.");
     updateStage("CAPTURING_EVIDENCE", 98);
     return finalizeReport(status, failureReason);
   } catch (uncaught) {
+    if (timedOut) {
+      return finalizeReport("TIMED_OUT", failureReason);
+    }
     status = "FAILED";
     failureReason = redactSecretValues(`Execution worker error: ${uncaught.message}`, secretList);
     addLog({ stage: "GENERAL", level: "error", message: failureReason });
     return finalizeReport(status, failureReason);
   } finally {
+    if (deadlineTimer) clearTimeout(deadlineTimer);
     // Graceful teardown of running student processes (including multi-service child handles)
     if (appHandle) {
       addLog({ stage: "CLEANUP", message: "Terminating student application process tree..." });
@@ -399,17 +623,35 @@ async function executeSandboxJob(jobData, onProgress = null) {
         }
       } catch (e) {}
     }
-    cancelJobProcesses(jobId);
+    cancelJobProcesses(jobId, _dockerExecFile);
+    await stopContainerSession({ containerName: dockerSession?.containerName, jobId, _execFile: _dockerExecFile });
 
-    // Clean up entire per-job root (repo + sandboxHome + sandboxTmp)
-    try {
-      await fs.rm(jobRoot, { recursive: true, force: true });
-    } catch (e) {}
+    // Give child processes sufficient grace window for killProcessTree SIGKILL fallback when running host process
+    if (appHandle && appHandle.pid && !dockerSession) {
+      await new Promise((r) => setTimeout(r, 1600));
+    }
+
+    // Clean up all allocated ports and entire per-job root (repo + sandboxHome + sandboxTmp + ephemeral envFile)
+    const portsToRelease = new Set();
+    if (allocatedPort) portsToRelease.add(allocatedPort);
+    if (Array.isArray(appHandle?.allocatedPorts)) {
+      for (const p of appHandle.allocatedPorts) {
+        if (p) portsToRelease.add(p);
+      }
+    }
+    if (Array.isArray(appHandle?.allHandles)) {
+      for (const h of appHandle.allHandles) {
+        if (h?.port) portsToRelease.add(h.port);
+      }
+    }
+    for (const p of portsToRelease) releasePort(p);
+    await provider.teardownJob({ jobRoot, envFilePath });
   }
 
   function finalizeReport(finalStatus, reason) {
     const durationMs = Date.now() - startTime;
     report.status = finalStatus;
+    report.errorCode = errorCode || (finalStatus === "TIMED_OUT" ? "EXECUTION_TIMEOUT" : "");
     report.failureReason = reason;
     report.durationMs = durationMs;
     report.evidence.limitations = Array.from(new Set(limitations));

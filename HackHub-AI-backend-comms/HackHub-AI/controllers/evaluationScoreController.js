@@ -25,8 +25,8 @@ const submitScore = async (req, res, next) => {
 // @access Private — Judge only
 const getMyScore = async (req, res, next) => {
   try {
-    const { roundId, teamId } = req.params;
-    const evaluation = await evaluationScoreService.getJudgeScore(roundId, teamId, req.user._id);
+    const { hackathonId, roundId, teamId } = req.params;
+    const evaluation = await evaluationScoreService.getJudgeScore(roundId, teamId, req.user._id, hackathonId);
     res.status(200).json({ success: true, evaluation });
   } catch (error) {
     next(error);
@@ -48,8 +48,11 @@ const getMyRoundScores = async (req, res, next) => {
 // @access Private — Organizer or assigned Judge
 const getTeamAggregate = async (req, res, next) => {
   try {
-    const { roundId, teamId } = req.params;
-    const aggregate = await evaluationScoreService.getTeamAggregate(roundId, teamId);
+    const { hackathonId, roundId, teamId } = req.params;
+    const aggregate = await evaluationScoreService.getTeamAggregate(roundId, teamId, {
+      hackathonId,
+      actorUser: req.user,
+    });
     res.status(200).json({ success: true, aggregate });
   } catch (error) {
     next(error);
@@ -62,7 +65,9 @@ const getTeamAggregate = async (req, res, next) => {
 const getRoundAggregates = async (req, res, next) => {
   try {
     const { hackathonId, roundId } = req.params;
-    const aggregates = await evaluationScoreService.getRoundAggregates(hackathonId, roundId);
+    const aggregates = await evaluationScoreService.getRoundAggregates(hackathonId, roundId, {
+      actorUser: req.user,
+    });
     res.status(200).json({ success: true, count: aggregates.length, aggregates });
   } catch (error) {
     next(error);

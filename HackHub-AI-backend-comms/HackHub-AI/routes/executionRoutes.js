@@ -14,12 +14,13 @@ const {
 } = require("../controllers/executionController");
 const { protect } = require("../middleware/authMiddleware");
 const { authorize } = require("../middleware/roleMiddleware");
+const { executionRateLimit } = require("../middleware/rateLimitMiddleware");
 
 // All judge routes require authentication and judge/organizer/admin authorization
 const judgeAuth = [protect, authorize("judge", "organizer", "admin")];
 
 // POST /api/judge/submissions/:submissionId/executions — Queue a new execution run
-router.post("/submissions/:submissionId/executions", ...judgeAuth, startExecution);
+router.post("/submissions/:submissionId/executions", ...judgeAuth, executionRateLimit, startExecution);
 
 // GET /api/judge/submissions/:submissionId/executions — Execution history
 router.get("/submissions/:submissionId/executions", ...judgeAuth, listSubmissionExecutions);
@@ -37,6 +38,6 @@ router.get("/executions/:executionId/report", ...judgeAuth, getExecutionReport);
 router.post("/executions/:executionId/cancel", ...judgeAuth, cancelExecution);
 
 // POST /api/judge/executions/:executionId/retry — Retry in fresh sandbox
-router.post("/executions/:executionId/retry", ...judgeAuth, retryExecution);
+router.post("/executions/:executionId/retry", ...judgeAuth, executionRateLimit, retryExecution);
 
 module.exports = router;

@@ -20,7 +20,7 @@ const { authorize } = require("../middleware/roleMiddleware");
 router.put("/:hackathonId/:roundId/:teamId", protect, authorize("judge"), submitScore);
 router.get("/:hackathonId/:roundId/mine", protect, authorize("judge"), getMyRoundScores);
 router.get("/:hackathonId/:roundId/:teamId/mine", protect, authorize("judge"), getMyScore);
-router.get("/:hackathonId/:roundId/:teamId/aggregate", protect, authorize("organizer", "judge"), getTeamAggregate);
-router.get("/:hackathonId/:roundId/aggregates", protect, authorize("organizer"), getRoundAggregates);
+router.get("/:hackathonId/:roundId/:teamId/aggregate", protect, authorize("organizer", "judge", "admin"), getTeamAggregate);
+router.get("/:hackathonId/:roundId/aggregates", protect, authorize("organizer", "admin"), getRoundAggregates);
 
 module.exports = router;

@@ -23,6 +23,11 @@ const evaluationBatchSchema = new mongoose.Schema(
       required: true,
       index: true,
     },
+    roundNumber: {
+      type: Number,
+      default: 1,
+      index: true,
+    },
     initiatedBy: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "User",
@@ -37,8 +42,7 @@ const evaluationBatchSchema = new mongoose.Schema(
     idempotencyKey: {
       type: String,
       trim: true,
-      default: "",
-      index: true,
+      default: undefined,
     },
     rubricVersion: {
       type: String,
@@ -51,6 +55,18 @@ const evaluationBatchSchema = new mongoose.Schema(
     allowEarlyEvaluation: {
       type: Boolean,
       default: false,
+    },
+    forceRegenerate: {
+      type: Boolean,
+      default: false,
+    },
+    completedTeamIds: {
+      type: [String],
+      default: [],
+    },
+    failedTeamIds: {
+      type: [String],
+      default: [],
     },
     eligibleTeamCount: {
       type: Number,
@@ -99,6 +115,7 @@ const evaluationBatchSchema = new mongoose.Schema(
 );
 
 evaluationBatchSchema.index({ hackathon: 1, reviewRound: 1, createdAt: -1 });
+evaluationBatchSchema.index({ idempotencyKey: 1 }, { unique: true, sparse: true });
 
 const EvaluationBatch = mongoose.model("EvaluationBatch", evaluationBatchSchema);
 

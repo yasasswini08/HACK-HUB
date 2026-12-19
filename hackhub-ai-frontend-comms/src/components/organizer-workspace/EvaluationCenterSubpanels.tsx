@@ -526,7 +526,11 @@ export function EvaluationCenterAndExceptionsPanel({
 
   const handleRetryTeam = async (teamId: string) => {
     try {
-      await retryMut.mutateAsync({ teamId, roundId: overviewData?.round?._id });
+      await retryMut.mutateAsync({
+        teamId,
+        roundId: overviewData?.round?._id,
+        roundNumber: activeRoundNumber,
+      } as { teamId: string; roundId?: string });
       toast(
         isRound2Plus
           ? "Repository execution & 8-agent Round 2 AI evaluation re-run succeeded."
@@ -617,7 +621,14 @@ export function EvaluationCenterAndExceptionsPanel({
                 setAllowEarlyEval(!readiness?.submissionClosed);
                 setConfirmOpen(true);
               }}
-              disabled={batchRunning || startBatchMut.isPending || !readiness || (readiness.eligibleForEvaluation === 0 && !forceRegenerate)}
+              disabled={
+                batchRunning ||
+                startBatchMut.isPending ||
+                !readiness ||
+                readiness.criteriaCount === 0 ||
+                readiness.totalSubmissions === 0 ||
+                (readiness.eligibleForEvaluation === 0 && readiness.validSubmissions === 0)
+              }
               className="bg-[#FF6534] hover:bg-[#ea5222] text-white font-bold border-2 border-[var(--hackhub-ink)]"
             >
               <Play className="h-4 w-4 mr-1.5" />
@@ -675,6 +686,21 @@ export function EvaluationCenterAndExceptionsPanel({
                   {readiness.criteriaCount} criteria ({readiness.totalWeight}% weight)
                 </span>
               </div>
+              {isRound2Plus && readiness.executionWorkerStatus && (
+                <p
+                  className={cn(
+                    "text-[10px] font-semibold mt-1",
+                    readiness.executionWorkerStatus.canExecuteUntrustedCode
+                      ? "text-emerald-700"
+                      : "text-amber-700"
+                  )}
+                >
+                  Worker:{" "}
+                  {readiness.executionWorkerStatus.canExecuteUntrustedCode
+                    ? `Ready (${readiness.executionWorkerStatus.mode})`
+                    : `Blocked (${readiness.executionWorkerStatus.mode})`}
+                </p>
+              )}
             </div>
             <div className="rounded-xl border border-slate-200 bg-white p-3 space-y-1">
               <span className="text-[10px] font-bold uppercase text-slate-500">Pipeline Status</span>
@@ -727,7 +753,7 @@ export function EvaluationCenterAndExceptionsPanel({
             {batchJobs.length > 0 && (
               <div className="flex flex-wrap gap-1.5 pt-1">
                 {batchJobs.slice(0, 12).map((job) => {
-                  const tName = typeof job.team === "object" ? job.team.name : String(job.team);
+                  const tName = typeof job.team === "object" ? (job.team.teamName || job.team.name || String(job.team._id || "")) : String(job.team);
                   return (
                     <span
                       key={job._id}
@@ -1067,23 +1093,26 @@ export function EvaluationCenterAndExceptionsPanel({
                     </td>
                     <td className="py-2.5 pr-3 space-y-1">
                       {isRound2Plus ? (
-                        <>
-                          <Badge
-                            tone={
-                              row.executionStatus === "completed"
-                                ? "success"
-                                : row.executionStatus === "failed"
-                                  ? "danger"
-                                  : "warning"
-                            }
-                          >
-                            Exec: {row.executionStatus || "not run"}
-                          </Badge>
-                          <p className="text-[10px] text-slate-600">
-                            Build: <strong>{row.buildStatus || "—"}</strong> · Runtime:{" "}
-                            <strong>{row.runtimeStatus || "—"}</strong>
-                          </p>
-                        </>
+                        (() => {
+                          const execUpper = String(row.executionStatus || "").toUpperCase();
+                          const execTone =
+                            execUpper === "COMPLETED"
+                              ? "success"
+                              : ["FAILED", "TIMED_OUT", "SECURITY_BLOCKED"].includes(execUpper)
+                                ? "danger"
+                                : "warning";
+                          return (
+                            <>
+                              <Badge tone={execTone}>
+                                Exec: {row.executionStatus || "not run"}
+                              </Badge>
+                              <p className="text-[10px] text-slate-600">
+                                Build: <strong>{row.buildStatus || "—"}</strong> · Runtime:{" "}
+                                <strong>{row.runtimeStatus || "—"}</strong>
+                              </p>
+                            </>
+                          );
+                        })()
                       ) : (
                         <>
                           <Badge
@@ -1312,6 +1341,11 @@ export function EvaluationCenterAndExceptionsPanel({
                     </Badge>
                   </div>
                   <p className="text-slate-700">{exc.reason}</p>
+                  {exc.resolutionNotes && (
+                    <p className="text-[11px] text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg px-2.5 py-1">
+                      <strong>Resolution note:</strong> {exc.resolutionNotes}
+                    </p>
+                  )}
                   {exc.status !== "resolved" && exc.status !== "waived" && (
                     <div className="flex flex-wrap gap-2 items-center pt-1">
                       <Input
@@ -1328,7 +1362,7 @@ export function EvaluationCenterAndExceptionsPanel({
                         onClick={() => handleExceptionAction(exc._id, "retry")}
                         disabled={reviewExcMut.isPending}
                       >
-                        Retry Extraction + AI
+                        {isRound2Plus ? "Retry Execution + AI" : "Retry Extraction + AI"}
                       </Button>
                       <Button
                         size="sm"
@@ -1362,12 +1396,17 @@ export function EvaluationCenterAndExceptionsPanel({
 // =============================================
 export function OrganizerMentorshipPanel({
   hackathon,
+  roundId,
+  roundNumber,
   toast,
 }: {
   hackathon: Hackathon;
+  roundId?: string;
+  roundNumber?: number;
   toast: ToastFn;
 }) {
-  const { data: overview, refetch } = useOrganizerMentorshipOverview(hackathon._id);
+  const { data: overview, refetch } = useOrganizerMentorshipOverview(hackathon._id, roundId);
+  const activeRoundNumber = Number(roundNumber || overview?.round?.roundNumber || 1);
   const { data: judgeData } = useJudgeAccounts(hackathon._id);
 
   const assignMut = useAssignMentor(hackathon._id);
@@ -1397,6 +1436,7 @@ export function OrganizerMentorshipPanel({
         preview: true,
         regenerate: regenerateAll,
         defaultCapacity: smartCapacity,
+        roundId,
       });
       setPreviewProposals(res.proposals || []);
       setSkippedPreview(res.skippedTeams || []);
@@ -1415,8 +1455,9 @@ export function OrganizerMentorshipPanel({
         preview: false,
         regenerate: regenerateAll,
         defaultCapacity: smartCapacity,
+        roundId,
       });
-      toast(`Assigned ${res.assignedCount ?? res.proposals?.length ?? 0} team(s) to Round 1 mentors.`, "success");
+      toast(`Assigned ${res.assignedCount ?? res.proposals?.length ?? 0} team(s) to Round ${activeRoundNumber} mentors.`, "success");
       setPreviewProposals(null);
       setSkippedPreview([]);
       refetch();
@@ -1438,9 +1479,10 @@ export function OrganizerMentorshipPanel({
       await assignMut.mutateAsync({
         teamId: selectedTeamId,
         mentorId: selectedMentorId,
+        roundId,
         reassign,
       });
-      toast("Round 1 mentor assigned to team.", "success");
+      toast(`Round ${activeRoundNumber} mentor assigned to team.`, "success");
       refetch();
     } catch (e) {
       toast(e instanceof Error ? e.message : "Failed to assign mentor", "error");

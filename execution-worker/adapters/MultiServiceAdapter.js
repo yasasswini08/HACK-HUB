@@ -21,7 +21,10 @@ class MultiServiceAdapter extends BaseAdapter {
     for (const adapter of this.singleAdapters) {
       try {
         if (await adapter.detect(dirPath)) {
-          return adapter;
+          if (adapter.name === "DockerAdapter") {
+            return new adapter.constructor(adapter.innerAdapterResolver);
+          }
+          return typeof adapter.constructor === "function" ? new adapter.constructor() : adapter;
         }
       } catch (_) {}
     }
@@ -47,13 +50,11 @@ class MultiServiceAdapter extends BaseAdapter {
         const subDir = path.join(projectDir, origEntry.name);
         const AdapterClassOrInst = await this._matchDir(subDir);
         if (AdapterClassOrInst) {
-          const fresh = new AdapterClassOrInst.constructor();
-          await fresh.detect(subDir).catch(() => {});
           discovered.push({
             role: name === backendCandidate ? "backend" : "frontend",
             name: origEntry.name,
             dir: subDir,
-            adapter: fresh,
+            adapter: AdapterClassOrInst,
           });
         }
       }
@@ -72,6 +73,7 @@ class MultiServiceAdapter extends BaseAdapter {
     const errors = [];
     const outputs = [];
     let finalExit = 0;
+    const envLimitationNotes = [];
 
     for (const svc of this.services) {
       if (options.onLog) {
@@ -79,6 +81,9 @@ class MultiServiceAdapter extends BaseAdapter {
       }
       const res = await svc.adapter.install(svc.dir, options);
       if (res.output) outputs.push(`[${svc.name}] ${res.output}`);
+      if (res.environmentLimitation) {
+        envLimitationNotes.push(`[${svc.name}] ${String(res.environmentLimitation)}`);
+      }
       if (res.exitCode !== 0) {
         finalExit = res.exitCode;
         errors.push(...(res.errors || []).map((e) => `[${svc.name}] ${e}`));
@@ -90,6 +95,7 @@ class MultiServiceAdapter extends BaseAdapter {
       durationMs: Date.now() - start,
       output: outputs.join("\n"),
       errors,
+      ...(envLimitationNotes.length > 0 ? { environmentLimitation: envLimitationNotes.join(" | ") } : {}),
     };
   }
 
@@ -181,12 +187,18 @@ class MultiServiceAdapter extends BaseAdapter {
     ];
 
     const startedHandles = [];
+    const allocatedPorts = [];
+    const serviceHealth = [];
     let backendUrl = "";
     let mainHandle = null;
 
     for (let i = 0; i < ordered.length; i++) {
       const svc = ordered[i];
-      const port = i === 0 ? primaryPort : await getAvailablePort(primaryPort + 1 + i);
+      let port = primaryPort;
+      if (i > 0) {
+        port = await getAvailablePort(primaryPort + 1 + i);
+        allocatedPorts.push(port);
+      }
       const childSandboxEnv = {
         ...(options.sandboxEnv || {}),
         ...(backendUrl ? { API_URL: backendUrl, VITE_API_URL: backendUrl, NEXT_PUBLIC_API_URL: backendUrl } : {}),
@@ -195,16 +207,31 @@ class MultiServiceAdapter extends BaseAdapter {
       const handle = await svc.adapter.start(svc.dir, port, { ...options, sandboxEnv: childSandboxEnv });
       if (handle) {
         startedHandles.push(handle);
+        const containerName = handle.containerName || childSandboxEnv.__DOCKER_CONFIG__?.containerName || "";
+        const probeOpts = containerName ? { containerName, _execFile: options._execFile || childSandboxEnv.__DOCKER_CONFIG__?._execFile } : null;
+        const health = await probeHealth(port, 6000, ["/health", "/api/health", "/"], probeOpts);
+        serviceHealth.push({ name: svc.name, role: svc.role, port, ...health });
+        if (options.onLog) {
+          options.onLog({
+            level: health.healthy ? "info" : "warn",
+            stage: "STARTING_APPLICATION",
+            message: `[${svc.name}] Health check on port ${port}: ${health.healthy ? "healthy" : health.error || "failed"}`,
+          });
+        }
         if (svc.role === "backend") {
           backendUrl = handle.reachabilityUrl;
-          // Wait briefly for backend health before booting frontend
-          await probeHealth(port, 6000);
         }
         if (!mainHandle) mainHandle = handle;
       }
     }
 
-    if (!mainHandle) return null;
+    if (!mainHandle) {
+      return allocatedPorts.length > 0 ? { childProcess: { kill: () => {} }, pid: null, port: primaryPort, allocatedPorts, noMainHandle: true } : null;
+    }
+
+    const primaryUiHandle =
+      startedHandles.find((h) => ordered.some((s) => s.role === "frontend" && s.adapter && h.reachabilityUrl && h.port !== primaryPort)) ||
+      mainHandle;
 
     return {
       childProcess: {
@@ -217,10 +244,15 @@ class MultiServiceAdapter extends BaseAdapter {
         },
       },
       pid: mainHandle.pid,
-      port: mainHandle.port,
-      reachabilityUrl: mainHandle.reachabilityUrl,
+      port: primaryUiHandle.port,
+      reachabilityUrl: primaryUiHandle.reachabilityUrl,
+      apiReachabilityUrl: backendUrl || mainHandle.reachabilityUrl,
       entryPoint: startedHandles.map((h) => h.entryPoint).join(" + "),
       allHandles: startedHandles,
+      allocatedPorts,
+      containerName: mainHandle.containerName || options.sandboxEnv?.__DOCKER_CONFIG__?.containerName || "",
+      networkIsolatedInContainer: startedHandles.some((h) => Boolean(h.networkIsolatedInContainer)),
+      serviceHealth,
     };
   }
 }

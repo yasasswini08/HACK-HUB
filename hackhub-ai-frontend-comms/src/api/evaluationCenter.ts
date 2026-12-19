@@ -454,6 +454,12 @@ export const evaluationCenterApi = {
           totalWeight: number;
           configuredAgents: number;
           configuredAgentNames?: string[];
+          executionWorkerStatus?: {
+            reachable: boolean;
+            canExecuteUntrustedCode: boolean;
+            mode: string;
+            reason?: string;
+          } | null;
           missingRepositories?: number;
           verifiedCommits?: number;
           mentorObservationsCount?: number;

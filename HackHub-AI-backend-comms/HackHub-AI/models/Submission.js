@@ -224,12 +224,12 @@ const submissionSchema = new mongoose.Schema(
         ],
         status: {
           type: String,
-          enum: ["draft", "submitted", "evaluated"],
+          enum: ["draft", "submitted", "evaluated", "disqualified"],
           default: "draft",
         },
         qualificationStatus: {
           type: String,
-          enum: ["pending", "qualified", "not_qualified"],
+          enum: ["pending", "qualified", "not_qualified", "hold", "disqualified"],
           default: "pending",
         },
         version: {
@@ -472,6 +472,13 @@ const submissionSchema = new mongoose.Schema(
       fileId: { type: String, trim: true, default: "" },
       originalName: { type: String, trim: true, default: "" },
       storedName: { type: String, trim: true, default: "" },
+      storageProvider: { type: String, enum: ["local", "tigris"], default: "local" },
+      storageBucket: { type: String, trim: true, default: "" },
+      storageRegion: { type: String, trim: true, default: "" },
+      storageKey: { type: String, trim: true, default: "" },
+      etag: { type: String, trim: true, default: "" },
+      previewStoragePrefix: { type: String, trim: true, default: "" },
+      storageStatus: { type: String, enum: ["stored", "deleting", "missing"], default: "stored" },
       mimeType: { type: String, trim: true, default: "" },
       fileType: { type: String, enum: ["", "ppt", "pptx", "pdf"], default: "" },
       sizeBytes: { type: Number, default: 0 },
@@ -498,6 +505,8 @@ const submissionSchema = new mongoose.Schema(
         slides: { type: [mongoose.Schema.Types.Mixed], default: [] },
         missingSections: { type: [String], default: [] },
         extractionVersion: { type: String, default: "doc-intel-v2.0" },
+        extractorSource: { type: String, default: "" },
+        structuredMetadata: { type: Boolean, default: false },
         retryCount: { type: Number, default: 0 },
         warnings: { type: [String], default: [] },
         errors: { type: [String], default: [] },
@@ -510,6 +519,13 @@ const submissionSchema = new mongoose.Schema(
         fileId: { type: String, trim: true, required: true },
         originalName: { type: String, trim: true, required: true },
         storedName: { type: String, trim: true, required: true },
+        storageProvider: { type: String, enum: ["local", "tigris"], default: "local" },
+        storageBucket: { type: String, trim: true, default: "" },
+        storageRegion: { type: String, trim: true, default: "" },
+        storageKey: { type: String, trim: true, default: "" },
+        etag: { type: String, trim: true, default: "" },
+        previewStoragePrefix: { type: String, trim: true, default: "" },
+        storageStatus: { type: String, enum: ["stored", "deleting", "missing"], default: "stored" },
         mimeType: { type: String, trim: true, default: "" },
         fileType: { type: String, trim: true, default: "" },
         category: {
@@ -597,6 +613,7 @@ const submissionSchema = new mongoose.Schema(
         "finalist",
         "winner",
         "not_selected",
+        "disqualified",
       ],
       default: "draft",
     },
@@ -608,7 +625,7 @@ const submissionSchema = new mongoose.Schema(
 
     organizerDecision: {
       type: String,
-      enum: ["pending", "advance", "manual_review", "eliminate"],
+      enum: ["pending", "advance", "manual_review", "hold", "eliminate", "disqualify"],
       default: "pending",
     },
 

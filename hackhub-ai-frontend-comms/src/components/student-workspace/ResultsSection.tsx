@@ -293,7 +293,13 @@ export function ResultsSection({ data }: ResultsSectionProps) {
                 <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-center">
                   <div className="text-4xl font-black text-[var(--hackhub-ink)] font-[var(--font-display)]">
                     {activeRound.finalScore != null ? activeRound.finalScore : "—"}
-                    <span className="text-sm font-bold text-[--color-muted] font-sans">/100</span>
+                    {(activeRound as any).scoredMax &&
+                    (["partial_unverified_execution", "insufficient_evidence"].includes((activeRound as any).evaluationCompleteness) ||
+                      Number((activeRound as any).unverifiedMax || 0) > 0) ? (
+                      <span className="text-sm font-bold text-amber-700 font-sans">/{(activeRound as any).scoredMax} (Partial)</span>
+                    ) : (
+                      <span className="text-sm font-bold text-[--color-muted] font-sans">/100</span>
+                    )}
                   </div>
                   <p className="text-[11px] text-[--color-muted] mt-1">
                     {activeRound.rank ? `Rank #${activeRound.rank} of ${activeRound.totalTeams} teams` : "Unranked"}
@@ -333,8 +339,13 @@ export function ResultsSection({ data }: ResultsSectionProps) {
             </div>
           )}
 
-          {/* Feedback Section */}
-          {activeRound.isPublished && (activeRound.feedback || activeRound.organizerReason) && (
+          {/* Feedback & Criterion Breakdown Section (always shown when criteria/suggestions exist!) */}
+          {activeRound.isPublished && (
+            activeRound.feedback ||
+            activeRound.organizerReason ||
+            (Array.isArray((activeRound as any).criterionBreakdown) && (activeRound as any).criterionBreakdown.length > 0) ||
+            (Array.isArray((activeRound as any).improvementSuggestions) && (activeRound as any).improvementSuggestions.length > 0)
+          ) && (
             <Card className="p-5 border-2 border-[var(--hackhub-ink)] shadow-[3px_3px_0_var(--hackhub-ink)] space-y-3">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
@@ -347,9 +358,11 @@ export function ResultsSection({ data }: ResultsSectionProps) {
                   <Badge tone="info">{String((activeRound as any).reasonCategory).replace(/_/g, " ")}</Badge>
                 )}
               </div>
-              <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-xs text-slate-700">
-                {activeRound.feedback || activeRound.organizerReason}
-              </div>
+              {(activeRound.feedback || activeRound.organizerReason) && (
+                <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-xs text-slate-700">
+                  {activeRound.feedback || activeRound.organizerReason}
+                </div>
+              )}
 
               {Array.isArray((activeRound as any).criterionBreakdown) && (activeRound as any).criterionBreakdown.length > 0 && (
                 <div className="space-y-2 pt-2">
@@ -443,12 +456,22 @@ export function ResultsSection({ data }: ResultsSectionProps) {
                     <Terminal className="h-4 w-4 text-[#0284C7]" />
                     Build, Execution &amp; Automated Testing Summary
                   </h4>
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
                     {[
                       { label: "Execution", val: (activeRound as any).executionSummary.status },
+                      { label: "Install", val: (activeRound as any).executionSummary.installStatus || "—" },
                       { label: "Build", val: (activeRound as any).executionSummary.buildResult?.status },
                       { label: "Runtime Health", val: (activeRound as any).executionSummary.runtimeResult?.status },
-                      { label: "Team Tests", val: (activeRound as any).executionSummary.testResult?.status || "none" },
+                      {
+                        label: "Team Tests",
+                        val: (() => {
+                          const tr = (activeRound as any).executionSummary.testResult;
+                          if (!tr) return "none";
+                          const tot = tr.totalTests ?? tr.total ?? 0;
+                          const pass = tr.passedTests ?? tr.passed ?? 0;
+                          return tot > 0 ? `${tr.status} (${pass}/${tot})` : (tr.status || "none");
+                        })(),
+                      },
                     ].map((s) => (
                       <div key={s.label} className="rounded-lg border border-slate-200 bg-slate-50 p-2.5">
                         <p className="text-[10px] font-bold uppercase text-slate-500">{s.label}</p>
@@ -456,6 +479,44 @@ export function ResultsSection({ data }: ResultsSectionProps) {
                       </div>
                     ))}
                   </div>
+                  {(activeRound as any).executionSummary.smokeTestResult?.status && (
+                    <p className="text-[11px] text-slate-600">
+                      <strong>HackHub Safe Smoke Probes (separate from team tests):</strong>{" "}
+                      {(activeRound as any).executionSummary.smokeTestResult.status}
+                      {typeof (activeRound as any).executionSummary.smokeTestResult.passed === "number"
+                        ? ` (${(activeRound as any).executionSummary.smokeTestResult.passed}/${(activeRound as any).executionSummary.smokeTestResult.total ?? (activeRound as any).executionSummary.smokeTestResult.passed})`
+                        : ""}
+                    </p>
+                  )}
+                  {(activeRound as any).problemAlignment?.summary && (
+                    <div className="rounded-lg border border-sky-200 bg-sky-50 p-2.5 text-[11px] text-sky-950">
+                      <strong>Problem Alignment:</strong> {(activeRound as any).problemAlignment.summary}
+                    </div>
+                  )}
+                  {((activeRound as any).strengths?.length > 0 || (activeRound as any).weaknesses?.length > 0) && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+                      {(activeRound as any).strengths?.length > 0 && (
+                        <div className="rounded-lg border border-emerald-200 bg-emerald-50/50 p-2.5">
+                          <p className="font-bold text-emerald-900 mb-1">Strengths</p>
+                          <ul className="list-disc pl-4 space-y-0.5 text-emerald-900">
+                            {(activeRound as any).strengths.map((s: any, i: number) => (
+                              <li key={i}>{typeof s === "string" ? s : s.title || s.detail}</li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+                      {(activeRound as any).weaknesses?.length > 0 && (
+                        <div className="rounded-lg border border-rose-200 bg-rose-50/50 p-2.5">
+                          <p className="font-bold text-rose-900 mb-1">Gaps &amp; Weaknesses</p>
+                          <ul className="list-disc pl-4 space-y-0.5 text-rose-900">
+                            {(activeRound as any).weaknesses.map((w: any, i: number) => (
+                              <li key={i}>{typeof w === "string" ? w : w.title || w.detail}</li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+                    </div>
+                  )}
                   {Array.isArray((activeRound as any).executionSummary.limitations) &&
                     (activeRound as any).executionSummary.limitations.length > 0 && (
                       <div className="rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-[11px] text-amber-900">
@@ -551,8 +612,9 @@ export function ResultsSection({ data }: ResultsSectionProps) {
                                       a.click();
                                       a.remove();
                                       setTimeout(() => URL.revokeObjectURL(url), 1000);
-                                    } catch {
-                                      // Handled silently if unavailable
+                                    } catch (dlErr) {
+                                      console.warn("Mentor attachment download failed:", dlErr);
+                                      window.alert(`Unable to download "${att.fileName || "attachment"}". Please retry or contact the organizer.`);
                                     }
                                   }}
                                   className="inline-flex items-center gap-1 rounded-full bg-slate-50 border border-slate-300 px-2.5 py-0.5 text-[10px] font-bold text-[#0284C7] hover:bg-sky-50"
@@ -572,8 +634,8 @@ export function ResultsSection({ data }: ResultsSectionProps) {
         </div>
       )}
 
-      {/* 4. Official Certificates (Overall Hackathon) */}
-      {results?.certificates && results.certificates.length > 0 && (
+      {/* 4. Official Certificates (Overall Hackathon — shown only once round results are published) */}
+      {results?.certificates && results.certificates.length > 0 && Boolean(activeRound?.isPublished) && (
         <Card className="p-6 border-2 border-[var(--hackhub-ink)] shadow-[3px_3px_0_var(--hackhub-ink)]">
           <div className="flex items-center justify-between mb-4">
             <div>

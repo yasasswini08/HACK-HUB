@@ -875,14 +875,30 @@ class Round1MultiAgentEvaluator:
         rubric_version: str = "rubric-v2.0",
         team_id: str = "",
         submission_id: str = "",
+        clear_input_binaries: bool = False,
     ) -> Dict[str, Any]:
         t0 = time.time()
 
         # Agent 1: Document Intelligence & Structured Extraction + Strict Validation Gate
-        doc = document_intelligence_agent.process(
-            submission=submission,
-            submission_id=submission_id or str(submission.get("_id") or ""),
+        # Work on an isolated copy inside thread-coupled concurrency guard and drop binaries on completion.
+        from app.core.extraction_guard import (
+            extraction_coordinator,
+            strip_binary_keys,
+            take_submission_snapshot,
         )
+
+        sub_for_doc = take_submission_snapshot(submission, strip_source=clear_input_binaries)
+        try:
+            doc = await extraction_coordinator.run(
+                document_intelligence_agent.process,
+                sub_for_doc,
+                submission_id or str(sub_for_doc.get("_id") or ""),
+                binary_cleanup_dicts=[sub_for_doc],
+            )
+        finally:
+            strip_binary_keys(sub_for_doc)
+            if clear_input_binaries:
+                strip_binary_keys(submission)
 
         # Normalize rubric (respect existing organizer weights strictly)
         rubric_criteria = criteria if criteria and len(criteria) > 0 else get_domain_rubric_template(domain)

@@ -340,8 +340,8 @@ const calculateEntryScore = (e, reviewRound) => {
   const humanScore = typeof e.judgment?.totalScore === "number" ? e.judgment.totalScore : null;
   const aiScore = typeof e.aiReport?.totalScore === "number" ? e.aiReport.totalScore : null;
 
-  if (evaluatorType === "ai") {
-    return aiScore !== null ? aiScore : (humanScore !== null ? humanScore : 0);
+  if (Number(reviewRound?.roundNumber) === 1 || evaluatorType === "ai") {
+    return aiScore !== null ? aiScore : 0;
   } else if (evaluatorType === "hybrid") {
     if (humanScore !== null && aiScore !== null) {
       return Math.round((humanScore * humanWeight + aiScore * aiWeight) / 100);
@@ -628,8 +628,32 @@ const getLatestResults = async (hackathonId, userId, roundId = null) => {
     throw err;
   }
 
+  // Enforce cross-hackathon access control (organizer, assigned judge, or admin)
+  if (userId) {
+    const User = require("../models/User");
+    const uid = String(userId);
+    const isOwner = hackathon.organizer && String(hackathon.organizer) === uid;
+    const isJudge = (hackathon.assignedJudges || []).some((j) => String(j) === uid);
+    if (!isOwner && !isJudge) {
+      const u = await User.findById(uid).select("role").lean().catch(() => null);
+      if (!u || u.role !== "admin") {
+        const err = new Error("Forbidden: not authorized to view results for this hackathon.");
+        err.statusCode = 403;
+        throw err;
+      }
+    }
+  }
+
   let reviewRoundId = roundId;
-  if (!reviewRoundId) {
+  if (reviewRoundId) {
+    const roundInHackathon = await ReviewRound.findOne({ _id: reviewRoundId, hackathon: hackathonId }).select("_id").lean();
+    if (!roundInHackathon) {
+      const err = new Error("Review round not found for this hackathon.");
+      err.statusCode = 404;
+      throw err;
+    }
+    reviewRoundId = roundInHackathon._id;
+  } else {
     // Find the current review round (active or most recently completed)
     const reviewRound = await verifyReviewRound(hackathon).catch(() => null);
     if (!reviewRound) return null;
@@ -702,11 +726,77 @@ const getResultHistory = async (hackathonId, organizerId) => {
 // Returns null if:
 //   - No published results exist yet
 //   - Team has no entry in the leaderboard
-const getTeamResult = async (hackathonId, teamId) => {
+const getTeamResult = async (hackathonId, teamId, requestingUser = null) => {
+  if (!requestingUser || !requestingUser._id) {
+    const err = new Error("Authentication required to view team results.");
+    err.statusCode = 401;
+    throw err;
+  }
+
   const hackathon = await Hackathon.findById(hackathonId);
   if (!hackathon) {
     const err = new Error("Hackathon not found.");
     err.statusCode = 404;
+    throw err;
+  }
+
+  const team = await Team.findOne({ _id: teamId, hackathon: hackathonId })
+    .select("_id leader members")
+    .lean();
+  if (!team) {
+    const err = new Error("Team not found in this hackathon.");
+    err.statusCode = 404;
+    throw err;
+  }
+
+  const uid = String(requestingUser._id);
+  const role = requestingUser.role || "";
+  if (role === "admin") {
+    // Permitted
+  } else if (role === "organizer") {
+    if (!hackathon.organizer || String(hackathon.organizer) !== uid) {
+      const err = new Error("Forbidden: you are not the organizer of this hackathon.");
+      err.statusCode = 403;
+      throw err;
+    }
+  } else if (role === "judge") {
+    const isHackathonJudge = (hackathon.assignedJudges || []).some((j) => String(j) === uid);
+    let hasActiveAssignment = false;
+    if (!isHackathonJudge) {
+      const JudgeAssignment = require("../models/JudgeAssignment");
+      hasActiveAssignment = Boolean(
+        await JudgeAssignment.exists({
+          hackathon: hackathonId,
+          judge: requestingUser._id,
+          assignmentStatus: { $ne: "reassigned" },
+        })
+      );
+    }
+    if (!isHackathonJudge && !hasActiveAssignment) {
+      const err = new Error("Forbidden: you are not assigned to this hackathon.");
+      err.statusCode = 403;
+      throw err;
+    }
+  } else if (role === "student") {
+    const Registration = require("../models/Registration");
+    const reg = await Registration.findOne({
+      hackathon: hackathonId,
+      student: requestingUser._id,
+      status: { $in: ["registered", "approved"] },
+    })
+      .select("team")
+      .lean();
+    const isMember =
+      String(team.leader || "") === uid ||
+      (team.members || []).some((m) => String(m?.user?._id || m?.user || m?._id || m) === uid);
+    if (!reg || (String(reg.team || "") !== String(teamId) && !isMember)) {
+      const err = new Error("Forbidden: students may only view their own team's published results.");
+      err.statusCode = 403;
+      throw err;
+    }
+  } else {
+    const err = new Error("Forbidden: not authorized to view team results.");
+    err.statusCode = 403;
     throw err;
   }
 
@@ -792,9 +882,8 @@ const getMyResult = async (hackathonId, studentId) => {
     return null;
   }
 
-  // Delegate to getTeamResult — reuse all existing logic
-  // registration.team is the ObjectId of the student's team
-  return getTeamResult(hackathonId, registration.team);
+  // Delegate to getTeamResult with verified student identity
+  return getTeamResult(hackathonId, registration.team, { _id: studentId, role: "student" });
 };
 
 
@@ -810,6 +899,21 @@ const getRoundResultsOverview = async (hackathonId, roundId, userId) => {
     const err = new Error("Hackathon not found.");
     err.statusCode = 404;
     throw err;
+  }
+
+  if (userId) {
+    const User = require("../models/User");
+    const uid = String(userId);
+    const isOwner = hackathon.organizer && String(hackathon.organizer) === uid;
+    const isJudge = (hackathon.assignedJudges || []).some((j) => String(j) === uid);
+    if (!isOwner && !isJudge) {
+      const u = await User.findById(uid).select("role").lean().catch(() => null);
+      if (!u || u.role !== "admin") {
+        const err = new Error("Forbidden: not authorized to view round results for this hackathon.");
+        err.statusCode = 403;
+        throw err;
+      }
+    }
   }
 
   const reviewRound = await ReviewRound.findOne({ _id: roundId, hackathon: hackathonId });
@@ -845,7 +949,7 @@ const getRoundResultsOverview = async (hackathonId, roundId, userId) => {
       .select("team judge totalScore decision decisionConfidence notes internalComments overridden status finalizedAt"),
     AIReport.find({ hackathon: hackathonId, reviewRound: roundId })
       .select("team totalScore recommendation confidence criterionScores originalityRisk strengths concerns status summary overallFeedback"),
-    Disqualification.find({ hackathon: hackathonId, team: { $in: teamIds }, status: { $ne: "overridden" } })
+    Disqualification.find({ hackathon: hackathonId, team: { $in: teamIds }, status: "confirmed" })
       .populate("decidedBy", "name email"),
     RoundResult.findOne({ hackathon: hackathonId, reviewRound: roundId, isLatest: true, status: "published" }),
   ]);
@@ -906,8 +1010,8 @@ const getRoundResultsOverview = async (hackathonId, roundId, userId) => {
     const aiScore = (aiReport && typeof aiReport.totalScore === "number") ? aiReport.totalScore : null;
 
     let finalScore = 0;
-    if (evaluatorType === "ai") {
-      finalScore = aiScore !== null ? aiScore : (judgeScore !== null ? judgeScore : 0);
+    if (roundNum === 1 || evaluatorType === "ai") {
+      finalScore = aiScore !== null ? aiScore : 0;
     } else if (evaluatorType === "hybrid") {
       if (judgeScore !== null && aiScore !== null) {
         finalScore = Math.round((judgeScore * humanWeight + aiScore * aiWeight) / 100);
@@ -1145,12 +1249,14 @@ const setTeamRoundDecision = async (
 
     const dqRecord = await disqualificationService.createOrganizerDisqualification({
       hackathonId,
+      roundId: reviewRound._id,
+      organizerUser,
       teamId,
-      organizerId: organizerUser._id,
-      category: disqualificationDetails.category || "rubric_failure",
-      violatedRule: disqualificationDetails.violatedRule || "Competition Rules",
-      evidenceDescription: disqualificationDetails.evidence || disqualificationDetails.evidenceDescription || "Identified during round evaluation review.",
-      explanation: reason,
+      exactReason: reason,
+      evidence:
+        disqualificationDetails.evidence ||
+        disqualificationDetails.evidenceDescription ||
+        "Identified during round evaluation review.",
       notes: disqualificationDetails.notes || "",
     });
 
@@ -1212,7 +1318,7 @@ const setTeamRoundDecision = async (
             type: "team_disqualified",
             title: `Disqualification Notice — Round ${roundNum}`,
             body: `Team ${teamWithMembers.teamName || "Your team"} has been disqualified for Round ${roundNum}: ${reason}`,
-            actionUrl: `/student/hackathon/${hackathonId}/results`,
+            actionUrl: `/student/hackathons/${hackathonId}/results`,
           });
         }
       }
@@ -1417,7 +1523,7 @@ const publishRoundResults = async (hackathonId, roundId, organizerId) => {
             type: "results_published",
             title: `Round ${reviewRound.roundNumber} Results Published`,
             body: statusMessage,
-            actionUrl: `/student/hackathon/${hackathonId}/results`,
+            actionUrl: `/student/hackathons/${hackathonId}/results`,
           });
         }
       }
@@ -1480,7 +1586,7 @@ const getStudentRoundResults = async (hackathonId, studentId) => {
   const disqualification = await Disqualification.findOne({
     hackathon: hackathonId,
     team: team._id,
-    status: { $in: ["confirmed", "pending_review"] },
+    status: "confirmed",
   });
 
   const roundsList = [];

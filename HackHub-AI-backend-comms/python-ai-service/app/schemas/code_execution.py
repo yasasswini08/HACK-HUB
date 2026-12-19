@@ -78,9 +78,11 @@ class ExecutionEvidenceSchema(BaseModel):
     language: Optional[str] = ""
     framework: Optional[str] = ""
     packageManager: Optional[str] = ""
+    installResult: Optional[Dict[str, Any]] = None
     buildResult: Optional[BuildSummarySchema] = Field(default_factory=BuildSummarySchema)
     testResult: Optional[TestSummarySchema] = Field(default_factory=TestSummarySchema)
     runtimeResult: Optional[RuntimeSummarySchema] = Field(default_factory=RuntimeSummarySchema)
+    smokeTestResult: Optional[Dict[str, Any]] = None
     screenshotsCount: int = 0
     screenshots: List[Dict[str, Any]] = Field(default_factory=list)
     artifactsCount: int = 0
@@ -100,6 +102,10 @@ class CodeExecutionAnalysisRequest(BaseModel):
     tech_stack: List[str] = Field(default_factory=list)
     github_link: Optional[str] = ""
     demo_link: Optional[str] = ""
+    setup_instructions: Optional[str] = ""
+    env_docs: Optional[str] = ""
+    branch: Optional[str] = ""
+    commit_sha: Optional[str] = ""
     execution_evidence: ExecutionEvidenceSchema
 
 

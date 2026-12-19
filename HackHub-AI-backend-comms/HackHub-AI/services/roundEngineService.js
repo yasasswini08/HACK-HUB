@@ -11,6 +11,38 @@ const AuditLog = require("../models/AuditLog");
 const { notifyMany } = require("./notificationService");
 const User = require("../models/User");
 
+async function assertHackathonOwnerOrAdmin(hackathonOrId, actorOrId) {
+  const hackathon =
+    hackathonOrId && hackathonOrId._id
+      ? hackathonOrId
+      : await Hackathon.findById(hackathonOrId);
+  if (!hackathon) {
+    const err = new Error("Hackathon not found");
+    err.statusCode = 404;
+    throw err;
+  }
+
+  let actor = actorOrId;
+  if (!actor) {
+    const err = new Error("Not authorized to manage hackathon rounds.");
+    err.statusCode = 403;
+    throw err;
+  }
+  if (typeof actor === "string" || !actor.role) {
+    const uid = actor?._id || actor;
+    actor = await User.findById(uid).select("_id role").lean();
+  }
+  const uid = String(actor?._id || actorOrId?._id || actorOrId || "");
+  const isOwner = hackathon.organizer && String(hackathon.organizer) === uid;
+  const isAdmin = actor?.role === "admin";
+  if (!isOwner && !isAdmin) {
+    const err = new Error("Not authorized: only the hackathon organizer can manage rounds.");
+    err.statusCode = 403;
+    throw err;
+  }
+  return { hackathon, actorId: actor?._id || uid };
+}
+
 /**
  * Calculates authoritative remaining time and status for a round.
  */
@@ -81,12 +113,7 @@ function computeRoundTimer(round, nowOverride = new Date()) {
  * Creates a new round with complete policy configuration.
  */
 async function createRound(hackathonId, organizerId, roundData) {
-  const hackathon = await Hackathon.findById(hackathonId);
-  if (!hackathon) {
-    const err = new Error("Hackathon not found");
-    err.statusCode = 404;
-    throw err;
-  }
+  const { hackathon } = await assertHackathonOwnerOrAdmin(hackathonId, organizerId);
 
   const existingCount = await ReviewRound.countDocuments({ hackathon: hackathonId });
   const roundNumber = existingCount + 1;
@@ -173,6 +200,8 @@ async function createRound(hackathonId, organizerId, roundData) {
  * START ROUND — Organizer starts or activates the round.
  */
 async function startRound(hackathonId, roundId, organizerId) {
+  const { hackathon, actorId } = await assertHackathonOwnerOrAdmin(hackathonId, organizerId);
+
   const round = await ReviewRound.findOne({ _id: roundId, hackathon: hackathonId });
   if (!round) {
     const err = new Error("Round not found");
@@ -189,7 +218,6 @@ async function startRound(hackathonId, roundId, organizerId) {
   await round.save();
 
   // Update hackathon currentReviewRound, submissionStatus, status, and lifecycleStage
-  const hackathon = await Hackathon.findById(hackathonId);
   const hackUpdate = {
     currentReviewRound: round._id,
     submissionStatus: "open",
@@ -204,7 +232,7 @@ async function startRound(hackathonId, roundId, organizerId) {
   await AuditLog.create({
     hackathon: hackathonId,
     round: roundId,
-    actor: organizerId,
+    actor: actorId,
     action: "ROUND_STARTED",
     details: { roundNumber: round.roundNumber, title: round.title },
   });
@@ -226,6 +254,7 @@ async function startRound(hackathonId, roundId, organizerId) {
  * PAUSE ROUND — Temporarily freezes submissions and evaluations.
  */
 async function pauseRound(hackathonId, roundId, organizerId) {
+  const { actorId } = await assertHackathonOwnerOrAdmin(hackathonId, organizerId);
   const round = await ReviewRound.findOne({ _id: roundId, hackathon: hackathonId });
   if (!round) {
     const err = new Error("Round not found");
@@ -242,7 +271,7 @@ async function pauseRound(hackathonId, roundId, organizerId) {
   await AuditLog.create({
     hackathon: hackathonId,
     round: roundId,
-    actor: organizerId,
+    actor: actorId,
     action: "ROUND_PAUSED",
     details: { roundNumber: round.roundNumber, title: round.title },
   });
@@ -254,6 +283,7 @@ async function pauseRound(hackathonId, roundId, organizerId) {
  * RESUME ROUND — Resumes an active paused round.
  */
 async function resumeRound(hackathonId, roundId, organizerId) {
+  const { actorId } = await assertHackathonOwnerOrAdmin(hackathonId, organizerId);
   const round = await ReviewRound.findOne({ _id: roundId, hackathon: hackathonId });
   if (!round) {
     const err = new Error("Round not found");
@@ -270,7 +300,7 @@ async function resumeRound(hackathonId, roundId, organizerId) {
   await AuditLog.create({
     hackathon: hackathonId,
     round: roundId,
-    actor: organizerId,
+    actor: actorId,
     action: "ROUND_RESUMED",
     details: { roundNumber: round.roundNumber, title: round.title },
   });
@@ -282,6 +312,7 @@ async function resumeRound(hackathonId, roundId, organizerId) {
  * STOP / COMPLETE ROUND — Closes submissions and locks round for evaluation review.
  */
 async function stopRound(hackathonId, roundId, organizerId) {
+  const { hackathon, actorId } = await assertHackathonOwnerOrAdmin(hackathonId, organizerId);
   const round = await ReviewRound.findOne({ _id: roundId, hackathon: hackathonId });
   if (!round) {
     const err = new Error("Round not found");
@@ -295,7 +326,6 @@ async function stopRound(hackathonId, roundId, organizerId) {
   await round.save();
 
   // Clear currentReviewRound on hackathon if it matches
-  const hackathon = await Hackathon.findById(hackathonId);
   if (hackathon && String(hackathon.currentReviewRound) === String(roundId)) {
     hackathon.currentReviewRound = null;
     hackathon.submissionStatus = "closed";
@@ -305,7 +335,7 @@ async function stopRound(hackathonId, roundId, organizerId) {
   await AuditLog.create({
     hackathon: hackathonId,
     round: roundId,
-    actor: organizerId,
+    actor: actorId,
     action: "ROUND_COMPLETED",
     details: { roundNumber: round.roundNumber, title: round.title },
   });

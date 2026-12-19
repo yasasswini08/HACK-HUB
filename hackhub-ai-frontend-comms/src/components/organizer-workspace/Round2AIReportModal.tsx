@@ -21,6 +21,7 @@ import {
 import { Button } from "@/components/ui/Button";
 import { Badge } from "@/components/ui/Badge";
 import { evaluationCenterApi, type EvaluationCenterRow } from "@/api/evaluationCenter";
+import { mentorshipApi } from "@/api/mentorship";
 import { cn } from "@/lib/utils";
 
 type Round2Tab =
@@ -299,7 +300,7 @@ export function Round2AIReportModal({
                 {unverifiedMax > 0 && (
                   <span className="text-amber-700 font-semibold">
                     {" "}
-                    ({unverifiedMax} pts unverified · {Math.round(coveragePct)}% coverage)
+                    (Partial · {unverifiedMax} pts unverified · {Math.round(coveragePct)}% coverage)
                   </span>
                 )}
               </span>
@@ -411,10 +412,10 @@ export function Round2AIReportModal({
                 )}
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
                   <div className="rounded-lg border border-emerald-200 bg-emerald-50/60 p-3">
-                    <p className="font-bold text-emerald-900 mb-1">Addressed Requirements</p>
-                    {(sec7.addressedRequirements || []).length > 0 ? (
+                    <p className="font-bold text-emerald-900 mb-1">Addressed Requirements / Aligned Aspects</p>
+                    {(sec7.addressedRequirements || sec7.alignedAspects || []).length > 0 ? (
                       <ul className="list-disc pl-4 space-y-0.5 text-emerald-900">
-                        {(sec7.addressedRequirements || []).map((r: string, i: number) => (
+                        {(sec7.addressedRequirements || sec7.alignedAspects || []).map((r: string, i: number) => (
                           <li key={i}>{r}</li>
                         ))}
                       </ul>
@@ -437,6 +438,19 @@ export function Round2AIReportModal({
                     )}
                   </div>
                 </div>
+                {sec7.summary && (
+                  <p className="text-xs text-slate-700 leading-relaxed">{sec7.summary}</p>
+                )}
+                {Array.isArray(sec7.contradictions) && sec7.contradictions.length > 0 && (
+                  <div className="rounded-lg border border-rose-200 bg-rose-50 p-2.5 text-xs text-rose-900">
+                    <p className="font-bold mb-1">Alignment Contradictions</p>
+                    <ul className="list-disc pl-4 space-y-0.5">
+                      {sec7.contradictions.map((c: string, i: number) => (
+                        <li key={i}>{c}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
               </div>
 
               {/* Section 14: Rubric Breakdown */}
@@ -525,6 +539,24 @@ export function Round2AIReportModal({
                     />
                   </div>
                 </div>
+                {Array.isArray(sec14.missingFeatures) && sec14.missingFeatures.length > 0 && (
+                  <div className="rounded-lg border border-amber-200 bg-amber-50/50 p-3 text-xs">
+                    <p className="font-extrabold text-amber-900 mb-1">Missing Features</p>
+                    <ul className="list-disc pl-4 space-y-0.5 text-amber-900">
+                      {sec14.missingFeatures.map((mf: string, i: number) => (
+                        <li key={i}>{mf}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+                {Array.isArray(sec14.evidenceReferences) && sec14.evidenceReferences.length > 0 && (
+                  <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs">
+                    <p className="font-bold text-slate-700 mb-1">Evidence References</p>
+                    <p className="text-slate-600 font-mono text-[11px]">
+                      {sec14.evidenceReferences.join(" · ")}
+                    </p>
+                  </div>
+                )}
                 {sec14.disclaimer && (
                   <p className="text-[10px] text-slate-500 italic">{sec14.disclaimer}</p>
                 )}
@@ -603,16 +635,25 @@ export function Round2AIReportModal({
                   <Layers className="h-4 w-4 text-[#0284C7]" /> 9. Technical Architecture Review
                 </h3>
                 <p className="text-slate-700 leading-relaxed">
-                  {sec9.summary || sec9.assessment || "Architecture summary generated from static structure and manifests."}
+                  {sec9.summary || sec9.assessment || `Detected ${sec9.layersDetected ?? 0} architectural layer(s) with ${(sec9.routeFiles || []).length} route file(s) and ${(sec9.modelFiles || []).length} model file(s).`}
                 </p>
-                {Array.isArray(sec9.components) && sec9.components.length > 0 && (
-                  <div className="flex flex-wrap gap-1.5">
-                    {sec9.components.map((comp: string, i: number) => (
-                      <Badge key={i} tone="muted">
-                        {comp}
-                      </Badge>
-                    ))}
-                  </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {sec9.hasFrontend && <Badge tone="info">Frontend Layer</Badge>}
+                  {sec9.hasBackend && <Badge tone="info">Backend Layer</Badge>}
+                  {sec9.hasDatabaseLayer && <Badge tone="info">Database Layer</Badge>}
+                  {Array.isArray(sec9.components) && sec9.components.map((comp: string, i: number) => (
+                    <Badge key={i} tone="muted">{comp}</Badge>
+                  ))}
+                </div>
+                {(Array.isArray(sec9.routeFiles) && sec9.routeFiles.length > 0) && (
+                  <p className="text-[11px] font-mono text-slate-600">
+                    Routes: {sec9.routeFiles.join(", ")}
+                  </p>
+                )}
+                {(Array.isArray(sec9.modelFiles) && sec9.modelFiles.length > 0) && (
+                  <p className="text-[11px] font-mono text-slate-600">
+                    Models: {sec9.modelFiles.join(", ")}
+                  </p>
                 )}
                 <FindingsList items={sec9.findings || sec9.recommendations || []} emptyLabel="No architectural notes recorded." />
               </div>
@@ -640,8 +681,10 @@ export function Round2AIReportModal({
                     <Badge tone={statusTone(sec3.installResult?.status)}>
                       {sec3.installResult?.status || "not_run"}
                     </Badge>
-                    {sec3.installResult?.error && (
-                      <p className="text-[11px] text-rose-700 mt-1">{sec3.installResult.error}</p>
+                    {(sec3.installResult?.error || (sec3.installResult?.errors || []).length > 0) && (
+                      <p className="text-[11px] text-rose-700 mt-1">
+                        {sec3.installResult.error || sec3.installResult.errors.join("; ")}
+                      </p>
                     )}
                   </div>
                   <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
@@ -649,8 +692,10 @@ export function Round2AIReportModal({
                     <Badge tone={statusTone(sec3.buildResult?.status)}>
                       {sec3.buildResult?.status || "not_run"}
                     </Badge>
-                    {sec3.buildResult?.error && (
-                      <p className="text-[11px] text-rose-700 mt-1">{sec3.buildResult.error}</p>
+                    {(sec3.buildResult?.error || (sec3.buildResult?.errors || []).length > 0) && (
+                      <p className="text-[11px] text-rose-700 mt-1">
+                        {sec3.buildResult.error || sec3.buildResult.errors.join("; ")}
+                      </p>
                     )}
                   </div>
                 </div>
@@ -775,6 +820,29 @@ export function Round2AIReportModal({
                     {logsLoaded ? "Reload Full Logs" : "Load Full Execution Logs"}
                   </Button>
                 </div>
+                {Array.isArray(sec11.screenshots) && sec11.screenshots.length > 0 && (
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    {sec11.screenshots.map((shot: any, idx: number) => {
+                      const src = shot.dataBase64 ? `data:image/png;base64,${shot.dataBase64}` : shot.url;
+                      if (!src) return null;
+                      return (
+                        <figure key={idx} className="rounded-lg border border-slate-200 overflow-hidden bg-slate-50">
+                          <img src={src} alt={shot.caption || shot.name || `Screenshot ${idx + 1}`} className="w-full h-32 object-cover" />
+                          {(shot.caption || shot.name) && (
+                            <figcaption className="px-2 py-1 text-[10px] text-slate-600 truncate">
+                              {shot.caption || shot.name}
+                            </figcaption>
+                          )}
+                        </figure>
+                      );
+                    })}
+                  </div>
+                )}
+                {Array.isArray(sec11.limitations) && sec11.limitations.length > 0 && (
+                  <div className="rounded-lg border border-amber-200 bg-amber-50 p-2 text-[11px] text-amber-900">
+                    <strong>Limitations:</strong> {sec11.limitations.join("; ")}
+                  </div>
+                )}
                 {displayLogs.length > 0 ? (
                   <pre className="max-h-64 overflow-y-auto rounded-lg border border-slate-300 bg-slate-950 p-3 text-[11px] font-mono text-slate-200 whitespace-pre-wrap">
                     {displayLogs
@@ -802,8 +870,14 @@ export function Round2AIReportModal({
                   {sec8.score !== undefined && <Badge tone="info">{sec8.score}/100</Badge>}
                 </div>
                 <p className="text-slate-700 leading-relaxed">
-                  {sec8.summary || "Assessed from repository structure, error handling, modularity, and test presence."}
+                  {sec8.summary ||
+                    `Inspected ${sec8.inspectedCodeFiles ?? 0} code file(s): ${sec8.modulesWithErrorHandling ?? 0} with error handling, ${sec8.modulesWithValidation ?? 0} with validation, ${sec8.todoAndFixmeCount ?? 0} TODO/FIXME marker(s).`}
                 </p>
+                {Array.isArray(sec8.stubFiles) && sec8.stubFiles.length > 0 && (
+                  <p className="text-[11px] text-amber-800">
+                    <strong>Stub/Mock Files:</strong> <span className="font-mono">{sec8.stubFiles.join(", ")}</span>
+                  </p>
+                )}
                 <FindingsList items={sec8.findings || sec8.issues || []} emptyLabel="No code quality issues recorded." />
               </div>
 
@@ -913,7 +987,7 @@ export function Round2AIReportModal({
                         <span className="font-extrabold text-[#1F2937]">{ag.agentName}</span>
                         <div className="flex items-center gap-1.5">
                           {ag.score !== null && ag.score !== undefined && (
-                            <Badge tone="info">{ag.score}/10</Badge>
+                            <Badge tone="info">{ag.score}/100</Badge>
                           )}
                           <Badge tone={statusTone(ag.status)}>{ag.status}</Badge>
                         </div>
@@ -938,9 +1012,19 @@ export function Round2AIReportModal({
                 <SourceBadge source="mentor_observation" />
               </div>
               <p className="text-[11px] text-amber-900 bg-amber-50 border border-amber-200 rounded-lg p-2.5">
-                Mentor observations provide non-scoring qualitative context only. Mentors cannot
-                assign scores, rank teams, or modify qualification decisions.
+                {sec13.nonScoringNotice ||
+                  "Mentor observations provide non-scoring qualitative context only. Mentors cannot assign scores, rank teams, or modify qualification decisions."}
               </p>
+              {Array.isArray(sec13.corroboratedPoints) && sec13.corroboratedPoints.length > 0 && (
+                <div className="rounded-lg border border-emerald-200 bg-emerald-50/50 p-2.5 space-y-1">
+                  <p className="font-bold text-emerald-900">Corroborated With Repository / Execution</p>
+                  {sec13.corroboratedPoints.map((cp: any, idx: number) => (
+                    <p key={idx} className="text-[11px] text-emerald-900">
+                      <strong>{cp.mentorName}:</strong> {cp.note}
+                    </p>
+                  ))}
+                </div>
+              )}
               {Array.isArray(sec13.observations) && sec13.observations.length > 0 ? (
                 <div className="space-y-2.5">
                   {sec13.observations.map((obs: any, i: number) => (
@@ -952,9 +1036,16 @@ export function Round2AIReportModal({
                         <span className="font-bold text-[#1F2937]">
                           {obs.mentorName || "Assigned Mentor"}
                         </span>
-                        <Badge tone="warning">
-                          {(obs.category || "observation").replace(/_/g, " ")}
-                        </Badge>
+                        <div className="flex items-center gap-1.5">
+                          {typeof obs.corroboratedByRepoOrExecution === "boolean" && (
+                            <Badge tone={obs.corroboratedByRepoOrExecution ? "success" : "muted"}>
+                              {obs.corroboratedByRepoOrExecution ? "Corroborated" : "Advisory Only"}
+                            </Badge>
+                          )}
+                          <Badge tone="warning">
+                            {(obs.category || "observation").replace(/_/g, " ")}
+                          </Badge>
+                        </div>
                       </div>
                       <p className="text-slate-700">{obs.feedbackText || obs.summary}</p>
                       {obs.concerns && (
@@ -966,6 +1057,41 @@ export function Round2AIReportModal({
                         <p className="text-emerald-800">
                           <strong>Suggestions:</strong> {obs.suggestions}
                         </p>
+                      )}
+                      {Array.isArray(obs.attachments) && obs.attachments.length > 0 && (
+                        <div className="pt-1 flex flex-wrap gap-1.5">
+                          {obs.attachments.map((att: any, ai: number) => (
+                            att.attachmentId && obs.feedbackId ? (
+                              <button
+                                key={ai}
+                                type="button"
+                                onClick={async () => {
+                                  try {
+                                    const blob = await mentorshipApi.downloadMentorAttachmentBlob(
+                                      obs.feedbackId,
+                                      att.attachmentId
+                                    );
+                                    const url = URL.createObjectURL(blob);
+                                    const a = document.createElement("a");
+                                    a.href = url;
+                                    a.download = att.fileName || "mentor-attachment";
+                                    document.body.appendChild(a);
+                                    a.click();
+                                    a.remove();
+                                    setTimeout(() => URL.revokeObjectURL(url), 1000);
+                                  } catch {
+                                    // Keep UI stable if attachment is unavailable
+                                  }
+                                }}
+                                className="inline-flex items-center gap-1 rounded-full bg-slate-100 border border-slate-300 px-2.5 py-0.5 text-[10px] font-bold text-[#0284C7] hover:bg-sky-50"
+                              >
+                                {att.fileName || "attachment"}
+                              </button>
+                            ) : (
+                              <Badge key={ai} tone="muted">{att.fileName || "attachment"}</Badge>
+                            )
+                          ))}
+                        </div>
                       )}
                       {obs.corroborationNote && (
                         <p className="text-[11px] text-slate-600 italic">

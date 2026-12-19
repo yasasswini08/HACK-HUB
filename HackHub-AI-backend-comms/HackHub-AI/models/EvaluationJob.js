@@ -72,7 +72,7 @@ const evaluationJobSchema = new mongoose.Schema(
     },
     status: {
       type: String,
-      enum: ["queued", "running", "completed", "failed"],
+      enum: ["queued", "running", "completed", "partial", "failed"],
       default: "queued",
       index: true,
     },

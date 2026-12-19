@@ -15,6 +15,7 @@ Responsibilities:
 import re
 import time
 import logging
+from fastapi import HTTPException
 from typing import List, Dict, Any, Optional
 
 from app.schemas.multi_agent import (
@@ -176,6 +177,8 @@ class ProblemUnderstandingAgent:
 
             report.agent_status = AgentStatus.COMPLETED
 
+        except HTTPException:
+            raise
         except Exception as e:
             logger.error(f"Problem Understanding Agent error: {e}")
             report.agent_status = AgentStatus.FAILED

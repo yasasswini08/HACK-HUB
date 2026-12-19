@@ -191,10 +191,11 @@ async function assertUserCanEvaluateRoundAndTeam({
     }
   }
 
-  // Check round-scoped team assignments when configured
+  // Check round-scoped team assignments when configured (exclude soft-reassigned records)
   const roundAssignments = await JudgeAssignment.find({
     hackathon: hackathonId,
     round: round._id,
+    assignmentStatus: { $ne: "reassigned" },
     roleMode: { $in: ["judge", "jury", "evaluator"] },
   }).lean();
 
@@ -238,11 +239,13 @@ async function assertUserCanEvaluateRoundAndTeam({
   const mentorOnlyAssignments = await JudgeAssignment.find({
     hackathon: hackathonId,
     judge: uid,
+    assignmentStatus: { $ne: "reassigned" },
     roleMode: "mentor",
   }).lean();
   const hasAnyEvaluatorRole = await JudgeAssignment.findOne({
     hackathon: hackathonId,
     judge: uid,
+    assignmentStatus: { $ne: "reassigned" },
     roleMode: { $in: ["judge", "jury", "evaluator"] },
   }).lean();
 
@@ -273,7 +276,7 @@ async function resolveUserWorkspaceContext(hackathonId, userOrId) {
   const [hackathon, reviewRounds, assignments] = await Promise.all([
     Hackathon.findById(hackathonId).select("title organizer assignedJudges currentReviewRound numberOfRounds hackathonType").lean(),
     ReviewRound.find({ hackathon: hackathonId }).sort({ roundNumber: 1 }).lean(),
-    JudgeAssignment.find({ hackathon: hackathonId, judge: uid }).lean(),
+    JudgeAssignment.find({ hackathon: hackathonId, judge: uid, assignmentStatus: { $ne: "reassigned" } }).lean(),
   ]);
 
   if (!hackathon) throw fail("Hackathon not found.", 404);
@@ -300,9 +303,14 @@ async function resolveUserWorkspaceContext(hackathonId, userOrId) {
       }
     } else {
       const evalRows = roundAssigns.filter((a) => ["judge", "jury", "evaluator"].includes(a.roleMode));
+      const mentorRows = roundAssigns.filter((a) => a.roleMode === "mentor");
       if (evalRows.length > 0) {
         effectiveRole = policy.isFinalJury ? "jury" : "judge";
         assignedTeamIds = evalRows.map((a) => String(a.team));
+      } else if (mentorRows.length > 0) {
+        // Unblock Round 2+ Mentors so they can access non-scoring mentorship workspace for their assigned round
+        effectiveRole = "mentor";
+        assignedTeamIds = mentorRows.map((a) => String(a.team));
       } else if (
         (!r.assignedJudges || r.assignedJudges.length === 0 || r.assignedJudges.some((j) => String(j) === uid)) &&
         (hackathon.assignedJudges || []).some((j) => String(j) === uid) &&

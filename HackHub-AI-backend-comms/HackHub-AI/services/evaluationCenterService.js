@@ -29,7 +29,11 @@ const AuditLog = require("../models/AuditLog");
 const githubService = require("./githubService");
 const pythonAiClient = require("./pythonAiClient");
 const aiEvaluationService = require("./aiEvaluationService");
-const { readSubmissionFileBuffer } = require("../utils/submissionFileStorage");
+const { readSubmissionFileBuffer, sanitizeInternalFileMeta } = require("../utils/submissionFileStorage");
+const { normalizeServiceUrl } = require("../utils/serviceUrl");
+const { round1ExtractionLimiter } = require("../utils/asyncConcurrencyLimiter");
+
+const MAX_EVAL_FILE_BYTES = 20 * 1024 * 1024; // 20 MB hard cap matching upload & Tigris policy
 
 const DOMAIN_RUBRIC_TEMPLATES = {
   "Full-stack Development": [
@@ -522,6 +526,7 @@ const getEvaluationCenterOverview = async (hackathonId, roundId, user, filters =
   let failedEvalCount = 0;
   let partialEvalCount = 0;
   let scoreSum = 0;
+  let scoredCount = 0;
   let confidenceSum = 0;
 
   const rows = [];
@@ -537,10 +542,11 @@ const getEvaluationCenterOverview = async (hackathonId, roundId, user, filters =
     );
     if (hasSubmitted) submittedCount += 1;
 
-    const presFile = roundSub?.presentationFile?.storedName
-      ? roundSub.presentationFile
-      : (!isRound2Plus ? sub?.presentationFile : null) || null;
-    const docStatus = presFile?.extraction?.status || (presFile?.storedName ? "pending" : "missing");
+    const presFile =
+      roundSub?.presentationFile?.storageKey || roundSub?.presentationFile?.storedName
+        ? roundSub.presentationFile
+        : (!isRound2Plus ? sub?.presentationFile : null) || null;
+    const docStatus = presFile?.extraction?.status || (presFile?.storageKey || presFile?.storedName ? "pending" : "missing");
     if (hasSubmitted && !isRound2Plus && (docStatus === "pending" || docStatus === "processing")) {
       pendingDocCount += 1;
     }
@@ -550,7 +556,10 @@ const getEvaluationCenterOverview = async (hackathonId, roundId, user, filters =
     if (evalStatus === "completed" || evalStatus === "partial") {
       if (evalStatus === "partial") partialEvalCount += 1;
       completedCount += 1;
-      scoreSum += Number(rep.totalScore || 0);
+      if (rep.totalScore !== null && rep.totalScore !== undefined && Number.isFinite(Number(rep.totalScore))) {
+        scoreSum += Number(rep.totalScore);
+        scoredCount += 1;
+      }
       confidenceSum += Number(rep.overallConfidence || 0);
     } else if (evalStatus === "pending" || (hasSubmitted && evalStatus === "not_started")) {
       pendingEvalCount += 1;
@@ -709,7 +718,7 @@ const getEvaluationCenterOverview = async (hackathonId, roundId, user, filters =
       pendingEvaluations: pendingEvalCount,
       failedEvaluations: failedEvalCount,
       openExceptions: openExceptionsCount,
-      averageScore: completedCount > 0 ? Math.round((scoreSum / completedCount) * 100) / 100 : null,
+      averageScore: scoredCount > 0 ? Math.round((scoreSum / scoredCount) * 100) / 100 : null,
       averageConfidence: completedCount > 0 ? Math.round((confidenceSum / completedCount) * 1000) / 1000 : null,
     },
     evaluations: filteredRows,
@@ -736,55 +745,157 @@ const retryTeamExtractionAndEvaluation = async (hackathonId, roundId, teamId, us
   const roundSub = (submission.roundSubmissions || []).find(
     (rs) => Number(rs.roundNumber) === Number(round.roundNumber) || String(rs.round) === String(round._id)
   );
-  const presFile = roundSub?.presentationFile?.storedName ? roundSub.presentationFile : submission.presentationFile;
+  const presFile =
+    roundSub?.presentationFile?.storageKey || roundSub?.presentationFile?.storedName
+      ? roundSub.presentationFile
+      : submission.presentationFile;
 
   let docIntelResult = null;
-  if (!isRound2Plus && presFile?.storedName) {
-    try {
-      const buf = await readSubmissionFileBuffer(String(hackathonId), String(teamId), presFile.storedName);
-      const b64 = buf.toString("base64");
-      const subPayload = {
-        title: submission.title,
-        description: submission.description,
-        presentationFileName: presFile.originalName,
-        presentationFormat: presFile.fileType,
-        ...(presFile.fileType === "pptx" ? { pptx_bytes_b64: b64 } : {}),
-        ...(presFile.fileType === "pdf" ? { pdf_bytes_b64: b64 } : {}),
-        ...(presFile.fileType === "ppt" ? { ppt_bytes_b64: b64 } : {}),
-      };
-      const diResp = await pythonAiClient.runRound1DocumentIntelligence({
-        submissionId: String(submission._id),
-        submission: subPayload,
-        submissionFormat: presFile.fileType,
-      });
-      if (diResp?.success && diResp?.documentIntelligence) {
-        docIntelResult = diResp.documentIntelligence;
-        if (!presFile.extraction) presFile.extraction = {};
-        presFile.extraction.status =
-          docIntelResult.documentStatus === "failed"
-            ? "failed"
-            : docIntelResult.documentStatus === "partial"
-            ? "partial"
-            : "completed";
-        presFile.extraction.extractedText = docIntelResult.fullText || presFile.extraction.extractedText || "";
-        presFile.extraction.extractedPreview = (presFile.extraction.extractedText || "").slice(0, 1200);
-        presFile.extraction.pageCount = Array.isArray(docIntelResult.slides) ? docIntelResult.slides.length : 0;
-        presFile.extraction.charCount = (presFile.extraction.extractedText || "").length;
-        presFile.extraction.slides = docIntelResult.slides || [];
-        presFile.extraction.missingSections = docIntelResult.missingSections || [];
-        presFile.extraction.extractionVersion = docIntelResult.extractionVersion || "doc-intel-v2.0";
-        presFile.extraction.retryCount = Number(presFile.extraction.retryCount || 0) + 1;
-        presFile.extraction.warnings = docIntelResult.processingWarnings || [];
-        presFile.extraction.errors = docIntelResult.processingErrors || [];
-        presFile.extraction.processedAt = new Date();
-        if (submission.markModified) {
-          submission.markModified("roundSubmissions");
-          submission.markModified("presentationFile");
-        }
-        await submission.save();
+  let skipPresentationBinaryRead = false;
+  let retryExtractionErrorMessage = "";
+
+  const clearStalePresentationExtraction = (pf) => {
+    if (!pf) return;
+    if (!pf.extraction) pf.extraction = {};
+    pf.extraction.extractedText = "";
+    pf.extraction.extractedPreview = "";
+    pf.extraction.pageCount = 0;
+    pf.extraction.charCount = 0;
+    pf.extraction.slides = [];
+    pf.extraction.structuredMetadata = false;
+    pf.extraction.notesIncluded = false;
+  };
+
+  if (!isRound2Plus && (presFile?.storageKey || presFile?.storedName)) {
+    const declaredSize = Number(presFile.sizeBytes || 0);
+    if (Number.isFinite(declaredSize) && declaredSize > MAX_EVAL_FILE_BYTES) {
+      clearStalePresentationExtraction(presFile);
+      presFile.extraction.status = "failed";
+      retryExtractionErrorMessage = `Presentation file (${declaredSize} bytes) exceeds the 20 MB AI evaluation limit.`;
+      presFile.extraction.errors = [retryExtractionErrorMessage];
+      presFile.extraction.processedAt = new Date();
+      skipPresentationBinaryRead = true;
+      if (submission.markModified) {
+        submission.markModified("roundSubmissions");
+        submission.markModified("presentationFile");
       }
-    } catch (docErr) {
-      console.warn(`[evaluationCenterService] Retry doc intel note: ${docErr.message}`);
+      await submission.save().catch(() => {});
+    } else {
+      await round1ExtractionLimiter.run(async () => {
+        let buf = null;
+        let b64 = null;
+        let subPayload = null;
+        try {
+          buf = await readSubmissionFileBuffer(String(hackathonId), String(teamId), presFile, null, {
+            maxBytes: MAX_EVAL_FILE_BYTES,
+          });
+          if (!buf || buf.length === 0) {
+            throw new Error("Stored presentation file content could not be located.");
+          }
+          if (buf.length > MAX_EVAL_FILE_BYTES) {
+            const sizeErr = new Error(
+              `Presentation file (${buf.length} bytes) exceeds the 20 MB AI evaluation limit.`
+            );
+            sizeErr.code = "FILE_TOO_LARGE";
+            sizeErr.statusCode = 413;
+            throw sizeErr;
+          }
+          b64 = buf.toString("base64");
+          buf = null;
+          subPayload = {
+            title: submission.title,
+            description: submission.description,
+            presentationFileName: presFile.originalName,
+            presentationFormat: presFile.fileType,
+            ...(presFile.fileType === "pptx" ? { pptx_bytes_b64: b64 } : {}),
+            ...(presFile.fileType === "pdf" ? { pdf_bytes_b64: b64 } : {}),
+            ...(presFile.fileType === "ppt" ? { ppt_bytes_b64: b64 } : {}),
+          };
+          b64 = null;
+          const diResp = await pythonAiClient.runRound1DocumentIntelligence({
+            submissionId: String(submission._id),
+            submission: subPayload,
+            submissionFormat: presFile.fileType,
+          });
+          if (diResp?.success && diResp?.documentIntelligence) {
+            docIntelResult = diResp.documentIntelligence;
+            skipPresentationBinaryRead = true;
+            if (!presFile.extraction) presFile.extraction = {};
+            const nextStatus =
+              docIntelResult.documentStatus === "failed"
+                ? "failed"
+                : docIntelResult.documentStatus === "partial"
+                ? "partial"
+                : "completed";
+            presFile.extraction.status = nextStatus;
+            if (nextStatus === "failed") {
+              clearStalePresentationExtraction(presFile);
+              retryExtractionErrorMessage =
+                (Array.isArray(docIntelResult.processingErrors) && docIntelResult.processingErrors[0]) ||
+                "Presentation document extraction failed.";
+            } else {
+              presFile.extraction.extractedText = docIntelResult.fullText || "";
+              presFile.extraction.extractedPreview = presFile.extraction.extractedText.slice(0, 1200);
+              presFile.extraction.pageCount = Number(
+                docIntelResult.metadata?.slideCount ||
+                  (Array.isArray(docIntelResult.slides) ? docIntelResult.slides.length : 0)
+              );
+              presFile.extraction.charCount = presFile.extraction.extractedText.length;
+              presFile.extraction.slides = docIntelResult.slides || [];
+              presFile.extraction.structuredMetadata = Boolean(
+                Array.isArray(docIntelResult.slides) && docIntelResult.slides.length > 0
+              );
+              presFile.extraction.notesIncluded = Boolean(
+                (docIntelResult.slides || []).some((s) => Boolean(s?.speakerNotes))
+              );
+            }
+            presFile.extraction.missingSections = docIntelResult.missingSections || [];
+            presFile.extraction.extractionVersion = docIntelResult.extractionVersion || "doc-intel-v2.0";
+            presFile.extraction.extractorSource = "python_doc_intel";
+            presFile.extraction.ocrRequired = false;
+            presFile.extraction.retryCount = Number(presFile.extraction.retryCount || 0) + 1;
+            presFile.extraction.warnings = docIntelResult.processingWarnings || [];
+            presFile.extraction.errors = docIntelResult.processingErrors || [];
+            presFile.extraction.processedAt = new Date();
+            if (submission.markModified) {
+              submission.markModified("roundSubmissions");
+              submission.markModified("presentationFile");
+            }
+            await submission.save();
+          }
+        } catch (docErr) {
+          console.warn(`[evaluationCenterService] Retry doc intel note: ${docErr.message}`);
+          const errStatus = Number(docErr?.statusCode || docErr?.status || 0);
+          const isTransientUpstream =
+            [429, 502, 503, 504].includes(errStatus) ||
+            docErr?.code === "ETIMEDOUT" ||
+            docErr?.code === "ECONNABORTED";
+          if (isTransientUpstream) {
+            throw docErr;
+          }
+          clearStalePresentationExtraction(presFile);
+          presFile.extraction.status = "failed";
+          presFile.extraction.retryCount = Number(presFile.extraction.retryCount || 0) + 1;
+          presFile.extraction.errors = [docErr.message];
+          presFile.extraction.processedAt = new Date();
+          retryExtractionErrorMessage = docErr.message;
+          skipPresentationBinaryRead = true;
+          if (submission.markModified) {
+            submission.markModified("roundSubmissions");
+            submission.markModified("presentationFile");
+          }
+          await submission.save().catch(() => {});
+        } finally {
+          buf = null;
+          b64 = null;
+          if (subPayload) {
+            delete subPayload.pptx_bytes_b64;
+            delete subPayload.pdf_bytes_b64;
+            delete subPayload.ppt_bytes_b64;
+            subPayload = null;
+          }
+        }
+      });
     }
   }
 
@@ -801,6 +912,9 @@ const retryTeamExtractionAndEvaluation = async (hackathonId, roundId, teamId, us
       triggerExecutionIfMissing: isRound2Plus,
       triggerSource: "organizer_retry",
       preferLocalRunner: options.preferLocalRunner,
+      skipPresentationBinaryRead,
+      preExtractedDocIntel: docIntelResult,
+      retryExtractionErrorMessage,
     }
   );
 
@@ -817,13 +931,26 @@ const listExceptions = async (hackathonId, roundId, user, filters = {}) => {
   if (filters.status) query.status = filters.status;
   if (filters.exceptionType) query.exceptionType = filters.exceptionType;
 
-  return await EvaluationException.find(query)
+  const exceptions = await EvaluationException.find(query)
     .populate("team", "teamName teamNumber")
     .populate("submission", "title presentationFile")
     .populate("aiReport", "totalScore overallConfidence agentDisagreementScore status exceptionFlags")
     .populate("resolvedBy", "name email")
     .sort({ createdAt: -1 })
     .lean();
+
+  return exceptions.map((exc) => {
+    if (!exc?.submission || typeof exc.submission !== "object" || !exc.submission.presentationFile) {
+      return exc;
+    }
+    return {
+      ...exc,
+      submission: {
+        ...exc.submission,
+        presentationFile: sanitizeInternalFileMeta(exc.submission.presentationFile),
+      },
+    };
+  });
 };
 
 const reviewException = async (exceptionId, user, payload = {}) => {
@@ -867,7 +994,7 @@ const reviewException = async (exceptionId, user, payload = {}) => {
       if (!stillFlagged) {
         exc.resolvedBy = user._id;
         exc.resolvedAt = new Date();
-        exc.resolutionNote = "Automatically resolved after successful evaluation retry.";
+        exc.resolutionNotes = "Automatically resolved after successful evaluation retry.";
       }
       exc.aiReport = retryOut.report?._id || exc.aiReport;
       exc.processingHistory.push({
@@ -891,7 +1018,7 @@ const reviewException = async (exceptionId, user, payload = {}) => {
     exc.status = action === "resolve" ? "resolved" : "waived";
     exc.resolvedBy = user._id;
     exc.resolvedAt = new Date();
-    exc.resolutionNote = resolutionNote;
+    exc.resolutionNotes = resolutionNote;
     exc.processingHistory.push({
       event: `marked_${exc.status}`,
       actor: user._id,
@@ -1065,8 +1192,8 @@ const reviewDatasetSample = async (sampleId, user, { decision, rejectionReason =
   }
   if (sample.hackathon) {
     await verifyOrganizerAccess(sample.hackathon, user);
-  } else if (user.role !== "organizer" && user.role !== "admin") {
-    const err = new Error("Only organizers can approve or reject benchmark samples.");
+  } else if (user.role !== "admin") {
+    const err = new Error("Only platform admins can approve or reject global benchmark samples.");
     err.statusCode = 403;
     throw err;
   }
@@ -1122,6 +1249,11 @@ const createModelVersion = async (hackathonId, user, data) => {
     err.statusCode = 400;
     throw err;
   }
+  if (data.isGlobal && user.role !== "admin") {
+    const err = new Error("Only platform admins can register global model versions.");
+    err.statusCode = 403;
+    throw err;
+  }
   return await ModelVersion.create({
     hackathon: data.isGlobal ? null : hackathonId,
     modelVersion: String(data.modelVersion).trim(),
@@ -1142,6 +1274,16 @@ const runBlindBenchmarkForModel = async (modelVersionId, hackathonId, user, opts
   if (!mv) {
     const err = new Error("ModelVersion not found.");
     err.statusCode = 404;
+    throw err;
+  }
+  if (mv.hackathon && String(mv.hackathon) !== String(hackathonId)) {
+    const err = new Error("Forbidden: model version belongs to a different hackathon.");
+    err.statusCode = 403;
+    throw err;
+  }
+  if (!mv.hackathon && user.role !== "admin") {
+    const err = new Error("Forbidden: only platform admins can benchmark global model versions.");
+    err.statusCode = 403;
     throw err;
   }
 
@@ -1251,6 +1393,16 @@ const deployModelVersion = async (modelVersionId, hackathonId, user) => {
     err.statusCode = 404;
     throw err;
   }
+  if (mv.hackathon && String(mv.hackathon) !== String(hackathonId)) {
+    const err = new Error("Forbidden: model version belongs to a different hackathon.");
+    err.statusCode = 403;
+    throw err;
+  }
+  if (!mv.hackathon && user.role !== "admin") {
+    const err = new Error("Forbidden: only platform admins can deploy global model versions.");
+    err.statusCode = 403;
+    throw err;
+  }
   if (!mv.latestBenchmarkRun || !mv.latestBenchmarkRun.passedThresholds) {
     const err = new Error(
       "ModelVersion cannot be deployed until a blind benchmark run passes all acceptance thresholds."
@@ -1262,7 +1414,7 @@ const deployModelVersion = async (modelVersionId, hackathonId, user) => {
   const currentDeployed = await ModelVersion.findOne({
     deploymentStatus: "deployed",
     _id: { $ne: mv._id },
-    $or: [{ hackathon: mv.hackathon }, { hackathon: hackathonId }],
+    hackathon: mv.hackathon || null,
   });
 
   if (currentDeployed) {
@@ -1292,6 +1444,16 @@ const rollbackModelVersion = async (modelVersionId, hackathonId, user) => {
     err.statusCode = 404;
     throw err;
   }
+  if (current.hackathon && String(current.hackathon) !== String(hackathonId)) {
+    const err = new Error("Forbidden: model version belongs to a different hackathon.");
+    err.statusCode = 403;
+    throw err;
+  }
+  if (!current.hackathon && user.role !== "admin") {
+    const err = new Error("Forbidden: only platform admins can roll back global model versions.");
+    err.statusCode = 403;
+    throw err;
+  }
   if (!current.previousDeployedVersionId) {
     const err = new Error("No previous deployed model version recorded for rollback.");
     err.statusCode = 400;
@@ -1301,6 +1463,11 @@ const rollbackModelVersion = async (modelVersionId, hackathonId, user) => {
   if (!prev) {
     const err = new Error("Previous deployed model version no longer exists.");
     err.statusCode = 404;
+    throw err;
+  }
+  if (String(prev.hackathon || "") !== String(current.hackathon || "")) {
+    const err = new Error("Forbidden: rollback target model belongs to a different scope.");
+    err.statusCode = 403;
     throw err;
   }
 
@@ -1381,7 +1548,7 @@ const getEvaluationReadiness = async (hackathonId, roundId, user, opts = {}) => 
     mentorCountByTeam.set(String(mf.team), (mentorCountByTeam.get(String(mf.team)) || 0) + 1);
   }
 
-  const maxSizeBytes = Number(hackathon.submissionConfig?.maxFileSizeMb || 25) * 1024 * 1024;
+  const maxSizeBytes = Math.min(20, Number(hackathon.submissionConfig?.maxFileSizeMb || 20)) * 1024 * 1024;
   const allowedTypes = (
     Array.isArray(hackathon.submissionConfig?.allowedFileTypes) &&
     hackathon.submissionConfig.allowedFileTypes.length > 0
@@ -1410,9 +1577,10 @@ const getEvaluationReadiness = async (hackathonId, roundId, user, opts = {}) => 
     const isSubmitted = Boolean(
       sub && (roundSub ? ["submitted", "evaluated"].includes(roundSub.status) : (!isRound2Plus && (sub.status === "submitted" || sub.status === "evaluated")))
     );
-    const presFile = roundSub?.presentationFile?.storedName
-      ? roundSub.presentationFile
-      : (!isRound2Plus ? sub?.presentationFile : null) || null;
+    const presFile =
+      roundSub?.presentationFile?.storageKey || roundSub?.presentationFile?.storedName
+        ? roundSub.presentationFile
+        : (!isRound2Plus ? sub?.presentationFile : null) || null;
     const githubLink = String(roundSub?.githubLink || (!isRound2Plus ? sub?.githubLink : "") || "").trim();
 
     const validationReasons = [];
@@ -1429,11 +1597,11 @@ const getEvaluationReadiness = async (hackathonId, roundId, user, opts = {}) => 
           validationReasons.push("Mandatory GitHub repository URL is missing.");
         } else if (!githubService.parseGithubUrl(githubLink)) {
           validationReasons.push("Submitted GitHub URL format is invalid.");
-        } else if (roundSub?.commitSha || roundSub?.repoVerified) {
+        } else if (roundSub?.repoVerified === true) {
           verifiedCommitsCount += 1;
         }
       } else {
-        if (!presFile || (!presFile.storedName && !presFile.originalName)) {
+        if (!presFile || (!presFile.storageKey && !presFile.storedName && !presFile.originalName)) {
           missingPresentationCount += 1;
           validationReasons.push("Mandatory PPT/PPTX/PDF presentation missing.");
         } else {
@@ -1442,7 +1610,7 @@ const getEvaluationReadiness = async (hackathonId, roundId, user, opts = {}) => 
             validationReasons.push(`Unsupported presentation format (.${ext}). Allowed: ${allowedTypes.join(", ")}.`);
           }
           if (presFile.sizeBytes && Number(presFile.sizeBytes) > maxSizeBytes) {
-            validationReasons.push(`Presentation exceeds max size limit (${hackathon.submissionConfig?.maxFileSizeMb || 25} MB).`);
+            validationReasons.push(`Presentation exceeds max size limit (${Math.min(20, Number(hackathon.submissionConfig?.maxFileSizeMb || 20))} MB).`);
           }
           if (presFile.extraction?.status === "failed") {
             extractionFailuresCount += 1;
@@ -1499,7 +1667,7 @@ const getEvaluationReadiness = async (hackathonId, roundId, user, opts = {}) => 
       mimeType: presFile?.mimeType || null,
       fileSize: presFile?.sizeBytes || null,
       uploadedAt: presFile?.uploadedAt || null,
-      extractionStatus: presFile?.extraction?.status || (presFile?.storedName ? "pending" : "missing"),
+      extractionStatus: presFile?.extraction?.status || (presFile?.storageKey || presFile?.storedName ? "pending" : "missing"),
       hasSubmitted: isSubmitted,
       isValid: isValidSubmission,
       validationReasons,
@@ -1518,6 +1686,28 @@ const getEvaluationReadiness = async (hackathonId, roundId, user, opts = {}) => 
     Boolean(round.endAt && now.getTime() > new Date(round.endAt).getTime());
 
   const configuredAgentNames = isRound2Plus ? ROUND2_AGENT_NAMES : ROUND1_AGENT_NAMES;
+  let executionWorkerStatus = null;
+  if (isRound2Plus) {
+    const rawWorkerUrl = normalizeServiceUrl(process.env.EXECUTION_WORKER_URL || "");
+    if (!rawWorkerUrl) {
+      executionWorkerStatus = { reachable: false, canExecuteUntrustedCode: false, mode: "unconfigured", reason: "EXECUTION_WORKER_URL not configured." };
+    } else {
+      try {
+        const ctrl = new AbortController();
+        const t = setTimeout(() => ctrl.abort(), 3000);
+        const wRes = await fetch(`${rawWorkerUrl}/health`, { signal: ctrl.signal }).finally(() => clearTimeout(t));
+        const wJson = wRes.ok ? await wRes.json().catch(() => ({})) : {};
+        executionWorkerStatus = {
+          reachable: wRes.ok,
+          canExecuteUntrustedCode: Boolean(wJson?.isolation?.canExecuteUntrustedCode ?? false),
+          mode: wJson?.isolation?.mode || (wRes.ok ? "unknown" : "http_error"),
+          reason: wJson?.isolation?.reason || (!wRes.ok ? `Worker health HTTP ${wRes.status}` : ""),
+        };
+      } catch (wErr) {
+        executionWorkerStatus = { reachable: false, canExecuteUntrustedCode: false, mode: "unreachable", reason: wErr.message };
+      }
+    }
+  }
 
   return {
     round: {
@@ -1550,6 +1740,7 @@ const getEvaluationReadiness = async (hackathonId, roundId, user, opts = {}) => 
       totalWeight,
       configuredAgents: configuredAgentNames.length,
       configuredAgentNames,
+      executionWorkerStatus,
       qualificationRule: qualRule || { ruleType: "top_n", topN: 10 },
       isBatchRunning: Boolean(runningBatch),
       runningBatchId: runningBatch ? String(runningBatch._id) : null,
@@ -1558,6 +1749,185 @@ const getEvaluationReadiness = async (hackathonId, roundId, user, opts = {}) => 
     latestBatch,
     submissions: teamItems,
   };
+};
+
+const STALE_BATCH_MS = 30 * 60 * 1000;
+const activeBatchRunners = new Set();
+
+const reapStaleBatches = async (hackathonId = null, reviewRoundId = null) => {
+  if (typeof EvaluationBatch.find !== "function") return 0;
+  try {
+    const cutoffMs = Date.now() - STALE_BATCH_MS;
+    const filter = {
+      status: { $in: ["queued", "running"] },
+      ...(hackathonId ? { hackathon: hackathonId } : {}),
+      ...(reviewRoundId ? { reviewRound: reviewRoundId } : {}),
+    };
+    const candidates = await EvaluationBatch.find(filter);
+    let reaped = 0;
+    for (const b of Array.isArray(candidates) ? candidates : []) {
+      const lastTouch = b.updatedAt || b.startedAt || b.createdAt;
+      if (!lastTouch) continue;
+      if (new Date(lastTouch).getTime() >= cutoffMs) continue;
+      b.status = "failed";
+      b.completedAt = new Date();
+      b.processingCount = 0;
+      b.errorSummary = [
+        ...(Array.isArray(b.errorSummary) ? b.errorSummary : []),
+        { message: "Batch timed out after 30 minutes without heartbeat (reaped automatically)." },
+      ];
+      if (typeof b.save === "function") {
+        await b.save().catch(() => {});
+        reaped += 1;
+      }
+    }
+    return reaped;
+  } catch (_) {
+    return 0;
+  }
+};
+
+const runPersistedBatch = async (batch, round, user, options = {}) => {
+  const batchIdStr = String(batch._id);
+  if (activeBatchRunners.has(batchIdStr)) return batch;
+  activeBatchRunners.add(batchIdStr);
+
+  const hackathonId = batch.hackathon;
+  const isRound2Plus = Number(round.roundNumber || batch.roundNumber || 1) >= 2;
+  const teamIds = (batch.teamIds || []).map((id) => String(id));
+  const teamsById = new Map(
+    (options.eligibleTeams || []).map((t) => [String(t.teamId), t])
+  );
+
+  // Checkpoint-aware resume: preserve already-counted teams per-team without double counting failed retries.
+  const forceRegenerate =
+    options.forceRegenerate !== undefined
+      ? Boolean(options.forceRegenerate)
+      : Boolean(batch.forceRegenerate);
+  const completedSet = new Set(
+    options.isResume && Array.isArray(batch.completedTeamIds)
+      ? batch.completedTeamIds.map(String)
+      : []
+  );
+  const failedSet = new Set(
+    options.isResume && Array.isArray(batch.failedTeamIds)
+      ? batch.failedTeamIds.map(String)
+      : []
+  );
+  let errors = options.isResume && Array.isArray(batch.errorSummary) ? [...batch.errorSummary] : [];
+  if (options.isResume) {
+    for (const errItem of errors) {
+      if (errItem?.teamId) failedSet.add(String(errItem.teamId));
+    }
+    batch.processingCount = 0;
+  }
+  const batchStartMs = batch.startedAt ? new Date(batch.startedAt).getTime() : 0;
+
+  try {
+    for (let idx = 0; idx < teamIds.length; idx++) {
+      const teamId = teamIds[idx];
+      const item = teamsById.get(teamId) || { teamId, teamName: teamId };
+      if (options.isResume) {
+        let alreadyCompleted = completedSet.has(teamId);
+        if (!alreadyCompleted && !forceRegenerate && batchStartMs > 0) {
+          const existingReport = await AIReport.findOne({
+            hackathon: hackathonId,
+            reviewRound: round._id,
+            team: teamId,
+            status: { $in: ["completed", "partial"] },
+          }).select("generatedAt updatedAt status").lean().catch(() => null);
+          const repMs = existingReport ? new Date(existingReport.generatedAt || existingReport.updatedAt || 0).getTime() : 0;
+          if (existingReport && repMs >= batchStartMs) {
+            alreadyCompleted = true;
+          }
+        }
+        if (alreadyCompleted) {
+          completedSet.add(teamId);
+          failedSet.delete(teamId);
+          errors = errors.filter((e) => String(e?.teamId || "") !== teamId);
+          batch.queuedCount = Math.max(0, teamIds.length - idx - 1);
+          batch.processingCount = 0;
+          continue; // Already evaluated during this batch prior to restart — never duplicate!
+        }
+      }
+      failedSet.delete(teamId);
+      completedSet.delete(teamId);
+      errors = errors.filter((e) => String(e?.teamId || "") !== teamId);
+      batch.queuedCount = Math.max(0, teamIds.length - idx - 1);
+      batch.processingCount = 1;
+      await batch.save().catch(() => {});
+      try {
+        const generated = await aiEvaluationService.generateAIReport(
+          hackathonId,
+          item.teamId,
+          user,
+          {
+            roundId: round._id,
+            roundNumber: round.roundNumber,
+            force: forceRegenerate,
+            forceExecution: Boolean(forceRegenerate && isRound2Plus),
+            triggerExecutionIfMissing: isRound2Plus,
+            triggerSource: "organizer_batch",
+            evaluationBatchId: batch._id,
+          }
+        );
+        if (generated?.status === "failed") {
+          failedSet.add(teamId);
+          errors.push({
+            teamId: item.teamId,
+            teamName: item.teamName,
+            message: generated.failureReason || "Evaluation processing failed.",
+          });
+        } else {
+          completedSet.add(teamId);
+        }
+      } catch (evalErr) {
+        failedSet.add(teamId);
+        errors.push({ teamId: item.teamId, teamName: item.teamName, message: evalErr.message });
+      }
+      batch.processingCount = 0;
+      batch.completedTeamIds = Array.from(completedSet);
+      batch.failedTeamIds = Array.from(failedSet);
+      batch.completedCount = completedSet.size;
+      batch.failedCount = failedSet.size;
+      batch.errorSummary = errors;
+      await batch.save().catch(() => {});
+    }
+
+    const openExceptions = await EvaluationException.countDocuments({
+      hackathon: hackathonId,
+      reviewRound: round._id,
+      status: { $in: ["open", "retrying"] },
+    }).catch(() => 0);
+
+    const completed = completedSet.size;
+    const failed = failedSet.size;
+    batch.processingCount = 0;
+    batch.queuedCount = 0;
+    batch.completedTeamIds = Array.from(completedSet);
+    batch.failedTeamIds = Array.from(failedSet);
+    batch.completedCount = completed;
+    batch.failedCount = failed;
+    batch.exceptionCount = openExceptions;
+    batch.errorSummary = errors;
+    batch.status = failed === 0 ? "completed" : completed > 0 ? "partial_failure" : "failed";
+    batch.completedAt = new Date();
+    await batch.save().catch(() => {});
+
+    if (failed === 0 && completed > 0) {
+      const { markRoundEvaluationCompleted } = require("./roundLifecycleService");
+      await markRoundEvaluationCompleted(hackathonId, round._id, user._id).catch(() => {});
+    }
+  } catch (fatalErr) {
+    batch.processingCount = 0;
+    batch.status = "failed";
+    batch.completedAt = new Date();
+    batch.errorSummary = [...errors, { message: fatalErr.message }];
+    await batch.save().catch(() => {});
+  } finally {
+    activeBatchRunners.delete(batchIdStr);
+  }
+  return batch;
 };
 
 /**
@@ -1571,6 +1941,9 @@ const startAIEvaluationBatch = async (hackathonId, roundId, user, options = {}) 
     err.statusCode = 404;
     throw err;
   }
+
+  // Reap any stale/crashed batches before checking active lock
+  await reapStaleBatches(hackathonId, round._id);
 
   // Duplicate active batch check
   const existingRunning = await EvaluationBatch.findOne({
@@ -1614,32 +1987,44 @@ const startAIEvaluationBatch = async (hackathonId, roundId, user, options = {}) 
   }
 
   const readinessData = await getEvaluationReadiness(hackathonId, round._id, user, { roundNumber: round.roundNumber });
-  const eligibleTeams = (readinessData.submissions || []).filter((s) => s.hasSubmitted);
+  const eligibleTeams = (readinessData.submissions || []).filter((s) => s.hasSubmitted && s.isValid);
   if (eligibleTeams.length === 0) {
-    const err = new Error("No eligible submitted team projects found for AI evaluation.");
+    const err = new Error("No valid submitted team projects found for AI evaluation.");
     err.statusCode = 400;
     throw err;
   }
 
   const idempotencyKey = options.idempotencyKey || `batch-${hackathonId}-${round._id}-${Math.floor(Date.now() / 5000)}`;
-  const batch = await EvaluationBatch.create({
-    hackathon: hackathonId,
-    reviewRound: round._id,
-    initiatedBy: user._id,
-    status: "running",
-    idempotencyKey,
-    rubricVersion: round.rubricVersion || "rubric-v1.0",
-    rubricSnapshot: round.evaluationCriteria,
-    allowEarlyEvaluation,
-    eligibleTeamCount: eligibleTeams.length,
-    queuedCount: eligibleTeams.length,
-    processingCount: 0,
-    completedCount: 0,
-    failedCount: 0,
-    exceptionCount: 0,
-    teamIds: eligibleTeams.map((t) => t.teamId),
-    startedAt: now,
-  });
+  let batch;
+  try {
+    batch = await EvaluationBatch.create({
+      hackathon: hackathonId,
+      reviewRound: round._id,
+      roundNumber: round.roundNumber,
+      initiatedBy: user._id,
+      status: "queued",
+      idempotencyKey,
+      rubricVersion: round.rubricVersion || "rubric-v1.0",
+      rubricSnapshot: round.evaluationCriteria,
+      allowEarlyEvaluation,
+      forceRegenerate: Boolean(options.forceRegenerate),
+      eligibleTeamCount: eligibleTeams.length,
+      queuedCount: eligibleTeams.length,
+      processingCount: 0,
+      completedCount: 0,
+      failedCount: 0,
+      exceptionCount: 0,
+      teamIds: eligibleTeams.map((t) => t.teamId),
+      startedAt: now,
+    });
+  } catch (createErr) {
+    if (createErr?.code === 11000) {
+      const err = new Error("Duplicate batch request ignored (matching idempotency key already exists).");
+      err.statusCode = 409;
+      throw err;
+    }
+    throw createErr;
+  }
 
   // Update round lifecycle state to evaluating
   round.lifecycleState = "evaluating";
@@ -1663,87 +2048,40 @@ const startAIEvaluationBatch = async (hackathonId, roundId, user, options = {}) 
     dispatchEvaluationStartedNotifications(round._id).catch(() => {});
   } catch (_) {}
 
-  const isRound2Plus = Number(round.roundNumber || 1) >= 2;
-
-  // Asynchronous background execution so HTTP returns immediately
-  const executeBatch = async () => {
-    let completed = 0;
-    let failed = 0;
-    const errors = [];
-    try {
-      for (const item of eligibleTeams) {
-        batch.queuedCount = Math.max(0, batch.queuedCount - 1);
-        batch.processingCount = 1;
-        await batch.save().catch(() => {});
-        try {
-          const generated = await aiEvaluationService.generateAIReport(
-            hackathonId,
-            item.teamId,
-            user,
-            {
-              roundId: round._id,
-              roundNumber: round.roundNumber,
-              force: Boolean(options.forceRegenerate),
-              forceExecution: Boolean(options.forceRegenerate && isRound2Plus),
-              triggerExecutionIfMissing: isRound2Plus,
-              triggerSource: "organizer_batch",
-              evaluationBatchId: batch._id,
-              preferLocalRunner: options.preferLocalRunner,
-            }
-          );
-          if (generated?.status === "failed") {
-            failed += 1;
-            errors.push({
-              teamId: item.teamId,
-              teamName: item.teamName,
-              message: generated.failureReason || "Evaluation processing failed.",
-            });
-          } else {
-            completed += 1;
-          }
-        } catch (evalErr) {
-          failed += 1;
-          errors.push({ teamId: item.teamId, teamName: item.teamName, message: evalErr.message });
-        }
-        batch.processingCount = 0;
-        batch.completedCount = completed;
-        batch.failedCount = failed;
-        await batch.save().catch(() => {});
-      }
-
-      const openExceptions = await EvaluationException.countDocuments({
-        hackathon: hackathonId,
-        reviewRound: round._id,
-        status: { $in: ["open", "retrying"] },
-      }).catch(() => 0);
-
-      batch.exceptionCount = openExceptions;
-      batch.errorSummary = errors;
-      batch.status = failed === 0 ? "completed" : completed > 0 ? "partial_failure" : "failed";
-      batch.completedAt = new Date();
-      await batch.save().catch(() => {});
-
-      if (failed === 0 && completed > 0) {
-        const { markRoundEvaluationCompleted } = require("./roundLifecycleService");
-        await markRoundEvaluationCompleted(hackathonId, round._id, user._id).catch(() => {});
-      }
-    } catch (fatalErr) {
-      batch.status = "failed";
-      batch.completedAt = new Date();
-      batch.errorSummary = [...errors, { message: fatalErr.message }];
-      await batch.save().catch(() => {});
-    }
-  };
+  batch.status = "running";
+  await batch.save().catch(() => {});
 
   if (options.syncExecutionForTest) {
-    await executeBatch();
+    await runPersistedBatch(batch, round, user, { ...options, eligibleTeams });
   } else {
     setImmediate(() => {
-      executeBatch().catch((err) => console.error("[evaluationCenterService] Batch error:", err.message));
+      runPersistedBatch(batch, round, user, { ...options, eligibleTeams }).catch((err) =>
+        console.error("[evaluationCenterService] Batch error:", err.message)
+      );
     });
   }
 
   return batch;
+};
+
+const resumePendingBatches = async () => {
+  await reapStaleBatches();
+  const pending = await EvaluationBatch.find({ status: { $in: ["queued", "running"] } })
+    .populate("initiatedBy", "_id name role")
+    .lean();
+  for (const b of pending) {
+    if (activeBatchRunners.has(String(b._id))) continue;
+    const round = await ReviewRound.findById(b.reviewRound);
+    const batchDoc = await EvaluationBatch.findById(b._id);
+    if (round && batchDoc && b.initiatedBy) {
+      runPersistedBatch(batchDoc, round, b.initiatedBy, {
+        isResume: true,
+        forceRegenerate: Boolean(b.forceRegenerate),
+      }).catch((err) =>
+        console.error("[evaluationCenterService] Resume batch error:", err.message)
+      );
+    }
+  }
 };
 
 /**
@@ -1755,12 +2093,19 @@ const getLatestEvaluationBatch = async (hackathonId, roundId, user, opts = {}) =
   if (!round) return { batch: null, jobs: [], stageBreakdown: {} };
 
   const isRound2Plus = Number(round.roundNumber || 1) >= 2;
-  const [batch, jobs, exceptions, execJobs] = await Promise.all([
-    EvaluationBatch.findOne({ hackathon: hackathonId, reviewRound: round._id })
-      .sort({ createdAt: -1 })
-      .populate("initiatedBy", "name email")
-      .lean(),
-    EvaluationJob.find({ hackathon: hackathonId, reviewRound: round._id })
+  const batch = await EvaluationBatch.findOne({ hackathon: hackathonId, reviewRound: round._id })
+    .sort({ createdAt: -1 })
+    .populate("initiatedBy", "name email")
+    .lean();
+
+  const jobFilter = { hackathon: hackathonId, reviewRound: round._id };
+  if (batch && Array.isArray(batch.teamIds) && batch.teamIds.length > 0 && batch.startedAt) {
+    jobFilter.team = { $in: batch.teamIds };
+    jobFilter.updatedAt = { $gte: new Date(new Date(batch.startedAt).getTime() - 5000) };
+  }
+
+  const [jobs, exceptions, execJobs] = await Promise.all([
+    EvaluationJob.find(jobFilter)
       .populate("team", "teamName teamNumber")
       .sort({ updatedAt: -1 })
       .lean(),
@@ -1858,6 +2203,8 @@ module.exports = {
   getEvaluationCenterOverview,
   getEvaluationReadiness,
   startAIEvaluationBatch,
+  reapStaleBatches,
+  resumePendingBatches,
   getLatestEvaluationBatch,
   getTeamExecutionLogsForOrganizer,
   retryTeamExtractionAndEvaluation,

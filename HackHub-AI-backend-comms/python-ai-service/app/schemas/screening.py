@@ -17,7 +17,7 @@ class Recommendation(str, Enum):
 class CriterionEvaluationResult(BaseModel):
     criterion: str = Field(..., description="Criterion name")
     criterionKey: Optional[str] = Field(default="", description="Machine-readable key")
-    score: float = Field(..., ge=0)
+    score: Optional[float] = Field(default=None, ge=0)
     maxScore: float = Field(default=100.0, ge=1)
     passingScore: float = Field(default=0)
     passed: bool = True
@@ -60,6 +60,13 @@ class SubmissionPayload(BaseModel):
     readmeContent: Optional[str] = ""
     commitCount: Optional[int] = 0
     commitHistory: Optional[List[Dict[str, Any]]] = Field(default_factory=list)
+    presentationFormat: Optional[str] = ""
+    presentationExtractionStatus: Optional[str] = ""
+    presentationExtractionErrors: Optional[List[str]] = Field(default_factory=list)
+    presentationExtractedText: Optional[str] = ""
+    pdf_bytes_b64: Optional[str] = None
+    pptx_bytes_b64: Optional[str] = None
+    ppt_bytes_b64: Optional[str] = None
 
 class ScreeningRequest(BaseModel):
     hackathonId: str

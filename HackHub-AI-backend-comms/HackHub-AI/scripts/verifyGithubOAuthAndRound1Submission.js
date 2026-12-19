@@ -5,6 +5,7 @@
 
 const path = require("path");
 const mongoose = require("mongoose");
+const { connectSafeTestDB } = require("../utils/testDbGuard");
 const dotenv = require("dotenv");
 const jwt = require("jsonwebtoken");
 const bcrypt = require("bcryptjs");
@@ -49,7 +50,7 @@ async function run() {
   if (!mongoUri) {
     throw new Error("MONGODB_URI is not defined in environment");
   }
-  await mongoose.connect(mongoUri);
+  await connectSafeTestDB(mongoose, { purpose: "scripts/verifyGithubOAuthAndRound1Submission.js" });
   console.log("Connected to MongoDB successfully.\n");
 
   const timestamp = Date.now();

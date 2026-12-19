@@ -648,21 +648,22 @@ async function main() {
         roundNumber: 1,
         runWindowCheckFn: evaluateSubmissionAvailability,
       });
-      await reviewApprovalRequest({
+      const reviewed2 = await reviewApprovalRequest({
         hackathonId: hackId,
         requestId: req2._id,
         actorId: leaderId,
         decision: "approve",
         runWindowCheckFn: evaluateSubmissionAvailability,
       });
-      assert.strictEqual(req2.status, "approved");
+      assert.strictEqual(reviewed2.status, "approved");
 
-      // Edit title -> invalidates req2!
+      // Edit title -> invalidates req2 in store (re-fetch instead of relying on stale object mutation)
       await submissionService.createOrUpdateDraft(hackId, delegatedId, {
         title: "CleanGrid AI Updated",
         roundNumber: 1,
       });
-      assert.strictEqual(req2.status, "invalidated");
+      const persistedReq2 = store.approvals.find((a) => String(a._id) === String(req2._id));
+      assert.strictEqual(persistedReq2.status, "invalidated");
       await assert.rejects(
         () => submissionService.submitProject(hackId, delegatedId, { roundNumber: 1 }),
         (err) => err.statusCode === 403
@@ -694,7 +695,8 @@ async function main() {
       const finalSub = await submissionService.submitProject(hackId, delegatedId, { roundNumber: 1 });
       assert.strictEqual(finalSub.status, "submitted");
       assert(finalSub.referenceId.startsWith("HH-R1-"));
-      assert.strictEqual(req3.status, "submitted");
+      const persistedReq3 = store.approvals.find((a) => String(a._id) === String(req3._id));
+      assert.strictEqual(persistedReq3.status, "submitted");
 
       // K. Duplicate unchanged submit rejected (409)
       await assert.rejects(

@@ -183,7 +183,8 @@ const getTeamResult = async (req, res, next) => {
 
     const entry = await resultsService.getTeamResult(
       hackathonId,
-      teamId
+      teamId,
+      req.user
     );
 
     if (!entry) {

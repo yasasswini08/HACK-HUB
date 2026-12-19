@@ -132,6 +132,11 @@ export function JudgeMentorshipSection({
   const [followUpText, setFollowUpText] = useState("");
   const [overallNote, setOverallNote] = useState("");
 
+  // Clear staged attachments when switching team or round (prevents cross-team attachment leaks!)
+  useEffect(() => {
+    setPendingAttachments([]);
+  }, [selectedTeamId, selectedRoundId, selectedRoundNumber]);
+
   if (isLoading) return <Spinner label="Loading Mentorship Workspace..." />;
 
   const activeRoundObj = data?.round || null;
@@ -148,8 +153,8 @@ export function JudgeMentorshipSection({
         roundId: activeRoundId,
         roundNumber: activeRoundNumber,
       });
-      if (res.internalAttachment || res.attachment) {
-        setPendingAttachments((prev) => [...prev, res.internalAttachment || res.attachment]);
+      if (res.attachment) {
+        setPendingAttachments((prev) => [...prev, res.attachment]);
         toast(`Attached ${file.name} (PDF/DOCX). Save feedback to link it.`, "success");
       }
     } catch (e) {
@@ -251,7 +256,10 @@ export function JudgeMentorshipSection({
         followUpActions: splitLines(followUpText),
         overallGuidanceNote: overallNote.trim(),
         isSharedWithTeam: shareWithTeam,
-        attachments: pendingAttachments.length > 0 ? pendingAttachments : undefined,
+        attachmentIds:
+          pendingAttachments.length > 0
+            ? pendingAttachments.map((a) => a.attachmentId).filter(Boolean)
+            : undefined,
       });
       setStrengthsText("");
       setSuggestionsText("");
@@ -433,25 +441,32 @@ export function JudgeMentorshipSection({
                     )}
                     {activeTeam.executionSummary && (
                       <div className="pt-2 border-t border-sky-200 flex flex-wrap gap-2">
-                        <Badge tone={activeTeam.executionSummary.status === "completed" ? "success" : "warning"}>
+                        <Badge tone={activeTeam.executionSummary.status === "COMPLETED" || activeTeam.executionSummary.status === "completed" ? "success" : "warning"}>
                           Exec: {activeTeam.executionSummary.status || "pending"}
                         </Badge>
-                        {activeTeam.executionSummary.buildResult?.status && (
+                        {(activeTeam.executionSummary.buildStatus || activeTeam.executionSummary.buildResult?.status) && (
                           <Badge tone="muted">
-                            Build: {activeTeam.executionSummary.buildResult.status}
+                            Build: {activeTeam.executionSummary.buildStatus || activeTeam.executionSummary.buildResult?.status}
                           </Badge>
                         )}
-                        {activeTeam.executionSummary.testResult?.status && (
+                        {(activeTeam.executionSummary.testStatus || activeTeam.executionSummary.testResult?.status) && (
                           <Badge tone="muted">
-                            Tests: {activeTeam.executionSummary.testResult.status}
+                            Tests: {activeTeam.executionSummary.testStatus || activeTeam.executionSummary.testResult?.status}
+                          </Badge>
+                        )}
+                        {(activeTeam.executionSummary.runtimeStatus || activeTeam.executionSummary.runtimeResult?.status) && (
+                          <Badge tone="muted">
+                            Runtime: {activeTeam.executionSummary.runtimeStatus || activeTeam.executionSummary.runtimeResult?.status}
                           </Badge>
                         )}
                       </div>
                     )}
-                    {activeTeam.aiReport?.executiveSummary?.summary && (
+                    {(activeTeam.aiReport?.overallFeedback || activeTeam.aiReport?.round2Report?.["1_executiveSummary"]?.summary || activeTeam.aiReport?.executiveSummary?.summary) && (
                       <div className="pt-2 border-t border-sky-200 text-[11px] text-slate-700">
                         <strong>Read-Only AI Summary:</strong>{" "}
-                        {activeTeam.aiReport.executiveSummary.summary}
+                        {activeTeam.aiReport.overallFeedback ||
+                          activeTeam.aiReport.round2Report?.["1_executiveSummary"]?.summary ||
+                          activeTeam.aiReport.executiveSummary?.summary}
                       </div>
                     )}
                   </div>

@@ -142,6 +142,7 @@ export const mentorshipApi = {
       followUpActions?: Array<{ actionText: string; addressed?: boolean } | string>;
       overallGuidanceNote?: string;
       isSharedWithTeam?: boolean;
+      attachmentIds?: string[];
       attachments?: any[];
     }
   ) =>

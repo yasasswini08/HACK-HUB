@@ -18,6 +18,7 @@
 // =============================================
 
 const ReviewRound = require("../models/ReviewRound");
+const Hackathon = require("../models/Hackathon");
 const Team = require("../models/Team");
 const EvaluationScore = require("../models/EvaluationScore");
 const JudgeAssignment = require("../models/JudgeAssignment");
@@ -64,13 +65,27 @@ const assertJudgeCanScore = async (round, judgeId, teamId = null, now = new Date
 // an inflated score for a criterion that doesn't exist,
 // or one exceeding its configured maximum.
 // ---------------------------------------------
-const validateAgainstRoundConfig = (round, criterionScores, testCaseResults) => {
+const validateAgainstRoundConfig = (
+  round,
+  criterionScores,
+  testCaseResults,
+  { requireMandatory = true } = {}
+) => {
   const criteriaById = new Map((round.evaluationCriteria || []).map((c) => [c._id.toString(), c]));
   const testCasesById = new Map((round.testCases || []).map((t) => [t._id.toString(), t]));
+  const seenCriterionIds = new Set();
 
   for (const cs of criterionScores || []) {
-    const criterion = criteriaById.get(String(cs.criterionId));
+    const cid = String(cs.criterionId);
+    if (seenCriterionIds.has(cid)) {
+      throw fail(`Duplicate score submitted for criterion ${cid}.`, 400);
+    }
+    seenCriterionIds.add(cid);
+    const criterion = criteriaById.get(cid);
     if (!criterion) throw fail(`Criterion ${cs.criterionId} does not belong to this round.`, 400);
+    if (typeof cs.score !== "number" || !Number.isFinite(cs.score)) {
+      throw fail(`Score for "${criterion.name}" must be a finite number.`, 400);
+    }
     if (cs.score < 0 || cs.score > criterion.maxScore) {
       throw fail(`Score for "${criterion.name}" must be between 0 and ${criterion.maxScore}.`, 400);
     }
@@ -78,10 +93,14 @@ const validateAgainstRoundConfig = (round, criterionScores, testCaseResults) => 
 
   // Every mandatory criterion must be scored - an
   // incomplete submission can't be marked "submitted".
-  const scoredIds = new Set((criterionScores || []).map((cs) => String(cs.criterionId)));
-  const missingMandatory = round.evaluationCriteria.filter((c) => c.mandatory && !scoredIds.has(c._id.toString()));
-  if (missingMandatory.length > 0) {
-    throw fail(`Missing required score(s) for: ${missingMandatory.map((c) => c.name).join(", ")}`, 400);
+  if (requireMandatory) {
+    const scoredIds = new Set((criterionScores || []).map((cs) => String(cs.criterionId)));
+    const missingMandatory = (round.evaluationCriteria || []).filter(
+      (c) => c.mandatory && !scoredIds.has(c._id.toString())
+    );
+    if (missingMandatory.length > 0) {
+      throw fail(`Missing required score(s) for: ${missingMandatory.map((c) => c.name).join(", ")}`, 400);
+    }
   }
 
   for (const tr of testCaseResults || []) {
@@ -122,10 +141,14 @@ const submitScore = async (hackathonId, roundId, teamId, judgeId, payload) => {
     throw fail("Evaluation already finalized and locked. You cannot overwrite a finalized evaluation.", 403);
   }
 
+  validateAgainstRoundConfig(round, criterionScores, testCaseResults, {
+    requireMandatory: status === "submitted",
+  });
   if (status === "submitted") {
     await assertJudgeCanScore(round, judgeId, teamId);
-    validateAgainstRoundConfig(round, criterionScores, testCaseResults);
   }
+
+  const computedTotalScore = (criterionScores || []).reduce((sum, c) => sum + (Number(c.score) || 0), 0);
 
   const update = {
     hackathon: hackathonId,
@@ -135,6 +158,7 @@ const submitScore = async (hackathonId, roundId, teamId, judgeId, payload) => {
     criterionScores,
     testCaseResults,
     overallComment,
+    totalScore: computedTotalScore,
     status,
     submittedAt: status === "submitted" ? new Date() : null,
   };
@@ -173,9 +197,15 @@ const submitScore = async (hackathonId, roundId, teamId, judgeId, payload) => {
 // getJudgeScore - a judge's own (possibly draft) score
 // for one team, strictly isolated from other judges/jury members.
 // ---------------------------------------------
-const getJudgeScore = async (roundId, teamId, judgeId) => {
+const getJudgeScore = async (roundId, teamId, judgeId, hackathonId = null) => {
   const round = await ReviewRound.findById(roundId);
-  if (!round) throw fail("Review round not found.", 404);
+  if (!round || (hackathonId && round.hackathon.toString() !== hackathonId.toString())) {
+    throw fail("Review round not found for this hackathon.", 404);
+  }
+  const team = await Team.findById(teamId);
+  if (!team || team.hackathon.toString() !== round.hackathon.toString()) {
+    throw fail("Team not found for this hackathon.", 404);
+  }
   await assertUserCanEvaluateRoundAndTeam({
     hackathonId: round.hackathon,
     round,
@@ -189,6 +219,10 @@ const getJudgeScore = async (roundId, teamId, judgeId) => {
 // getMyRoundScores - returns all drafts/submitted scores created ONLY by calling judge/jury.
 // ---------------------------------------------
 const getMyRoundScores = async (hackathonId, roundId, judgeId) => {
+  const round = await ReviewRound.findById(roundId);
+  if (!round || round.hackathon.toString() !== hackathonId.toString()) {
+    throw fail("Review round not found for this hackathon.", 404);
+  }
   return EvaluationScore.find({ hackathon: hackathonId, reviewRound: roundId, judge: judgeId })
     .populate("team", "teamName teamNumber currentQualifiedRound")
     .lean();
@@ -198,9 +232,38 @@ const getMyRoundScores = async (hackathonId, roundId, judgeId) => {
 // getTeamAggregate - the multi-judge average + variance
 // for one team in one round (spec Part L).
 // ---------------------------------------------
-const getTeamAggregate = async (roundId, teamId) => {
+const getTeamAggregate = async (roundId, teamId, options = {}) => {
   const round = await ReviewRound.findById(roundId);
   if (!round) throw fail("Review round not found", 404);
+  if (options?.hackathonId && round.hackathon.toString() !== options.hackathonId.toString()) {
+    throw fail("Review round not found for this hackathon", 404);
+  }
+  const team = await Team.findById(teamId);
+  if (!team || team.hackathon.toString() !== round.hackathon.toString()) {
+    throw fail("Team not found for this hackathon", 404);
+  }
+
+  if (options?.actorUser) {
+    const actor = options.actorUser;
+    const role = String(actor.role || "").toLowerCase();
+    if (role !== "admin") {
+      if (role === "organizer") {
+        const hackathon = await Hackathon.findById(round.hackathon).select("organizer").lean();
+        if (!hackathon || String(hackathon.organizer) !== String(actor._id)) {
+          throw fail("Not authorized: you do not own this hackathon.", 403);
+        }
+      } else if (role === "judge") {
+        await assertUserCanEvaluateRoundAndTeam({
+          hackathonId: round.hackathon,
+          round,
+          teamId,
+          userOrId: actor,
+        });
+      } else {
+        throw fail("Not authorized to view evaluation aggregates.", 403);
+      }
+    }
+  }
 
   const scores = await EvaluationScore.find({ reviewRound: roundId, team: teamId, status: "submitted" }).populate(
     "judge",
@@ -236,10 +299,21 @@ const getTeamAggregate = async (roundId, teamId) => {
 // getRoundAggregates - every team's aggregate for a
 // round, for the organizer's evaluation dashboard.
 // ---------------------------------------------
-const getRoundAggregates = async (hackathonId, roundId) => {
+const getRoundAggregates = async (hackathonId, roundId, options = {}) => {
   const round = await ReviewRound.findById(roundId);
   if (!round || round.hackathon.toString() !== hackathonId.toString()) {
     throw fail("Review round not found for this hackathon", 404);
+  }
+
+  if (options?.actorUser) {
+    const actor = options.actorUser;
+    const role = String(actor.role || "").toLowerCase();
+    if (role !== "admin") {
+      const hackathon = await Hackathon.findById(hackathonId).select("organizer").lean();
+      if (!hackathon || role !== "organizer" || String(hackathon.organizer) !== String(actor._id)) {
+        throw fail("Not authorized: only the hackathon organizer can view round aggregates.", 403);
+      }
+    }
   }
 
   const roundNum = Number(round.roundNumber || 2);

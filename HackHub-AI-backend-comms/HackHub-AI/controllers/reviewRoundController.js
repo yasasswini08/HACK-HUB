@@ -443,7 +443,7 @@ const updateRoundSubmissionStatus = async (req, res) => {
 const startRound = async (req, res) => {
   try {
     const { hackathonId, roundId } = req.params;
-    const round = await roundEngineService.startRound(hackathonId, roundId, req.user._id);
+    const round = await roundEngineService.startRound(hackathonId, roundId, req.user);
     const timer = roundEngineService.computeRoundTimer(round);
     res.status(200).json({
       success: true,
@@ -459,7 +459,7 @@ const startRound = async (req, res) => {
 const pauseRound = async (req, res) => {
   try {
     const { hackathonId, roundId } = req.params;
-    const round = await roundEngineService.pauseRound(hackathonId, roundId, req.user._id);
+    const round = await roundEngineService.pauseRound(hackathonId, roundId, req.user);
     const timer = roundEngineService.computeRoundTimer(round);
     res.status(200).json({
       success: true,
@@ -475,7 +475,7 @@ const pauseRound = async (req, res) => {
 const resumeRound = async (req, res) => {
   try {
     const { hackathonId, roundId } = req.params;
-    const round = await roundEngineService.resumeRound(hackathonId, roundId, req.user._id);
+    const round = await roundEngineService.resumeRound(hackathonId, roundId, req.user);
     const timer = roundEngineService.computeRoundTimer(round);
     res.status(200).json({
       success: true,
@@ -491,7 +491,7 @@ const resumeRound = async (req, res) => {
 const stopRound = async (req, res) => {
   try {
     const { hackathonId, roundId } = req.params;
-    const round = await roundEngineService.stopRound(hackathonId, roundId, req.user._id);
+    const round = await roundEngineService.stopRound(hackathonId, roundId, req.user);
     const timer = roundEngineService.computeRoundTimer(round);
     res.status(200).json({
       success: true,
@@ -507,6 +507,28 @@ const stopRound = async (req, res) => {
 const getRoundTimer = async (req, res) => {
   try {
     const { hackathonId, roundId } = req.params;
+    const hackathon = await Hackathon.findById(hackathonId).select("organizer assignedJudges").lean();
+    if (!hackathon) {
+      return res.status(404).json({ success: false, message: "Hackathon not found" });
+    }
+    const uid = String(req.user._id);
+    const isOwner = hackathon.organizer && String(hackathon.organizer) === uid;
+    const isAssignedJudge = (hackathon.assignedJudges || []).some((j) => String(j) === uid);
+    if (req.user.role !== "admin" && !isOwner && !isAssignedJudge) {
+      if (req.user.role === "student") {
+        const Registration = require("../models/Registration");
+        const Team = require("../models/Team");
+        const [reg, team] = await Promise.all([
+          Registration.findOne({ hackathon: hackathonId, student: uid }).select("_id").lean(),
+          Team.findOne({ hackathon: hackathonId, $or: [{ leader: uid }, { members: uid }] }).select("_id").lean(),
+        ]);
+        if (!reg && !team) {
+          return res.status(403).json({ success: false, message: "Not authorized to access this hackathon timer." });
+        }
+      } else {
+        return res.status(403).json({ success: false, message: "Not authorized to access this hackathon timer." });
+      }
+    }
     const round = await ReviewRound.findOne({ _id: roundId, hackathon: hackathonId });
     if (!round) {
       return res.status(404).json({ success: false, message: "Round not found" });
@@ -541,7 +563,7 @@ const autoAssignJudges = async (req, res) => {
 const getRoundAllocations = async (req, res) => {
   try {
     const { hackathonId, roundId } = req.params;
-    const allocations = await judgeAssignmentService.getRoundAllocations(hackathonId, roundId);
+    const allocations = await judgeAssignmentService.getRoundAllocations(hackathonId, roundId, req.user);
     res.status(200).json({ success: true, allocations });
   } catch (error) {
     res.status(error.statusCode || 500).json({ success: false, message: error.message });
@@ -566,7 +588,8 @@ const getJudgeCalibration = async (req, res) => {
     const reports = await judgeAssignmentService.detectJudgeCalibrationVariance(
       hackathonId,
       roundId,
-      varianceThreshold ? Number(varianceThreshold) : 15
+      varianceThreshold ? Number(varianceThreshold) : 15,
+      req.user
     );
     res.status(200).json({ success: true, calibrationReports: reports });
   } catch (error) {
@@ -581,7 +604,7 @@ const getJudgeCalibration = async (req, res) => {
 const getRoundRankings = async (req, res) => {
   try {
     const { hackathonId, roundId } = req.params;
-    const rankings = await rankingAdvancementService.computeRoundRankings(hackathonId, roundId);
+    const rankings = await rankingAdvancementService.computeRoundRankings(hackathonId, roundId, req.user);
     res.status(200).json({ success: true, rankings });
   } catch (error) {
     res.status(error.statusCode || 500).json({ success: false, message: error.message });
@@ -591,6 +614,13 @@ const getRoundRankings = async (req, res) => {
 const explainWhyNotFinalist = async (req, res) => {
   try {
     const { hackathonId, roundId } = req.params;
+    const hackathon = await Hackathon.findById(hackathonId).select("organizer").lean();
+    if (!hackathon) {
+      return res.status(404).json({ success: false, message: "Hackathon not found" });
+    }
+    if (req.user.role !== "admin" && String(hackathon.organizer) !== String(req.user._id)) {
+      return res.status(403).json({ success: false, message: "Not authorized: only the hackathon organizer can access this resource." });
+    }
     const { teamId, candidate, finalists, cutoffScore } = req.body;
     const explanation = await pythonAiClient.explainWhyNotFinalist({
       teamId,
@@ -760,12 +790,18 @@ const analyzeProblemCriteria = async (req, res) => {
     const { hackathonId, roundId } = req.params;
     const { problemStatement, title, domain, hackathonType } = req.body;
 
+    const hackathon = await Hackathon.findById(hackathonId);
+    if (!hackathon) {
+      return res.status(404).json({ success: false, message: "Hackathon not found" });
+    }
+    if (req.user.role !== "admin" && String(hackathon.organizer) !== String(req.user._id)) {
+      return res.status(403).json({ success: false, message: "Not authorized: only the hackathon organizer can analyze criteria." });
+    }
+
     const round = await ReviewRound.findOne({ _id: roundId, hackathon: hackathonId });
     if (!round) {
       return res.status(404).json({ success: false, message: "Review round not found" });
     }
-
-    const hackathon = await Hackathon.findById(hackathonId);
 
     const analysis = await pythonAiClient.analyzeProblemStatement({
       title: title || round.title,
@@ -793,6 +829,14 @@ const approveRoundCriteria = async (req, res) => {
   try {
     const { hackathonId, roundId } = req.params;
     const { criteria, problemStatement, problemRequirements } = req.body;
+
+    const hackathon = await Hackathon.findById(hackathonId).select("organizer").lean();
+    if (!hackathon) {
+      return res.status(404).json({ success: false, message: "Hackathon not found" });
+    }
+    if (req.user.role !== "admin" && String(hackathon.organizer) !== String(req.user._id)) {
+      return res.status(403).json({ success: false, message: "Not authorized: only the hackathon organizer can approve round criteria." });
+    }
 
     const round = await ReviewRound.findOne({ _id: roundId, hackathon: hackathonId });
     if (!round) {

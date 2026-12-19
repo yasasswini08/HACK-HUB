@@ -37,17 +37,18 @@ const {
   handleGithubGetCallback,
 } = require("../controllers/githubChangeRequestController");
 const { protect } = require("../middleware/authMiddleware");
+const { authRateLimit } = require("../middleware/rateLimitMiddleware");
 
 // GitHub OAuth Endpoints
-router.get("/github/url", getGithubAuthUrl);
-router.get("/github/callback", handleGithubGetCallback);
-router.post("/github/callback", handleGithubCallback);
+router.get("/github/url", authRateLimit, getGithubAuthUrl);
+router.get("/github/callback", authRateLimit, handleGithubGetCallback);
+router.post("/github/callback", authRateLimit, handleGithubCallback);
 
 // POST /api/auth/register — Public (students only, requires verified GitHub ticket)
-router.post("/register", register);
+router.post("/register", authRateLimit, register);
 
 // POST /api/auth/login — Public
-router.post("/login", login);
+router.post("/login", authRateLimit, login);
 
 // GET /api/auth/me — Private (requires JWT)
 router.get("/me", protect, getMe);
@@ -66,14 +67,14 @@ router.get("/verify-account/:token", validateActivationToken);
 router.get("/verify-account", validateActivationToken);
 
 // POST /api/auth/activate/:token (and aliases / query param formats) — Public (set password + activate)
-router.post("/activate/:token", activateAccount);
-router.post("/activate", activateAccount);
-router.post("/judge/activate/:token", activateAccount);
-router.post("/judge/activate", activateAccount);
-router.post("/verify/:token", activateAccount);
-router.post("/verify", activateAccount);
-router.post("/verify-account/:token", activateAccount);
-router.post("/verify-account", activateAccount);
+router.post("/activate/:token", authRateLimit, activateAccount);
+router.post("/activate", authRateLimit, activateAccount);
+router.post("/judge/activate/:token", authRateLimit, activateAccount);
+router.post("/judge/activate", authRateLimit, activateAccount);
+router.post("/verify/:token", authRateLimit, activateAccount);
+router.post("/verify", authRateLimit, activateAccount);
+router.post("/verify-account/:token", authRateLimit, activateAccount);
+router.post("/verify-account", authRateLimit, activateAccount);
 
 
 // Export the router so server.js can use it
