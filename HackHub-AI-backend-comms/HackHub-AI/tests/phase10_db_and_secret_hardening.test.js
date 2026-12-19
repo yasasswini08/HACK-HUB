@@ -8,6 +8,7 @@ const { execFileSync } = require("child_process");
 const mongoose = require("mongoose");
 
 const connectDB = require("../config/db");
+const { assertSafeStagingConfig } = require("../config/env");
 const { resolveDbConfig, extractDbNameFromUri } = connectDB;
 const {
   resolveSafeTestDbConfig,
@@ -80,6 +81,133 @@ async function main() {
       MONGODB_URI: "mongodb://127.0.0.1:27017/hackhub_dev",
     });
     assert.strictEqual(devCfg.dbName, "hackhub_dev");
+  });
+
+  await runTest("2b. resolveDbConfig allows production 'test' only with explicit dual opt-in and always blocks staging", () => {
+    // Missing MONGODB_DB_NAME=test (URI path alone is insufficient)
+    assert.throws(
+      () =>
+        resolveDbConfig({
+          NODE_ENV: "production",
+          MONGODB_URI: "mongodb+srv://u:p@c.example.net/test",
+          ALLOW_PRODUCTION_TEST_DB_NAME: "true",
+        }),
+      /Startup aborted \(production\): refusing to connect.*test/i
+    );
+    // Missing or false ALLOW_PRODUCTION_TEST_DB_NAME
+    assert.throws(
+      () =>
+        resolveDbConfig({
+          NODE_ENV: "production",
+          MONGODB_URI: "mongodb+srv://u:p@c.example.net/",
+          MONGODB_DB_NAME: "test",
+          ALLOW_PRODUCTION_TEST_DB_NAME: "false",
+        }),
+      /Startup aborted \(production\): refusing to connect.*test/i
+    );
+    // Case-mismatched MONGODB_DB_NAME=TEST must stay blocked
+    assert.throws(
+      () =>
+        resolveDbConfig({
+          NODE_ENV: "production",
+          MONGODB_URI: "mongodb+srv://u:p@c.example.net/",
+          MONGODB_DB_NAME: "TEST",
+          ALLOW_PRODUCTION_TEST_DB_NAME: "true",
+        }),
+      /Startup aborted \(production\): refusing to connect.*test/i
+    );
+    // Opt-in flag must not bypass empty, conflicting, or reserved DB checks
+    assert.throws(
+      () =>
+        resolveDbConfig({
+          NODE_ENV: "production",
+          MONGODB_URI: "mongodb+srv://u:p@c.example.net/",
+          ALLOW_PRODUCTION_TEST_DB_NAME: "true",
+        }),
+      /explicit MongoDB database name is required/i
+    );
+    assert.throws(
+      () =>
+        resolveDbConfig({
+          NODE_ENV: "production",
+          MONGODB_URI: "mongodb+srv://u:p@c.example.net/other_db",
+          MONGODB_DB_NAME: "test",
+          ALLOW_PRODUCTION_TEST_DB_NAME: "true",
+        }),
+      /Conflicting MongoDB database configuration/i
+    );
+    for (const reserved of ["admin", "local", "config"]) {
+      assert.throws(
+        () =>
+          resolveDbConfig({
+            NODE_ENV: "production",
+            MONGODB_URI: "mongodb+srv://u:p@c.example.net/",
+            MONGODB_DB_NAME: reserved,
+            ALLOW_PRODUCTION_TEST_DB_NAME: "true",
+          }),
+        /reserved MongoDB system database/i
+      );
+    }
+    // Explicit dual opt-in succeeds in production (with or without matching /test URI path)
+    const allowedNoPath = resolveDbConfig({
+      NODE_ENV: "production",
+      MONGODB_URI: "mongodb+srv://u:p@c.example.net/?retryWrites=true",
+      MONGODB_DB_NAME: "test",
+      ALLOW_PRODUCTION_TEST_DB_NAME: "true",
+    });
+    assert.strictEqual(allowedNoPath.dbName, "test");
+    assert.strictEqual(allowedNoPath.nodeEnv, "production");
+
+    const allowedWithPath = resolveDbConfig({
+      NODE_ENV: "production",
+      MONGODB_URI: "mongodb+srv://u:p@c.example.net/test?retryWrites=true",
+      MONGODB_DB_NAME: "test",
+      ALLOW_PRODUCTION_TEST_DB_NAME: "true",
+    });
+    assert.strictEqual(allowedWithPath.dbName, "test");
+    assert.strictEqual(allowedWithPath.nodeEnv, "production");
+
+    // Staging MUST always reject 'test' even when both opt-in env vars are set
+    assert.throws(
+      () =>
+        resolveDbConfig({
+          NODE_ENV: "staging",
+          MONGODB_URI: "mongodb+srv://u:p@c.example.net/",
+          MONGODB_DB_NAME: "test",
+          ALLOW_PRODUCTION_TEST_DB_NAME: "true",
+        }),
+      /Startup aborted \(staging\): refusing to connect.*test/i
+    );
+    assert.throws(
+      () =>
+        resolveDbConfig({
+          NODE_ENV: "staging",
+          MONGODB_URI: "mongodb+srv://u:p@c.example.net/test",
+          MONGODB_DB_NAME: "test",
+          ALLOW_PRODUCTION_TEST_DB_NAME: "true",
+        }),
+      /Startup aborted \(staging\): refusing to connect.*test/i
+    );
+    assert.throws(
+      () =>
+        assertSafeStagingConfig({
+          NODE_ENV: "staging",
+          MONGODB_DB_NAME: "test",
+          ALLOW_PRODUCTION_TEST_DB_NAME: "true",
+        }),
+      /Refusing to run staging against database "test"/i
+    );
+    // NODE_ENV=test MUST still reject 'test' even when both opt-in env vars are set
+    assert.throws(
+      () =>
+        resolveDbConfig({
+          NODE_ENV: "test",
+          MONGODB_URI: "mongodb+srv://u:p@c.example.net/",
+          MONGODB_DB_NAME: "test",
+          ALLOW_PRODUCTION_TEST_DB_NAME: "true",
+        }),
+      /Refusing to run in NODE_ENV="test"/i
+    );
   });
 
   await runTest("3. connectDB deduplicates concurrent init calls and masks credentials on failure", async () => {

@@ -71,7 +71,12 @@ function resolveDbConfig(env = process.env) {
     throw new Error(`Refusing to connect to reserved MongoDB system database "${dbName}".`);
   }
 
-  if (isHardenedEnv({ NODE_ENV: nodeEnv }) && dbName.toLowerCase() === "test") {
+  const allowProductionTestDb =
+    nodeEnv === "production" &&
+    explicitEnvDb === "test" &&
+    String(env.ALLOW_PRODUCTION_TEST_DB_NAME || "").trim().toLowerCase() === "true";
+
+  if (isHardenedEnv({ NODE_ENV: nodeEnv }) && dbName.toLowerCase() === "test" && !allowProductionTestDb) {
     throw new Error(
       `Startup aborted (${nodeEnv}): refusing to connect to implicit/default MongoDB database "test".`
     );
