@@ -62,8 +62,12 @@ const computeRegistrationStatus = (hackathon, now = new Date()) => {
 const syncRegistrationStatus = async (hackathon, now = new Date()) => {
   const computed = computeRegistrationStatus(hackathon, now);
   if (hackathon.registrationStatus !== computed) {
+    const Hackathon = require("../models/Hackathon");
+    await Hackathon.updateOne(
+      { _id: hackathon._id },
+      { $set: { registrationStatus: computed } }
+    );
     hackathon.registrationStatus = computed;
-    await hackathon.save();
   }
   return hackathon;
 };

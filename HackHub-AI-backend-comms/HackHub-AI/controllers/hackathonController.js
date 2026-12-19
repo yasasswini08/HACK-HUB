@@ -234,8 +234,27 @@ const getAllHackathons = async (req, res, next) => {
     // Part D/G — server-authoritative, not client-clock-driven).
     // syncRegistrationStatus() is a no-op write when nothing
     // changed, so this is cheap in the common case.
-    await Promise.all(hackathons.map((h) => syncRegistrationStatus(h)));
-    await Promise.all(hackathons.map((h) => lifecycleService.autoSyncLifecycleStage(h)));
+    const regSyncResults = await Promise.allSettled(
+      hackathons.map((h) => syncRegistrationStatus(h))
+    );
+    regSyncResults.forEach((result, idx) => {
+      if (result.status === "rejected") {
+        console.warn(
+          `[getAllHackathons] Failed to sync registrationStatus for hackathon ${hackathons[idx]?._id}: ${result.reason?.message || result.reason}`
+        );
+      }
+    });
+
+    const lifecycleSyncResults = await Promise.allSettled(
+      hackathons.map((h) => lifecycleService.autoSyncLifecycleStage(h))
+    );
+    lifecycleSyncResults.forEach((result, idx) => {
+      if (result.status === "rejected") {
+        console.warn(
+          `[getAllHackathons] Failed to sync lifecycleStage for hackathon ${hackathons[idx]?._id}: ${result.reason?.message || result.reason}`
+        );
+      }
+    });
 
     res.status(200).json({
       success: true,
@@ -441,9 +460,25 @@ const updateHackathon = async (req, res, next) => {
           message: "At least one presentation file type (PPT, PPTX, or PDF) must be allowed.",
         });
       }
+      const hasExplicitMaxFileSize =
+        cfg.maxFileSizeMb !== undefined &&
+        cfg.maxFileSizeMb !== null &&
+        cfg.maxFileSizeMb !== "";
+      const parsedMaxFileSizeMb = hasExplicitMaxFileSize
+        ? Number(cfg.maxFileSizeMb)
+        : Math.min(20, Math.max(1, Number(hackathon.submissionConfig?.maxFileSizeMb || 20)));
+      if (
+        hasExplicitMaxFileSize &&
+        (!Number.isFinite(parsedMaxFileSizeMb) || parsedMaxFileSizeMb < 1 || parsedMaxFileSizeMb > 20)
+      ) {
+        return res.status(400).json({
+          success: false,
+          message: "Maximum presentation file size must be between 1 and 20 MB.",
+        });
+      }
       req.body.submissionConfig = {
         maxTitleLength: Math.min(300, Math.max(20, Number(cfg.maxTitleLength || hackathon.submissionConfig?.maxTitleLength || 120))),
-        maxFileSizeMb: Math.min(20, Math.max(1, Number(cfg.maxFileSizeMb || hackathon.submissionConfig?.maxFileSizeMb || 20))),
+        maxFileSizeMb: parsedMaxFileSizeMb,
         allowedFileTypes: [...new Set(validTypes.map((t) => String(t).toLowerCase()))],
         maxSupportingFiles: Math.min(20, Math.max(1, Number(cfg.maxSupportingFiles || hackathon.submissionConfig?.maxSupportingFiles || 5))),
         maxSupportingFileSizeMb: Math.min(50, Math.max(1, Number(cfg.maxSupportingFileSizeMb || hackathon.submissionConfig?.maxSupportingFileSizeMb || 15))),
@@ -670,10 +705,15 @@ const updateRegistrationStatus = async (req, res, next) => {
       });
     }
 
-    hackathon.registrationOverride = registrationStatus === "closed" ? "closed_early" : "none";
+    const nextOverride = registrationStatus === "closed" ? "closed_early" : "none";
+    hackathon.registrationOverride = nextOverride;
+    const regUpdate = { registrationOverride: nextOverride };
     if (registrationStatus === "closed" && hackathon.registrationDeadline && new Date() < new Date(hackathon.registrationDeadline)) {
-      hackathon.registrationDeadline = new Date();
+      const closedAt = new Date();
+      hackathon.registrationDeadline = closedAt;
+      regUpdate.registrationDeadline = closedAt;
     }
+    await Hackathon.updateOne({ _id: hackathon._id }, { $set: regUpdate });
     await syncRegistrationStatus(hackathon);
 
     res.status(200).json({

@@ -538,6 +538,7 @@ async function runAll() {
         savedBody = update;
         return makeQuery({ _id: hackId, organizer: orgId, ...update, save: async () => ({}) });
       }],
+      [Hackathon, "updateOne", async () => ({ acknowledged: true, modifiedCount: 1 })],
       [LifecycleEvent, "create", async () => ({})],
       [lifecycleService, "autoSyncLifecycleStage", async () => ({})],
       [ReviewRound, "find", () => makeQuery([])],

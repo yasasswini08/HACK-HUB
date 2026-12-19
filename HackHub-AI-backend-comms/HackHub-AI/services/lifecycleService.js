@@ -209,18 +209,23 @@ const autoSyncLifecycleStage = async (hackathon, now = new Date()) => {
 
   if (nextStage !== hackathon.lifecycleStage) {
     const previousStage = hackathon.lifecycleStage;
+    const updateResult = await Hackathon.updateOne(
+      { _id: hackathon._id, lifecycleStage: previousStage },
+      { $set: { lifecycleStage: nextStage, lifecycleStageEnteredAt: now } }
+    );
     hackathon.lifecycleStage = nextStage;
     hackathon.lifecycleStageEnteredAt = now;
-    await hackathon.save();
 
-    await LifecycleEvent.create({
-      hackathon: hackathon._id,
-      actor: hackathon.organizer,
-      eventType: "stage_transition",
-      previousStage,
-      newStage: nextStage,
-      reason: "Automatic — driven by the configured registration schedule",
-    });
+    if (updateResult?.modifiedCount !== 0) {
+      await LifecycleEvent.create({
+        hackathon: hackathon._id,
+        actor: hackathon.organizer,
+        eventType: "stage_transition",
+        previousStage,
+        newStage: nextStage,
+        reason: "Automatic — driven by the configured registration schedule",
+      });
+    }
   }
 
   return hackathon;

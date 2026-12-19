@@ -659,7 +659,7 @@ const hackathonSchema = new mongoose.Schema(
     // ------------------------------------------
     submissionConfig: {
       maxTitleLength: { type: Number, default: 120, min: 20, max: 300 },
-      maxFileSizeMb: { type: Number, default: 20, min: 1, max: 20 },
+      maxFileSizeMb: { type: Number, default: 20, min: 1, max: 100 },
       allowedFileTypes: {
         type: [String],
         default: ["ppt", "pptx", "pdf"],

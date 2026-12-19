@@ -312,6 +312,7 @@ async function runAll() {
         save: async () => {},
       })],
       [Registration, "findOne", () => makeQuery({ _id: oid(), student: studentId, hackathon: hackId, status: "pending", teamFormationMode: "solo", save: async () => { regSaved = true; } })],
+      [Hackathon, "updateOne", () => Promise.resolve({ acknowledged: true, modifiedCount: 1 })],
       [Hackathon, "findOneAndUpdate", () => Promise.resolve(null)],
     ]);
     try {
