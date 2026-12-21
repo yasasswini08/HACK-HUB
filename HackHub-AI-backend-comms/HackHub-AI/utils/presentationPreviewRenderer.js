@@ -26,6 +26,20 @@ const MAX_PREVIEW_SLIDES = 80;
 const EMU_PER_INCH = 914400;
 const PX_PER_INCH = 96;
 
+function resolvePreviewMaxEntries() {
+  const parsed = Number(process.env.MAX_PPTX_ZIP_ENTRIES);
+  return Number.isFinite(parsed) && parsed >= 50 && parsed <= 50000 ? Math.floor(parsed) : 5000;
+}
+
+function isUnsafePreviewEntryPath(rawName = "") {
+  if (!rawName || typeof rawName !== "string" || rawName.includes("\0")) return true;
+  if (rawName.includes("\\") || rawName.startsWith("/") || /^[A-Za-z]:/.test(rawName)) return true;
+  const parts = rawName.split("/");
+  if (parts.some((p) => p === ".." || p === ".")) return true;
+  const norm = path.posix.normalize(rawName).replace(/^\.?\//, "");
+  return !norm || norm.startsWith("..") || norm.startsWith("/");
+}
+
 const MIME_BY_IMAGE_EXT = {
   png: "image/png",
   jpg: "image/jpeg",
@@ -61,6 +75,7 @@ const DEFAULT_THEME_COLORS = {
 function parseZipEntries(buffer) {
   const entries = new Map();
   if (!Buffer.isBuffer(buffer) || buffer.length < 22) return entries;
+  const maxEntries = resolvePreviewMaxEntries();
 
   // Locate End of Central Directory (PK\x05\x06) scanning backwards from EOF
   const maxScan = Math.max(0, buffer.length - 65557);
@@ -78,6 +93,10 @@ function parseZipEntries(buffer) {
   }
 
   if (eocdOffset !== -1) {
+    const totalEntries = buffer.readUInt16LE(eocdOffset + 10);
+    if (totalEntries !== 0xffff && totalEntries > maxEntries) {
+      throw new Error(`Uploaded PPTX archive contains too many entries (${totalEntries} > ${maxEntries}).`);
+    }
     const cdSize = buffer.readUInt32LE(eocdOffset + 12);
     const cdOffset = buffer.readUInt32LE(eocdOffset + 16);
     const cdEnd = Math.min(buffer.length, cdOffset + cdSize);
@@ -92,16 +111,25 @@ function parseZipEntries(buffer) {
       ) {
         break;
       }
+      const flags = buffer.readUInt16LE(pos + 8);
       const method = buffer.readUInt16LE(pos + 10);
       const compSize = buffer.readUInt32LE(pos + 20);
       const uncompSize = buffer.readUInt32LE(pos + 24);
       const nameLen = buffer.readUInt16LE(pos + 28);
       const extraLen = buffer.readUInt16LE(pos + 30);
       const commentLen = buffer.readUInt16LE(pos + 32);
+      const externalAttr = buffer.readUInt32LE(pos + 38);
       const localHeaderOffset = buffer.readUInt32LE(pos + 42);
 
       const fileName = buffer.subarray(pos + 46, pos + 46 + nameLen).toString("utf8");
       pos += 46 + nameLen + extraLen + commentLen;
+
+      if ((flags & 0x01) !== 0) {
+        throw new Error("Uploaded PPTX archive contains encrypted entries.");
+      }
+      if (isUnsafePreviewEntryPath(fileName) || (((externalAttr >>> 16) & 0o170000) === 0o120000)) {
+        throw new Error(`Uploaded PPTX archive rejected due to unsafe entry path '${fileName}'.`);
+      }
 
       if (localHeaderOffset + 30 > buffer.length) continue;
       if (
@@ -126,6 +154,9 @@ function parseZipEntries(buffer) {
         dataStart,
         dataEnd,
       });
+      if (entries.size > maxEntries) {
+        throw new Error(`Uploaded PPTX archive contains too many entries (${entries.size} > ${maxEntries}).`);
+      }
     }
   }
 
@@ -144,6 +175,12 @@ function parseZipEntries(buffer) {
       const dataStart = idx + 30 + nameLen + extraLen;
       if (dataStart > buffer.length) break;
       const fileName = buffer.subarray(idx + 30, idx + 30 + nameLen).toString("utf8");
+      if ((flags & 0x01) !== 0) {
+        throw new Error("Uploaded PPTX archive contains encrypted entries.");
+      }
+      if (isUnsafePreviewEntryPath(fileName)) {
+        throw new Error(`Uploaded PPTX archive rejected due to unsafe entry path '${fileName}'.`);
+      }
 
       if ((flags & 0x08) !== 0 && compSize === 0) {
         const nextSig = buffer.indexOf(Buffer.from([0x50, 0x4b]), dataStart);
@@ -159,6 +196,9 @@ function parseZipEntries(buffer) {
         dataStart,
         dataEnd,
       });
+      if (entries.size > maxEntries) {
+        throw new Error(`Uploaded PPTX archive contains too many entries (${entries.size} > ${maxEntries}).`);
+      }
       pos = Math.max(idx + 4, dataEnd);
     }
   }

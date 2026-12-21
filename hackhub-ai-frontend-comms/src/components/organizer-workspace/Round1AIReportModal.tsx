@@ -190,10 +190,12 @@ export function Round1AIReportModal({
               <div className="rounded-xl border-2 border-[var(--hackhub-ink)] bg-white px-3 py-1.5 text-right shadow-xs">
                 <p className="text-[10px] font-bold uppercase text-slate-500">Rubric Score</p>
                 <p className="text-base font-extrabold text-[#1F2937]">
-                  {row.overallScore !== null && row.evaluationStatus === "completed"
+                  {row.overallScore !== null && ["completed", "partial"].includes(row.evaluationStatus)
                     ? `${row.overallScore}/100`
+                    : row.evaluationStatus === "failed"
+                    ? "Not Assessed"
                     : "—"}
-                  {row.confidence !== null && row.evaluationStatus === "completed" && (
+                  {row.confidence !== null && ["completed", "partial"].includes(row.evaluationStatus) && (
                     <span className="ml-1.5 text-xs font-semibold text-slate-500">
                       ({Math.round(row.confidence * 100)}% conf)
                     </span>
@@ -243,15 +245,34 @@ export function Round1AIReportModal({
                 <ShieldAlert className="h-4 w-4 text-amber-700 shrink-0" />
                 <span className="font-extrabold text-amber-950">
                   {row.evaluationStatus === "failed"
-                    ? "Technical Processing Failure — Not Penalized as Weak Proposal"
+                    ? "Technical Processing Failure — Not Assessed (No Score Issued)"
                     : "Evaluation Exceptions Flagged for Organizer Review"}
                 </span>
+                {row.failureCode && (
+                  <Badge tone="danger">{row.failureCode.replace(/_/g, " ")}</Badge>
+                )}
+                {row.evaluationStatus === "failed" && typeof row.recoverable === "boolean" && (
+                  <Badge tone={row.recoverable ? "warning" : "muted"}>
+                    {row.recoverable ? "Recoverable on Retry" : "Student Re-upload Required"}
+                  </Badge>
+                )}
                 {row.exceptionFlags.map((flag) => (
                   <Badge key={flag} tone="danger">
                     {flag.replace(/_/g, " ")}
                   </Badge>
                 ))}
               </div>
+              {row.archiveStats && typeof row.archiveStats.entryCount === "number" && (
+                <p className="text-[11px] font-mono text-amber-900">
+                  Archive stats: {row.archiveStats.entryCount} entries
+                  {typeof row.archiveStats.maxEntriesConfigured === "number"
+                    ? ` (limit: ${row.archiveStats.maxEntriesConfigured})`
+                    : ""}
+                  {typeof row.archiveStats.uncompressedBytes === "number" && row.archiveStats.uncompressedBytes > 0
+                    ? ` · ${(row.archiveStats.uncompressedBytes / (1024 * 1024)).toFixed(2)} MB decompressed`
+                    : ""}
+                </p>
+              )}
               {row.failureReason && <p className="text-amber-900">{row.failureReason}</p>}
               {row.howToFix && <p className="text-[11px] font-semibold text-amber-800">{row.howToFix}</p>}
             </div>

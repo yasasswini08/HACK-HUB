@@ -37,11 +37,54 @@ function decodeXmlEntities(str = "") {
     .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => safeCodePoint(parseInt(hex, 16)));
 }
 
+function resolveBoundedIntEnv(name, fallback, minVal, maxVal) {
+  const raw = process.env[name];
+  if (raw === undefined || raw === null || String(raw).trim() === "") return fallback;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed)) return fallback;
+  return Math.max(minVal, Math.min(maxVal, Math.floor(parsed)));
+}
+
+function getPptxArchivePolicy() {
+  return {
+    maxEntries: resolveBoundedIntEnv("MAX_PPTX_ZIP_ENTRIES", 5000, 50, 50000),
+    maxSlides: resolveBoundedIntEnv("MAX_PPTX_SLIDES", 30, 1, 200),
+    maxEntryBytes: resolveBoundedIntEnv("MAX_PPTX_ENTRY_BYTES", 25 * 1024 * 1024, 1024 * 1024, 100 * 1024 * 1024),
+    maxTotalBytes: resolveBoundedIntEnv("MAX_PPTX_TOTAL_UNCOMPRESSED_BYTES", 100 * 1024 * 1024, 5 * 1024 * 1024, 250 * 1024 * 1024),
+    maxCompressionRatio: resolveBoundedIntEnv("MAX_PPTX_COMPRESSION_RATIO", 100, 10, 500),
+  };
+}
+
+function isUnsafeArchivePath(rawName = "") {
+  if (!rawName || typeof rawName !== "string" || rawName.includes("\0")) {
+    return { unsafe: true, normalized: "" };
+  }
+  if (rawName.includes("\\") || rawName.startsWith("/") || /^[A-Za-z]:/.test(rawName)) {
+    return { unsafe: true, normalized: "" };
+  }
+  const parts = rawName.split("/");
+  if (parts.some((p) => p === ".." || p === ".")) {
+    return { unsafe: true, normalized: "" };
+  }
+  const normalized = path.posix.normalize(rawName).replace(/^\.?\//, "");
+  if (!normalized || normalized.startsWith("..") || normalized.startsWith("/")) {
+    return { unsafe: true, normalized: "" };
+  }
+  return { unsafe: false, normalized };
+}
+
+function makeArchiveError(failureCode, message, recoverable = false) {
+  const err = new Error(message);
+  err.failureCode = failureCode;
+  err.recoverable = recoverable;
+  return err;
+}
+
 /**
  * Parse ZIP Central Directory (EOCD -> CD entries -> local header data offsets).
  * Accurately handles PowerPoint/Canva/Google Slides PPTX files that use
  * data descriptors (flags & 0x08, compSize === 0 in local headers), while
- * enforcing strict ZIP-bomb caps.
+ * enforcing strict ZIP-bomb, encryption, symlink, and traversal caps.
  */
 function parseZipCentralDirectory(buffer, maxEntries) {
   if (!buffer || buffer.length < 22) return null;
@@ -68,11 +111,15 @@ function parseZipCentralDirectory(buffer, maxEntries) {
     return null;
   }
   if (totalEntries > maxEntries) {
-    throw new Error(`ZIP archive exceeds maximum entry count (${maxEntries}; potential ZIP bomb).`);
+    throw makeArchiveError(
+      "archive_entry_limit_exceeded",
+      `Uploaded PPTX archive contains too many entries (${totalEntries} > ${maxEntries}).`
+    );
   }
   if (cdOffset + cdSize > buffer.length) return null;
 
   const cdEntries = [];
+  const seenNorm = new Set();
   let pos = cdOffset;
   for (let i = 0; i < totalEntries; i++) {
     if (pos + 46 > buffer.length) return null;
@@ -91,11 +138,44 @@ function parseZipCentralDirectory(buffer, maxEntries) {
     const nameLen = buffer.readUInt16LE(pos + 28);
     const extraLen = buffer.readUInt16LE(pos + 30);
     const commentLen = buffer.readUInt16LE(pos + 32);
+    const externalAttr = buffer.readUInt32LE(pos + 38);
     const localHeaderOffset = buffer.readUInt32LE(pos + 42);
     const nameStart = pos + 46;
     if (nameStart + nameLen > buffer.length) return null;
     const entryName = buffer.subarray(nameStart, nameStart + nameLen).toString("utf8");
-    cdEntries.push({ entryName, flags, method, compSize, uncompSize, localHeaderOffset });
+
+    if ((flags & 0x01) !== 0) {
+      throw makeArchiveError(
+        "encrypted_archive",
+        "Uploaded PPTX archive contains encrypted entries. Remove password protection and re-upload."
+      );
+    }
+    const { unsafe, normalized } = isUnsafeArchivePath(entryName);
+    if (unsafe) {
+      throw makeArchiveError(
+        "archive_path_traversal",
+        `Uploaded PPTX archive rejected due to unsafe entry path '${entryName}'.`
+      );
+    }
+    const unixMode = (externalAttr >>> 16) & 0o170000;
+    if (unixMode === 0o120000) {
+      throw makeArchiveError(
+        "archive_path_traversal",
+        `Uploaded PPTX archive rejected because entry '${entryName}' is a symlink.`
+      );
+    }
+    if (!entryName.endsWith("/")) {
+      const lowNorm = normalized.toLowerCase();
+      if (seenNorm.has(lowNorm)) {
+        throw makeArchiveError(
+          "corrupted_archive",
+          `Uploaded PPTX archive contains duplicate or colliding entry path '${entryName}'.`
+        );
+      }
+      seenNorm.add(lowNorm);
+    }
+
+    cdEntries.push({ entryName: normalized, flags, method, compSize, uncompSize, localHeaderOffset });
     pos = nameStart + nameLen + extraLen + commentLen;
   }
   return cdEntries;
@@ -106,41 +186,92 @@ function parseZipCentralDirectory(buffer, maxEntries) {
  * Prefers the Central Directory (handles data descriptors / PK bytes inside deflate streams),
  * falling back to local header scanning only when EOCD/CD is absent.
  */
-function readZipXmlEntries(buffer, nameFilter, onEntry) {
+function readZipXmlEntries(buffer, nameFilter, onEntry, statsOut = null) {
   const entries = [];
-  const MAX_ZIP_ENTRIES = 500;
-  const MAX_ENTRY_BYTES = 10 * 1024 * 1024;
-  const MAX_TOTAL_BYTES = 25 * 1024 * 1024;
-  const MAX_COMPRESSION_RATIO = 100;
+  const policy = getPptxArchivePolicy();
+  const MAX_ZIP_ENTRIES = policy.maxEntries;
+  const MAX_ENTRY_BYTES = policy.maxEntryBytes;
+  const MAX_TOTAL_BYTES = policy.maxTotalBytes;
+  const MAX_COMPRESSION_RATIO = policy.maxCompressionRatio;
   let totalUncompressed = 0;
 
+  if (statsOut) {
+    statsOut.entryCount = 0;
+    statsOut.compressedBytes = buffer.length;
+    statsOut.uncompressedBytes = 0;
+    statsOut.maxEntriesConfigured = MAX_ZIP_ENTRIES;
+  }
+
   const processEntry = (entryName, flags, method, compSize, uncompSize, dataStart, checkDeclared) => {
-    if (!nameFilter(entryName) || compSize <= 0) return;
+    if ((flags & 0x01) !== 0) {
+      throw makeArchiveError(
+        "encrypted_archive",
+        "Uploaded PPTX archive contains encrypted entries. Remove password protection and re-upload."
+      );
+    }
+    const { unsafe, normalized } = isUnsafeArchivePath(entryName);
+    if (unsafe) {
+      throw makeArchiveError(
+        "archive_path_traversal",
+        `Uploaded PPTX archive rejected due to unsafe entry path '${entryName}'.`
+      );
+    }
+    if (checkDeclared && uncompSize > MAX_ENTRY_BYTES) {
+      throw makeArchiveError(
+        "archive_entry_size_exceeded",
+        `ZIP entry '${normalized}' exceeds safe decompressed limit (${MAX_ENTRY_BYTES} bytes).`
+      );
+    }
+    if (totalUncompressed + (checkDeclared ? uncompSize : 0) > MAX_TOTAL_BYTES) {
+      throw makeArchiveError(
+        "archive_decompressed_size_exceeded",
+        `ZIP archive exceeds cumulative decompressed limit (${MAX_TOTAL_BYTES} bytes; potential ZIP bomb).`
+      );
+    }
+    if (!nameFilter(normalized) || compSize <= 0) {
+      if (checkDeclared && uncompSize > 0) {
+        totalUncompressed += uncompSize;
+        if (statsOut) statsOut.uncompressedBytes = totalUncompressed;
+      }
+      return;
+    }
     const dataEnd = Math.min(buffer.length, dataStart + compSize);
     const compressed = buffer.subarray(dataStart, dataEnd);
     if (compressed.length === 0) return;
 
     const remainingTotal = MAX_TOTAL_BYTES - totalUncompressed;
     if (remainingTotal <= 0) {
-      throw new Error("ZIP archive exceeds cumulative decompressed XML limit (25 MB; potential ZIP bomb).");
+      throw makeArchiveError(
+        "archive_decompressed_size_exceeded",
+        `ZIP archive exceeds cumulative decompressed limit (${MAX_TOTAL_BYTES} bytes; potential ZIP bomb).`
+      );
     }
     const entryCap = Math.min(MAX_ENTRY_BYTES, remainingTotal);
 
     if (checkDeclared && uncompSize > entryCap) {
-      throw new Error(`ZIP entry '${entryName}' exceeds safe decompressed limit (potential ZIP bomb).`);
+      throw makeArchiveError(
+        "archive_entry_size_exceeded",
+        `ZIP entry '${normalized}' exceeds safe decompressed limit (potential ZIP bomb).`
+      );
     }
     if (
       checkDeclared &&
       uncompSize > 256 * 1024 &&
       uncompSize / Math.max(1, compressed.length) > MAX_COMPRESSION_RATIO
     ) {
-      throw new Error(`ZIP entry '${entryName}' exceeds safe compression ratio (potential ZIP bomb).`);
+      throw makeArchiveError(
+        "archive_compression_ratio_exceeded",
+        `ZIP entry '${normalized}' exceeds safe compression ratio (potential ZIP bomb).`
+      );
     }
 
     let contentBuf = null;
     if (method === 0) {
       if (compressed.length > entryCap) {
-        throw new Error(`ZIP entry '${entryName}' exceeds safe decompressed limit (potential ZIP bomb).`);
+        throw makeArchiveError(
+          "archive_entry_size_exceeded",
+          `ZIP entry '${normalized}' exceeds safe decompressed limit (potential ZIP bomb).`
+        );
       }
       contentBuf = compressed;
     } else if (method === 8) {
@@ -152,7 +283,10 @@ function readZipXmlEntries(buffer, nameFilter, onEntry) {
           (infErr && infErr.code === "ERR_BUFFER_TOO_LARGE") ||
           /buffer length|output length|maxOutputLength|too large/i.test(msg)
         ) {
-          throw new Error(`ZIP entry '${entryName}' exceeds decompressed XML limit (potential ZIP bomb).`);
+          throw makeArchiveError(
+            "archive_entry_size_exceeded",
+            `ZIP entry '${normalized}' exceeds decompressed XML limit (potential ZIP bomb).`
+          );
         }
         contentBuf = null;
       }
@@ -163,30 +297,47 @@ function readZipXmlEntries(buffer, nameFilter, onEntry) {
         contentBuf.length > 256 * 1024 &&
         contentBuf.length / Math.max(1, compressed.length) > MAX_COMPRESSION_RATIO
       ) {
-        throw new Error(`ZIP entry '${entryName}' exceeds safe compression ratio (potential ZIP bomb).`);
+        throw makeArchiveError(
+          "archive_compression_ratio_exceeded",
+          `ZIP entry '${normalized}' exceeds safe compression ratio (potential ZIP bomb).`
+        );
       }
       if (totalUncompressed + contentBuf.length > MAX_TOTAL_BYTES) {
-        throw new Error("ZIP archive exceeds cumulative decompressed XML limit (25 MB; potential ZIP bomb).");
+        throw makeArchiveError(
+          "archive_decompressed_size_exceeded",
+          `ZIP archive exceeds cumulative decompressed limit (${MAX_TOTAL_BYTES} bytes; potential ZIP bomb).`
+        );
       }
       totalUncompressed += contentBuf.length;
+      if (statsOut) statsOut.uncompressedBytes = totalUncompressed;
       if (
-        totalUncompressed > 4 * 1024 * 1024 &&
-        totalUncompressed / Math.max(1, buffer.length) > MAX_COMPRESSION_RATIO
+        totalUncompressed > 10 * 1024 * 1024 &&
+        totalUncompressed / Math.max(1, buffer.length) > Math.max(MAX_COMPRESSION_RATIO, 120)
       ) {
-        throw new Error("ZIP archive exceeds cumulative compression ratio (potential ZIP bomb).");
+        throw makeArchiveError(
+          "archive_compression_ratio_exceeded",
+          "ZIP archive exceeds cumulative compression ratio (potential ZIP bomb)."
+        );
       }
       const xmlStr = contentBuf.toString("utf8");
       contentBuf = null;
+      if (/<!\s*(?:ENTITY|DOCTYPE)\b/i.test(xmlStr)) {
+        throw makeArchiveError(
+          "corrupted_archive",
+          `Uploaded PPTX XML member '${normalized}' contains disallowed DTD/ENTITY declarations.`
+        );
+      }
       if (typeof onEntry === "function") {
-        onEntry(entryName, xmlStr);
+        onEntry(normalized, xmlStr);
       } else {
-        entries.push({ name: entryName, xml: xmlStr });
+        entries.push({ name: normalized, xml: xmlStr });
       }
     }
   };
 
   const cdEntries = parseZipCentralDirectory(buffer, MAX_ZIP_ENTRIES);
   if (cdEntries) {
+    if (statsOut) statsOut.entryCount = cdEntries.length;
     for (const cd of cdEntries) {
       const lh = cd.localHeaderOffset;
       if (lh + 30 > buffer.length) continue;
@@ -210,13 +361,18 @@ function readZipXmlEntries(buffer, nameFilter, onEntry) {
   // Fallback: scan local file headers PK\x03\x04 when Central Directory is absent
   let entryCount = 0;
   let pos = 0;
+  const seenLocal = new Set();
   while (pos + 30 < buffer.length) {
     const idx = buffer.indexOf(Buffer.from([0x50, 0x4b, 0x03, 0x04]), pos);
     if (idx === -1 || idx + 30 > buffer.length) break;
 
     entryCount += 1;
+    if (statsOut) statsOut.entryCount = entryCount;
     if (entryCount > MAX_ZIP_ENTRIES) {
-      throw new Error(`ZIP archive exceeds maximum entry count (${MAX_ZIP_ENTRIES}; potential ZIP bomb).`);
+      throw makeArchiveError(
+        "archive_entry_limit_exceeded",
+        `Uploaded PPTX archive contains too many entries (${entryCount} > ${MAX_ZIP_ENTRIES}).`
+      );
     }
 
     const flags = buffer.readUInt16LE(idx + 6);
@@ -231,6 +387,23 @@ function readZipXmlEntries(buffer, nameFilter, onEntry) {
     if (dataStart > buffer.length) break;
 
     const entryName = buffer.subarray(nameStart, nameStart + nameLen).toString("utf8");
+    const { unsafe, normalized } = isUnsafeArchivePath(entryName);
+    if (unsafe) {
+      throw makeArchiveError(
+        "archive_path_traversal",
+        `Uploaded PPTX archive rejected due to unsafe entry path '${entryName}'.`
+      );
+    }
+    if (!entryName.endsWith("/")) {
+      const lowNorm = normalized.toLowerCase();
+      if (seenLocal.has(lowNorm)) {
+        throw makeArchiveError(
+          "corrupted_archive",
+          `Uploaded PPTX archive contains duplicate or colliding entry path '${entryName}'.`
+        );
+      }
+      seenLocal.add(lowNorm);
+    }
 
     if ((flags & 0x08) !== 0 && compSize === 0) {
       const ddSig = buffer.indexOf(Buffer.from([0x50, 0x4b, 0x07, 0x08]), dataStart);
@@ -243,7 +416,7 @@ function readZipXmlEntries(buffer, nameFilter, onEntry) {
     }
 
     const dataEnd = Math.min(buffer.length, dataStart + compSize);
-    processEntry(entryName, flags, method, compSize, uncompSize, dataStart, (flags & 0x08) === 0);
+    processEntry(normalized, flags, method, compSize, uncompSize, dataStart, (flags & 0x08) === 0);
     pos = Math.max(idx + 4, dataEnd);
   }
   return entries;
@@ -319,6 +492,7 @@ function extractPptxBuffer(buffer) {
     const slideChartTargets = new Map();
     const slideHyperlinks = new Map();
     const parsedSlideEntries = [];
+    const archiveStats = {};
 
     readZipXmlEntries(
       buffer,
@@ -437,10 +611,18 @@ function extractPptxBuffer(buffer) {
             chartCount,
           });
         }
-      }
+      },
+      archiveStats
     );
 
-    const slideEntries = sortNumberedEntries(parsedSlideEntries);
+    const policy = getPptxArchivePolicy();
+    const allSortedSlides = sortNumberedEntries(parsedSlideEntries);
+    const slideEntries = allSortedSlides.slice(0, policy.maxSlides);
+    if (allSortedSlides.length > policy.maxSlides) {
+      warnings.push(
+        `Presentation contains ${allSortedSlides.length} slides, exceeding the configured ${policy.maxSlides}-slide limit; only slides 1–${policy.maxSlides} were processed.`
+      );
+    }
     if (slideEntries.length === 0) {
       warnings.push("No slide XML entries could be parsed from this PPTX file. Original file preserved for manual review.");
     }
@@ -563,12 +745,17 @@ function extractPptxBuffer(buffer) {
       ocrRecommended: slidesNeedingOcr.length > 0,
       pagesRequiringOcr: slidesNeedingOcr,
       ocrAttempted: false,
+      failureCode: imageHeavyNoText ? "ocr_disabled" : "",
+      recoverable: imageHeavyNoText ? true : null,
+      archiveStats,
       warnings,
       errors,
       processedAt: new Date(),
     };
   } catch (err) {
     errors.push(`PPTX parsing error: ${err.message}`);
+    const failureCode = err?.failureCode || "corrupted_archive";
+    const recoverable = typeof err?.recoverable === "boolean" ? err.recoverable : false;
     return {
       status: "failed",
       pageCount: 0,
@@ -579,6 +766,9 @@ function extractPptxBuffer(buffer) {
       notesIncluded: false,
       ocrRequired: false,
       ocrAttempted: false,
+      failureCode,
+      recoverable,
+      archiveStats: {},
       warnings: ["Original PPTX preserved for human judge review despite extraction failure."],
       errors,
       processedAt: new Date(),

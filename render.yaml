@@ -60,6 +60,14 @@ services:
         value: "75000"
       - key: PYTHON_AI_MULTI_AGENT_TIMEOUT_MS
         value: "105000"
+      - key: MAX_PPTX_ZIP_ENTRIES
+        value: "5000"
+      - key: MAX_PPTX_SLIDES
+        value: "30"
+      - key: MAX_PPTX_ENTRY_BYTES
+        value: "26214400"
+      - key: MAX_PPTX_TOTAL_UNCOMPRESSED_BYTES
+        value: "104857600"
       - key: GITHUB_CALLBACK_URL
         value: https://hack-hub-0ort.onrender.com/api/auth/github/callback
       # Service-to-service discovery: bare hostname normalized to https:// by utils/serviceUrl.js
@@ -113,6 +121,14 @@ services:
         value: "2"
       - key: OCR_DATA_DISCLOSURE_ACCEPTED
         value: "true"
+      - key: MAX_PPTX_ZIP_ENTRIES
+        value: "5000"
+      - key: MAX_PPTX_SLIDES
+        value: "30"
+      - key: MAX_PPTX_ENTRY_BYTES
+        value: "26214400"
+      - key: MAX_PPTX_TOTAL_UNCOMPRESSED_BYTES
+        value: "104857600"
       - key: GEMINI_API_KEY
         sync: false
       - key: GROK_API_KEY

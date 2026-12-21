@@ -54,9 +54,12 @@ class Settings(BaseSettings):
     MAX_HEAVY_REQUEST_QUEUE_DEPTH: int = 4                  # Bound unread queued heavy connections before 503
     HEAVY_REQUEST_TIMEOUT_SECONDS: float = 30.0             # Wait timeout for heavy admission slot
     MAX_HEAVY_ACTIVE_MEMORY_BYTES: int = 128 * 1024 * 1024  # Active heavy working-set budget (~128 MB)
-    MAX_PPTX_ZIP_ENTRIES: int = 500
-    MAX_PPTX_ENTRY_BYTES: int = 25 * 1024 * 1024
-    MAX_PPTX_TOTAL_UNCOMPRESSED_BYTES: int = 100 * 1024 * 1024
+    MAX_PPTX_ZIP_ENTRIES: int = 5000                        # Supports complex PPTX (Canva/fonts/charts/images) while capping archive floods
+    MAX_PPTX_SLIDES: int = 30                               # Max slides extracted/evaluated per PPTX deck
+    MAX_PPTX_ENTRY_BYTES: int = 25 * 1024 * 1024            # Max uncompressed size per single archive member (25 MB)
+    MAX_PPTX_TOTAL_UNCOMPRESSED_BYTES: int = 100 * 1024 * 1024  # Max cumulative uncompressed PPTX archive size (100 MB)
+    MAX_PPTX_COMPRESSION_RATIO: float = 100.0               # Single-entry compression ratio bomb threshold (>512 KB)
+    MAX_PPTX_CUMULATIVE_COMPRESSION_RATIO: float = 120.0    # Cumulative archive compression ratio threshold (>10 MB)
     MAX_PDF_DECOMPRESSED_BYTES: int = 50 * 1024 * 1024
     
     # CORS Origins

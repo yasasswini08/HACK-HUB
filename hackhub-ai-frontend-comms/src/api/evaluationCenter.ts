@@ -210,6 +210,14 @@ export interface EvaluationCenterRow {
   aiReportId: string | null;
   evaluationStatus: string;
   failedCriterion?: string | null;
+  failureCode?: string | null;
+  recoverable?: boolean | null;
+  archiveStats?: {
+    entryCount?: number;
+    compressedBytes?: number;
+    uncompressedBytes?: number;
+    maxEntriesConfigured?: number;
+  } | null;
   overallScore: number | null;
   confidence: number | null;
   githubLink?: string;

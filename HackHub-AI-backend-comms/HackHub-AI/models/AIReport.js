@@ -386,6 +386,16 @@ const aiReportSchema = new mongoose.Schema(
       default: null,
     },
 
+    failureCode: {
+      type: String,
+      default: null,
+    },
+
+    recoverable: {
+      type: Boolean,
+      default: null,
+    },
+
     failureReason: {
       type: String,
       default: null,

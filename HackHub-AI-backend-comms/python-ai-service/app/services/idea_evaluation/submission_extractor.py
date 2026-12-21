@@ -11,6 +11,7 @@ Extraction failures are recorded explicitly and never auto-reject submissions.
 """
 import io
 import os
+import posixpath
 import re
 import zlib
 import zipfile
@@ -20,6 +21,8 @@ import hashlib
 import shutil
 from typing import Dict, List, Any, Optional, Tuple
 from dataclasses import dataclass, field
+
+from app.core.config import settings
 
 logger = logging.getLogger(__name__)
 
@@ -59,6 +62,9 @@ class ExtractionResult:
     # Extraction status
     success: bool = True
     extraction_status: str = "completed"  # "completed" | "partial" | "empty" | "corrupted" | "malformed" | "password_protected" | "unsupported" | "dependency_missing" | "failed"
+    failure_code: str = ""
+    recoverable: Optional[bool] = None
+    archive_stats: Dict[str, Any] = field(default_factory=dict)
     extraction_errors: List[str] = field(default_factory=list)
     extraction_warnings: List[str] = field(default_factory=list)
     # Content hash for reproducibility
@@ -107,14 +113,43 @@ class SubmissionExtractor:
     """
 
     # Maximum content limits to prevent abuse and OOM on RAM-constrained deployments
-    MAX_SLIDES = 50
+    MAX_SLIDES = 30
     MAX_TEXT_LENGTH = 50000  # chars
     MAX_FILE_BYTES = 20 * 1024 * 1024  # 20 MB decoded payload cap
-    MAX_ZIP_ENTRIES = 500
+    MAX_ZIP_ENTRIES = 5000
     MAX_ZIP_ENTRY_BYTES = 25 * 1024 * 1024
     MAX_ZIP_UNCOMPRESSED_BYTES = 100 * 1024 * 1024
+    MAX_ZIP_COMPRESSION_RATIO = 100.0
+    MAX_ZIP_CUMULATIVE_COMPRESSION_RATIO = 120.0
     MAX_PDF_DECOMPRESSED_BYTES = 50 * 1024 * 1024
     MAX_PPT_SCAN_BYTES = 5 * 1024 * 1024
+
+    def _effective_limit(self, attr_name: str, setting_name: str, fallback: Any) -> Any:
+        if attr_name in self.__dict__:
+            return self.__dict__[attr_name]
+        val = getattr(settings, setting_name, None)
+        if val is not None:
+            return val
+        return getattr(type(self), attr_name, fallback)
+
+    @staticmethod
+    def _is_unsafe_archive_path(raw_name: str) -> Tuple[bool, str]:
+        if not raw_name or "\x00" in raw_name:
+            return True, ""
+        # Reject backslashes or mixed-separator traversal
+        if "\\" in raw_name:
+            return True, ""
+        if raw_name.startswith("/"):
+            return True, ""
+        if re.match(r"^[A-Za-z]:", raw_name):
+            return True, ""
+        parts = raw_name.split("/")
+        if any(part in ("..", ".") for part in parts):
+            return True, ""
+        norm = posixpath.normpath(raw_name).lstrip("./")
+        if not norm or norm.startswith("..") or norm.startswith("/"):
+            return True, ""
+        return False, norm
     FAILED_PRE_STATUSES = frozenset({
         "failed",
         "corrupted",
@@ -185,6 +220,8 @@ class SubmissionExtractor:
             result.format_type = "unsupported"
             result.success = False
             result.extraction_status = "unsupported"
+            result.failure_code = "unsupported_presentation"
+            result.recoverable = False
             result.extraction_errors.append(
                 f"Unsupported presentation format ({bad_name}). Upload a valid .pptx, .ppt, or .pdf presentation."
             )
@@ -294,45 +331,108 @@ class SubmissionExtractor:
         data, _, _ = self._decode_bytes_checked(submission, raw_key, b64_key)
         return data
 
-    def _validate_pptx_zip(self, pptx_bytes: bytes) -> Optional[Tuple[str, str]]:
+    def _validate_pptx_zip(
+        self, pptx_bytes: bytes, stats_out: Optional[Dict[str, Any]] = None
+    ) -> Optional[Tuple[str, str, str, bool]]:
         """
-        Validate OOXML ZIP structure and enforce streaming decompression bomb limits.
-        Does NOT trust declared ZIP directory file_size/compress_size metadata alone.
-        Returns (error_status, error_message) on failure, or None when valid.
+        Validate OOXML ZIP structure, path safety, encryption flags, XML entity bombs,
+        and streaming decompression bomb limits without trusting declared ZIP header sizes alone.
+        Returns (extraction_status, failure_code, error_message, recoverable) on failure, or None when valid.
         """
+        max_zip_entries = max(1, int(self._effective_limit("MAX_ZIP_ENTRIES", "MAX_PPTX_ZIP_ENTRIES", 5000)))
+        max_entry_bytes = max(1024 * 1024, int(self._effective_limit("MAX_ZIP_ENTRY_BYTES", "MAX_PPTX_ENTRY_BYTES", 25 * 1024 * 1024)))
+        max_total_bytes = max(1024 * 1024, int(self._effective_limit("MAX_ZIP_UNCOMPRESSED_BYTES", "MAX_PPTX_TOTAL_UNCOMPRESSED_BYTES", 100 * 1024 * 1024)))
+        max_ratio = max(10.0, float(self._effective_limit("MAX_ZIP_COMPRESSION_RATIO", "MAX_PPTX_COMPRESSION_RATIO", 100.0)))
+        max_cum_ratio = max(max_ratio, float(self._effective_limit("MAX_ZIP_CUMULATIVE_COMPRESSION_RATIO", "MAX_PPTX_CUMULATIVE_COMPRESSION_RATIO", 120.0)))
+
         bio = io.BytesIO(pptx_bytes)
         archive_len = max(1, len(pptx_bytes))
+        if stats_out is not None:
+            stats_out.update({
+                "entryCount": 0,
+                "compressedBytes": len(pptx_bytes),
+                "uncompressedBytes": 0,
+                "maxEntriesConfigured": max_zip_entries,
+            })
         try:
             if not zipfile.is_zipfile(bio):
                 return (
                     "corrupted",
+                    "corrupted_archive",
                     "Uploaded PPTX file is corrupted (not a valid OOXML ZIP archive).",
+                    False,
                 )
             bio.seek(0)
             with zipfile.ZipFile(bio, "r") as zf:
                 infos = zf.infolist()
-                if len(infos) > self.MAX_ZIP_ENTRIES:
+                if stats_out is not None:
+                    stats_out["entryCount"] = len(infos)
+                if len(infos) > max_zip_entries:
                     return (
                         "malformed",
-                        f"Uploaded PPTX archive contains too many entries ({len(infos)} > {self.MAX_ZIP_ENTRIES}).",
+                        "archive_entry_limit_exceeded",
+                        f"Uploaded PPTX archive contains too many entries ({len(infos)} > {max_zip_entries}).",
+                        False,
                     )
                 names = set()
+                seen_norm_paths = set()
                 total_uncompressed = 0
                 for info in infos:
-                    names.add(info.filename)
+                    raw_name = info.filename or ""
+                    unsafe_path, norm_name = self._is_unsafe_archive_path(raw_name)
+                    if unsafe_path:
+                        return (
+                            "malformed",
+                            "archive_path_traversal",
+                            f"Uploaded PPTX archive rejected due to unsafe entry path '{raw_name}'.",
+                            False,
+                        )
+                    # Reject ZIP symlinks (POSIX mode bits S_IFLNK = 0o120000 in upper 16 bits of external_attr)
+                    if ((int(getattr(info, "external_attr", 0)) >> 16) & 0o170000) == 0o120000:
+                        return (
+                            "malformed",
+                            "archive_path_traversal",
+                            f"Uploaded PPTX archive rejected because entry '{raw_name}' is a symlink.",
+                            False,
+                        )
+                    if (int(getattr(info, "flag_bits", 0)) & 0x01) != 0:
+                        return (
+                            "password_protected",
+                            "encrypted_archive",
+                            "Uploaded PPTX archive contains encrypted entries. Remove password protection and re-upload.",
+                            False,
+                        )
+                    if not info.is_dir():
+                        norm_lower = norm_name.lower()
+                        if norm_lower in seen_norm_paths:
+                            return (
+                                "malformed",
+                                "corrupted_archive",
+                                f"Uploaded PPTX archive contains duplicate or colliding entry path '{raw_name}'.",
+                                False,
+                            )
+                        seen_norm_paths.add(norm_lower)
+                    names.add(norm_name)
+
                     fsize = int(info.file_size or 0)
                     csize = max(1, int(info.compress_size or 0))
-                    if fsize > self.MAX_ZIP_ENTRY_BYTES:
+                    if fsize > max_entry_bytes:
                         return (
                             "corrupted",
-                            f"Uploaded PPTX archive entry '{info.filename}' exceeds maximum uncompressed size ({self.MAX_ZIP_ENTRY_BYTES} bytes).",
+                            "archive_entry_size_exceeded",
+                            f"Uploaded PPTX archive entry '{info.filename}' exceeds maximum uncompressed size ({max_entry_bytes} bytes).",
+                            False,
                         )
-                    if fsize > 512 * 1024 and (fsize / csize) > 100.0:
+                    if fsize > 512 * 1024 and (fsize / csize) > max_ratio:
                         return (
                             "corrupted",
+                            "archive_compression_ratio_exceeded",
                             "Uploaded PPTX archive rejected due to excessive compression ratio (potential zip bomb).",
+                            False,
                         )
 
+                    is_xml_member = norm_name.lower().endswith((".xml", ".rels"))
+                    prev_tail = b""
                     # Stream-read actual uncompressed bytes to defeat forged ZIP headers & multi-entry split bombs
                     actual_entry_bytes = 0
                     with zf.open(info, "r") as member_stream:
@@ -343,49 +443,72 @@ class SubmissionExtractor:
                             chunk_len = len(chunk)
                             actual_entry_bytes += chunk_len
                             total_uncompressed += chunk_len
+                            if stats_out is not None:
+                                stats_out["uncompressedBytes"] = total_uncompressed
+
+                            if is_xml_member:
+                                window_low = (prev_tail + chunk).lower()
+                                if b"<!entity" in window_low or b"<!doctype" in window_low:
+                                    return (
+                                        "malformed",
+                                        "corrupted_archive",
+                                        f"Uploaded PPTX XML member '{norm_name}' contains disallowed DTD/ENTITY declarations.",
+                                        False,
+                                    )
+                                prev_tail = chunk[-32:]
 
                             if fsize >= 0 and actual_entry_bytes > fsize + 64:
                                 return (
                                     "corrupted",
+                                    "archive_entry_size_exceeded",
                                     f"Uploaded PPTX archive entry '{info.filename}' exceeds declared ZIP header size (forged metadata / zip bomb).",
+                                    False,
                                 )
-                            if actual_entry_bytes > self.MAX_ZIP_ENTRY_BYTES:
+                            if actual_entry_bytes > max_entry_bytes:
                                 return (
                                     "corrupted",
-                                    f"Uploaded PPTX archive entry '{info.filename}' exceeds maximum uncompressed size ({self.MAX_ZIP_ENTRY_BYTES} bytes).",
+                                    "archive_entry_size_exceeded",
+                                    f"Uploaded PPTX archive entry '{info.filename}' exceeds maximum uncompressed size ({max_entry_bytes} bytes).",
+                                    False,
                                 )
-                            if total_uncompressed > self.MAX_ZIP_UNCOMPRESSED_BYTES:
+                            if total_uncompressed > max_total_bytes:
                                 return (
                                     "corrupted",
-                                    f"Uploaded PPTX archive exceeds maximum total uncompressed size ({self.MAX_ZIP_UNCOMPRESSED_BYTES} bytes).",
+                                    "archive_decompressed_size_exceeded",
+                                    f"Uploaded PPTX archive exceeds maximum total uncompressed size ({max_total_bytes} bytes).",
+                                    False,
                                 )
-                            if actual_entry_bytes > 512 * 1024 and (actual_entry_bytes / csize) > 100.0:
+                            if actual_entry_bytes > 512 * 1024 and (actual_entry_bytes / csize) > max_ratio:
                                 return (
                                     "corrupted",
+                                    "archive_compression_ratio_exceeded",
                                     "Uploaded PPTX archive rejected due to excessive actual compression ratio (potential zip bomb).",
+                                    False,
                                 )
-                            if total_uncompressed > 10 * 1024 * 1024 and (total_uncompressed / archive_len) > 120.0:
+                            if total_uncompressed > 10 * 1024 * 1024 and (total_uncompressed / archive_len) > max_cum_ratio:
                                 return (
                                     "corrupted",
+                                    "archive_compression_ratio_exceeded",
                                     "Uploaded PPTX archive rejected due to excessive cumulative compression ratio (potential zip bomb).",
+                                    False,
                                 )
 
                 if "[Content_Types].xml" not in names or "ppt/presentation.xml" not in names:
                     return (
                         "malformed",
+                        "unsupported_presentation",
                         "Uploaded PPTX archive is malformed (missing [Content_Types].xml or ppt/presentation.xml).",
+                        False,
                     )
             return None
         except zipfile.BadZipFile:
-            return ("corrupted", "Uploaded PPTX ZIP container is corrupted and could not be opened.")
+            return ("corrupted", "corrupted_archive", "Uploaded PPTX ZIP container is corrupted and could not be opened.", False)
         except Exception as zerr:
             err_msg = str(zerr)
-            status = (
-                "password_protected"
-                if any(w in err_msg.lower() for w in ("encrypt", "password"))
-                else "corrupted"
-            )
-            return (status, f"PPTX container validation failed: {err_msg}")
+            is_enc = any(w in err_msg.lower() for w in ("encrypt", "password"))
+            status = "password_protected" if is_enc else "corrupted"
+            fcode = "encrypted_archive" if is_enc else "corrupted_archive"
+            return (status, fcode, f"PPTX container validation failed: {err_msg}", False)
         finally:
             bio.close()
 
@@ -552,6 +675,8 @@ class SubmissionExtractor:
             if pptx_bytes.startswith(b"\xd0\xcf\x11\xe0"):
                 result.success = False
                 result.extraction_status = "password_protected"
+                result.failure_code = "encrypted_archive"
+                result.recoverable = False
                 result.extraction_errors.append(
                     "Uploaded PPTX file appears to be password-protected or encrypted (OLE2 container). Remove encryption and re-upload."
                 )
@@ -560,6 +685,8 @@ class SubmissionExtractor:
             if pptx_bytes.lstrip().startswith(b"%PDF-"):
                 result.success = False
                 result.extraction_status = "unsupported"
+                result.failure_code = "unsupported_presentation"
+                result.recoverable = False
                 result.extraction_errors.append(
                     "Uploaded file contains PDF data despite a .pptx extension/format."
                 )
@@ -574,13 +701,17 @@ class SubmissionExtractor:
                 )
                 result.success = False
                 result.extraction_status = "dependency_missing"
+                result.failure_code = "extraction_failed"
+                result.recoverable = True
                 return result
 
             # Inspect ZIP / OOXML structure & bomb limits before python-pptx parses XML
-            zip_err = self._validate_pptx_zip(pptx_bytes)
+            archive_stats: Dict[str, Any] = {}
+            zip_err = self._validate_pptx_zip(pptx_bytes, stats_out=archive_stats)
+            result.archive_stats = archive_stats
             if zip_err:
                 result.success = False
-                result.extraction_status, msg = zip_err
+                result.extraction_status, result.failure_code, msg, result.recoverable = zip_err
                 result.extraction_errors.append(msg)
                 return result
 
@@ -593,9 +724,11 @@ class SubmissionExtractor:
                     except Exception:
                         pass
 
+            max_slides = max(1, int(self._effective_limit("MAX_SLIDES", "MAX_PPTX_SLIDES", 30)))
             bio = io.BytesIO(pptx_bytes)
             prs = Presentation(bio)
             slide_num = 0
+            total_slides_in_deck = len(prs.slides)
             all_text_parts = []
             total_text_chars = 0
             total_non_url_prose_chars = 0
@@ -604,18 +737,20 @@ class SubmissionExtractor:
             slide_order: List[int] = []
             slide_image_blobs: Dict[int, List[bytes]] = {}
             slide_prose_lengths: Dict[int, int] = {}
+            seen_img_hashes_global: Dict[str, int] = {}  # sha256 -> first slide_num needing OCR
+            slide_dup_img_sources: Dict[int, List[int]] = {}  # target slide -> list of donor slide_nums whose image was already seen
 
             def _strip_urls(val: str) -> str:
                 return re.sub(r"(?:https?://|www\.)\S+", " ", val or "", flags=re.IGNORECASE).strip()
 
             for slide in prs.slides:
-                slide_num += 1
-                if slide_num > self.MAX_SLIDES:
+                if slide_num >= max_slides:
                     result.extraction_warnings.append(
-                        f"Presentation exceeds {self.MAX_SLIDES} slides. "
-                        f"Only the first {self.MAX_SLIDES} slides were processed."
+                        f"Presentation contains {total_slides_in_deck} slides, exceeding the configured {max_slides}-slide limit; "
+                        f"only slides 1–{max_slides} were processed."
                     )
                     break
+                slide_num += 1
 
                 slide_texts = []
                 visual_counts = {"images": 0, "tables": 0, "charts": 0, "diagrams": 0}
@@ -777,9 +912,26 @@ class SubmissionExtractor:
                 slide_order.append(slide_num)
                 slide_block_map[slide_num] = slide_texts
                 if pic_blobs:
-                    # Run OCR only on slides with insufficient native text or sparse text + diagrams
+                    # Run OCR only on slides with insufficient native text or sparse text + diagrams,
+                    # deduplicating identical image blobs (e.g., repeated corporate/template logos) by SHA-256.
                     if slide_prose_chars < 35 or (slide_prose_chars < 150 and any(len(b) >= 3072 for b in pic_blobs)):
-                        slide_image_blobs[slide_num] = pic_blobs
+                        unique_slide_blobs: List[bytes] = []
+                        seen_in_slide = set()
+                        for b in pic_blobs:
+                            b_hash = hashlib.sha256(b).hexdigest()
+                            if b_hash in seen_in_slide:
+                                continue
+                            seen_in_slide.add(b_hash)
+                            if b_hash in seen_img_hashes_global:
+                                donor_slide = seen_img_hashes_global[b_hash]
+                                slide_dup_img_sources.setdefault(slide_num, [])
+                                if donor_slide not in slide_dup_img_sources[slide_num]:
+                                    slide_dup_img_sources[slide_num].append(donor_slide)
+                            else:
+                                seen_img_hashes_global[b_hash] = slide_num
+                                unique_slide_blobs.append(b)
+                        if unique_slide_blobs:
+                            slide_image_blobs[slide_num] = unique_slide_blobs
 
             result.slide_count = slide_num
             result.image_count = sum(int(v.get("images", 0)) for v in result.slide_visuals.values())
@@ -892,6 +1044,42 @@ class SubmissionExtractor:
                         "warnings": list(pg.warnings),
                     }
 
+                # Share cached OCR content with sparse slides that only reused an earlier identical image asset
+                if slide_dup_img_sources and ocr_res.status in ("ocr_completed", "ocr_partial"):
+                    donor_pages_by_num = {pg.pageNumber: pg for pg in ocr_res.pages}
+                    for target_sno, donors in slide_dup_img_sources.items():
+                        if target_sno in result.ocr_page_results:
+                            continue
+                        for d_sno in donors:
+                            donor_pg = donor_pages_by_num.get(d_sno)
+                            if not donor_pg or donor_pg.status not in ("completed", "partial"):
+                                continue
+                            dup_existing = {ln.strip().lower() for ln in slide_block_map.get(target_sno, []) if ln.strip()}
+                            dup_added: List[str] = []
+                            for ln in (donor_pg.extractedText or "").splitlines():
+                                cl = ln.strip()
+                                if cl and cl.lower() not in dup_existing:
+                                    dup_existing.add(cl.lower())
+                                    result.passages.append(ExtractedPassage(
+                                        text=cl,
+                                        source_type="ocr_text",
+                                        slide_number=target_sno,
+                                        location_label=f"Slide {target_sno} (OCR shared visual)",
+                                    ))
+                                    dup_added.append(cl)
+                            if dup_added:
+                                slide_block_map.setdefault(target_sno, []).extend(dup_added)
+                                ocr_added_prose_chars += len(_strip_urls("\n".join(dup_added)))
+                            result.ocr_page_results[target_sno] = {
+                                "extractionMethod": f"reused_{donor_pg.extractionMethod}",
+                                "ocrConfidence": donor_pg.confidence,
+                                "status": donor_pg.status,
+                                "diagramDescriptions": list(donor_pg.diagramDescriptions),
+                                "languageDetected": donor_pg.languageDetected,
+                                "warnings": ["Reused identical image OCR result from earlier slide."],
+                            }
+                            break
+
             total_combined_prose = total_non_url_prose_chars + ocr_added_prose_chars
             has_genuine_prose = total_combined_prose > 20 or (
                 total_combined_prose > 0 and result.image_count == 0
@@ -904,10 +1092,16 @@ class SubmissionExtractor:
                 if ocr_res is not None:
                     if ocr_res.status in ("ocr_unavailable", "ocr_disabled"):
                         result.extraction_status = "unsupported_ocr"
+                        result.failure_code = "ocr_disabled"
+                        result.recoverable = True
                     elif ocr_res.status in ("ocr_timeout", "ocr_rate_limited", "ocr_failed", "unsupported_language", "empty"):
                         result.extraction_status = ocr_res.status
+                        result.failure_code = ocr_res.status if ocr_res.status != "empty" else "extraction_failed"
+                        result.recoverable = ocr_res.status in ("ocr_timeout", "ocr_rate_limited", "ocr_failed")
                     else:
                         result.extraction_status = "ocr_failed"
+                        result.failure_code = "ocr_failed"
+                        result.recoverable = True
                     result.extraction_errors.extend(
                         ocr_res.errors
                         or [
@@ -916,12 +1110,16 @@ class SubmissionExtractor:
                     )
                 elif result.slide_count > 0 and result.image_count > 0:
                     result.extraction_status = "unsupported_ocr"
+                    result.failure_code = "ocr_disabled"
+                    result.recoverable = True
                     result.ocr_required = True
                     result.extraction_errors.append(
                         f"PPTX contains {result.slide_count} slide(s) and {result.image_count} embedded image(s) with no meaningful selectable text (hyperlinks alone do not qualify as extracted content). Slide OCR is not available."
                     )
                 else:
                     result.extraction_status = "empty"
+                    result.failure_code = "extraction_failed"
+                    result.recoverable = False
                     result.extraction_errors.append(
                         "Uploaded PPTX presentation contains no slides or no extractable text content."
                     )
@@ -1642,8 +1840,12 @@ class SubmissionExtractor:
                     result.ocr_required = True
                     if ocr_res.status in ("ocr_unavailable", "ocr_disabled"):
                         result.extraction_status = "unsupported_ocr"
+                        result.failure_code = "ocr_disabled"
+                        result.recoverable = True
                     else:
                         result.extraction_status = ocr_res.status
+                        result.failure_code = ocr_res.status if ocr_res.status != "empty" else "extraction_failed"
+                        result.recoverable = ocr_res.status in ("ocr_timeout", "ocr_rate_limited", "ocr_failed")
                     result.extraction_errors.extend(
                         ocr_res.errors
                         or [f"PDF OCR produced insufficient readable text (status={ocr_res.status})."]
@@ -1653,6 +1855,8 @@ class SubmissionExtractor:
                     if pdf_image_count > 0 and not ocr_tools_installed:
                         result.success = False
                         result.extraction_status = "unsupported_ocr"
+                        result.failure_code = "ocr_disabled"
+                        result.recoverable = True
                         result.ocr_required = True
                         result.extraction_errors.append(
                             f"Scanned/image-based PDF detected ({result.slide_count or 1} page(s), {pdf_image_count} embedded image(s)) with minimal selectable text. "

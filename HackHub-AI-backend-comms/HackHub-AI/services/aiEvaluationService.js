@@ -53,12 +53,16 @@ const pythonAiClient = require("./pythonAiClient");
 const { round1ExtractionLimiter } = require("../utils/asyncConcurrencyLimiter");
 
 const MAX_EVAL_FILE_BYTES = 20 * 1024 * 1024; // 20 MB hard cap matching upload & Tigris policy
+const MAX_PPTX_SLIDES = (() => {
+  const parsed = Number(process.env.MAX_PPTX_SLIDES);
+  return Number.isFinite(parsed) && parsed >= 1 && parsed <= 200 ? Math.floor(parsed) : 30;
+})();
 
 const hasStructuredPptxSlides = (extraction) => {
   const slides = extraction?.slides;
   if (!Array.isArray(slides) || slides.length === 0) return false;
   const pageCount = Number(extraction.pageCount || 0);
-  if (pageCount > 0 && slides.length !== Math.min(pageCount, 50)) {
+  if (pageCount > 0 && slides.length !== Math.min(pageCount, MAX_PPTX_SLIDES)) {
     return false;
   }
   return slides.every(
@@ -297,8 +301,18 @@ const syncEvaluationExceptions = async ({
     for (const flag of exceptionFlags) {
       const validTypes = [
         "extraction_failure",
+        "extraction_failed",
+        "archive_entry_limit_exceeded",
+        "archive_decompressed_size_exceeded",
+        "archive_entry_size_exceeded",
+        "archive_compression_ratio_exceeded",
+        "archive_path_traversal",
+        "corrupted_archive",
+        "encrypted_archive",
+        "unsupported_presentation",
         "unsupported_file",
         "unsupported_ocr",
+        "ocr_disabled",
         "ocr_partial",
         "ocr_failed",
         "ocr_timeout",
@@ -326,7 +340,17 @@ const syncEvaluationExceptions = async ({
       const severity =
         [
           "extraction_failure",
+          "extraction_failed",
+          "archive_entry_limit_exceeded",
+          "archive_decompressed_size_exceeded",
+          "archive_entry_size_exceeded",
+          "archive_compression_ratio_exceeded",
+          "archive_path_traversal",
+          "corrupted_archive",
+          "encrypted_archive",
+          "unsupported_presentation",
           "unsupported_ocr",
+          "ocr_disabled",
           "ocr_failed",
           "ocr_timeout",
           "ocr_rate_limited",
@@ -1211,6 +1235,29 @@ const runEvaluationForTeam = async (team, submission, reviewRound, options = {})
           const isOcrFailed = extStatus === "ocr_failed" || ocrStatus === "ocr_failed" || extStatus === "unsupported_language";
           const isOcrDisabled = extStatus === "ocr_disabled" || ocrStatus === "ocr_disabled";
           const isUnsupportedOcr = extStatus === "unsupported_ocr" || isOcrDisabled;
+          const resolvedFailureCode = isStorageFailure
+            ? "storage_error"
+            : String(ev.failureCode || docIntel.failureCode || "") ||
+              (isOcrTimeout
+                ? "ocr_timeout"
+                : isOcrRateLimited
+                ? "ocr_rate_limited"
+                : isOcrFailed
+                ? "ocr_failed"
+                : isUnsupportedOcr
+                ? "ocr_disabled"
+                : isExtractionFailure
+                ? "extraction_failed"
+                : "");
+          const resolvedRecoverable = isStorageFailure
+            ? true
+            : typeof ev.recoverable === "boolean"
+            ? ev.recoverable
+            : typeof docIntel.recoverable === "boolean"
+            ? docIntel.recoverable
+            : isExtractionFailure
+            ? ["ocr_timeout", "ocr_rate_limited", "ocr_failed", "ocr_disabled"].includes(resolvedFailureCode)
+            : null;
 
           // Persist updated Python extraction / OCR metadata back onto Submission (safe guard for plain mock objects)
           const hasRealDocIntel = Boolean(
@@ -1234,6 +1281,11 @@ const runEvaluationForTeam = async (team, submission, reviewRound, options = {})
                   ? "partial"
                   : "completed";
               activePresFile.extraction.status = mappedExtractionStatus;
+              activePresFile.extraction.failureCode = resolvedFailureCode || "";
+              activePresFile.extraction.recoverable = resolvedRecoverable;
+              if (docIntel.archiveStats && typeof docIntel.archiveStats === "object") {
+                activePresFile.extraction.archiveStats = docIntel.archiveStats;
+              }
               if (typeof docIntel.fullText === "string" && docIntel.fullText.trim() && !isExtractionFailure) {
                 activePresFile.extraction.extractedText = docIntel.fullText;
                 activePresFile.extraction.extractedPreview = docIntel.fullText.slice(0, 1200);
@@ -1321,6 +1373,7 @@ const runEvaluationForTeam = async (team, submission, reviewRound, options = {})
           const combinedExceptionFlags = Array.from(
             new Set([
               ...(Array.isArray(ev.exceptionFlags) ? ev.exceptionFlags : []),
+              ...(resolvedFailureCode ? [resolvedFailureCode] : []),
               ...(isStorageFailure ? ["storage_error"] : []),
               ...(isUnsupportedOcr ? ["unsupported_ocr"] : []),
               ...(isOcrTimeout ? ["ocr_timeout"] : []),
@@ -1364,6 +1417,18 @@ const runEvaluationForTeam = async (team, submission, reviewRound, options = {})
 
           const howToFixMsg = isStorageFailure
             ? "Verify object storage credentials/bucket permissions and object presence, then click Retry Extraction."
+            : resolvedFailureCode === "archive_entry_limit_exceeded"
+            ? "PPTX archive exceeded the maximum allowed internal entry limit. Ask the team to simplify/re-export the deck (or export as PDF <= 20 MB) and re-upload."
+            : resolvedFailureCode === "archive_decompressed_size_exceeded"
+            ? "PPTX archive exceeded the total uncompressed size budget. Ask the team to compress embedded media/re-export and re-upload."
+            : resolvedFailureCode === "archive_entry_size_exceeded"
+            ? "An individual asset inside the PPTX archive exceeded the per-entry safety limit. Ask the team to compress media or re-export cleanly."
+            : resolvedFailureCode === "archive_compression_ratio_exceeded"
+            ? "Archive rejected due to unsafe compression ratio (potential ZIP bomb). Re-export the presentation cleanly from PowerPoint/Canva."
+            : resolvedFailureCode === "archive_path_traversal"
+            ? "Archive contains unsafe directory traversal or symlink paths and was blocked for security."
+            : resolvedFailureCode === "encrypted_archive" || extStatus === "password_protected"
+            ? "Ask the team to remove password protection/encryption and re-upload the PPTX/PDF deck."
             : isOcrTimeout
             ? "OCR timed out on large or dense slides. Retry Extraction or upload a compressed/text-selectable PDF/PPTX deck."
             : isOcrRateLimited
@@ -1372,8 +1437,6 @@ const runEvaluationForTeam = async (team, submission, reviewRound, options = {})
             ? "OCR could not extract legible text or encountered an unsupported language/corrupted image. Upload a clearer English/Telugu or text-selectable deck."
             : isUnsupportedOcr
             ? "Upload a text-selectable PDF/PPTX export, or enable managed OCR (`OCR_ENABLED=true` with `GEMINI_API_KEY`) on the Python AI service, then retry."
-            : extStatus === "password_protected"
-            ? "Ask the team to remove password protection/encryption and re-upload the PPTX/PDF deck."
             : "Click Retry Extraction or ask the team to re-upload a valid, uncorrupted PPTX/PDF deck.";
 
           return {
@@ -1393,6 +1456,8 @@ const runEvaluationForTeam = async (team, submission, reviewRound, options = {})
                 ? "storage_retrieval"
                 : "document_extraction"
               : null,
+            failureCode: isExtractionFailure ? (resolvedFailureCode || "extraction_failed") : null,
+            recoverable: isExtractionFailure ? resolvedRecoverable : null,
             failureReason: isExtractionFailure ? rawFailureDetail : null,
             howToFix: isExtractionFailure ? howToFixMsg : null,
             conflicts: ev.contradictions || [],
@@ -2415,6 +2480,8 @@ const generateAIReport = async (hackathonId, teamId, judgeId, options = {}) => {
         generatedAt: new Date(),
         validationModeUsed: evaluationResult.validationModeUsed || "evaluate_all",
         failedCriterion: evaluationResult.failedCriterion || null,
+        failureCode: evaluationResult.failureCode || null,
+        recoverable: typeof evaluationResult.recoverable === "boolean" ? evaluationResult.recoverable : null,
         failureReason: evaluationResult.failureReason || null,
         howToFix: evaluationResult.howToFix || null,
         conflicts: evaluationResult.conflicts || [],
@@ -2994,6 +3061,8 @@ const regenerateAIReport = async (hackathonId, teamId, judgeId, options = {}) =>
         generatedAt: new Date(),
         validationModeUsed: evaluationResult.validationModeUsed || "evaluate_all",
         failedCriterion: evaluationResult.failedCriterion || null,
+        failureCode: evaluationResult.failureCode || null,
+        recoverable: typeof evaluationResult.recoverable === "boolean" ? evaluationResult.recoverable : null,
         failureReason: evaluationResult.failureReason || null,
         howToFix: evaluationResult.howToFix || null,
         conflicts: evaluationResult.conflicts || [],

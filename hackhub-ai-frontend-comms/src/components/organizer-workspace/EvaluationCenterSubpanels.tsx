@@ -538,6 +538,8 @@ export function EvaluationCenterAndExceptionsPanel({
         "success"
       );
       refetch();
+      refetchReadiness();
+      refetchBatch();
       refetchExc();
     } catch (e) {
       toast(e instanceof Error ? e.message : "Retry failed", "error");
@@ -1116,9 +1118,27 @@ export function EvaluationCenterAndExceptionsPanel({
                       ) : (
                         (() => {
                           const ocrSt = String(row.ocrStatus || "").toLowerCase();
-                          const isStorageErr = row.failedCriterion === "storage_retrieval";
+                          const fCode = String(row.failureCode || "").toLowerCase();
+                          const isStorageErr = row.failedCriterion === "storage_retrieval" || fCode === "storage_error";
+                          const failureCodeLabels: Record<string, string> = {
+                            archive_entry_limit_exceeded: "Entry limit exceeded",
+                            archive_decompressed_size_exceeded: "Decompressed size exceeded",
+                            archive_entry_size_exceeded: "Entry size limit exceeded",
+                            archive_compression_ratio_exceeded: "Compression ratio exceeded",
+                            archive_path_traversal: "Unsafe archive path",
+                            corrupted_archive: "Corrupted archive",
+                            encrypted_archive: "Encrypted archive",
+                            unsupported_presentation: "Unsupported format",
+                            ocr_disabled: "OCR unavailable",
+                            ocr_timeout: "OCR timeout",
+                            ocr_rate_limited: "OCR quota exceeded",
+                            ocr_failed: "OCR failed",
+                            extraction_failed: "Extraction failed",
+                            storage_error: "storage error",
+                          };
                           const isOcrFail =
                             isStorageErr ||
+                            Boolean(fCode && fCode !== "ocr_partial") ||
                             row.documentStatus === "failed" ||
                             row.documentStatus === "unsupported_ocr" ||
                             ["ocr_timeout", "ocr_rate_limited", "ocr_failed", "ocr_disabled", "unsupported_language"].includes(ocrSt);
@@ -1132,6 +1152,8 @@ export function EvaluationCenterAndExceptionsPanel({
                             : "warning";
                           const docLabel = isStorageErr
                             ? "storage error"
+                            : fCode && failureCodeLabels[fCode]
+                            ? failureCodeLabels[fCode]
                             : ocrSt === "ocr_timeout"
                             ? "OCR timeout"
                             : ocrSt === "ocr_rate_limited"
@@ -1153,6 +1175,11 @@ export function EvaluationCenterAndExceptionsPanel({
                               <Badge tone={docTone}>
                                 {row.presentationFormat ? row.presentationFormat.toUpperCase() : "TEXT"} · {docLabel}
                               </Badge>
+                              {isOcrFail && typeof row.recoverable === "boolean" && (
+                                <p className="text-[10px] font-semibold text-slate-600">
+                                  {row.recoverable ? "Recoverable on retry" : "Re-upload required"}
+                                </p>
+                              )}
                               {row.ocrActivated && (
                                 <p className="text-[10px] text-slate-600">
                                   OCR pages/slides:{" "}
@@ -1169,6 +1196,8 @@ export function EvaluationCenterAndExceptionsPanel({
                                   {compSummary.notAssessedCount === 7 || isOcrFail
                                     ? isStorageErr
                                       ? "7/7 Not Assessed (storage error)"
+                                      : fCode && failureCodeLabels[fCode]
+                                      ? `7/7 Not Assessed (${failureCodeLabels[fCode]})`
                                       : ocrSt === "ocr_timeout"
                                       ? "7/7 Not Assessed (OCR timeout)"
                                       : ocrSt === "ocr_rate_limited"
@@ -1264,6 +1293,8 @@ export function EvaluationCenterAndExceptionsPanel({
                         ? isRound2Plus && (row.unverifiedMax || 0) > 0
                           ? `${row.overallScore}/${row.scoredMax ?? 100} (partial)`
                           : `${row.overallScore}/100`
+                        : row.evaluationStatus === "failed"
+                        ? "Not Assessed"
                         : "—"}
                     </td>
                     <td className="py-2.5 pr-3">

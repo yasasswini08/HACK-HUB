@@ -977,9 +977,18 @@ class Round1MultiAgentEvaluator:
                 scoring_scale=scoring_scale,
             )
             exception_flags = ["extraction_failure"]
-            if doc.extractionStatus == "unsupported":
+            if doc.failureCode and doc.failureCode not in ("extraction_failed",):
+                if doc.failureCode == "unsupported_presentation":
+                    exception_flags.append("unsupported_file")
+                    exception_flags.append("unsupported_presentation")
+                elif doc.failureCode == "ocr_disabled":
+                    exception_flags.append("unsupported_ocr")
+                    exception_flags.append("ocr_disabled")
+                else:
+                    exception_flags.append(doc.failureCode)
+            elif doc.extractionStatus == "unsupported":
                 exception_flags.append("unsupported_file")
-            if doc.extractionStatus in ("unsupported_ocr", "ocr_unavailable", "ocr_disabled"):
+            elif doc.extractionStatus in ("unsupported_ocr", "ocr_unavailable", "ocr_disabled"):
                 exception_flags.append("unsupported_ocr")
             elif doc.extractionStatus == "ocr_timeout":
                 exception_flags.append("ocr_timeout")
@@ -1117,6 +1126,9 @@ class Round1MultiAgentEvaluator:
                 "evaluationCompleteness": "not_assessed",
                 "extractionFailed": True,
                 "extractionStatus": doc.extractionStatus,
+                "failureCode": doc.failureCode or "extraction_failed",
+                "recoverable": doc.recoverable,
+                "archiveStats": dict(doc.archiveStats or {}),
                 "agentsExecuted": False,
                 "rank": None,
                 "criteria": scoring_blocked["criteria"],

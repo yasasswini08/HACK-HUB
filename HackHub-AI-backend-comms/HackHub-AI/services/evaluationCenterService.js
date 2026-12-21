@@ -691,6 +691,23 @@ const getEvaluationCenterOverview = async (hackathonId, roundId, user, filters =
       aiReportId: rep?._id ? String(rep._id) : null,
       evaluationStatus: evalStatus,
       failedCriterion: rep?.failedCriterion || null,
+      failureCode:
+        rep?.failureCode ||
+        docIntel?.failureCode ||
+        presFile?.extraction?.failureCode ||
+        null,
+      recoverable:
+        typeof rep?.recoverable === "boolean"
+          ? rep.recoverable
+          : typeof docIntel?.recoverable === "boolean"
+          ? docIntel.recoverable
+          : typeof presFile?.extraction?.recoverable === "boolean"
+          ? presFile.extraction.recoverable
+          : null,
+      archiveStats:
+        docIntel?.archiveStats ||
+        presFile?.extraction?.archiveStats ||
+        null,
       overallScore: ["completed", "partial"].includes(rep?.status) ? rep.totalScore : null,
       confidence: ["completed", "partial"].includes(rep?.status) ? rep.overallConfidence : null,
       githubLink: roundSub?.githubLink || (!isRound2Plus ? sub?.githubLink : "") || "",
@@ -944,6 +961,12 @@ const retryTeamExtractionAndEvaluation = async (hackathonId, roundId, teamId, us
               ? `${docIntelResult.ocrProvider || "ocr"}/${docIntelResult.ocrModel || "model"} (${docIntelResult.ocrTokenUsage.totalTokens || 0} tokens)`
               : "";
             presFile.extraction.retryCount = Number(presFile.extraction.retryCount || 0) + 1;
+            presFile.extraction.failureCode = docIntelResult.failureCode || "";
+            presFile.extraction.recoverable =
+              typeof docIntelResult.recoverable === "boolean" ? docIntelResult.recoverable : null;
+            if (docIntelResult.archiveStats && typeof docIntelResult.archiveStats === "object") {
+              presFile.extraction.archiveStats = docIntelResult.archiveStats;
+            }
             presFile.extraction.warnings = docIntelResult.processingWarnings || [];
             presFile.extraction.errors = docIntelResult.processingErrors || [];
             presFile.extraction.processedAt = new Date();

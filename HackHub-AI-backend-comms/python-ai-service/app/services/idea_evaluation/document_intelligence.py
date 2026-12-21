@@ -66,6 +66,9 @@ class DocumentIntelligenceResult:
     documentId: str = ""
     documentStatus: str = "processed"  # "processed" | "partial" | "failed"
     extractionStatus: str = "completed"  # "completed" | "partial" | "empty" | "corrupted" | "malformed" | "password_protected" | "unsupported" | "unsupported_ocr" | "ocr_timeout" | "ocr_rate_limited" | "ocr_failed" | "ocr_disabled" | "unsupported_language" | "dependency_missing" | "failed"
+    failureCode: str = ""
+    recoverable: Optional[bool] = None
+    archiveStats: Dict[str, Any] = field(default_factory=dict)
     formatType: str = ""
     slides: List[StructuredSlide] = field(default_factory=list)
     fullText: str = ""
@@ -99,6 +102,9 @@ class DocumentIntelligenceResult:
             "documentId": self.documentId,
             "documentStatus": self.documentStatus,
             "extractionStatus": self.extractionStatus,
+            "failureCode": self.failureCode,
+            "recoverable": self.recoverable,
+            "archiveStats": dict(self.archiveStats),
             "formatType": self.formatType,
             "slides": [asdict(s) for s in self.slides],
             "fullText": self.fullText,
@@ -230,6 +236,29 @@ class DocumentIntelligenceAgent:
         ext: ExtractionResult = submission_extractor.extract(submission, submission_format=submission_format)
         res.formatType = ext.format_type
         res.extractionStatus = ext.extraction_status or ("completed" if ext.success else "failed")
+        res.failureCode = ext.failure_code or (
+            "encrypted_archive"
+            if res.extractionStatus == "password_protected"
+            else "unsupported_presentation"
+            if res.extractionStatus == "unsupported"
+            else "ocr_disabled"
+            if res.extractionStatus in ("unsupported_ocr", "ocr_disabled", "ocr_unavailable")
+            else res.extractionStatus
+            if res.extractionStatus in ("ocr_timeout", "ocr_rate_limited", "ocr_failed")
+            else "corrupted_archive"
+            if res.extractionStatus in ("corrupted", "malformed")
+            else ("extraction_failed" if not ext.success else "")
+        )
+        res.recoverable = (
+            ext.recoverable
+            if ext.recoverable is not None
+            else (
+                res.failureCode in ("ocr_timeout", "ocr_rate_limited", "ocr_failed", "ocr_disabled")
+                if not ext.success
+                else None
+            )
+        )
+        res.archiveStats = dict(ext.archive_stats or {})
         res.extractionMethod = ext.extraction_method or ("python-pptx" if ext.format_type == "pptx" else ("pypdf" if ext.format_type == "pdf" else ext.format_type))
         res.imageCount = int(ext.image_count or 0)
         res.totalPagesOrSlides = int(ext.slide_count or 0)

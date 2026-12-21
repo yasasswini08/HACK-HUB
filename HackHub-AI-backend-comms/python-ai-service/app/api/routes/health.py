@@ -56,5 +56,9 @@ def health_check():
         "ocr_gemini_configured": ocr_gemini_configured,
         "ocr_model": ocr_model,
         "ocr_tesseract_installed": ocr_tesseract_installed,
+        "max_pptx_zip_entries": int(getattr(settings, "MAX_PPTX_ZIP_ENTRIES", 5000)),
+        "max_pptx_slides": int(getattr(settings, "MAX_PPTX_SLIDES", 30)),
+        "max_pptx_entry_bytes": int(getattr(settings, "MAX_PPTX_ENTRY_BYTES", 25 * 1024 * 1024)),
+        "max_pptx_total_uncompressed_bytes": int(getattr(settings, "MAX_PPTX_TOTAL_UNCOMPRESSED_BYTES", 100 * 1024 * 1024)),
         **extractors,
     }

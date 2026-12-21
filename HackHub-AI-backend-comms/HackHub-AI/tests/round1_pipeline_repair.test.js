@@ -671,3 +671,198 @@ test("EvaluationException schema accepts all OCR exception types and retry propa
     for (const [obj, key, orig] of backups) obj[key] = orig;
   }
 });
+
+test("Node PPTX parser and preview renderer support 1,041 & 2,050 entries, cap 30 slides, and block unsafe archives", async () => {
+  const { generatePresentationPreviewAssets } = require("../utils/presentationPreviewRenderer");
+
+  const makeEntryTupleZip = (entriesList) => {
+    const localParts = [];
+    const cdParts = [];
+    let offset = 0;
+    for (const [name, content, extraFlags = 0] of entriesList) {
+      const nameBuf = Buffer.from(name, "utf8");
+      const rawBuf = Buffer.isBuffer(content) ? content : Buffer.from(content, "utf8");
+      const compBuf = zlib.deflateRawSync(rawBuf);
+      const flags = 0x0008 | extraFlags;
+
+      const lh = Buffer.alloc(30);
+      lh.writeUInt32LE(0x04034b50, 0);
+      lh.writeUInt16LE(20, 4);
+      lh.writeUInt16LE(flags, 6);
+      lh.writeUInt16LE(8, 8);
+      lh.writeUInt16LE(nameBuf.length, 26);
+
+      const dd = Buffer.alloc(16);
+      dd.writeUInt32LE(0x08074b50, 0);
+      dd.writeUInt32LE(compBuf.length, 8);
+      dd.writeUInt32LE(rawBuf.length, 12);
+
+      localParts.push(lh, nameBuf, compBuf, dd);
+
+      const cd = Buffer.alloc(46);
+      cd.writeUInt32LE(0x02014b50, 0);
+      cd.writeUInt16LE(20, 4);
+      cd.writeUInt16LE(20, 6);
+      cd.writeUInt16LE(flags, 8);
+      cd.writeUInt16LE(8, 10);
+      cd.writeUInt32LE(compBuf.length, 20);
+      cd.writeUInt32LE(rawBuf.length, 24);
+      cd.writeUInt16LE(nameBuf.length, 28);
+      cd.writeUInt32LE(offset, 42);
+      cdParts.push(cd, nameBuf);
+      offset += lh.length + nameBuf.length + compBuf.length + dd.length;
+    }
+    const cdBuf = Buffer.concat(cdParts);
+    const eocd = Buffer.alloc(22);
+    eocd.writeUInt32LE(0x06054b50, 0);
+    eocd.writeUInt16LE(entriesList.length, 8);
+    eocd.writeUInt16LE(entriesList.length, 10);
+    eocd.writeUInt32LE(cdBuf.length, 12);
+    eocd.writeUInt32LE(offset, 16);
+    return Buffer.concat([...localParts, cdBuf, eocd]);
+  };
+
+  // 1. 1,041-entry complex PPTX -> extraction AND SVG preview renderer both succeed
+  const baseEntries1041 = [
+    ["[Content_Types].xml", "<Types/>"],
+    ["ppt/presentation.xml", '<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:sldSz cx="9144000" cy="5143500"/></p:presentation>'],
+    ["ppt/slides/slide1.xml", `<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>Smart Campus Energy Telemetry with FastAPI, TimescaleDB and React</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>`],
+  ];
+  for (let i = baseEntries1041.length; i < 1041; i += 1) {
+    baseEntries1041.push([`ppt/diagrams/node${i}.xml`, `<a:clrMap/>`]);
+  }
+  const zip1041 = makeEntryTupleZip(baseEntries1041);
+  const ext1041 = extractPptxBuffer(zip1041);
+  assert.strictEqual(ext1041.status, "completed");
+  assert.strictEqual(ext1041.archiveStats.entryCount, 1041);
+  assert.ok(ext1041.extractedText.includes("TimescaleDB"));
+
+  const preview1041 = await generatePresentationPreviewAssets("pptx", zip1041);
+  assert.strictEqual(preview1041.status, "ready");
+  assert.strictEqual(preview1041.slideCount, 1);
+
+  // 2. 2,050-entry PPTX passes cleanly
+  const entries2050 = [...baseEntries1041];
+  for (let i = entries2050.length; i < 2050; i += 1) {
+    entries2050.push([`ppt/media/asset${i}.png`, "PNG_DUMMY_DATA"]);
+  }
+  const ext2050 = extractPptxBuffer(makeEntryTupleZip(entries2050));
+  assert.strictEqual(ext2050.status, "completed");
+  assert.strictEqual(ext2050.archiveStats.entryCount, 2050);
+
+  // 3. Configurable entry limit enforced cleanly (override MAX_PPTX_ZIP_ENTRIES=600)
+  const origLimit = process.env.MAX_PPTX_ZIP_ENTRIES;
+  process.env.MAX_PPTX_ZIP_ENTRIES = "600";
+  try {
+    const extOver = extractPptxBuffer(zip1041);
+    assert.strictEqual(extOver.status, "failed");
+    assert.strictEqual(extOver.failureCode, "archive_entry_limit_exceeded");
+    assert.strictEqual(extOver.recoverable, false);
+  } finally {
+    if (origLimit === undefined) delete process.env.MAX_PPTX_ZIP_ENTRIES;
+    else process.env.MAX_PPTX_ZIP_ENTRIES = origLimit;
+  }
+
+  // 4. 35-slide PPTX truncates cleanly to 30 slides with explicit warning
+  const entries35Slides = [
+    ["[Content_Types].xml", "<Types/>"],
+    ["ppt/presentation.xml", "<p:presentation/>"],
+  ];
+  for (let s = 1; s <= 35; s += 1) {
+    entries35Slides.push([
+      `ppt/slides/slide${s}.xml`,
+      `<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>Slide ${s} telemetry engineering architecture overview content</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>`,
+    ]);
+  }
+  const ext35 = extractPptxBuffer(makeEntryTupleZip(entries35Slides));
+  assert.strictEqual(ext35.status, "completed");
+  assert.strictEqual(ext35.pageCount, 30);
+  assert.ok(ext35.warnings.some((w) => w.includes("35 slides") && w.includes("30-slide limit")));
+
+  // 5. Security rejections: path traversal, encrypted ZIP flag, duplicate paths, XXE <!ENTITY
+  const extTrav = extractPptxBuffer(makeEntryTupleZip([
+    ["[Content_Types].xml", "<Types/>"],
+    ["../../etc/passwd", "root:x:0:0"],
+  ]));
+  assert.strictEqual(extTrav.status, "failed");
+  assert.strictEqual(extTrav.failureCode, "archive_path_traversal");
+
+  const extEnc = extractPptxBuffer(makeEntryTupleZip([
+    ["[Content_Types].xml", "<Types/>"],
+    ["ppt/slides/slide1.xml", "locked", 0x0001],
+  ]));
+  assert.strictEqual(extEnc.status, "failed");
+  assert.strictEqual(extEnc.failureCode, "encrypted_archive");
+
+  const extDup = extractPptxBuffer(makeEntryTupleZip([
+    ["[Content_Types].xml", "<Types/>"],
+    ["ppt/slides/slide1.xml", "<a/>"],
+    ["ppt/slides/SLIDE1.XML", "<b/>"],
+  ]));
+  assert.strictEqual(extDup.status, "failed");
+  assert.strictEqual(extDup.failureCode, "corrupted_archive");
+
+  const extXxe = extractPptxBuffer(makeEntryTupleZip([
+    ["[Content_Types].xml", "<Types/>"],
+    ["ppt/presentation.xml", "<p:presentation/>"],
+    ["ppt/slides/slide1.xml", '<!DOCTYPE foo [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><p:sld/>'],
+  ]));
+  assert.strictEqual(extXxe.status, "failed");
+  assert.strictEqual(extXxe.failureCode, "corrupted_archive");
+  assert.ok(extXxe.errors.some((e) => e.includes("DTD/ENTITY")));
+});
+
+test("Archive exception enums, AIReport failureCode persistence & Organizer UI recoverability badges", async () => {
+  for (const exType of [
+    "archive_entry_limit_exceeded",
+    "archive_decompressed_size_exceeded",
+    "archive_entry_size_exceeded",
+    "archive_compression_ratio_exceeded",
+    "archive_path_traversal",
+    "corrupted_archive",
+    "encrypted_archive",
+    "unsupported_presentation",
+    "ocr_disabled",
+    "extraction_failed",
+  ]) {
+    const doc = new EvaluationException({
+      hackathon: "649900000000000000000001",
+      reviewRound: "649900000000000000000002",
+      team: "649900000000000000000003",
+      submission: "649900000000000000000004",
+      exceptionType: exType,
+      severity: "high",
+      reason: `Archive policy check: ${exType}`,
+    });
+    await doc.validate();
+  }
+
+  const reportDoc = new AIReport({
+    hackathon: "649900000000000000000001",
+    reviewRound: "649900000000000000000002",
+    team: "649900000000000000000003",
+    submission: "649900000000000000000004",
+    status: "failed",
+    totalScore: null,
+    overallConfidence: null,
+    evaluationCompleteness: "not_assessed",
+    failureCode: "archive_entry_limit_exceeded",
+    recoverable: false,
+  });
+  await reportDoc.validate();
+
+  const subpanelsSrc = fs.readFileSync(
+    path.resolve(__dirname, "../../../hackhub-ai-frontend-comms/src/components/organizer-workspace/EvaluationCenterSubpanels.tsx"),
+    "utf8"
+  );
+  const modalSrc = fs.readFileSync(
+    path.resolve(__dirname, "../../../hackhub-ai-frontend-comms/src/components/organizer-workspace/Round1AIReportModal.tsx"),
+    "utf8"
+  );
+  assert.ok(subpanelsSrc.includes("Entry limit exceeded"));
+  assert.ok(subpanelsSrc.includes("refetchReadiness();"));
+  assert.ok(subpanelsSrc.includes('"Not Assessed"'));
+  assert.ok(modalSrc.includes("Recoverable on Retry"));
+  assert.ok(modalSrc.includes("Student Re-upload Required"));
+  assert.ok(modalSrc.includes("Archive stats:"));
+});
