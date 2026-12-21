@@ -19,19 +19,92 @@ const path = require("path");
 const execFileAsync = promisify(execFile);
 
 function decodeXmlEntities(str = "") {
+  const safeCodePoint = (cp) => {
+    if (!Number.isInteger(cp) || cp < 0 || cp > 0x10ffff) return "";
+    try {
+      return String.fromCodePoint(cp);
+    } catch {
+      return "";
+    }
+  };
   return String(str)
     .replace(/&amp;/g, "&")
     .replace(/&lt;/g, "<")
     .replace(/&gt;/g, ">")
     .replace(/&quot;/g, '"')
     .replace(/&apos;/g, "'")
-    .replace(/&#(\d+);/g, (_, dec) => String.fromCharCode(Number(dec)))
-    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
+    .replace(/&#(\d+);/g, (_, dec) => safeCodePoint(Number(dec)))
+    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => safeCodePoint(parseInt(hex, 16)));
 }
 
 /**
- * Minimal ZIP central-directory / local-header reader using Node zlib.
- * Extracts requested XML entries (e.g., ppt/slides/slide1.xml, ppt/notesSlides/notesSlide1.xml).
+ * Parse ZIP Central Directory (EOCD -> CD entries -> local header data offsets).
+ * Accurately handles PowerPoint/Canva/Google Slides PPTX files that use
+ * data descriptors (flags & 0x08, compSize === 0 in local headers), while
+ * enforcing strict ZIP-bomb caps.
+ */
+function parseZipCentralDirectory(buffer, maxEntries) {
+  if (!buffer || buffer.length < 22) return null;
+  const searchStart = Math.max(0, buffer.length - 65557);
+  let eocdOffset = -1;
+  for (let i = buffer.length - 22; i >= searchStart; i--) {
+    if (
+      buffer[i] === 0x50 &&
+      buffer[i + 1] === 0x4b &&
+      buffer[i + 2] === 0x05 &&
+      buffer[i + 3] === 0x06
+    ) {
+      eocdOffset = i;
+      break;
+    }
+  }
+  if (eocdOffset === -1) return null;
+
+  const totalEntries = buffer.readUInt16LE(eocdOffset + 10);
+  const cdSize = buffer.readUInt32LE(eocdOffset + 12);
+  const cdOffset = buffer.readUInt32LE(eocdOffset + 16);
+  // ZIP64 sentinel values fall back cleanly to local header scanner
+  if (totalEntries === 0xffff || cdOffset === 0xffffffff || cdSize === 0xffffffff) {
+    return null;
+  }
+  if (totalEntries > maxEntries) {
+    throw new Error(`ZIP archive exceeds maximum entry count (${maxEntries}; potential ZIP bomb).`);
+  }
+  if (cdOffset + cdSize > buffer.length) return null;
+
+  const cdEntries = [];
+  let pos = cdOffset;
+  for (let i = 0; i < totalEntries; i++) {
+    if (pos + 46 > buffer.length) return null;
+    if (
+      buffer[pos] !== 0x50 ||
+      buffer[pos + 1] !== 0x4b ||
+      buffer[pos + 2] !== 0x01 ||
+      buffer[pos + 3] !== 0x02
+    ) {
+      return null;
+    }
+    const flags = buffer.readUInt16LE(pos + 8);
+    const method = buffer.readUInt16LE(pos + 10);
+    const compSize = buffer.readUInt32LE(pos + 20);
+    const uncompSize = buffer.readUInt32LE(pos + 24);
+    const nameLen = buffer.readUInt16LE(pos + 28);
+    const extraLen = buffer.readUInt16LE(pos + 30);
+    const commentLen = buffer.readUInt16LE(pos + 32);
+    const localHeaderOffset = buffer.readUInt32LE(pos + 42);
+    const nameStart = pos + 46;
+    if (nameStart + nameLen > buffer.length) return null;
+    const entryName = buffer.subarray(nameStart, nameStart + nameLen).toString("utf8");
+    cdEntries.push({ entryName, flags, method, compSize, uncompSize, localHeaderOffset });
+    pos = nameStart + nameLen + extraLen + commentLen;
+  }
+  return cdEntries;
+}
+
+/**
+ * Safe ZIP reader using Node zlib.
+ * Prefers the Central Directory (handles data descriptors / PK bytes inside deflate streams),
+ * falling back to local header scanning only when EOCD/CD is absent.
  */
 function readZipXmlEntries(buffer, nameFilter, onEntry) {
   const entries = [];
@@ -40,8 +113,102 @@ function readZipXmlEntries(buffer, nameFilter, onEntry) {
   const MAX_TOTAL_BYTES = 25 * 1024 * 1024;
   const MAX_COMPRESSION_RATIO = 100;
   let totalUncompressed = 0;
+
+  const processEntry = (entryName, flags, method, compSize, uncompSize, dataStart, checkDeclared) => {
+    if (!nameFilter(entryName) || compSize <= 0) return;
+    const dataEnd = Math.min(buffer.length, dataStart + compSize);
+    const compressed = buffer.subarray(dataStart, dataEnd);
+    if (compressed.length === 0) return;
+
+    const remainingTotal = MAX_TOTAL_BYTES - totalUncompressed;
+    if (remainingTotal <= 0) {
+      throw new Error("ZIP archive exceeds cumulative decompressed XML limit (25 MB; potential ZIP bomb).");
+    }
+    const entryCap = Math.min(MAX_ENTRY_BYTES, remainingTotal);
+
+    if (checkDeclared && uncompSize > entryCap) {
+      throw new Error(`ZIP entry '${entryName}' exceeds safe decompressed limit (potential ZIP bomb).`);
+    }
+    if (
+      checkDeclared &&
+      uncompSize > 256 * 1024 &&
+      uncompSize / Math.max(1, compressed.length) > MAX_COMPRESSION_RATIO
+    ) {
+      throw new Error(`ZIP entry '${entryName}' exceeds safe compression ratio (potential ZIP bomb).`);
+    }
+
+    let contentBuf = null;
+    if (method === 0) {
+      if (compressed.length > entryCap) {
+        throw new Error(`ZIP entry '${entryName}' exceeds safe decompressed limit (potential ZIP bomb).`);
+      }
+      contentBuf = compressed;
+    } else if (method === 8) {
+      try {
+        contentBuf = zlib.inflateRawSync(compressed, { maxOutputLength: entryCap });
+      } catch (infErr) {
+        const msg = String(infErr && infErr.message ? infErr.message : infErr);
+        if (
+          (infErr && infErr.code === "ERR_BUFFER_TOO_LARGE") ||
+          /buffer length|output length|maxOutputLength|too large/i.test(msg)
+        ) {
+          throw new Error(`ZIP entry '${entryName}' exceeds decompressed XML limit (potential ZIP bomb).`);
+        }
+        contentBuf = null;
+      }
+    }
+
+    if (contentBuf) {
+      if (
+        contentBuf.length > 256 * 1024 &&
+        contentBuf.length / Math.max(1, compressed.length) > MAX_COMPRESSION_RATIO
+      ) {
+        throw new Error(`ZIP entry '${entryName}' exceeds safe compression ratio (potential ZIP bomb).`);
+      }
+      if (totalUncompressed + contentBuf.length > MAX_TOTAL_BYTES) {
+        throw new Error("ZIP archive exceeds cumulative decompressed XML limit (25 MB; potential ZIP bomb).");
+      }
+      totalUncompressed += contentBuf.length;
+      if (
+        totalUncompressed > 4 * 1024 * 1024 &&
+        totalUncompressed / Math.max(1, buffer.length) > MAX_COMPRESSION_RATIO
+      ) {
+        throw new Error("ZIP archive exceeds cumulative compression ratio (potential ZIP bomb).");
+      }
+      const xmlStr = contentBuf.toString("utf8");
+      contentBuf = null;
+      if (typeof onEntry === "function") {
+        onEntry(entryName, xmlStr);
+      } else {
+        entries.push({ name: entryName, xml: xmlStr });
+      }
+    }
+  };
+
+  const cdEntries = parseZipCentralDirectory(buffer, MAX_ZIP_ENTRIES);
+  if (cdEntries) {
+    for (const cd of cdEntries) {
+      const lh = cd.localHeaderOffset;
+      if (lh + 30 > buffer.length) continue;
+      if (
+        buffer[lh] !== 0x50 ||
+        buffer[lh + 1] !== 0x4b ||
+        buffer[lh + 2] !== 0x03 ||
+        buffer[lh + 3] !== 0x04
+      ) {
+        continue;
+      }
+      const lhNameLen = buffer.readUInt16LE(lh + 26);
+      const lhExtraLen = buffer.readUInt16LE(lh + 28);
+      const dataStart = lh + 30 + lhNameLen + lhExtraLen;
+      if (dataStart > buffer.length) continue;
+      processEntry(cd.entryName, cd.flags, cd.method, cd.compSize, cd.uncompSize, dataStart, true);
+    }
+    return entries;
+  }
+
+  // Fallback: scan local file headers PK\x03\x04 when Central Directory is absent
   let entryCount = 0;
-  // Scan local file headers PK\x03\x04
   let pos = 0;
   while (pos + 30 < buffer.length) {
     const idx = buffer.indexOf(Buffer.from([0x50, 0x4b, 0x03, 0x04]), pos);
@@ -65,83 +232,18 @@ function readZipXmlEntries(buffer, nameFilter, onEntry) {
 
     const entryName = buffer.subarray(nameStart, nameStart + nameLen).toString("utf8");
 
-    // If data descriptor bit is set and compSize is 0, find next PK header as boundary fallback
     if ((flags & 0x08) !== 0 && compSize === 0) {
-      const nextSig = buffer.indexOf(Buffer.from([0x50, 0x4b]), dataStart);
-      if (nextSig !== -1) {
-        compSize = Math.max(0, nextSig - dataStart);
+      const ddSig = buffer.indexOf(Buffer.from([0x50, 0x4b, 0x07, 0x08]), dataStart);
+      const nextLh = buffer.indexOf(Buffer.from([0x50, 0x4b, 0x03, 0x04]), dataStart);
+      const nextCd = buffer.indexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02]), dataStart);
+      const candidates = [ddSig, nextLh, nextCd].filter((v) => v !== -1);
+      if (candidates.length > 0) {
+        compSize = Math.max(0, Math.min(...candidates) - dataStart);
       }
     }
 
     const dataEnd = Math.min(buffer.length, dataStart + compSize);
-    if (nameFilter(entryName) && compSize > 0) {
-      const compressed = buffer.subarray(dataStart, dataEnd);
-      const remainingTotal = MAX_TOTAL_BYTES - totalUncompressed;
-      if (remainingTotal <= 0) {
-        throw new Error("ZIP archive exceeds cumulative decompressed XML limit (25 MB; potential ZIP bomb).");
-      }
-      const entryCap = Math.min(MAX_ENTRY_BYTES, remainingTotal);
-
-      if ((flags & 0x08) === 0 && uncompSize > entryCap) {
-        throw new Error(`ZIP entry '${entryName}' exceeds safe decompressed limit (potential ZIP bomb).`);
-      }
-      if (
-        (flags & 0x08) === 0 &&
-        uncompSize > 256 * 1024 &&
-        uncompSize / Math.max(1, compressed.length) > MAX_COMPRESSION_RATIO
-      ) {
-        throw new Error(`ZIP entry '${entryName}' exceeds safe compression ratio (potential ZIP bomb).`);
-      }
-
-      let contentBuf = null;
-      if (method === 0) {
-        if (compressed.length > entryCap) {
-          throw new Error(`ZIP entry '${entryName}' exceeds safe decompressed limit (potential ZIP bomb).`);
-        }
-        contentBuf = compressed;
-      } else if (method === 8) {
-        try {
-          contentBuf = zlib.inflateRawSync(compressed, { maxOutputLength: entryCap });
-        } catch (infErr) {
-          const msg = String(infErr && infErr.message ? infErr.message : infErr);
-          if (
-            (infErr && infErr.code === "ERR_BUFFER_TOO_LARGE") ||
-            /buffer length|output length|maxOutputLength|too large/i.test(msg)
-          ) {
-            throw new Error(`ZIP entry '${entryName}' exceeds decompressed XML limit (potential ZIP bomb).`);
-          }
-          // Non-bomb single-entry deflate glitch: skip entry cleanly
-          contentBuf = null;
-        }
-      }
-
-      if (contentBuf) {
-        if (
-          contentBuf.length > 256 * 1024 &&
-          contentBuf.length / Math.max(1, compressed.length) > MAX_COMPRESSION_RATIO
-        ) {
-          throw new Error(`ZIP entry '${entryName}' exceeds safe compression ratio (potential ZIP bomb).`);
-        }
-        if (totalUncompressed + contentBuf.length > MAX_TOTAL_BYTES) {
-          throw new Error("ZIP archive exceeds cumulative decompressed XML limit (25 MB; potential ZIP bomb).");
-        }
-        totalUncompressed += contentBuf.length;
-        if (
-          totalUncompressed > 4 * 1024 * 1024 &&
-          totalUncompressed / Math.max(1, buffer.length) > MAX_COMPRESSION_RATIO
-        ) {
-          throw new Error("ZIP archive exceeds cumulative compression ratio (potential ZIP bomb).");
-        }
-        const xmlStr = contentBuf.toString("utf8");
-        contentBuf = null;
-        if (typeof onEntry === "function") {
-          onEntry(entryName, xmlStr);
-        } else {
-          entries.push({ name: entryName, xml: xmlStr });
-        }
-      }
-    }
-
+    processEntry(entryName, flags, method, compSize, uncompSize, dataStart, (flags & 0x08) === 0);
     pos = Math.max(idx + 4, dataEnd);
   }
   return entries;
@@ -215,6 +317,7 @@ function extractPptxBuffer(buffer) {
     const chartsByPath = new Map();
     const slideNoteTarget = new Map();
     const slideChartTargets = new Map();
+    const slideHyperlinks = new Map();
     const parsedSlideEntries = [];
 
     readZipXmlEntries(
@@ -259,6 +362,13 @@ function extractPptxBuffer(buffer) {
             } else if (/\/chart$/i.test(typeM[1])) {
               if (!slideChartTargets.has(sFileIdx)) slideChartTargets.set(sFileIdx, []);
               slideChartTargets.get(sFileIdx).push(target);
+            } else if (/\/hyperlink$/i.test(typeM[1])) {
+              const rawHref = decodeXmlEntities(targetM[1]).trim();
+              if (/^https?:\/\//i.test(rawHref)) {
+                if (!slideHyperlinks.has(sFileIdx)) slideHyperlinks.set(sFileIdx, []);
+                const list = slideHyperlinks.get(sFileIdx);
+                if (!list.includes(rawHref)) list.push(rawHref);
+              }
             }
           }
           return;
@@ -335,7 +445,13 @@ function extractPptxBuffer(buffer) {
       warnings.push("No slide XML entries could be parsed from this PPTX file. Original file preserved for manual review.");
     }
 
+    const stripUrlsForProseCheck = (txt = "") =>
+      String(txt || "").replace(/(?:https?:\/\/|www\.)\S+/gi, " ").trim();
+
     const structuredSlides = [];
+    const slidePayloads = [];
+    let totalProseChars = 0;
+
     slideEntries.forEach((entry, idx) => {
       const fileSlideIdx = entry.fileSlideIdx;
       const slideNum = idx + 1;
@@ -353,40 +469,88 @@ function extractPptxBuffer(buffer) {
       const noteText = (noteTarget && notesByPath.get(noteTarget)) || notesByIndex.get(fileSlideIdx) || "";
       if (noteText) notesIncluded = true;
 
-      const slideTextOnly = [...entry.texts, ...entry.tableRowsText, ...chartTitles].join("\n").trim();
-      const parts = [`[Slide ${slideNum}]`, ...entry.texts, ...entry.tableRowsText, ...chartTitles];
-      if (noteText) parts.push(`[Speaker Notes]: ${noteText}`);
-      if (entry.texts.length > 0 || entry.tableRowsText.length > 0 || chartTitles.length > 0 || noteText) {
+      const hyperlinks = slideHyperlinks.get(fileSlideIdx) || [];
+      const baseParts = [...entry.texts, ...entry.tableRowsText, ...chartTitles];
+      const joinedBase = baseParts.join("\n").trim();
+      const nonUrlProse = stripUrlsForProseCheck(
+        noteText ? `${joinedBase}\n${noteText}` : joinedBase
+      );
+      totalProseChars += nonUrlProse.length;
+
+      slidePayloads.push({
+        entry,
+        slideNum,
+        chartTitles,
+        noteText,
+        hyperlinks,
+        baseParts,
+        joinedBase,
+        nonUrlProse,
+      });
+    });
+
+    const totalImageCount = slidePayloads.reduce((acc, p) => acc + Number(p.entry.imageCount || 0), 0);
+    const hasGenuineText = totalProseChars > 20 || (totalProseChars > 0 && totalImageCount === 0);
+    const slidesNeedingOcr = slidePayloads
+      .filter((p) => Number(p.entry.imageCount || 0) > 0 && p.nonUrlProse.length < 150)
+      .map((p) => p.slideNum);
+
+    for (const p of slidePayloads) {
+      const missingHrefs = hasGenuineText ? p.hyperlinks.filter((h) => !p.joinedBase.includes(h)) : [];
+      const slideTextOnly = hasGenuineText
+        ? [...p.baseParts, ...missingHrefs].join("\n").trim()
+        : p.joinedBase;
+      const parts = hasGenuineText
+        ? [`[Slide ${p.slideNum}]`, ...p.baseParts, ...missingHrefs]
+        : [`[Slide ${p.slideNum}]`, ...p.baseParts];
+      if (p.noteText) parts.push(`[Speaker Notes]: ${p.noteText}`);
+      if (
+        hasGenuineText &&
+        (p.baseParts.length > 0 || missingHrefs.length > 0 || p.noteText)
+      ) {
         slideSections.push(parts.join("\n"));
       }
 
       structuredSlides.push({
-        slideNumber: slideNum,
+        slideNumber: p.slideNum,
         text: slideTextOnly,
-        visualDescription: entry.visualDescription,
-        speakerNotes: noteText,
-        extractionConfidence: slideTextOnly.length >= 35 ? 0.92 : slideTextOnly || entry.visualDescription ? 0.7 : 0.25,
-        hasDiagrams: Boolean(entry.visualDescription),
-        headings: entry.headings,
-        tables: entry.tables,
-        imageCount: entry.imageCount,
-        chartCount: entry.chartCount,
+        hyperlinks: p.hyperlinks,
+        visualDescription: p.entry.visualDescription,
+        speakerNotes: p.noteText,
+        extractionConfidence:
+          p.nonUrlProse.length >= 35
+            ? 0.92
+            : p.nonUrlProse.length > 0 || p.entry.visualDescription
+            ? 0.7
+            : 0.25,
+        hasDiagrams: Boolean(p.entry.visualDescription),
+        headings: p.entry.headings,
+        tables: p.entry.tables,
+        imageCount: p.entry.imageCount,
+        chartCount: p.entry.chartCount,
       });
-    });
+    }
 
-    const extractedText = slideSections.join("\n\n").slice(0, 50000);
-    const status =
-      extractedText.length > 20
-        ? "completed"
-        : slideEntries.length > 0
-        ? "partial"
-        : "failed";
-    if (status === "partial") {
-      warnings.push("Slides appear image-heavy or contain minimal selectable text.");
+    const extractedText = hasGenuineText ? slideSections.join("\n\n").slice(0, 50000) : "";
+    const imageHeavyNoText = !hasGenuineText && slideEntries.length > 0 && totalImageCount > 0;
+    const status = hasGenuineText
+      ? "completed"
+      : imageHeavyNoText
+      ? "unsupported_ocr"
+      : slideEntries.length > 0
+      ? "partial"
+      : "failed";
+    if (imageHeavyNoText) {
+      warnings.push(
+        `Slides contain ${totalImageCount} embedded image(s) with no meaningful selectable text (hyperlinks alone are not scored); image-slide OCR requires OCR tooling.`
+      );
+    } else if (status === "partial") {
+      warnings.push("Slides appear blank or contain minimal selectable text.");
     }
 
     return {
       status,
+      extractorSource: "node_pptx_cd",
       pageCount: slideEntries.length,
       charCount: extractedText.length,
       slideTitles: slideTitles.slice(0, 25),
@@ -395,7 +559,9 @@ function extractPptxBuffer(buffer) {
       extractedText,
       extractedPreview: extractedText.slice(0, 1200),
       notesIncluded,
-      ocrRequired: false,
+      ocrRequired: imageHeavyNoText,
+      ocrRecommended: slidesNeedingOcr.length > 0,
+      pagesRequiringOcr: slidesNeedingOcr,
       ocrAttempted: false,
       warnings,
       errors,

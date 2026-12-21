@@ -601,11 +601,54 @@ const getEvaluationCenterOverview = async (hackathonId, roundId, user, filters =
         : rep?.assignedProblemSnapshot || null;
 
     const ideaEval = rep?.multiAgentReport?.ideaEvaluation || null;
+    const docIntel = ideaEval?.documentIntelligence || null;
     const domainVal =
       rep?.domain ||
       round.evaluationDomain ||
       resolvedProblem?.domain ||
       "Full-stack Development";
+
+    const effectiveOcrStatus =
+      docIntel?.ocrStatus ||
+      presFile?.extraction?.ocrStatus ||
+      (docStatus === "unsupported_ocr" ? "ocr_disabled" : "not_needed");
+    const effectivePagesReq = Array.isArray(docIntel?.pagesRequiringOcr)
+      ? docIntel.pagesRequiringOcr
+      : Array.isArray(presFile?.extraction?.pagesRequiringOcr)
+      ? presFile.extraction.pagesRequiringOcr
+      : [];
+    const effectivePagesProc = Array.isArray(docIntel?.pagesProcessedWithOcr)
+      ? docIntel.pagesProcessedWithOcr
+      : Array.isArray(presFile?.extraction?.pagesProcessedWithOcr)
+      ? presFile.extraction.pagesProcessedWithOcr
+      : [];
+    const effectivePagesFailed = Array.isArray(docIntel?.pagesFailedOcr)
+      ? docIntel.pagesFailedOcr
+      : Array.isArray(presFile?.extraction?.pagesFailedOcr)
+      ? presFile.extraction.pagesFailedOcr
+      : [];
+    const effectiveOcrActivated = Boolean(
+      docIntel?.ocrActivated ||
+        presFile?.extraction?.ocrAttempted ||
+        effectivePagesReq.length > 0 ||
+        (effectiveOcrStatus && !["not_needed", "pending", ""].includes(effectiveOcrStatus))
+    );
+    const effectiveNativeCompleted =
+      docIntel?.nativeExtractionCompleted !== undefined
+        ? Boolean(docIntel.nativeExtractionCompleted)
+        : ["completed", "partial"].includes(docStatus);
+    const effectiveWarnings =
+      Array.isArray(presFile?.extraction?.warnings) && presFile.extraction.warnings.length > 0
+        ? presFile.extraction.warnings
+        : Array.isArray(docIntel?.processingWarnings)
+        ? docIntel.processingWarnings
+        : [];
+    const effectiveErrors =
+      Array.isArray(presFile?.extraction?.errors) && presFile.extraction.errors.length > 0
+        ? presFile.extraction.errors
+        : Array.isArray(docIntel?.processingErrors)
+        ? docIntel.processingErrors
+        : [];
 
     rows.push({
       teamId: tid,
@@ -625,12 +668,29 @@ const getEvaluationCenterOverview = async (hackathonId, roundId, user, filters =
       documentVersion: presFile?.documentVersion || roundSub?.version || sub?.version || 1,
       uploadedAt: presFile?.uploadedAt || null,
       documentStatus: docStatus,
-      extractionWarnings: presFile?.extraction?.warnings || [],
-      extractionErrors: presFile?.extraction?.errors || [],
-      extractionSlideCount: presFile?.extraction?.pageCount || presFile?.extraction?.slides?.length || 0,
+      ocrRequired: Boolean(
+        presFile?.extraction?.ocrRequired || docIntel?.ocrRequired || docStatus === "unsupported_ocr"
+      ),
+      nativeExtractionCompleted: effectiveNativeCompleted,
+      ocrActivated: effectiveOcrActivated,
+      ocrStatus: effectiveOcrStatus,
+      ocrProvider: docIntel?.ocrProvider || presFile?.extraction?.ocrProvider || null,
+      ocrModel: docIntel?.ocrModel || presFile?.extraction?.ocrModel || null,
+      pagesRequiringOcr: effectivePagesReq,
+      pagesProcessedWithOcr: effectivePagesProc,
+      pagesFailedOcr: effectivePagesFailed,
+      ocrTokenUsage: docIntel?.ocrTokenUsage || null,
+      extractionWarnings: effectiveWarnings,
+      extractionErrors: effectiveErrors,
+      extractionSlideCount:
+        presFile?.extraction?.pageCount ||
+        presFile?.extraction?.slides?.length ||
+        docIntel?.metadata?.slideCount ||
+        (Array.isArray(docIntel?.slides) ? docIntel.slides.length : 0),
       domain: domainVal,
       aiReportId: rep?._id ? String(rep._id) : null,
       evaluationStatus: evalStatus,
+      failedCriterion: rep?.failedCriterion || null,
       overallScore: ["completed", "partial"].includes(rep?.status) ? rep.totalScore : null,
       confidence: ["completed", "partial"].includes(rep?.status) ? rep.overallConfidence : null,
       githubLink: roundSub?.githubLink || (!isRound2Plus ? sub?.githubLink : "") || "",
@@ -821,18 +881,32 @@ const retryTeamExtractionAndEvaluation = async (hackathonId, roundId, teamId, us
             docIntelResult = diResp.documentIntelligence;
             skipPresentationBinaryRead = true;
             if (!presFile.extraction) presFile.extraction = {};
+            const extStatus = String(docIntelResult.extractionStatus || "").toLowerCase().trim();
+            const ocrSt = String(docIntelResult.ocrStatus || "").toLowerCase().trim();
+            const isUnsupportedOcr = extStatus === "unsupported_ocr" || extStatus === "ocr_disabled";
+            const isOcrFailureStatus =
+              ["ocr_timeout", "ocr_rate_limited", "ocr_failed", "unsupported_language"].includes(extStatus) ||
+              ["ocr_timeout", "ocr_rate_limited", "ocr_failed", "unsupported_language"].includes(ocrSt);
             const nextStatus =
-              docIntelResult.documentStatus === "failed"
+              isUnsupportedOcr
+                ? "unsupported_ocr"
+                : isOcrFailureStatus || docIntelResult.documentStatus === "failed"
                 ? "failed"
-                : docIntelResult.documentStatus === "partial"
+                : docIntelResult.documentStatus === "partial" || ocrSt === "ocr_partial"
                 ? "partial"
                 : "completed";
             presFile.extraction.status = nextStatus;
-            if (nextStatus === "failed") {
+            if (nextStatus === "failed" || nextStatus === "unsupported_ocr") {
               clearStalePresentationExtraction(presFile);
               retryExtractionErrorMessage =
                 (Array.isArray(docIntelResult.processingErrors) && docIntelResult.processingErrors[0]) ||
-                "Presentation document extraction failed.";
+                (isUnsupportedOcr
+                  ? "Scanned/image presentation contains no selectable text and OCR tools are unavailable."
+                  : ocrSt === "ocr_timeout"
+                  ? "Managed Vision OCR timed out while processing the presentation."
+                  : ocrSt === "ocr_rate_limited"
+                  ? "Managed Vision OCR provider rate limit or quota was exceeded."
+                  : "Presentation document extraction failed.");
             } else {
               presFile.extraction.extractedText = docIntelResult.fullText || "";
               presFile.extraction.extractedPreview = presFile.extraction.extractedText.slice(0, 1200);
@@ -852,7 +926,23 @@ const retryTeamExtractionAndEvaluation = async (hackathonId, roundId, teamId, us
             presFile.extraction.missingSections = docIntelResult.missingSections || [];
             presFile.extraction.extractionVersion = docIntelResult.extractionVersion || "doc-intel-v2.0";
             presFile.extraction.extractorSource = "python_doc_intel";
-            presFile.extraction.ocrRequired = false;
+            presFile.extraction.ocrRequired = Boolean(isUnsupportedOcr || docIntelResult.ocrRequired);
+            presFile.extraction.ocrAttempted = Boolean(docIntelResult.ocrAttempted || docIntelResult.ocrActivated);
+            presFile.extraction.ocrStatus = ocrSt || (isUnsupportedOcr ? "ocr_disabled" : "not_needed");
+            presFile.extraction.ocrProvider = docIntelResult.ocrProvider || "";
+            presFile.extraction.ocrModel = docIntelResult.ocrModel || "";
+            presFile.extraction.pagesRequiringOcr = Array.isArray(docIntelResult.pagesRequiringOcr)
+              ? docIntelResult.pagesRequiringOcr
+              : [];
+            presFile.extraction.pagesProcessedWithOcr = Array.isArray(docIntelResult.pagesProcessedWithOcr)
+              ? docIntelResult.pagesProcessedWithOcr
+              : [];
+            presFile.extraction.pagesFailedOcr = Array.isArray(docIntelResult.pagesFailedOcr)
+              ? docIntelResult.pagesFailedOcr
+              : [];
+            presFile.extraction.ocrSummary = docIntelResult.ocrTokenUsage
+              ? `${docIntelResult.ocrProvider || "ocr"}/${docIntelResult.ocrModel || "model"} (${docIntelResult.ocrTokenUsage.totalTokens || 0} tokens)`
+              : "";
             presFile.extraction.retryCount = Number(presFile.extraction.retryCount || 0) + 1;
             presFile.extraction.warnings = docIntelResult.processingWarnings || [];
             presFile.extraction.errors = docIntelResult.processingErrors || [];
@@ -866,11 +956,45 @@ const retryTeamExtractionAndEvaluation = async (hackathonId, roundId, teamId, us
         } catch (docErr) {
           console.warn(`[evaluationCenterService] Retry doc intel note: ${docErr.message}`);
           const errStatus = Number(docErr?.statusCode || docErr?.status || 0);
+          const errCode = String(docErr?.code || "").toUpperCase();
+          const isStorageErr =
+            errCode.startsWith("STORAGE_") ||
+            errCode === "OBJECT_NOT_FOUND" ||
+            errCode === "ENOENT" ||
+            [403, 404].includes(errStatus);
           const isTransientUpstream =
             [429, 502, 503, 504].includes(errStatus) ||
-            docErr?.code === "ETIMEDOUT" ||
-            docErr?.code === "ECONNABORTED";
-          if (isTransientUpstream) {
+            errCode === "ETIMEDOUT" ||
+            errCode === "ECONNABORTED";
+          if (isTransientUpstream || isStorageErr) {
+            const errorCategory = isStorageErr ? "storage_failure" : "upstream_ai_failure";
+            const failedCriterion = isStorageErr ? "storage_retrieval" : "ai_service_unavailable";
+            const flag = isStorageErr ? "storage_error" : "ai_service_failure";
+            docErr.errorCategory = errorCategory;
+            await AIReport.updateOne(
+              {
+                hackathon: hackathonId,
+                reviewRound: round._id,
+                team: teamId,
+                status: { $in: ["pending", "failed"] },
+              },
+              {
+                $set: {
+                  status: "failed",
+                  totalScore: null,
+                  overallConfidence: null,
+                  evaluationCompleteness: "not_assessed",
+                  failedCriterion,
+                  failureReason: docErr.message,
+                  howToFix: isStorageErr
+                    ? "Check object storage permissions and file presence, then retry."
+                    : "Wait for the Python AI service to recover and retry.",
+                },
+                $addToSet: {
+                  exceptionFlags: flag,
+                },
+              }
+            ).catch(() => {});
             throw docErr;
           }
           clearStalePresentationExtraction(presFile);
@@ -1668,6 +1792,11 @@ const getEvaluationReadiness = async (hackathonId, roundId, user, opts = {}) => 
       fileSize: presFile?.sizeBytes || null,
       uploadedAt: presFile?.uploadedAt || null,
       extractionStatus: presFile?.extraction?.status || (presFile?.storageKey || presFile?.storedName ? "pending" : "missing"),
+      ocrStatus: presFile?.extraction?.ocrStatus || "",
+      ocrActivated: Boolean(presFile?.extraction?.ocrAttempted),
+      pagesRequiringOcr: Array.isArray(presFile?.extraction?.pagesRequiringOcr)
+        ? presFile.extraction.pagesRequiringOcr
+        : [],
       hasSubmitted: isSubmitted,
       isValid: isValidSubmission,
       validationReasons,

@@ -31,11 +31,19 @@ def _probe_document_extractors():
 
 @router.get("/health")
 def health_check():
+    import shutil
+
     extractors = _probe_document_extractors()
     grok_configured = bool(
         getattr(settings, "GROK_API_KEY", None)
         or getattr(settings, "XAI_API_KEY", None)
     )
+    ocr_enabled = bool(getattr(settings, "OCR_ENABLED", True)) and (
+        str(getattr(settings, "OCR_PROVIDER", "gemini") or "gemini").lower() != "disabled"
+    )
+    ocr_gemini_configured = bool(getattr(settings, "GEMINI_API_KEY", None))
+    ocr_tesseract_installed = bool(shutil.which("pdftoppm") and shutil.which("tesseract"))
+    ocr_model = getattr(settings, "OCR_GEMINI_MODEL", None) or getattr(settings, "GEMINI_MODEL", "")
     return {
         "status": "healthy",
         "service": settings.PROJECT_NAME,
@@ -43,5 +51,10 @@ def health_check():
         "llm_configured": bool(
             settings.GEMINI_API_KEY or settings.OPENAI_API_KEY or settings.GROQ_API_KEY or grok_configured
         ),
+        "ocr_enabled": ocr_enabled,
+        "ocr_provider": str(getattr(settings, "OCR_PROVIDER", "gemini")),
+        "ocr_gemini_configured": ocr_gemini_configured,
+        "ocr_model": ocr_model,
+        "ocr_tesseract_installed": ocr_tesseract_installed,
         **extractors,
     }

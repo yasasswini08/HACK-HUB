@@ -563,7 +563,29 @@ def compute_deterministic_normalized_score(
             or raw_map.get(c_name.strip().lower())
             or {}
         )
-        raw_val = float(matched.get("score", 0.0) or 0.0)
+        raw_entry = matched.get("score")
+        if raw_entry is None and matched.get("status") == "not_assessed":
+            computed_criteria.append({
+                "key": c_key,
+                "name": c_name,
+                "weight": weight,
+                "score": None,
+                "maxScale": scoring_scale,
+                "weightedScore": None,
+                "reason": matched.get("reason", "Not Assessed"),
+                "evidence": matched.get("evidence", []),
+                "missingEvidence": matched.get("missingEvidence", []),
+                "strengths": matched.get("strengths", []),
+                "weaknesses": matched.get("weaknesses", []),
+                "improvementSuggestions": matched.get("improvementSuggestions", []),
+                "confidence": None,
+                "mandatory": is_mandatory,
+                "passedMandatory": None,
+                "status": "not_assessed",
+            })
+            continue
+
+        raw_val = float(raw_entry or 0.0)
         # Clamp strictly to [0, scoring_scale]
         clamped_score = round(min(float(scoring_scale), max(0.0, raw_val)), 2)
         weighted_score = round((clamped_score / float(scoring_scale)) * weight, 2) if scoring_scale > 0 else 0.0
@@ -593,12 +615,13 @@ def compute_deterministic_normalized_score(
             "passedMandatory": (not is_mandatory) or (clamped_score >= min_qual_score),
         })
 
+    any_scored = any(c.get("weightedScore") is not None for c in computed_criteria)
     return {
-        "overallScore": round(min(100.0, max(0.0, overall_score)), 2),
+        "overallScore": round(min(100.0, max(0.0, overall_score)), 2) if any_scored else None,
         "weightsValid": valid_weights,
         "totalWeight": total_weight,
         "weightValidationMessage": weight_msg,
-        "mandatoryPassed": mandatory_passed,
-        "weightedCriterionConfidence": round(total_confidence, 3),
+        "mandatoryPassed": mandatory_passed if any_scored else None,
+        "weightedCriterionConfidence": round(total_confidence, 3) if any_scored else None,
         "criteria": computed_criteria,
     }

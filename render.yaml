@@ -56,6 +56,10 @@ services:
           envVarKey: SERVICE_API_KEY
       - key: PYTHON_AI_HEALTH_TIMEOUT_MS
         value: "10000"
+      - key: PYTHON_AI_DOC_INTEL_TIMEOUT_MS
+        value: "75000"
+      - key: PYTHON_AI_MULTI_AGENT_TIMEOUT_MS
+        value: "105000"
       - key: GITHUB_CALLBACK_URL
         value: https://hack-hub-0ort.onrender.com/api/auth/github/callback
       # Service-to-service discovery: bare hostname normalized to https:// by utils/serviceUrl.js
@@ -91,6 +95,24 @@ services:
         value: gemini
       - key: GEMINI_MODEL
         value: gemini-3.1-flash-lite
+      - key: OCR_ENABLED
+        value: "true"
+      - key: OCR_PROVIDER
+        value: gemini
+      - key: OCR_TIMEOUT_SECONDS
+        value: "25"
+      - key: OCR_DOC_TOTAL_TIMEOUT_SECONDS
+        value: "55"
+      - key: OCR_MAX_RETRIES
+        value: "2"
+      - key: OCR_MAX_PDF_PAGES
+        value: "20"
+      - key: OCR_MAX_PPTX_SLIDES
+        value: "30"
+      - key: OCR_MAX_CONCURRENT_REQUESTS
+        value: "2"
+      - key: OCR_DATA_DISCLOSURE_ACCEPTED
+        value: "true"
       - key: GEMINI_API_KEY
         sync: false
       - key: GROK_API_KEY

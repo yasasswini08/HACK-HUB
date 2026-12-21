@@ -855,7 +855,7 @@ export function EvaluationCenterAndExceptionsPanel({
                         tone={
                           item.extractionStatus === "completed" || item.extractionStatus === "processed"
                             ? "success"
-                            : item.extractionStatus === "failed"
+                            : item.extractionStatus === "failed" || item.extractionStatus === "unsupported_ocr"
                               ? "danger"
                               : "warning"
                         }
@@ -1114,26 +1114,94 @@ export function EvaluationCenterAndExceptionsPanel({
                           );
                         })()
                       ) : (
-                        <>
-                          <Badge
-                            tone={
-                              row.documentStatus === "completed" || row.documentStatus === "processed"
-                                ? "success"
-                                : row.documentStatus === "failed"
-                                  ? "danger"
-                                  : "warning"
-                            }
-                          >
-                            {row.presentationFormat ? row.presentationFormat.toUpperCase() : "TEXT"} · {row.documentStatus}
-                          </Badge>
-                          {compSummary && (
-                            <p className="text-[10px] font-bold text-slate-600">
-                              {compSummary.notAssessedCount === 7 || row.documentStatus === "failed"
-                                ? "7/7 Not Assessed (extraction failed)"
-                                : `${compSummary.foundCount}/7 Found · ${compSummary.partiallyFoundCount} Partial · ${compSummary.missingCount} Missing`}
-                            </p>
-                          )}
-                        </>
+                        (() => {
+                          const ocrSt = String(row.ocrStatus || "").toLowerCase();
+                          const isStorageErr = row.failedCriterion === "storage_retrieval";
+                          const isOcrFail =
+                            isStorageErr ||
+                            row.documentStatus === "failed" ||
+                            row.documentStatus === "unsupported_ocr" ||
+                            ["ocr_timeout", "ocr_rate_limited", "ocr_failed", "ocr_disabled", "unsupported_language"].includes(ocrSt);
+                          const isOcrPartial = ocrSt === "ocr_partial" || row.documentStatus === "partial";
+                          const docTone: "success" | "warning" | "danger" = isOcrFail
+                            ? "danger"
+                            : isOcrPartial
+                            ? "warning"
+                            : row.documentStatus === "completed" || row.documentStatus === "processed"
+                            ? "success"
+                            : "warning";
+                          const docLabel = isStorageErr
+                            ? "storage error"
+                            : ocrSt === "ocr_timeout"
+                            ? "OCR timeout"
+                            : ocrSt === "ocr_rate_limited"
+                            ? "OCR quota exceeded"
+                            : ocrSt === "ocr_failed" || ocrSt === "unsupported_language"
+                            ? "OCR failed"
+                            : row.documentStatus === "unsupported_ocr" || ocrSt === "ocr_disabled"
+                            ? "OCR unavailable"
+                            : isOcrPartial && row.ocrActivated
+                            ? "OCR partially completed"
+                            : row.ocrActivated && ocrSt === "ocr_completed"
+                            ? "OCR completed"
+                            : row.documentStatus === "completed" || row.documentStatus === "processed"
+                            ? "Native extraction completed"
+                            : row.documentStatus;
+
+                          return (
+                            <>
+                              <Badge tone={docTone}>
+                                {row.presentationFormat ? row.presentationFormat.toUpperCase() : "TEXT"} · {docLabel}
+                              </Badge>
+                              {row.ocrActivated && (
+                                <p className="text-[10px] text-slate-600">
+                                  OCR pages/slides:{" "}
+                                  <strong>
+                                    {row.pagesProcessedWithOcr?.length ?? 0}/{row.pagesRequiringOcr?.length ?? 0}
+                                  </strong>
+                                  {row.pagesFailedOcr && row.pagesFailedOcr.length > 0
+                                    ? ` (failed: ${row.pagesFailedOcr.join(", ")})`
+                                    : ""}
+                                </p>
+                              )}
+                              {compSummary && (
+                                <p className="text-[10px] font-bold text-slate-600">
+                                  {compSummary.notAssessedCount === 7 || isOcrFail
+                                    ? isStorageErr
+                                      ? "7/7 Not Assessed (storage error)"
+                                      : ocrSt === "ocr_timeout"
+                                      ? "7/7 Not Assessed (OCR timeout)"
+                                      : ocrSt === "ocr_rate_limited"
+                                      ? "7/7 Not Assessed (OCR quota exceeded)"
+                                      : row.documentStatus === "unsupported_ocr" || ocrSt === "ocr_disabled"
+                                      ? "7/7 Not Assessed (OCR unavailable)"
+                                      : "7/7 Not Assessed (extraction failed)"
+                                    : `${compSummary.foundCount}/7 Found · ${compSummary.partiallyFoundCount} Partial · ${compSummary.missingCount} Missing`}
+                                </p>
+                              )}
+                              {(row.extractionErrors?.[0] ||
+                                row.extractionWarnings?.[0] ||
+                                (row.evaluationStatus === "failed" && row.failureReason)) && (
+                                <p
+                                  className={cn(
+                                    "text-[10px] truncate max-w-[200px]",
+                                    row.extractionErrors?.[0] || row.evaluationStatus === "failed"
+                                      ? "text-rose-700"
+                                      : "text-amber-700"
+                                  )}
+                                  title={
+                                    row.extractionErrors?.[0] ||
+                                    row.failureReason ||
+                                    row.extractionWarnings?.[0] ||
+                                    ""
+                                  }
+                                >
+                                  {row.extractionErrors?.[0] || row.failureReason || row.extractionWarnings?.[0]}
+                                </p>
+                              )}
+                            </>
+                          );
+                        })()
                       )}
                     </td>
                     <td className="py-2.5 pr-3 space-y-1">

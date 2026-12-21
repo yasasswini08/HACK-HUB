@@ -88,6 +88,27 @@ export function JudgeAIEvaluationSection({
   // Multi-agent data
   const ma = report?.multiAgentReport;
   const hasMultiAgent = !!ma?.jobId;
+  const isRound1IdeaReport = Boolean(
+    ma?.ideaEvaluation ||
+      ((report as { roundNumber?: number } | undefined)?.roundNumber === 1 &&
+        !ma?.modelCode &&
+        !ma?.uiPrototype)
+  );
+  const isUnscoredReport = Boolean(
+    report &&
+      (report.status === "failed" ||
+        report.status === "pending" ||
+        report.totalScore === null ||
+        report.totalScore === undefined ||
+        (report as { evaluationCompleteness?: string }).evaluationCompleteness === "not_assessed")
+  );
+  const rawOrigRisk = String(
+    report?.originality?.riskLevel || origReport?.riskLevel || ma?.sharedOriginality?.risk_level || ""
+  ).toUpperCase();
+  const resolvedOrigRisk = isUnscoredReport ? "NOT_EVALUATED" : rawOrigRisk || "NOT_EVALUATED";
+  const resolvedBuildStatus =
+    report?.buildAndExecution?.overallStatus ||
+    (submission?.githubLink ? "NOT_RUN" : "NOT_CONFIGURED");
 
   const handleGenerate = async () => {
     if (!activeTeamId) return;
@@ -165,13 +186,14 @@ export function JudgeAIEvaluationSection({
             </h2>
             {hasMultiAgent && (
               <span className="text-[10px] font-bold bg-purple-100 text-purple-700 px-2 py-0.5 rounded-full border border-purple-200">
-                3-AGENT PIPELINE
+                {isRound1IdeaReport ? "7-AGENT IDEA PIPELINE" : "3-AGENT PIPELINE"}
               </span>
             )}
           </div>
           <p className="mt-1 text-xs text-[var(--hackhub-ink)]/70 max-w-xl">
-            Three specialized agents — Problem Understanding, Model & Code, UI & Prototype — plus shared originality analysis.
-            All recommendations are advisory; human judging remains authoritative.
+            {isRound1IdeaReport
+              ? "Round 1 automated screening across Document Intelligence, Problem Understanding, Innovation, Technical Feasibility, Solution Quality, Impact, and Evidence Consensus agents."
+              : "Three specialized agents — Problem Understanding, Model & Code, UI & Prototype — plus shared originality analysis. All recommendations are advisory; human judging remains authoritative."}
           </p>
         </div>
 
@@ -295,33 +317,105 @@ export function JudgeAIEvaluationSection({
                 </div>
               ) : report ? (
                 <div className="space-y-6">
+                  {/* Failure / Unscored Banner */}
+                  {isUnscoredReport && (
+                    <div className="rounded-xl border-2 border-amber-300 bg-amber-50 p-3.5 text-xs space-y-1">
+                      <p className="font-extrabold text-amber-950 flex items-center gap-1.5">
+                        <ShieldAlert className="h-4 w-4 text-amber-700 shrink-0" />
+                        {report.status === "pending"
+                          ? "Evaluation Pending — No Score Issued Yet"
+                          : (report as any).failedCriterion === "storage_retrieval"
+                          ? "Object Storage Retrieval Failure — Proposal Not Evaluated"
+                          : "Extraction / Evaluation Failed — Proposal Not Evaluated"}
+                      </p>
+                      {(report as any).failureReason && (
+                        <p className="text-amber-900">{(report as any).failureReason}</p>
+                      )}
+                      {(report as any).howToFix && (
+                        <p className="text-[11px] font-semibold text-amber-800">{(report as any).howToFix}</p>
+                      )}
+                    </div>
+                  )}
+
                   {/* Score Banner */}
                   <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
-                    <ScoreCard label="Verified Score" value={`${report.totalScore} / 100`} highlight />
+                    <ScoreCard
+                      label="Verified Score"
+                      value={isUnscoredReport ? "Not Evaluated" : `${report.totalScore} / 100`}
+                      highlight={!isUnscoredReport}
+                    />
                     <ScoreCard label="Recommendation" value={<StatusBadge status={report.recommendation} />} />
-                    <ScoreCard label="Build Status" value={report.buildAndExecution?.overallStatus || "N/A"} />
-                    <ScoreCard label="Confidence" value={report.overallConfidence ? `${Math.round(report.overallConfidence * 100)}%` : "—"} />
-                    <ScoreCard label="Originality" value={
-                      <Badge tone={(report.originality?.riskLevel || "LOW") === "HIGH" ? "danger" : "success"}>
-                        {report.originality?.riskLevel || "LOW"}
-                      </Badge>
-                    } />
+                    <ScoreCard label="Build Status" value={resolvedBuildStatus} />
+                    <ScoreCard
+                      label="Confidence"
+                      value={
+                        !isUnscoredReport &&
+                        report.overallConfidence !== null &&
+                        report.overallConfidence !== undefined
+                          ? `${Math.round(report.overallConfidence * 100)}%`
+                          : "N/A"
+                      }
+                    />
+                    <ScoreCard
+                      label="Originality"
+                      value={
+                        <Badge
+                          tone={
+                            resolvedOrigRisk === "HIGH"
+                              ? "danger"
+                              : resolvedOrigRisk === "MEDIUM"
+                              ? "warning"
+                              : resolvedOrigRisk === "LOW"
+                              ? "success"
+                              : "muted"
+                          }
+                        >
+                          {resolvedOrigRisk.replace(/_/g, " ")}
+                        </Badge>
+                      }
+                    />
                   </div>
 
                   {/* Agent Status Badges (when multi-agent is used) */}
                   {hasMultiAgent && (
                     <div className="flex flex-wrap items-center gap-2 p-3 bg-purple-50/60 rounded-xl border border-purple-200">
                       <span className="text-[10px] font-bold uppercase text-purple-700 mr-2">Agents:</span>
-                      {(ma.applicableAgents || []).map((agent: string) => (
-                        <span key={agent} className="text-[10px] font-bold bg-white text-purple-700 px-2 py-0.5 rounded-full border border-purple-200 flex items-center gap-1">
-                          {agent === "problem_understanding" && <Brain className="h-3 w-3" />}
-                          {agent === "model_code" && <Code2 className="h-3 w-3" />}
-                          {agent === "ui_prototype" && <Monitor className="h-3 w-3" />}
-                          {agent.replace(/_/g, " ")}
-                          <CheckCircle2 className="h-3 w-3 text-emerald-500" />
-                        </span>
-                      ))}
-                      {(ma?.requirementCoveragePct ?? 0) > 0 && (
+                      {(isRound1IdeaReport && Array.isArray((report as any).agentOutputs) && (report as any).agentOutputs.length > 0
+                        ? (report as any).agentOutputs.map((ag: any) => ({
+                            label: ag.agentName || ag.focusArea || "Agent",
+                            status: String(ag.status || (isUnscoredReport ? "skipped" : "completed")).toLowerCase(),
+                          }))
+                        : (ma.applicableAgents || []).map((agent: string) => ({
+                            label: agent.replace(/_/g, " "),
+                            status: isUnscoredReport ? "skipped" : "completed",
+                          }))
+                      ).map((item: { label: string; status: string }) => {
+                        const isFailed = item.status === "failed" || item.status === "blocked_by_extraction_failure";
+                        const isSkipped = item.status.startsWith("skipped") || item.status === "not_executed";
+                        return (
+                          <span
+                            key={item.label}
+                            title={`Status: ${item.status.replace(/_/g, " ")}`}
+                            className={`text-[10px] font-bold px-2 py-0.5 rounded-full border flex items-center gap-1 ${
+                              isFailed
+                                ? "bg-rose-50 text-rose-700 border-rose-200"
+                                : isSkipped
+                                ? "bg-slate-100 text-slate-600 border-slate-300"
+                                : "bg-white text-purple-700 border-purple-200"
+                            }`}
+                          >
+                            {item.label}
+                            {isFailed ? (
+                              <XCircle className="h-3 w-3 text-rose-500" />
+                            ) : isSkipped ? (
+                              <Clock className="h-3 w-3 text-slate-500" />
+                            ) : (
+                              <CheckCircle2 className="h-3 w-3 text-emerald-500" />
+                            )}
+                          </span>
+                        );
+                      })}
+                      {(ma?.requirementCoveragePct ?? 0) > 0 && !isUnscoredReport && (
                         <span className="ml-auto text-[10px] font-bold text-purple-700">
                           Req. Coverage: {ma.requirementCoveragePct}%
                         </span>
@@ -337,16 +431,42 @@ export function JudgeAIEvaluationSection({
                           Executive Verification Summary
                         </span>
                         <span className="text-[11px] text-[var(--hackhub-ink)]/50 font-mono">
-                          {hasMultiAgent ? "Multi-Agent Pipeline v2" : report.provider || "Autonomous Engine"}
+                          {isRound1IdeaReport
+                            ? "Round 1 Idea Pipeline"
+                            : hasMultiAgent
+                            ? "Multi-Agent Pipeline v2"
+                            : report.provider || "Autonomous Engine"}
                         </span>
                       </div>
                       <p className="text-xs text-[var(--hackhub-ink)]/80 leading-relaxed">
                         {report.executiveSummary.projectObjective}
                       </p>
                       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1 text-xs">
-                        <SummaryCard icon={<CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />} title="Verified Capabilities" items={report.executiveSummary.verifiedCapabilities} color="emerald" fallback="Project architecture confirmed" />
-                        <SummaryCard icon={<AlertTriangle className="h-3.5 w-3.5 text-amber-600" />} title="Gaps & Failures" items={report.executiveSummary.majorGaps} color="amber" fallback="No critical gaps detected" />
-                        <SummaryCard icon={<Info className="h-3.5 w-3.5 text-blue-600" />} title="Unverified Claims" items={report.executiveSummary.unverifiedClaims} color="blue" fallback="All key claims checked" />
+                        <SummaryCard
+                          icon={<CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />}
+                          title="Verified Capabilities"
+                          items={report.executiveSummary.verifiedCapabilities}
+                          color="emerald"
+                          fallback={
+                            isUnscoredReport
+                              ? "Not assessed — extraction or evaluation incomplete"
+                              : "No verified capabilities reported"
+                          }
+                        />
+                        <SummaryCard
+                          icon={<AlertTriangle className="h-3.5 w-3.5 text-amber-600" />}
+                          title="Gaps & Failures"
+                          items={report.executiveSummary.majorGaps}
+                          color="amber"
+                          fallback={isUnscoredReport ? "Evaluation blocked before gap analysis" : "No critical gaps detected"}
+                        />
+                        <SummaryCard
+                          icon={<Info className="h-3.5 w-3.5 text-blue-600" />}
+                          title="Unverified Claims"
+                          items={report.executiveSummary.unverifiedClaims}
+                          color="blue"
+                          fallback={isUnscoredReport ? "Not assessed — document unreadable" : "All key claims checked"}
+                        />
                       </div>
                     </div>
                   )}
@@ -985,6 +1105,15 @@ function UITab({ report, ma }: { report: any; ma: any }) {
 
 function OriginalityTab({ report, origReport, ma }: { report: any; origReport: any; ma: any }) {
   const orig = ma?.sharedOriginality || origReport;
+  const isUnscored =
+    report?.status === "failed" ||
+    report?.status === "pending" ||
+    report?.totalScore === null ||
+    report?.totalScore === undefined ||
+    report?.evaluationCompleteness === "not_assessed";
+  const riskLevel = isUnscored
+    ? "NOT_EVALUATED"
+    : String(report.originality?.riskLevel || orig?.risk_level || orig?.riskLevel || "NOT_EVALUATED").toUpperCase();
 
   return (
     <div className="space-y-4">
@@ -994,12 +1123,28 @@ function OriginalityTab({ report, origReport, ma }: { report: any; origReport: a
           <span className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[var(--hackhub-ink)]">
             <Fingerprint className="h-4 w-4 text-purple-600" /> Originality & Provenance Analysis
           </span>
-          <Badge tone={(report.originality?.riskLevel || orig?.risk_level || "LOW") === "HIGH" ? "danger" : "success"}>
-            Risk: {report.originality?.riskLevel || orig?.risk_level || "LOW"}
+          <Badge
+            tone={
+              riskLevel === "HIGH"
+                ? "danger"
+                : riskLevel === "MEDIUM"
+                ? "warning"
+                : riskLevel === "LOW"
+                ? "success"
+                : "muted"
+            }
+          >
+            {riskLevel === "NOT_EVALUATED" ? "Not Evaluated" : `Risk: ${riskLevel}`}
           </Badge>
         </div>
         <p className="text-xs text-[var(--hackhub-ink)]/70">
-          {orig?.risk_explanation || origReport?.summary || `AST Shingle similarity score: ${report.originality?.similarityPercentage || 0}%. No unauthorized external code duplication observed.`}
+          {riskLevel === "NOT_EVALUATED"
+            ? "Originality analysis was not executed for this evaluation stage or failed document extraction."
+            : orig?.risk_explanation ||
+              origReport?.summary ||
+              (typeof report.originality?.similarityPercentage === "number"
+                ? `AST Shingle similarity score: ${report.originality.similarityPercentage}%.`
+                : "No similarity metrics reported.")}
         </p>
       </div>
 

@@ -778,7 +778,7 @@ const aiReportSchema = new mongoose.Schema(
     },
     evaluationCompleteness: {
       type: String,
-      enum: ["full", "partial_unverified_execution", "insufficient_evidence", ""],
+      enum: ["full", "partial_unverified_execution", "insufficient_evidence", "not_assessed", ""],
       default: "",
     },
     scoredMax: {

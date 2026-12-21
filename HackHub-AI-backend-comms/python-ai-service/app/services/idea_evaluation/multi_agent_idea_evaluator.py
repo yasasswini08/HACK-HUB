@@ -487,8 +487,13 @@ class EvidenceValidatorAgent:
                 total_citations += 1
                 slide = slides_by_num.get(ev.slideNumber)
                 if slide:
-                    slide_blob = f"{slide.text} {slide.speakerNotes}".lower()
-                    excerpt_tokens = [w for w in re.findall(r"[a-z0-9]{4,}", ev.excerpt.lower())[:6]]
+                    diag_text = " ".join(getattr(slide, "diagramDescriptions", None) or [])
+                    head_text = " ".join(getattr(slide, "headings", None) or [])
+                    slide_blob = f"{slide.text} {head_text} {diag_text} {slide.speakerNotes}".lower()
+                    excerpt_tokens = [
+                        w
+                        for w in re.findall(r"[\u0C00-\u0C7F]{2,}|[\u0900-\u097F]{2,}|[a-z0-9]{4,}", ev.excerpt.lower())[:6]
+                    ]
                     overlap = sum(1 for tok in excerpt_tokens if tok in slide_blob)
                     if not excerpt_tokens or overlap >= max(1, len(excerpt_tokens) // 2):
                         ev.verified = True
@@ -514,6 +519,7 @@ class EvidenceValidatorAgent:
         )
         return {
             "agentName": "Agent 7 — Consensus & Evidence Verification Agent",
+            "status": "verified" if len(unsupported_claims) == 0 else "flagged",
             "totalCitationsChecked": total_citations,
             "verifiedCitations": verified_citations,
             "evidenceCoverage": coverage,
@@ -660,12 +666,14 @@ class EvaluationConsensusAgent:
             3,
         )
 
-        # Comprehensive Exception Detection (Section 13)
+        # Add comprehensive Exception Detection (Section 13 + OCR states)
         exception_flags: List[str] = []
         if doc.documentStatus == "failed" and rules.get("flagExtractionFailure", True):
             exception_flags.append("extraction_failure")
+        if doc.ocrStatus == "ocr_partial" or doc.pagesFailedOcr:
+            exception_flags.append("ocr_partial")
         if doc.ocrAttempted and doc.extractionQualityScore < 0.4:
-            exception_flags.append("unsupported_file")
+            exception_flags.append("low_confidence")
         if not semantic["problemAlignment"]["hasAssignedProblem"] and rules.get("requireAssignedProblem", False):
             exception_flags.append("missing_problem_statement")
         if not scoring["weightsValid"]:
@@ -917,6 +925,13 @@ class Round1MultiAgentEvaluator:
             "password_protected",
             "empty",
             "unsupported",
+            "unsupported_ocr",
+            "ocr_unavailable",
+            "ocr_disabled",
+            "ocr_timeout",
+            "ocr_rate_limited",
+            "ocr_failed",
+            "unsupported_language",
             "dependency_missing",
             "failed",
         }
@@ -942,39 +957,36 @@ class Round1MultiAgentEvaluator:
                     "key": c_key,
                     "name": c_row.get("name") or c_key,
                     "weight": float(c_row.get("weight", 20)),
-                    "score": 0.0,
-                    "weightedScore": 0.0,
-                    "confidence": 0.0,
+                    "score": None,
+                    "maxScale": scoring_scale,
+                    "weightedScore": None,
+                    "confidence": None,
                     "reason": f"Not Assessed — presentation extraction failed ({failure_reason}).",
                     "evidence": [],
                     "missingEvidence": [],
                     "strengths": [],
                     "weaknesses": [],
-                    "improvementSuggestions": ["Re-upload a readable, unencrypted PPTX/PDF presentation and click Retry Extraction."],
+                    "improvementSuggestions": ["Re-upload a readable, unencrypted text-selectable PPTX/PDF presentation and click Retry Extraction."],
+                    "mandatory": bool(c_row.get("mandatory", False)),
+                    "passedMandatory": None,
                     "status": "not_assessed",
                 })
             scoring_blocked = compute_deterministic_normalized_score(
-                [
-                    {
-                        "key": cr["key"],
-                        "name": cr["name"],
-                        "score": 0.0,
-                        "reason": cr["reason"],
-                        "evidence": [],
-                        "missingEvidence": [],
-                        "strengths": [],
-                        "weaknesses": [],
-                        "improvementSuggestions": cr["improvementSuggestions"],
-                        "confidence": 0.0,
-                    }
-                    for cr in criterion_rows
-                ],
+                criterion_rows,
                 normalized_rubric,
                 scoring_scale=scoring_scale,
             )
             exception_flags = ["extraction_failure"]
             if doc.extractionStatus == "unsupported":
                 exception_flags.append("unsupported_file")
+            if doc.extractionStatus in ("unsupported_ocr", "ocr_unavailable", "ocr_disabled"):
+                exception_flags.append("unsupported_ocr")
+            elif doc.extractionStatus == "ocr_timeout":
+                exception_flags.append("ocr_timeout")
+            elif doc.extractionStatus == "ocr_rate_limited":
+                exception_flags.append("ocr_rate_limited")
+            elif doc.extractionStatus in ("ocr_failed", "unsupported_language"):
+                exception_flags.append("ocr_failed")
             if not semantic["problemAlignment"]["hasAssignedProblem"] and (exception_rules or {}).get("requireAssignedProblem", False):
                 exception_flags.append("missing_problem_statement")
             if not scoring_blocked["weightsValid"]:
@@ -1000,31 +1012,99 @@ class Round1MultiAgentEvaluator:
                 }
                 for req in semantic["sevenRequirements"].values()
             ]
+            skipped_reason = (
+                f"Skipped — not executed because presentation extraction failed ({doc.extractionStatus})."
+            )
             gated_agents = [
                 {
                     "agentName": "Agent 1 — Document Intelligence Agent",
                     "focusArea": "document_intelligence",
-                    "scoreOutOf10": 0.0,
+                    "scoreOutOf10": None,
                     "reason": f"Extraction blocked downstream evaluation ({doc.extractionStatus}): {failure_reason}",
                     "strengths": [],
                     "weaknesses": [failure_reason],
                     "missingInfo": [],
-                    "suggestions": ["Upload an uncorrupted, unencrypted .pptx/.pdf presentation with selectable text and retry extraction."],
+                    "suggestions": ["Upload an uncorrupted, unencrypted text-selectable .pptx/.pdf presentation and retry extraction."],
                     "evidence": [],
-                    "rawConfidence": 0.0,
+                    "rawConfidence": None,
                     "status": "failed",
+                },
+                {
+                    "agentName": "Agent 2 — Problem Understanding Agent",
+                    "focusArea": "problem_understanding",
+                    "scoreOutOf10": None,
+                    "reason": skipped_reason,
+                    "strengths": [],
+                    "weaknesses": [],
+                    "missingInfo": [],
+                    "suggestions": [],
+                    "evidence": [],
+                    "rawConfidence": None,
+                    "status": "skipped_extraction_failed",
+                },
+                {
+                    "agentName": "Agent 3 — Innovation & Differentiation Agent",
+                    "focusArea": "innovation",
+                    "scoreOutOf10": None,
+                    "reason": skipped_reason,
+                    "strengths": [],
+                    "weaknesses": [],
+                    "missingInfo": [],
+                    "suggestions": [],
+                    "evidence": [],
+                    "rawConfidence": None,
+                    "status": "skipped_extraction_failed",
+                },
+                {
+                    "agentName": "Agent 4 — Technical Feasibility Agent",
+                    "focusArea": "technical_feasibility",
+                    "scoreOutOf10": None,
+                    "reason": skipped_reason,
+                    "strengths": [],
+                    "weaknesses": [],
+                    "missingInfo": [],
+                    "suggestions": [],
+                    "evidence": [],
+                    "rawConfidence": None,
+                    "status": "skipped_extraction_failed",
+                },
+                {
+                    "agentName": "Agent 5 — Solution Quality Agent",
+                    "focusArea": "solution_quality",
+                    "scoreOutOf10": None,
+                    "reason": skipped_reason,
+                    "strengths": [],
+                    "weaknesses": [],
+                    "missingInfo": [],
+                    "suggestions": [],
+                    "evidence": [],
+                    "rawConfidence": None,
+                    "status": "skipped_extraction_failed",
+                },
+                {
+                    "agentName": "Agent 6 — Impact & Scalability Agent",
+                    "focusArea": "expected_impact",
+                    "scoreOutOf10": None,
+                    "reason": skipped_reason,
+                    "strengths": [],
+                    "weaknesses": [],
+                    "missingInfo": [],
+                    "suggestions": [],
+                    "evidence": [],
+                    "rawConfidence": None,
+                    "status": "skipped_extraction_failed",
                 },
                 {
                     "agentName": "Agent 7 — Consensus & Evidence Verification Agent",
                     "focusArea": "consensus_verification",
-                    "scoreOutOf10": 0.0,
-                    "reason": "Downstream AI Agents (Agents 2–6) were NOT started because presentation extraction failed validation. All 7 requirements marked Not Assessed; no misleading proposal score issued.",
+                    "scoreOutOf10": None,
+                    "reason": "Downstream AI Agents (Agents 2–6) were NOT executed because presentation extraction failed validation. All 7 requirements marked Not Assessed; no score issued.",
                     "strengths": [],
                     "weaknesses": [],
                     "missingInfo": [],
                     "suggestions": ["Retry extraction or re-upload valid deck before running Round 1 AI agents."],
                     "evidence": [],
-                    "rawConfidence": 0.0,
+                    "rawConfidence": None,
                     "status": "blocked_by_extraction_failure",
                 },
             ]
@@ -1032,22 +1112,20 @@ class Round1MultiAgentEvaluator:
                 "teamId": team_id or str(submission.get("team_id") or ""),
                 "submissionId": doc.submissionId,
                 "domain": domain,
-                "overallScore": 0.0,
+                "overallScore": None,
                 "isScored": False,
+                "evaluationCompleteness": "not_assessed",
                 "extractionFailed": True,
                 "extractionStatus": doc.extractionStatus,
                 "agentsExecuted": False,
                 "rank": None,
-                "criteria": [
-                    {**cr, "reason": f"Not Assessed — {failure_reason}"}
-                    for cr in scoring_blocked["criteria"]
-                ],
+                "criteria": scoring_blocked["criteria"],
                 "strengths": [],
                 "weaknesses": [failure_reason],
                 "missingInformation": [],
                 "technicalConcerns": [],
                 "improvementSuggestions": [
-                    "Upload a valid, unencrypted PPTX/PDF deck with extractable text slides and click Retry Extraction."
+                    "Upload a valid, unencrypted text-selectable PPTX/PDF deck and click Retry Extraction."
                 ],
                 "feedback": {
                     "strengths": [],
@@ -1055,10 +1133,10 @@ class Round1MultiAgentEvaluator:
                     "missingRequirements": [],
                     "technicalConcerns": [],
                     "improvementRecommendations": [
-                        "Upload a valid, unencrypted PPTX/PDF deck with extractable text slides and click Retry Extraction."
+                        "Upload a valid, unencrypted text-selectable PPTX/PDF deck and click Retry Extraction."
                     ],
                 },
-                "confidence": 0.0,
+                "confidence": None,
                 "confidenceBreakdown": {
                     "extractionQuality": 0.0,
                     "evidenceCoverage": 0.0,
@@ -1088,11 +1166,12 @@ class Round1MultiAgentEvaluator:
                 "requirementsMatrix": requirements_matrix,
                 "evidenceValidation": {
                     "agentName": "Agent 7 — Consensus & Evidence Verification Agent",
+                    "status": "blocked_by_extraction_failure",
                     "totalCitationsChecked": 0,
                     "verifiedCitations": 0,
                     "evidenceCoverage": 0.0,
                     "unsupportedClaims": [],
-                    "antiHallucinationPassed": True,
+                    "antiHallucinationPassed": False,
                 },
                 "agentOutputs": gated_agents,
                 "executionTimeMs": int((time.time() - t0) * 1000),

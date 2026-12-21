@@ -303,10 +303,131 @@ export function Round1AIReportModal({
                   <div>
                     <p className="text-[10px] font-bold uppercase text-slate-500">Extraction Status</p>
                     <p className="font-bold text-slate-800">
-                      {row.documentStatus} ({row.extractionSlideCount || 0} slide/pages)
+                      {row.failedCriterion === "storage_retrieval"
+                        ? "Storage error"
+                        : row.ocrStatus === "ocr_timeout"
+                        ? "OCR failed (timeout)"
+                        : row.ocrStatus === "ocr_rate_limited"
+                        ? "OCR failed (rate-limited / quota)"
+                        : row.ocrStatus === "ocr_failed" || row.ocrStatus === "unsupported_language"
+                        ? "OCR failed"
+                        : row.documentStatus === "unsupported_ocr" || row.ocrStatus === "ocr_disabled"
+                        ? "OCR unavailable (scanned/image deck)"
+                        : row.ocrStatus === "ocr_partial"
+                        ? "OCR partially completed"
+                        : row.ocrActivated && row.ocrStatus === "ocr_completed"
+                        ? "OCR completed"
+                        : row.documentStatus === "completed" || row.documentStatus === "processed"
+                        ? "Native extraction completed"
+                        : row.documentStatus}{" "}
+                      ({row.extractionSlideCount || 0} slide/pages)
                     </p>
                   </div>
                 </div>
+
+                {/* OCR Fallback & Document Intelligence Telemetry */}
+                {(row.ocrActivated ||
+                  (row.ocrStatus && row.ocrStatus !== "not_needed") ||
+                  (row.extractionWarnings && row.extractionWarnings.length > 0)) && (
+                  <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-2 text-[11px]">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-extrabold text-slate-800">
+                        Document Extraction &amp; Managed OCR Details
+                      </span>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <Badge tone={row.nativeExtractionCompleted ? "success" : "muted"}>
+                          {row.nativeExtractionCompleted ? "Native Extraction Completed" : "No Selectable Text"}
+                        </Badge>
+                        {row.ocrActivated && (
+                          <Badge
+                            tone={
+                              row.ocrStatus === "ocr_completed"
+                                ? "info"
+                                : row.ocrStatus === "ocr_partial"
+                                ? "warning"
+                                : "danger"
+                            }
+                          >
+                            {row.ocrStatus === "ocr_completed"
+                              ? "OCR Completed"
+                              : row.ocrStatus === "ocr_partial"
+                              ? "OCR Partially Completed"
+                              : row.ocrStatus === "ocr_timeout"
+                              ? "OCR Timeout"
+                              : row.ocrStatus === "ocr_rate_limited"
+                              ? "OCR Quota Exceeded"
+                              : "OCR Failed"}
+                          </Badge>
+                        )}
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                      <div>
+                        <span className="text-[10px] font-bold uppercase text-slate-500">Pages/Slides Needing OCR</span>
+                        <p className="font-mono font-bold text-slate-800">
+                          {row.pagesRequiringOcr && row.pagesRequiringOcr.length > 0
+                            ? row.pagesRequiringOcr.join(", ")
+                            : "None"}
+                        </p>
+                      </div>
+                      <div>
+                        <span className="text-[10px] font-bold uppercase text-slate-500">Processed via OCR</span>
+                        <p className="font-mono font-bold text-slate-800">
+                          {row.pagesProcessedWithOcr && row.pagesProcessedWithOcr.length > 0
+                            ? row.pagesProcessedWithOcr.join(", ")
+                            : "—"}
+                        </p>
+                      </div>
+                      <div>
+                        <span className="text-[10px] font-bold uppercase text-slate-500">Failed OCR Pages</span>
+                        <p className="font-mono font-bold text-rose-700">
+                          {row.pagesFailedOcr && row.pagesFailedOcr.length > 0
+                            ? row.pagesFailedOcr.join(", ")
+                            : "None"}
+                        </p>
+                      </div>
+                      <div>
+                        <span className="text-[10px] font-bold uppercase text-slate-500">OCR Engine / Usage</span>
+                        <p className="font-mono text-slate-800 truncate">
+                          {row.ocrModel || row.ocrProvider || "—"}
+                          {row.ocrTokenUsage?.totalTokens
+                            ? ` · ${row.ocrTokenUsage.totalTokens} tok`
+                            : ""}
+                          {typeof row.ocrTokenUsage?.estimatedCostUsd === "number" &&
+                          row.ocrTokenUsage.estimatedCostUsd > 0
+                            ? ` ($${row.ocrTokenUsage.estimatedCostUsd.toFixed(4)})`
+                            : ""}
+                        </p>
+                      </div>
+                    </div>
+                    {row.extractionWarnings && row.extractionWarnings.length > 0 && (
+                      <div className="rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-amber-900">
+                        <strong>Extraction Warnings:</strong> {row.extractionWarnings.join(" · ")}
+                      </div>
+                    )}
+                    {row.documentIntelligence?.slides &&
+                      row.documentIntelligence.slides.some((s) => s.ocrUsed || (s.diagramDescriptions && s.diagramDescriptions.length > 0)) && (
+                        <div className="space-y-1 pt-1 border-t border-slate-200">
+                          <p className="text-[10px] font-bold uppercase text-slate-500">Per-Slide OCR Coverage</p>
+                          <div className="flex flex-wrap gap-1.5">
+                            {row.documentIntelligence.slides
+                              .filter((s) => s.ocrUsed || s.ocrRequired)
+                              .map((s) => (
+                                <Badge
+                                  key={s.slideNumber}
+                                  tone={s.ocrStatus === "failed" ? "danger" : "info"}
+                                >
+                                  Slide {s.slideNumber}: {s.extractionMethod || (s.ocrUsed ? "ocr" : "native")}
+                                  {typeof s.ocrConfidence === "number"
+                                    ? ` (${Math.round(s.ocrConfidence * 100)}%)`
+                                    : ""}
+                                </Badge>
+                              ))}
+                          </div>
+                        </div>
+                      )}
+                  </div>
+                )}
 
                 {/* Exact Assigned Problem Statement */}
                 <div className="rounded-xl border border-blue-200 bg-blue-50/60 p-3.5 space-y-1.5">
@@ -673,6 +794,29 @@ export function Round1AIReportModal({
                       Output Valid: <strong>{Math.round((row.confidenceBreakdown.outputValidation || 0) * 100)}%</strong>
                     </div>
                   </div>
+                  {row.evidenceValidation && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-100 text-[11px]">
+                      <span className="font-semibold text-slate-700">Agent 7 Evidence Verification</span>
+                      <Badge
+                        tone={
+                          row.evidenceValidation.status === "blocked_by_extraction_failure" ||
+                          row.evidenceValidation.antiHallucinationPassed === false
+                            ? "danger"
+                            : row.evidenceValidation.antiHallucinationPassed === true
+                            ? "success"
+                            : "muted"
+                        }
+                      >
+                        {row.evidenceValidation.status === "blocked_by_extraction_failure"
+                          ? "Blocked — Not Executed"
+                          : row.evidenceValidation.antiHallucinationPassed === true
+                          ? "Verified"
+                          : row.evidenceValidation.antiHallucinationPassed === false
+                          ? "Verification Failed"
+                          : "Not Evaluated"}
+                      </Badge>
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -680,9 +824,15 @@ export function Round1AIReportModal({
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                 {row.agentOutputs.map((ag) => (
                   <div key={ag.agentName} className="rounded-2xl border border-slate-200 bg-white p-3.5 space-y-2">
-                    <div className="flex justify-between items-center font-bold text-[#1F2937]">
+                    <div className="flex justify-between items-center gap-2 font-bold text-[#1F2937]">
                       <span>{ag.agentName}</span>
-                      <span className="text-[#FF6534] font-extrabold">{ag.scoreOutOf10}/10</span>
+                      {typeof ag.scoreOutOf10 === "number" ? (
+                        <span className="text-[#FF6534] font-extrabold">{ag.scoreOutOf10}/10</span>
+                      ) : (
+                        <Badge tone={ag.status === "failed" || ag.status === "blocked_by_extraction_failure" ? "danger" : "muted"}>
+                          {ag.status ? ag.status.replace(/_/g, " ") : "Not Evaluated"}
+                        </Badge>
+                      )}
                     </div>
                     <p className="text-[11px] text-slate-700">{ag.reason}</p>
                     {ag.evidence && ag.evidence.length > 0 && (
@@ -701,7 +851,11 @@ export function Round1AIReportModal({
               {/* G. Final Rubric Scoring Table */}
               <div className="rounded-2xl border-2 border-slate-200 bg-white p-4 space-y-3">
                 <h3 className="text-sm font-extrabold text-[var(--hackhub-ink)]">
-                  G. Rubric Scoring Breakdown (Total: {row.overallScore ?? "—"}/100)
+                  G. Rubric Scoring Breakdown (Total:{" "}
+                  {row.overallScore !== null && row.evaluationStatus === "completed"
+                    ? `${row.overallScore}/100`
+                    : "Not Evaluated"}
+                  )
                 </h3>
                 <div className="space-y-2.5">
                   {row.criterionScores.map((cs) => (
@@ -711,8 +865,12 @@ export function Round1AIReportModal({
                           {cs.key.replace(/_/g, " ")}
                         </span>
                         <div className="flex items-center gap-2 font-mono font-bold">
-                          <span className="text-[#FF6534]">{cs.score} / {cs.maxScore}</span>
-                          {cs.confidence !== undefined && (
+                          <span className={cs.score === null || cs.score === undefined ? "text-slate-500" : "text-[#FF6534]"}>
+                            {cs.score === null || cs.score === undefined
+                              ? "Not Assessed"
+                              : `${cs.score} / ${cs.maxScore}`}
+                          </span>
+                          {typeof cs.confidence === "number" && (
                             <span className="text-[10px] text-slate-500">({Math.round(cs.confidence * 100)}% conf)</span>
                           )}
                         </div>

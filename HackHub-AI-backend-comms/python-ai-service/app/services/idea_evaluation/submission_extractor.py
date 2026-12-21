@@ -17,6 +17,7 @@ import zipfile
 import base64
 import logging
 import hashlib
+import shutil
 from typing import Dict, List, Any, Optional, Tuple
 from dataclasses import dataclass, field
 
@@ -81,6 +82,19 @@ class ExtractionResult:
     repeated_blocks_count: int = 0        # Count of identical/near-identical blocks repeated across fields
     # Visual metadata collected during the single PPTX parse (prevents second decode/parse)
     slide_visuals: Dict[int, Dict[str, Any]] = field(default_factory=dict)
+    # Unified extraction contract & managed OCR diagnostics
+    image_count: int = 0
+    ocr_required: bool = False
+    ocr_activated: bool = False
+    ocr_status: str = "not_needed"  # "not_needed" | "ocr_completed" | "ocr_partial" | "ocr_failed" | "ocr_disabled" | "ocr_unavailable" | "ocr_timeout" | "ocr_rate_limited" | "empty" | "unsupported_language"
+    ocr_provider: str = ""
+    ocr_model: str = ""
+    pages_requiring_ocr: List[int] = field(default_factory=list)
+    pages_processed_with_ocr: List[int] = field(default_factory=list)
+    pages_failed_ocr: List[int] = field(default_factory=list)
+    ocr_page_results: Dict[int, Dict[str, Any]] = field(default_factory=dict)
+    ocr_tokens: Dict[str, Any] = field(default_factory=dict)
+    extraction_method: str = ""
 
     def get_passages_by_type(self, source_type: str) -> List[ExtractedPassage]:
         return [p for p in self.passages if p.source_type == source_type]
@@ -110,6 +124,11 @@ class SubmissionExtractor:
         "unsupported",
         "dependency_missing",
         "unsupported_ocr",
+        "ocr_disabled",
+        "ocr_timeout",
+        "ocr_rate_limited",
+        "ocr_failed",
+        "unsupported_language",
     })
 
     def _apply_pre_extraction_failure(
@@ -579,6 +598,15 @@ class SubmissionExtractor:
             slide_num = 0
             all_text_parts = []
             total_text_chars = 0
+            total_non_url_prose_chars = 0
+            pending_slide_hyperlinks: Dict[int, List[str]] = {}
+            slide_block_map: Dict[int, List[str]] = {}
+            slide_order: List[int] = []
+            slide_image_blobs: Dict[int, List[bytes]] = {}
+            slide_prose_lengths: Dict[int, int] = {}
+
+            def _strip_urls(val: str) -> str:
+                return re.sub(r"(?:https?://|www\.)\S+", " ", val or "", flags=re.IGNORECASE).strip()
 
             for slide in prs.slides:
                 slide_num += 1
@@ -626,8 +654,26 @@ class SubmissionExtractor:
                         **visual_counts,
                     }
 
-                # Extract shapes in visual/slide order (text boxes, titles, placeholders, groups, tables, chart titles)
+                # Extract shapes in visual/slide order (text boxes, titles, placeholders, groups, tables, chart titles, hyperlinks, pictures)
+                seen_hyperlinks: set = set()
+                pic_blobs: List[bytes] = []
+                nested_pic_count = 0
                 for shape in _iter_shapes(slide.shapes):
+                    try:
+                        if shape.shape_type == MSO_SHAPE_TYPE.PICTURE:
+                            nested_pic_count += 1
+                            blob = getattr(getattr(shape, "image", None), "blob", None)
+                            if isinstance(blob, (bytes, bytearray)) and len(blob) > 0:
+                                pic_blobs.append(bytes(blob))
+                    except Exception:
+                        pass
+                    try:
+                        click_href = getattr(getattr(getattr(shape, "click_action", None), "hyperlink", None), "address", None)
+                        if click_href and isinstance(click_href, str) and click_href.startswith(("http://", "https://")):
+                            if click_href not in seen_hyperlinks:
+                                seen_hyperlinks.add(click_href)
+                    except Exception:
+                        pass
                     if shape.has_text_frame:
                         is_title_shape = False
                         if title_shape is not None and shape == title_shape:
@@ -641,6 +687,13 @@ class SubmissionExtractor:
                                 is_title_shape = False
 
                         for p_idx, paragraph in enumerate(shape.text_frame.paragraphs):
+                            for run in getattr(paragraph, "runs", []):
+                                try:
+                                    rh = getattr(getattr(run, "hyperlink", None), "address", None)
+                                    if rh and isinstance(rh, str) and rh.startswith(("http://", "https://")):
+                                        seen_hyperlinks.add(rh)
+                                except Exception:
+                                    pass
                             para_text = paragraph.text.strip()
                             if para_text:
                                 source = "slide_title" if (is_title_shape and p_idx == 0) else "slide_body"
@@ -692,6 +745,17 @@ class SubmissionExtractor:
                         except Exception:
                             pass
 
+                if nested_pic_count > visual_counts["images"]:
+                    visual_counts["images"] = nested_pic_count
+                    result.slide_visuals.setdefault(slide_num, {"summary": f"Contains {nested_pic_count} image(s)"})
+                    result.slide_visuals[slide_num]["images"] = nested_pic_count
+
+                # Track external hyperlinks separately — NEVER count URLs alone as selectable prose text
+                joined_slide_text = "\n".join(slide_texts)
+                pending_links = [h for h in sorted(seen_hyperlinks) if h not in joined_slide_text]
+                if pending_links:
+                    pending_slide_hyperlinks[slide_num] = pending_links
+
                 # Extract speaker notes
                 try:
                     if slide.has_notes_slide and slide.notes_slide.notes_text_frame:
@@ -707,26 +771,191 @@ class SubmissionExtractor:
                 except Exception:
                     pass
 
-                if slide_texts:
-                    block = f"[Slide {slide_num}]\n" + "\n".join(slide_texts)
+                slide_prose_chars = len(_strip_urls("\n".join(slide_texts)))
+                slide_prose_lengths[slide_num] = slide_prose_chars
+                total_non_url_prose_chars += slide_prose_chars
+                slide_order.append(slide_num)
+                slide_block_map[slide_num] = slide_texts
+                if pic_blobs:
+                    # Run OCR only on slides with insufficient native text or sparse text + diagrams
+                    if slide_prose_chars < 35 or (slide_prose_chars < 150 and any(len(b) >= 3072 for b in pic_blobs)):
+                        slide_image_blobs[slide_num] = pic_blobs
+
+            result.slide_count = slide_num
+            result.image_count = sum(int(v.get("images", 0)) for v in result.slide_visuals.values())
+            result.extraction_method = "python-pptx"
+
+            native_has_genuine_prose = total_non_url_prose_chars > 20 or (
+                total_non_url_prose_chars > 0 and result.image_count == 0
+            )
+            ocr_res = None
+            ocr_added_prose_chars = 0
+
+            if slide_image_blobs:
+                from app.services.idea_evaluation.ocr_service import managed_ocr_service
+
+                doc_id = str(submission.get("_id") or submission.get("presentationFileName") or "pptx")
+                result.ocr_required = True
+                result.pages_requiring_ocr = sorted(slide_image_blobs.keys())
+                ocr_res = managed_ocr_service.process_pptx_slides(doc_id, slide_image_blobs)
+                slide_image_blobs.clear()
+                result.ocr_activated = ocr_res.activated
+                result.ocr_status = ocr_res.status
+                result.ocr_provider = ocr_res.provider
+                result.ocr_model = ocr_res.model
+                result.pages_requiring_ocr = list(ocr_res.pagesRequiringOcr)
+                result.pages_processed_with_ocr = list(ocr_res.pagesProcessedWithOcr)
+                result.pages_failed_ocr = list(ocr_res.pagesFailedOcr)
+                result.ocr_tokens = {
+                    "promptTokens": ocr_res.promptTokens,
+                    "candidatesTokens": ocr_res.candidatesTokens,
+                    "totalTokens": ocr_res.totalTokens,
+                    "estimatedCostUsd": round(ocr_res.estimatedCostUsd, 6),
+                    "processingDurationMs": ocr_res.processingDurationMs,
+                }
+                result.extraction_warnings.extend(ocr_res.warnings)
+
+                if ocr_res.pagesProcessedWithOcr:
+                    if native_has_genuine_prose:
+                        result.extraction_method = f"python-pptx+{ocr_res.provider}_ocr"
+                    else:
+                        result.extraction_method = f"{ocr_res.provider}_vision_ocr"
+
+                for pg in ocr_res.pages:
+                    existing_lines = {ln.strip().lower() for ln in slide_block_map.get(pg.pageNumber, []) if ln.strip()}
+                    added_lines: List[str] = []
+
+                    for h in pg.detectedHeadings:
+                        if h.strip().lower() not in existing_lines:
+                            existing_lines.add(h.strip().lower())
+                            result.passages.append(ExtractedPassage(
+                                text=h,
+                                source_type="slide_title",
+                                slide_number=pg.pageNumber,
+                                location_label=f"Slide {pg.pageNumber} (OCR heading)",
+                            ))
+                            added_lines.append(h)
+
+                    if pg.extractedText:
+                        for ln in pg.extractedText.splitlines():
+                            clean_ln = ln.strip()
+                            if clean_ln and clean_ln.lower() not in existing_lines:
+                                existing_lines.add(clean_ln.lower())
+                                result.passages.append(ExtractedPassage(
+                                    text=clean_ln,
+                                    source_type="ocr_text",
+                                    slide_number=pg.pageNumber,
+                                    location_label=f"Slide {pg.pageNumber} (OCR)",
+                                ))
+                                added_lines.append(clean_ln)
+
+                    for tbl_row in pg.tables:
+                        row_line = " | ".join(tbl_row)
+                        if row_line.strip() and row_line.strip().lower() not in existing_lines:
+                            existing_lines.add(row_line.strip().lower())
+                            result.passages.append(ExtractedPassage(
+                                text=row_line,
+                                source_type="table_cell",
+                                slide_number=pg.pageNumber,
+                                location_label=f"Slide {pg.pageNumber} (OCR table)",
+                            ))
+                            added_lines.append(row_line)
+
+                    for diag in pg.diagramDescriptions:
+                        diag_txt = f"[Diagram / Visual]: {diag}"
+                        if diag_txt.lower() not in existing_lines:
+                            existing_lines.add(diag_txt.lower())
+                            result.passages.append(ExtractedPassage(
+                                text=diag_txt,
+                                source_type="diagram_description",
+                                slide_number=pg.pageNumber,
+                                location_label=f"Slide {pg.pageNumber} (visual)",
+                            ))
+                            added_lines.append(diag_txt)
+
+                    if added_lines:
+                        slide_block_map.setdefault(pg.pageNumber, []).extend(added_lines)
+                        ocr_added_prose_chars += len(_strip_urls("\n".join(added_lines)))
+
+                    had_native = slide_prose_lengths.get(pg.pageNumber, 0) > 0
+                    result.ocr_page_results[pg.pageNumber] = {
+                        "extractionMethod": (
+                            f"native+{pg.extractionMethod}" if had_native and pg.status in ("completed", "partial")
+                            else pg.extractionMethod if pg.status in ("completed", "partial")
+                            else "native_text" if had_native
+                            else pg.extractionMethod
+                        ),
+                        "ocrConfidence": pg.confidence,
+                        "status": pg.status,
+                        "diagramDescriptions": list(pg.diagramDescriptions),
+                        "languageDetected": pg.languageDetected,
+                        "warnings": list(pg.warnings),
+                    }
+
+            total_combined_prose = total_non_url_prose_chars + ocr_added_prose_chars
+            has_genuine_prose = total_combined_prose > 20 or (
+                total_combined_prose > 0 and result.image_count == 0
+            )
+            if not has_genuine_prose or result.slide_count == 0:
+                result.passages = []
+                result.full_text = ""
+                result.total_chars = 0
+                result.success = False
+                if ocr_res is not None:
+                    if ocr_res.status in ("ocr_unavailable", "ocr_disabled"):
+                        result.extraction_status = "unsupported_ocr"
+                    elif ocr_res.status in ("ocr_timeout", "ocr_rate_limited", "ocr_failed", "unsupported_language", "empty"):
+                        result.extraction_status = ocr_res.status
+                    else:
+                        result.extraction_status = "ocr_failed"
+                    result.extraction_errors.extend(
+                        ocr_res.errors
+                        or [
+                            f"PPTX contains {result.slide_count} slide(s) and {result.image_count} embedded image(s) with no meaningful selectable text and OCR could not extract readable content ({ocr_res.status})."
+                        ]
+                    )
+                elif result.slide_count > 0 and result.image_count > 0:
+                    result.extraction_status = "unsupported_ocr"
+                    result.ocr_required = True
+                    result.extraction_errors.append(
+                        f"PPTX contains {result.slide_count} slide(s) and {result.image_count} embedded image(s) with no meaningful selectable text (hyperlinks alone do not qualify as extracted content). Slide OCR is not available."
+                    )
+                else:
+                    result.extraction_status = "empty"
+                    result.extraction_errors.append(
+                        "Uploaded PPTX presentation contains no slides or no extractable text content."
+                    )
+                return result
+
+            # Only append external hyperlinks as passages/text for genuinely text-based or OCR-extracted slides
+            for s_no in slide_order:
+                s_texts = list(slide_block_map.get(s_no) or [])
+                for href in pending_slide_hyperlinks.get(s_no, []):
+                    result.passages.append(ExtractedPassage(
+                        text=href,
+                        source_type="slide_body",
+                        slide_number=s_no,
+                        location_label=f"Slide {s_no} (link)",
+                    ))
+                    s_texts.append(href)
+                if s_texts:
+                    block = f"[Slide {s_no}]\n" + "\n".join(s_texts)
                     if total_text_chars < self.MAX_TEXT_LENGTH:
                         remaining = self.MAX_TEXT_LENGTH - total_text_chars
                         all_text_parts.append(block[:remaining])
                         total_text_chars += min(len(block), remaining)
 
-            result.slide_count = slide_num
             result.full_text = "\n\n".join(all_text_parts)[:self.MAX_TEXT_LENGTH]
             result.total_chars = len(result.full_text)
-
-            if result.slide_count == 0 or result.total_chars == 0:
-                result.success = False
-                result.extraction_status = "empty"
-                result.extraction_errors.append(
-                    "Uploaded PPTX presentation contains no slides or no extractable text content."
-                )
-                return result
-
-            result.extraction_status = "completed"
+            if ocr_res is not None and (
+                ocr_res.status in ("ocr_partial", "ocr_timeout", "ocr_rate_limited", "ocr_failed")
+                or ocr_res.pagesFailedOcr
+            ):
+                result.extraction_status = "partial"
+                if ocr_res.errors:
+                    result.extraction_warnings.extend(ocr_res.errors)
+            else:
+                result.extraction_status = "completed"
 
         except Exception as e:
             err_msg = str(e)
@@ -1143,9 +1372,19 @@ class SubmissionExtractor:
 
             extracted_pages: List[str] = []
             total_chars = 0
+            pdf_image_count = 0
+            native_page_texts: Dict[int, str] = {}
+            pages_needing_ocr: List[int] = []
+            # Detect raw image XObjects even before pypdf parses (helps classify scanned/image PDFs accurately)
+            try:
+                pdf_image_count = len(re.findall(rb"/Subtype\s*/Image\b", pdf_bytes))
+            except Exception:
+                pdf_image_count = 0
             # Try pypdf if available in deployment environment
+            ocr_res = None
             try:
                 import pypdf  # type: ignore
+                result.extraction_method = "pypdf"
                 bio = io.BytesIO(pdf_bytes)
                 reader = pypdf.PdfReader(bio)
                 if getattr(reader, "is_encrypted", False):
@@ -1157,15 +1396,31 @@ class SubmissionExtractor:
                     return result
                 result.slide_count = len(reader.pages)
                 cumulative_page_bytes = 0
+                sum_page_images = 0
                 for idx, page in enumerate(reader.pages[:self.MAX_SLIDES], start=1):
-                    if total_chars >= self.MAX_TEXT_LENGTH:
-                        break
+                    page_imgs_count = 0
+                    has_meaningful_img = False
+                    try:
+                        p_imgs = list(getattr(page, "images", None) or [])
+                        page_imgs_count = len(p_imgs)
+                        sum_page_images += page_imgs_count
+                        has_meaningful_img = any(
+                            len(getattr(im, "data", b"") or b"") >= 3072 for im in p_imgs
+                        )
+                    except Exception:
+                        page_imgs_count = 0
                     raw_page_bytes = 0
+                    content_has_xobject_or_inline_img = False
                     try:
                         content_obj = page.get_contents()
                         if content_obj is not None:
                             raw_stream_bytes = content_obj.get_data() or b""
                             raw_page_bytes = len(raw_stream_bytes)
+                            content_has_xobject_or_inline_img = (
+                                b"/Do" in raw_stream_bytes
+                                or b" Do" in raw_stream_bytes
+                                or b"\nBI" in raw_stream_bytes
+                            )
                             if cumulative_page_bytes + raw_page_bytes > self.MAX_PDF_DECOMPRESSED_BYTES:
                                 result.success = False
                                 result.extraction_status = "corrupted"
@@ -1185,7 +1440,8 @@ class SubmissionExtractor:
                             "PDF exceeded cumulative text/stream decompression limit during extraction."
                         )
                         return result
-                    if txt:
+                    native_page_texts[idx] = txt
+                    if txt and total_chars < self.MAX_TEXT_LENGTH:
                         remaining = self.MAX_TEXT_LENGTH - total_chars
                         trimmed = txt[:remaining]
                         result.passages.append(ExtractedPassage(
@@ -1194,7 +1450,129 @@ class SubmissionExtractor:
                             slide_number=idx,
                             location_label=f"Page {idx}",
                         ))
-                        extracted_pages.append(f"[Page {idx}]\n{trimmed}")
+                        total_chars += len(trimmed)
+
+                    # Selective per-page OCR decision: only scanned or sparse-text diagram pages
+                    if (
+                        (len(txt) < 35 and (page_imgs_count > 0 or content_has_xobject_or_inline_img or pdf_image_count > 0))
+                        or (len(txt) < 150 and has_meaningful_img)
+                    ):
+                        pages_needing_ocr.append(idx)
+
+                pdf_image_count = max(pdf_image_count, sum_page_images)
+
+                if pages_needing_ocr:
+                    from app.services.idea_evaluation.ocr_service import managed_ocr_service
+
+                    doc_id = str(submission.get("_id") or submission.get("presentationFileName") or "pdf")
+                    result.ocr_required = True
+                    result.pages_requiring_ocr = list(pages_needing_ocr)
+                    ocr_res = managed_ocr_service.process_pdf_pages(
+                        doc_id,
+                        pdf_bytes=pdf_bytes,
+                        reader=reader,
+                        pages_needing_ocr=pages_needing_ocr,
+                    )
+                    result.ocr_activated = ocr_res.activated
+                    result.ocr_status = ocr_res.status
+                    result.ocr_provider = ocr_res.provider
+                    result.ocr_model = ocr_res.model
+                    result.pages_requiring_ocr = list(ocr_res.pagesRequiringOcr)
+                    result.pages_processed_with_ocr = list(ocr_res.pagesProcessedWithOcr)
+                    result.pages_failed_ocr = list(ocr_res.pagesFailedOcr)
+                    result.ocr_tokens = {
+                        "promptTokens": ocr_res.promptTokens,
+                        "candidatesTokens": ocr_res.candidatesTokens,
+                        "totalTokens": ocr_res.totalTokens,
+                        "estimatedCostUsd": round(ocr_res.estimatedCostUsd, 6),
+                        "processingDurationMs": ocr_res.processingDurationMs,
+                    }
+                    result.extraction_warnings.extend(ocr_res.warnings)
+
+                    if ocr_res.pagesProcessedWithOcr:
+                        if any(len(v) >= 35 for v in native_page_texts.values()):
+                            result.extraction_method = f"pypdf+{ocr_res.provider}_ocr"
+                        else:
+                            result.extraction_method = f"{ocr_res.provider}_ocr"
+
+                    for pg in ocr_res.pages:
+                        existing_txt = native_page_texts.get(pg.pageNumber, "")
+                        existing_lines = {ln.strip().lower() for ln in existing_txt.splitlines() if ln.strip()}
+                        added_lines: List[str] = []
+
+                        for h in pg.detectedHeadings:
+                            if h.strip().lower() not in existing_lines:
+                                existing_lines.add(h.strip().lower())
+                                result.passages.append(ExtractedPassage(
+                                    text=h,
+                                    source_type="slide_title",
+                                    slide_number=pg.pageNumber,
+                                    location_label=f"Page {pg.pageNumber} (OCR heading)",
+                                ))
+                                added_lines.append(h)
+
+                        if pg.extractedText:
+                            for ln in pg.extractedText.splitlines():
+                                clean_ln = ln.strip()
+                                if clean_ln and clean_ln.lower() not in existing_lines:
+                                    existing_lines.add(clean_ln.lower())
+                                    result.passages.append(ExtractedPassage(
+                                        text=clean_ln,
+                                        source_type="ocr_text",
+                                        slide_number=pg.pageNumber,
+                                        location_label=f"Page {pg.pageNumber} (OCR)",
+                                    ))
+                                    added_lines.append(clean_ln)
+
+                        for tbl_row in pg.tables:
+                            row_line = " | ".join(tbl_row)
+                            if row_line.strip() and row_line.strip().lower() not in existing_lines:
+                                existing_lines.add(row_line.strip().lower())
+                                result.passages.append(ExtractedPassage(
+                                    text=row_line,
+                                    source_type="table_cell",
+                                    slide_number=pg.pageNumber,
+                                    location_label=f"Page {pg.pageNumber} (OCR table)",
+                                ))
+                                added_lines.append(row_line)
+
+                        for diag in pg.diagramDescriptions:
+                            diag_txt = f"[Diagram / Visual]: {diag}"
+                            if diag_txt.lower() not in existing_lines:
+                                existing_lines.add(diag_txt.lower())
+                                result.passages.append(ExtractedPassage(
+                                    text=diag_txt,
+                                    source_type="diagram_description",
+                                    slide_number=pg.pageNumber,
+                                    location_label=f"Page {pg.pageNumber} (visual)",
+                                ))
+                                added_lines.append(diag_txt)
+
+                        had_native = bool(existing_txt.strip())
+                        combined_page = "\n".join(p for p in [existing_txt, *added_lines] if p).strip()
+                        native_page_texts[pg.pageNumber] = combined_page
+                        result.ocr_page_results[pg.pageNumber] = {
+                            "extractionMethod": (
+                                f"native+{pg.extractionMethod}" if had_native and pg.status in ("completed", "partial")
+                                else pg.extractionMethod if pg.status in ("completed", "partial")
+                                else "native_text" if had_native
+                                else pg.extractionMethod
+                            ),
+                            "ocrConfidence": pg.confidence,
+                            "status": pg.status,
+                            "diagramDescriptions": list(pg.diagramDescriptions),
+                            "languageDetected": pg.languageDetected,
+                            "warnings": list(pg.warnings),
+                        }
+
+                # Assemble ordered [Page N] full text from combined native + OCR pages
+                total_chars = 0
+                for pno in sorted(native_page_texts.keys()):
+                    p_txt = (native_page_texts[pno] or "").strip()
+                    if p_txt and total_chars < self.MAX_TEXT_LENGTH:
+                        remaining = self.MAX_TEXT_LENGTH - total_chars
+                        trimmed = p_txt[:remaining]
+                        extracted_pages.append(f"[Page {pno}]\n{trimmed}")
                         total_chars += len(trimmed)
             except ImportError:
                 extracted_pages, total_chars, stream_err = self._extract_pdf_streams_bounded(
@@ -1253,12 +1631,49 @@ class SubmissionExtractor:
                     )
                     return result
 
+            result.image_count = pdf_image_count
+            if not result.extraction_method:
+                result.extraction_method = "bounded_stream_parser"
             result.full_text = "\n\n".join(extracted_pages)[:self.MAX_TEXT_LENGTH]
             result.total_chars = len(result.full_text)
             if result.total_chars < 20:
-                result.extraction_warnings.append(
-                    "Uploaded PDF contains no or minimal selectable text (possibly scanned slides). OCR not available; original PDF preserved for judge review."
-                )
+                if ocr_res is not None:
+                    result.success = False
+                    result.ocr_required = True
+                    if ocr_res.status in ("ocr_unavailable", "ocr_disabled"):
+                        result.extraction_status = "unsupported_ocr"
+                    else:
+                        result.extraction_status = ocr_res.status
+                    result.extraction_errors.extend(
+                        ocr_res.errors
+                        or [f"PDF OCR produced insufficient readable text (status={ocr_res.status})."]
+                    )
+                else:
+                    ocr_tools_installed = bool(shutil.which("pdftoppm") and shutil.which("tesseract"))
+                    if pdf_image_count > 0 and not ocr_tools_installed:
+                        result.success = False
+                        result.extraction_status = "unsupported_ocr"
+                        result.ocr_required = True
+                        result.extraction_errors.append(
+                            f"Scanned/image-based PDF detected ({result.slide_count or 1} page(s), {pdf_image_count} embedded image(s)) with minimal selectable text. "
+                            "OCR tools are unavailable."
+                        )
+                    elif pdf_image_count > 0:
+                        result.ocr_required = True
+                        result.extraction_warnings.append(
+                            "Uploaded PDF contains minimal selectable text and embedded images; attempting OCR fallback."
+                        )
+                    else:
+                        result.extraction_warnings.append(
+                            "Uploaded PDF contains no or minimal selectable text (possibly scanned slides). Original PDF preserved for judge review."
+                        )
+            elif ocr_res is not None and (
+                ocr_res.status in ("ocr_partial", "ocr_timeout", "ocr_rate_limited", "ocr_failed")
+                or ocr_res.pagesFailedOcr
+            ):
+                result.extraction_status = "partial"
+                if ocr_res.errors:
+                    result.extraction_warnings.extend(ocr_res.errors)
         finally:
             if bio is not None:
                 try:

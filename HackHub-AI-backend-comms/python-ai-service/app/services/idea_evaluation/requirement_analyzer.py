@@ -105,8 +105,8 @@ TECH_LEXICON = {
 
 
 def _tokenize_meaningful(text: str) -> List[str]:
-    words = re.findall(r"[a-z0-9][a-z0-9\-\+]{1,30}", (text or "").lower())
-    return [w for w in words if w not in STOPWORDS and len(w) >= 3]
+    words = re.findall(r"[a-zA-Z0-9\u0C00-\u0C7F\u0900-\u097F][a-zA-Z0-9\u0C00-\u0C7F\u0900-\u097F\-\+]{1,30}", (text or "").lower())
+    return [w for w in words if w not in STOPWORDS and len(w) >= 2]
 
 
 def _stem_token(tok: str) -> str:

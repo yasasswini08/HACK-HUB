@@ -42,6 +42,12 @@ const evaluationExceptionSchema = new mongoose.Schema(
       type: String,
       enum: [
         "extraction_failure",
+        "unsupported_ocr",
+        "ocr_partial",
+        "ocr_failed",
+        "ocr_timeout",
+        "ocr_rate_limited",
+        "storage_error",
         "unsupported_file",
         "missing_information",
         "missing_problem_statement",

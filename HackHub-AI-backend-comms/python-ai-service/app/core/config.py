@@ -22,6 +22,26 @@ class Settings(BaseSettings):
     GEMINI_MODEL: str = "gemini-flash-latest"
     DEFAULT_LLM_PROVIDER: str = "gemini"
 
+    # Managed Multimodal OCR Configuration (Gemini Vision primary + optional Tesseract fallback)
+    OCR_ENABLED: bool = True
+    OCR_PROVIDER: str = "gemini"                          # "gemini" | "auto" | "tesseract" | "disabled"
+    OCR_GEMINI_MODEL: Optional[str] = None                  # Defaults to GEMINI_MODEL ("gemini-3.1-flash-lite")
+    OCR_TIMEOUT_SECONDS: float = 25.0                       # Per Gemini OCR request timeout
+    OCR_DOC_TOTAL_TIMEOUT_SECONDS: float = 55.0             # End-to-end OCR wall-clock budget per document
+    OCR_MAX_RETRIES: int = 2                                # Exponential backoff retries on 429/5xx/timeouts
+    OCR_RETRY_BASE_SECONDS: float = 0.75                    # Base delay for exponential backoff
+    OCR_MAX_PDF_PAGES: int = 20                             # Max PDF pages sent to OCR per document
+    OCR_MAX_PPTX_SLIDES: int = 30                           # Max PPTX slides sent to OCR per presentation
+    OCR_MAX_IMAGES_PER_SLIDE: int = 4                       # Max embedded images extracted per PPTX slide
+    OCR_MAX_TOTAL_IMAGES: int = 30                          # Max normalized images sent per PPTX deck
+    OCR_MAX_IMAGE_DIMENSION: int = 1600                     # Max pixel width/height after Pillow resize
+    OCR_MAX_IMAGE_BYTES: int = 4 * 1024 * 1024              # Max normalized image size for OCR payload
+    OCR_MAX_BATCH_PAYLOAD_BYTES: int = 6 * 1024 * 1024      # Max mini-PDF / image batch payload per API call
+    OCR_PDF_BATCH_SIZE: int = 4                             # Max PDF pages batched into one Gemini Vision call
+    OCR_PPTX_BATCH_SIZE: int = 4                            # Max PPTX slides batched into one Gemini Vision call
+    OCR_MAX_CONCURRENT_REQUESTS: int = 2                    # Bounded concurrent OCR calls per document
+    OCR_DATA_DISCLOSURE_ACCEPTED: bool = True               # Policy flag guarding external Vision transmission
+
     # Memory & payload safety limits (tuned for Render 512 MB RAM deployments)
     MAX_REQUEST_BODY_BYTES: int = 30 * 1024 * 1024          # 30 MB HTTP JSON body cap (20 MB file base64 + overhead)
     MAX_UPLOAD_FILE_BYTES: int = 20 * 1024 * 1024           # 20 MB decoded PDF/PPT/PPTX cap

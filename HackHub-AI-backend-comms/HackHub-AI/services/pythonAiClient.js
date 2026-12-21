@@ -374,7 +374,7 @@ async function runRound1DocumentIntelligence({ submissionId, submission, submiss
     submission_id: submissionId || "",
     submission,
     submission_format: submissionFormat || null,
-  }, resolveTimeoutMs("PYTHON_AI_DOC_INTEL_TIMEOUT_MS", 60000));
+  }, resolveTimeoutMs("PYTHON_AI_DOC_INTEL_TIMEOUT_MS", 75000));
 }
 
 async function runRound1MultiAgentEvaluation({
@@ -404,7 +404,7 @@ async function runRound1MultiAgentEvaluation({
     submission,
     criteria: criteria || null,
     exception_rules: exceptionRules || null,
-  }, resolveTimeoutMs("PYTHON_AI_MULTI_AGENT_TIMEOUT_MS", 90000));
+  }, resolveTimeoutMs("PYTHON_AI_MULTI_AGENT_TIMEOUT_MS", 105000));
 }
 
 async function runBlindBenchmark({

@@ -94,7 +94,19 @@ const hasReusableExtractedText = (presFile, options = {}) => {
 
   if (fileType === "pptx") {
     if (status !== "completed" || text.length <= 20) return false;
-    return hasStructuredPptxSlides(extraction);
+    if (!hasStructuredPptxSlides(extraction)) return false;
+    // Mixed PPTX decks with image/diagram slides on sparse text must go through Python selective OCR
+    if (String(extraction.extractorSource || "") !== "python_doc_intel") {
+      if (extraction.ocrRequired === true) return false;
+      if (Array.isArray(extraction.pagesRequiringOcr) && extraction.pagesRequiringOcr.length > 0) return false;
+      if (
+        Array.isArray(extraction.slides) &&
+        extraction.slides.some((s) => Number(s?.imageCount || 0) > 0 && String(s?.text || "").trim().length < 150)
+      ) {
+        return false;
+      }
+    }
+    return true;
   }
 
   if (fileType === "pdf") {
@@ -205,25 +217,64 @@ const preparePresentationPayloadBytes = async ({
       return {
         b64Field: {},
         errorStatus: "failed",
+        errorCategory: "file_validation_failure",
         errorMessage: `Presentation file (${buf.length} bytes) exceeds the 20 MB AI evaluation limit.`,
         reusedText: false,
       };
     }
+    if (declaredSize > 0 && Math.abs(buf.length - declaredSize) > Math.max(1024, declaredSize * 0.02)) {
+      buf = null;
+      return {
+        b64Field: {},
+        errorStatus: "failed",
+        errorCategory: "storage_failure",
+        errorMessage: `Object storage returned an incomplete or mismatched file size (expected ${declaredSize} bytes).`,
+        reusedText: false,
+      };
+    }
+    if (fileType === "pptx" || fileType === "pdf" || fileType === "ppt") {
+      const headAscii = buf.subarray(0, Math.min(256, buf.length)).toString("latin1").trimStart().toLowerCase();
+      if (headAscii.startsWith("<!doctype html") || headAscii.startsWith("<html") || headAscii.startsWith("<?xml version=\"1.0\"?><error") || (headAscii.startsWith("{\"error") && buf.length < 4096)) {
+        buf = null;
+        return {
+          b64Field: {},
+          errorStatus: "failed",
+          errorCategory: "storage_failure",
+          errorMessage: "Object storage returned an HTML/error response instead of the presentation document.",
+          reusedText: false,
+        };
+      }
+    }
     const b64 = buf.toString("base64");
     buf = null;
-    if (fileType === "pptx") return { b64Field: { pptx_bytes_b64: b64 }, errorStatus: "", errorMessage: "", reusedText: false };
-    if (fileType === "pdf") return { b64Field: { pdf_bytes_b64: b64 }, errorStatus: "", errorMessage: "", reusedText: false };
-    if (fileType === "ppt") return { b64Field: { ppt_bytes_b64: b64 }, errorStatus: "", errorMessage: "", reusedText: false };
-    return { b64Field: {}, errorStatus: "", errorMessage: "", reusedText: false };
+    if (fileType === "pptx") return { b64Field: { pptx_bytes_b64: b64 }, errorStatus: "", errorCategory: "", errorMessage: "", reusedText: false };
+    if (fileType === "pdf") return { b64Field: { pdf_bytes_b64: b64 }, errorStatus: "", errorCategory: "", errorMessage: "", reusedText: false };
+    if (fileType === "ppt") return { b64Field: { ppt_bytes_b64: b64 }, errorStatus: "", errorCategory: "", errorMessage: "", reusedText: false };
+    return { b64Field: {}, errorStatus: "", errorCategory: "", errorMessage: "", reusedText: false };
   } catch (fileReadErr) {
     buf = null;
     console.warn(`[aiEvaluationService] Presentation file read note: ${fileReadErr.message}`);
     const isOversized = fileReadErr.code === "FILE_TOO_LARGE" || fileReadErr.statusCode === 413;
+    const errCode = String(fileReadErr.code || "").toUpperCase();
+    const isStorageError =
+      errCode.startsWith("STORAGE_") ||
+      errCode === "OBJECT_NOT_FOUND" ||
+      errCode === "ENOENT" ||
+      [403, 404, 502, 503, 504].includes(Number(fileReadErr.statusCode || 0));
+    const storageHint =
+      errCode === "STORAGE_AUTH_ERROR"
+        ? "Object storage authorization failed while retrieving the presentation."
+        : errCode === "OBJECT_NOT_FOUND" || Number(fileReadErr.statusCode) === 404
+        ? "Presentation object was not found in storage."
+        : `Object storage retrieval failed: ${fileReadErr.message}`;
     return {
       b64Field: {},
       errorStatus: "failed",
+      errorCategory: isOversized ? "file_validation_failure" : isStorageError ? "storage_failure" : "file_validation_failure",
       errorMessage: isOversized
         ? "Presentation file exceeds the 20 MB AI evaluation limit."
+        : isStorageError
+        ? storageHint
         : `Presentation file could not be read: ${fileReadErr.message}`,
       reusedText: false,
     };
@@ -247,6 +298,12 @@ const syncEvaluationExceptions = async ({
       const validTypes = [
         "extraction_failure",
         "unsupported_file",
+        "unsupported_ocr",
+        "ocr_partial",
+        "ocr_failed",
+        "ocr_timeout",
+        "ocr_rate_limited",
+        "storage_error",
         "missing_information",
         "missing_problem_statement",
         "missing_rubric",
@@ -269,6 +326,11 @@ const syncEvaluationExceptions = async ({
       const severity =
         [
           "extraction_failure",
+          "unsupported_ocr",
+          "ocr_failed",
+          "ocr_timeout",
+          "ocr_rate_limited",
+          "storage_error",
           "ai_service_failure",
           "invalid_output",
           "missing_problem_statement",
@@ -279,6 +341,7 @@ const syncEvaluationExceptions = async ({
         ].includes(exceptionType)
           ? "high"
           : [
+              "ocr_partial",
               "agent_disagreement",
               "suspected_duplicate",
               "github_repo_missing",
@@ -954,6 +1017,10 @@ const runEvaluationForTeam = async (team, submission, reviewRound, options = {})
         : "";
     let presentationFormat = activePresFile?.fileType || "";
     let presentationExtractionStatus = activePresFile?.extraction?.status || "";
+    const ocrStRaw = String(activePresFile?.extraction?.ocrStatus || "").toLowerCase().trim();
+    if (["ocr_timeout", "ocr_rate_limited", "ocr_failed", "ocr_disabled", "unsupported_language"].includes(ocrStRaw)) {
+      presentationExtractionStatus = ocrStRaw;
+    }
     let presentationExtractionErrors = Array.isArray(activePresFile?.extraction?.errors)
       ? [...activePresFile.extraction.errors]
       : [];
@@ -1080,6 +1147,7 @@ const runEvaluationForTeam = async (team, submission, reviewRound, options = {})
 
         // Serialize Round 1 extraction + multi-agent evaluation globally (default concurrency = 1)
         // and avoid downloading/base64-encoding the presentation when upload-time text is already usable.
+        let preparedErrorCategory = "";
         const r1Resp = await round1ExtractionLimiter.run(async () => {
           const r1SubmissionPayload = { ...submissionPayload };
           const prepared = await preparePresentationPayloadBytes({
@@ -1088,6 +1156,7 @@ const runEvaluationForTeam = async (team, submission, reviewRound, options = {})
             presFile: activePresFile,
             options,
           });
+          preparedErrorCategory = prepared.errorCategory || "";
           Object.assign(r1SubmissionPayload, prepared.b64Field);
           if (prepared.errorStatus && !prepared.reusedText) {
             r1SubmissionPayload.presentationExtractionStatus = prepared.errorStatus;
@@ -1130,14 +1199,112 @@ const runEvaluationForTeam = async (team, submission, reviewRound, options = {})
 
         if (r1Resp && r1Resp.success && r1Resp.evaluation) {
           const ev = r1Resp.evaluation;
+          const docIntel = ev.documentIntelligence || {};
+          const isExtractionFailure = Boolean(ev.extractionFailed);
+          const isStorageFailure = preparedErrorCategory === "storage_failure";
+          const extStatus = String(ev.extractionStatus || docIntel.extractionStatus || "").toLowerCase();
+          const ocrStatus = String(docIntel.ocrStatus || "").toLowerCase();
+          const ocrProviderName = String(docIntel.ocrProvider || "");
+          const ocrModelName = String(docIntel.ocrModel || "");
+          const isOcrTimeout = extStatus === "ocr_timeout" || ocrStatus === "ocr_timeout";
+          const isOcrRateLimited = extStatus === "ocr_rate_limited" || ocrStatus === "ocr_rate_limited";
+          const isOcrFailed = extStatus === "ocr_failed" || ocrStatus === "ocr_failed" || extStatus === "unsupported_language";
+          const isOcrDisabled = extStatus === "ocr_disabled" || ocrStatus === "ocr_disabled";
+          const isUnsupportedOcr = extStatus === "unsupported_ocr" || isOcrDisabled;
+
+          // Persist updated Python extraction / OCR metadata back onto Submission (safe guard for plain mock objects)
+          const hasRealDocIntel = Boolean(
+            docIntel.extractionStatus || docIntel.documentStatus || docIntel.ocrStatus || docIntel.ocrActivated
+          );
+          if (
+            activePresFile &&
+            hasRealDocIntel &&
+            !isStorageFailure &&
+            !preparedErrorCategory &&
+            !options.retryExtractionErrorMessage
+          ) {
+            try {
+              if (!activePresFile.extraction) activePresFile.extraction = {};
+              const mappedExtractionStatus =
+                isUnsupportedOcr
+                  ? "unsupported_ocr"
+                  : isOcrTimeout || isOcrRateLimited || isOcrFailed || docIntel.documentStatus === "failed"
+                  ? "failed"
+                  : docIntel.documentStatus === "partial" || ocrStatus === "ocr_partial"
+                  ? "partial"
+                  : "completed";
+              activePresFile.extraction.status = mappedExtractionStatus;
+              if (typeof docIntel.fullText === "string" && docIntel.fullText.trim() && !isExtractionFailure) {
+                activePresFile.extraction.extractedText = docIntel.fullText;
+                activePresFile.extraction.extractedPreview = docIntel.fullText.slice(0, 1200);
+                activePresFile.extraction.charCount = docIntel.fullText.length;
+              }
+              if (Array.isArray(docIntel.slides) && docIntel.slides.length > 0) {
+                activePresFile.extraction.slides = docIntel.slides;
+                activePresFile.extraction.pageCount = Number(
+                  docIntel.metadata?.slideCount || docIntel.slides.length
+                );
+                activePresFile.extraction.structuredMetadata = true;
+              }
+              activePresFile.extraction.extractorSource = "python_doc_intel";
+              activePresFile.extraction.extractionVersion = docIntel.extractionVersion || "doc-intel-v2.0";
+              activePresFile.extraction.ocrRequired = Boolean(docIntel.ocrRequired || isUnsupportedOcr);
+              activePresFile.extraction.ocrAttempted = Boolean(docIntel.ocrAttempted || docIntel.ocrActivated);
+              if (ocrStatus) activePresFile.extraction.ocrStatus = ocrStatus;
+              if (ocrProviderName) activePresFile.extraction.ocrProvider = ocrProviderName;
+              if (ocrModelName) activePresFile.extraction.ocrModel = ocrModelName;
+              if (Array.isArray(docIntel.pagesRequiringOcr)) {
+                activePresFile.extraction.pagesRequiringOcr = docIntel.pagesRequiringOcr;
+              }
+              if (Array.isArray(docIntel.pagesProcessedWithOcr)) {
+                activePresFile.extraction.pagesProcessedWithOcr = docIntel.pagesProcessedWithOcr;
+              }
+              if (Array.isArray(docIntel.pagesFailedOcr)) {
+                activePresFile.extraction.pagesFailedOcr = docIntel.pagesFailedOcr;
+              }
+              activePresFile.extraction.ocrSummary = docIntel.ocrTokenUsage
+                ? `${ocrProviderName || "ocr"}/${ocrModelName || "model"} (${docIntel.ocrTokenUsage.totalTokens || 0} tokens)`
+                : "";
+              activePresFile.extraction.warnings = docIntel.processingWarnings || [];
+              activePresFile.extraction.errors = docIntel.processingErrors || [];
+              activePresFile.extraction.processedAt = new Date();
+              if (typeof submission.markModified === "function") {
+                submission.markModified("presentationFile");
+                submission.markModified("roundSubmissions");
+              }
+              if (typeof submission.save === "function") {
+                await submission.save();
+              }
+            } catch (syncSubErr) {
+              console.warn(`[aiEvaluationService] Non-fatal submission extraction sync note: ${syncSubErr.message}`);
+            }
+          }
+
           const criterionScores = (ev.criteria || []).map((cs) => ({
             key: cs.key,
-            score: cs.weightedScore !== undefined ? cs.weightedScore : (cs.score || 0),
+            name: cs.name || cs.key,
+            score: isExtractionFailure
+              ? null
+              : cs.weightedScore !== undefined
+              ? cs.weightedScore
+              : typeof cs.score === "number"
+              ? cs.score
+              : null,
             maxScore: cs.weight !== undefined ? cs.weight : 20,
+            verified: isExtractionFailure ? false : cs.status !== "not_assessed",
+            evaluationBasis: isExtractionFailure ? "not_assessed" : "",
             feedback: cs.reason || "",
-            confidence: normalizeConfidence(cs.confidence, 0.75),
+            confidence: isExtractionFailure
+              ? null
+              : typeof cs.confidence === "number" && !isNaN(cs.confidence)
+              ? normalizeConfidence(cs.confidence, 0.75)
+              : null,
             evidence: Array.isArray(cs.evidence) ? cs.evidence : [],
-            evidenceType: Array.isArray(cs.evidence) && cs.evidence.length > 0 ? "VERIFIED" : "UNVERIFIED",
+            evidenceType: isExtractionFailure
+              ? "NOT_ASSESSED"
+              : Array.isArray(cs.evidence) && cs.evidence.length > 0
+              ? "VERIFIED"
+              : "UNVERIFIED",
             strengths: cs.strengths || [],
             concerns: cs.weaknesses || [],
             missingRequirements: cs.missingEvidence || [],
@@ -1145,7 +1312,7 @@ const runEvaluationForTeam = async (team, submission, reviewRound, options = {})
 
           const executiveSummary = {
             projectObjective: submission.title || "Round 1 Project Idea",
-            verifiedCapabilities: ev.strengths || [],
+            verifiedCapabilities: isExtractionFailure ? [] : ev.strengths || [],
             majorGaps: ev.weaknesses || [],
             unverifiedClaims: ev.contradictions || [],
             overallLimitations: (ev.missingInformation || []).slice(0, 7),
@@ -1154,27 +1321,65 @@ const runEvaluationForTeam = async (team, submission, reviewRound, options = {})
           const combinedExceptionFlags = Array.from(
             new Set([
               ...(Array.isArray(ev.exceptionFlags) ? ev.exceptionFlags : []),
+              ...(isStorageFailure ? ["storage_error"] : []),
+              ...(isUnsupportedOcr ? ["unsupported_ocr"] : []),
+              ...(isOcrTimeout ? ["ocr_timeout"] : []),
+              ...(isOcrRateLimited ? ["ocr_rate_limited"] : []),
+              ...(isOcrFailed ? ["ocr_failed"] : []),
+              ...(ocrStatus === "ocr_partial" ? ["ocr_partial"] : []),
               ...(missingAssignedProblem ? ["missing_problem_statement"] : []),
               ...(r1CriteriaPayload.length === 0 ? ["missing_rubric"] : []),
             ])
           );
 
-          const isExtractionFailure = Boolean(ev.extractionFailed);
+          const rawFailureDetail =
+            (ev.documentIntelligence?.processingErrors || []).join("; ") ||
+            (isStorageFailure
+              ? "Presentation file could not be retrieved from object storage."
+              : isOcrTimeout
+              ? "Managed OCR timed out while analyzing scanned/image slides."
+              : isOcrRateLimited
+              ? "Managed OCR provider quota/rate limit was exceeded."
+              : isOcrFailed
+              ? "Managed OCR failed to extract readable content from the presentation."
+              : isUnsupportedOcr
+              ? "Scanned/image presentation contains no selectable text and OCR is disabled or unavailable."
+              : "Unreadable presentation document.");
           const overallFeedback = isExtractionFailure
-            ? `Document extraction failed (${(ev.documentIntelligence?.processingErrors || []).join("; ") || "unreadable presentation"}). Technical exception logged for Organizer review and Retry Extraction without issuing an arbitrary proposal score.`
+            ? isStorageFailure
+              ? `Storage retrieval failed (${rawFailureDetail}). No score was issued because the document could not be loaded from object storage.`
+              : `Document extraction failed (${rawFailureDetail}). Technical exception logged for Organizer review and Retry Extraction without issuing an arbitrary proposal score.`
             : [
                 `Round 1 Multi-Agent Evaluation (${ev.domain || resolvedDomain}): ${ev.overallScore}/100.`,
                 `Problem Alignment: ${ev.problemAlignment?.overallRelevance || "assessed"}.`,
                 `Technical Feasibility: ${ev.technicalFeasibility?.verdict || "assessed"}.`,
                 `${(ev.strengths || []).length} strength(s), ${(ev.weaknesses || []).length} weakness(es).`,
+                docIntel.ocrActivated
+                  ? `OCR Fallback (${ocrStatus || "ocr_completed"}): ${(docIntel.pagesProcessedWithOcr || []).length}/${(docIntel.pagesRequiringOcr || []).length} page(s)/slide(s).`
+                  : "Native extraction completed.",
                 combinedExceptionFlags.length
                   ? `Exceptions flagged: ${combinedExceptionFlags.join(", ")}.`
                   : "No evaluation exceptions flagged.",
               ].join(" ");
 
+          const howToFixMsg = isStorageFailure
+            ? "Verify object storage credentials/bucket permissions and object presence, then click Retry Extraction."
+            : isOcrTimeout
+            ? "OCR timed out on large or dense slides. Retry Extraction or upload a compressed/text-selectable PDF/PPTX deck."
+            : isOcrRateLimited
+            ? "Gemini Vision OCR rate limit/quota was exceeded. Wait briefly and click Retry Extraction, or upload a text-selectable deck."
+            : isOcrFailed
+            ? "OCR could not extract legible text or encountered an unsupported language/corrupted image. Upload a clearer English/Telugu or text-selectable deck."
+            : isUnsupportedOcr
+            ? "Upload a text-selectable PDF/PPTX export, or enable managed OCR (`OCR_ENABLED=true` with `GEMINI_API_KEY`) on the Python AI service, then retry."
+            : extStatus === "password_protected"
+            ? "Ask the team to remove password protection/encryption and re-upload the PPTX/PDF deck."
+            : "Click Retry Extraction or ask the team to re-upload a valid, uncorrupted PPTX/PDF deck.";
+
           return {
             criterionScores,
-            totalScore: ev.overallScore,
+            totalScore: isExtractionFailure ? null : ev.overallScore,
+            evaluationCompleteness: isExtractionFailure ? "not_assessed" : "full",
             statusOverride: isExtractionFailure ? "failed" : undefined,
             recommendation: isExtractionFailure ? "needs_manual_review" : normalizeRecommendation(ev.recommendation),
             overallFeedback,
@@ -1183,16 +1388,19 @@ const runEvaluationForTeam = async (team, submission, reviewRound, options = {})
             generationTimeMs: Date.now() - startTime,
             retryCount: 0,
             validationModeUsed: reviewRound.validationMode || "evaluate_all",
-            failedCriterion: isExtractionFailure ? "document_extraction" : null,
-            failureReason: isExtractionFailure
-              ? (ev.documentIntelligence?.processingErrors || []).join("; ") ||
-                "Presentation document could not be extracted."
+            failedCriterion: isExtractionFailure
+              ? isStorageFailure
+                ? "storage_retrieval"
+                : "document_extraction"
               : null,
-            howToFix: isExtractionFailure
-              ? "Click Retry Extraction or ask the team to re-upload a non-corrupted PPTX/PDF deck."
-              : null,
+            failureReason: isExtractionFailure ? rawFailureDetail : null,
+            howToFix: isExtractionFailure ? howToFixMsg : null,
             conflicts: ev.contradictions || [],
-            overallConfidence: normalizeConfidence(ev.confidence, isExtractionFailure ? 0 : 0.75),
+            overallConfidence: isExtractionFailure
+              ? null
+              : typeof ev.confidence === "number" && !isNaN(ev.confidence)
+              ? normalizeConfidence(ev.confidence, 0.75)
+              : null,
             evaluationTarget: {
               commitSha: targetCommitSha || "",
               repositoryUrl: submission.githubLink || "",
@@ -1200,17 +1408,44 @@ const runEvaluationForTeam = async (team, submission, reviewRound, options = {})
             },
             executiveSummary,
             requirementsMatrix: ev.requirementsMatrix || [],
-            buildAndExecution: { overallStatus: "NOT_RUN" },
+            buildAndExecution: { overallStatus: resolvedGithubLink ? "NOT_RUN" : "NOT_CONFIGURED" },
             algorithmAndModel: {},
-            originality: { similarityPercentage: 0, riskLevel: "LOW" },
+            originality: { similarityPercentage: null, riskLevel: "NOT_EVALUATED" },
             findings: combinedExceptionFlags.map((flag, idx) => ({
               id: `R1-EXC-${idx + 1}`,
-              severity: flag === "extraction_failure" || flag === "missing_problem_statement" ? "HIGH" : "MEDIUM",
+              severity:
+                [
+                  "extraction_failure",
+                  "storage_error",
+                  "unsupported_ocr",
+                  "ocr_timeout",
+                  "ocr_rate_limited",
+                  "ocr_failed",
+                  "missing_problem_statement",
+                ].includes(flag)
+                  ? "HIGH"
+                  : "MEDIUM",
               title: flag.replace(/_/g, " "),
-              description: `Flagged by Evaluation & Consensus Agent: ${flag}`,
-              supportingEvidence: "7-Requirement / Evidence Validator check",
+              description:
+                flag === "storage_error"
+                  ? "Failed to retrieve presentation binary from object storage."
+                  : flag === "ocr_timeout"
+                  ? "Managed Vision OCR timed out before completing all required slides/pages."
+                  : flag === "ocr_rate_limited"
+                  ? "Managed Vision OCR rate limit or quota was exceeded."
+                  : flag === "ocr_failed"
+                  ? "Managed Vision OCR failed to read visual slide/page content."
+                  : flag === "ocr_partial"
+                  ? "Some slides/pages succeeded while other OCR slides/pages failed; review warnings."
+                  : flag === "unsupported_ocr"
+                  ? "Presentation appears image-only/scanned and OCR is disabled or unavailable."
+                  : `Flagged by Evaluation & Consensus Agent: ${flag}`,
+              supportingEvidence:
+                flag === "storage_error"
+                  ? rawFailureDetail
+                  : "7-Requirement / Evidence Validator check",
               impact: "Requires Organizer Exception Queue review",
-              recommendedReview: "Inspect slide evidence and problem alignment or retry extraction",
+              recommendedReview: howToFixMsg,
             })),
             reproducibility: {},
             limitations: ev.documentIntelligence?.processingWarnings || [],
@@ -1829,12 +2064,12 @@ const runEvaluationForTeam = async (team, submission, reviewRound, options = {})
       impact: "Automated verification skipped; zero scores recorded without fabrication.",
       recommendedReview: "Judge should evaluate project manually or retry once service is restored."
     }],
-    buildAndExecution: { overallStatus: "FAILED", commandsExecuted: [], totalTests: 0, testsPassed: 0, testsFailed: 0, testsSkipped: 0, limitations: ["Service unavailable"] },
+    buildAndExecution: { overallStatus: submission.githubLink ? "FAILED" : "NOT_CONFIGURED", commandsExecuted: [], totalTests: 0, testsPassed: 0, testsFailed: 0, testsSkipped: 0, limitations: ["Service unavailable"] },
     algorithmAndModel: { algorithmsInspected: [], modelsInspected: [], independentMetricsSummary: {}, limitations: ["Evaluation could not run"] },
-    originality: { similarityPercentage: 0, riskLevel: "LOW", matchedFilesCount: 0, boilerplateDetected: false },
+    originality: { similarityPercentage: null, riskLevel: "NOT_EVALUATED", matchedFilesCount: 0, boilerplateDetected: false },
     reproducibility: {},
-    limitations: ["Evaluation failed to run; zero score recorded; requires manual review"],
-    overallConfidence: 0.0,
+    limitations: ["Evaluation failed to run; no score recorded; requires manual review"],
+    overallConfidence: null,
   };
 };
 
@@ -2118,10 +2353,14 @@ const generateAIReport = async (hackathonId, teamId, judgeId, options = {}) => {
     ? null
     : Math.max(0, Math.min(maxRubricScore, Math.round(rawScore * 10) / 10));
 
-  // Normalize criteria scores (preserve null score on unverified execution criteria — never blindly coerce to 0!)
+  // Normalize criteria scores (preserve null score on unverified/not_assessed criteria — never blindly coerce to 0!)
   const normalizedCriterionScores = (evaluationResult.criterionScores || []).map((cs) => {
     const max = typeof cs.maxScore === "number" && cs.maxScore > 0 ? cs.maxScore : 25;
-    const isUnverified = cs.verified === false || cs.evaluationBasis === "unverified_execution" || cs.evaluationBasis === "insufficient_evidence";
+    const isUnverified =
+      cs.verified === false ||
+      cs.evaluationBasis === "not_assessed" ||
+      cs.evaluationBasis === "unverified_execution" ||
+      cs.evaluationBasis === "insufficient_evidence";
     const scoreVal = isUnverified && cs.score === null
       ? null
       : (typeof cs.score === "number" && !isNaN(cs.score) ? Math.max(0, Math.min(max, Math.round(cs.score * 10) / 10)) : 0);
@@ -2134,9 +2373,12 @@ const generateAIReport = async (hackathonId, teamId, judgeId, options = {}) => {
       evaluationBasis: String(cs.evaluationBasis || ""),
       evidenceSource: String(cs.evidenceSource || "ai_agent"),
       feedback: String(cs.feedback || ""),
-      confidence: typeof cs.confidence === "number" && !isNaN(cs.confidence)
-        ? Math.max(0, Math.min(1, cs.confidence))
-        : 0.85,
+      confidence:
+        cs.confidence === null
+          ? null
+          : typeof cs.confidence === "number" && !isNaN(cs.confidence)
+          ? Math.max(0, Math.min(1, cs.confidence))
+          : 0.85,
       evidence: Array.isArray(cs.evidence) ? cs.evidence : [],
       evidenceType: cs.evidenceType || "VERIFIED",
       strengths: Array.isArray(cs.strengths) ? cs.strengths : [],
@@ -2176,7 +2418,10 @@ const generateAIReport = async (hackathonId, teamId, judgeId, options = {}) => {
         failureReason: evaluationResult.failureReason || null,
         howToFix: evaluationResult.howToFix || null,
         conflicts: evaluationResult.conflicts || [],
-        overallConfidence: normalizeConfidence(evaluationResult.overallConfidence, 0.85),
+        overallConfidence:
+          evaluationResult.overallConfidence === null
+            ? null
+            : normalizeConfidence(evaluationResult.overallConfidence, 0.85),
         evaluationTarget: evaluationResult.evaluationTarget || {},
         executiveSummary: evaluationResult.executiveSummary || {},
         requirementsMatrix: evaluationResult.requirementsMatrix || [],
@@ -2693,7 +2938,11 @@ const regenerateAIReport = async (hackathonId, teamId, judgeId, options = {}) =>
 
   const normalizedCriterionScores = (evaluationResult.criterionScores || []).map((cs) => {
     const max = typeof cs.maxScore === "number" && cs.maxScore > 0 ? cs.maxScore : 25;
-    const isUnverified = cs.verified === false || cs.evaluationBasis === "unverified_execution" || cs.evaluationBasis === "insufficient_evidence";
+    const isUnverified =
+      cs.verified === false ||
+      cs.evaluationBasis === "not_assessed" ||
+      cs.evaluationBasis === "unverified_execution" ||
+      cs.evaluationBasis === "insufficient_evidence";
     const scoreVal = isUnverified && cs.score === null
       ? null
       : (typeof cs.score === "number" && !isNaN(cs.score) ? Math.max(0, Math.min(max, Math.round(cs.score * 10) / 10)) : 0);
@@ -2706,9 +2955,12 @@ const regenerateAIReport = async (hackathonId, teamId, judgeId, options = {}) =>
       evaluationBasis: String(cs.evaluationBasis || ""),
       evidenceSource: String(cs.evidenceSource || "ai_agent"),
       feedback: String(cs.feedback || ""),
-      confidence: typeof cs.confidence === "number" && !isNaN(cs.confidence)
-        ? Math.max(0, Math.min(1, cs.confidence))
-        : 0.85,
+      confidence:
+        cs.confidence === null
+          ? null
+          : typeof cs.confidence === "number" && !isNaN(cs.confidence)
+          ? Math.max(0, Math.min(1, cs.confidence))
+          : 0.85,
       evidence: Array.isArray(cs.evidence) ? cs.evidence : [],
       evidenceType: cs.evidenceType || "VERIFIED",
       strengths: Array.isArray(cs.strengths) ? cs.strengths : [],
@@ -2745,7 +2997,10 @@ const regenerateAIReport = async (hackathonId, teamId, judgeId, options = {}) =>
         failureReason: evaluationResult.failureReason || null,
         howToFix: evaluationResult.howToFix || null,
         conflicts: evaluationResult.conflicts || [],
-        overallConfidence: normalizeConfidence(evaluationResult.overallConfidence, 0.85),
+        overallConfidence:
+          evaluationResult.overallConfidence === null
+            ? null
+            : normalizeConfidence(evaluationResult.overallConfidence, 0.85),
         evaluationTarget: evaluationResult.evaluationTarget || {},
         executiveSummary: evaluationResult.executiveSummary || {},
         requirementsMatrix: evaluationResult.requirementsMatrix || [],

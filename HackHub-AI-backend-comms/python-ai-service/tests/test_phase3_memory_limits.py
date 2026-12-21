@@ -387,7 +387,8 @@ async def test_pdf_decompression_bomb_and_corrupt_pdf_not_scored():
     assert bad["extractionFailed"] is True
     assert bad["extractionStatus"] == "corrupted"
     assert bad["agentsExecuted"] is False
-    assert bad["overallScore"] == 0.0
+    assert bad["isScored"] is False
+    assert bad["overallScore"] is None
     assert bad["presentationCompleteness"]["notAssessedCount"] == 7
 
 
@@ -771,7 +772,8 @@ async def test_failed_pdf_ppt_oversized_unreadable_and_missing_binary_never_scor
             submission_id="s-fail-gate",
         )
         assert ev["extractionFailed"] is True, f"Expected extractionFailed for {sub['presentationFileName']}, got {ev}"
-        assert ev["overallScore"] == 0.0, f"Scored description text on failed deck {sub['presentationFileName']}: {ev['overallScore']}"
+        assert ev["isScored"] is False
+        assert ev["overallScore"] is None, f"Scored description text on failed deck {sub['presentationFileName']}: {ev['overallScore']}"
         assert ev["presentationCompleteness"]["notAssessedCount"] == 7
 
     # Valid PPT still evaluates normally
