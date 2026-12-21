@@ -5,26 +5,184 @@ export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
 }
 
+export const DEFAULT_TIMEZONE = "Asia/Kolkata";
+
+export function isValidTimeZone(tz?: string | null): boolean {
+  if (!tz || typeof tz !== "string") return false;
+  try {
+    Intl.DateTimeFormat("en-US", { timeZone: tz });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Resolves the authoritative display/editing timezone for a hackathon.
+ * Legacy hackathon records defaulted to "UTC" in MongoDB even though the
+ * platform and ReviewRound schema operate in IST (Asia/Kolkata).
+ * Explicit non-UTC IANA zones (e.g. "America/New_York") are preserved.
+ */
+export function resolveHackathonTimezone(tz?: string | null): string {
+  if (tz && tz !== "UTC" && isValidTimeZone(tz)) return tz;
+  return DEFAULT_TIMEZONE;
+}
+
+export type ComputedRegistrationStatus = "scheduled" | "open" | "closed" | "full";
+
+export interface RegistrationWindowSource {
+  registrationStartAt?: string | Date | null;
+  registrationDeadline?: string | Date | null;
+  registrationOverride?: "none" | "closed_early" | string | null;
+  registrationCount?: number;
+  maxRegistrations?: number;
+  registrationStatus?: string | null;
+}
+
+/**
+ * Exact frontend mirror of backend `utils/registrationTiming.js#computeRegistrationStatus`.
+ * Priority:
+ *   1. Capacity reached (`registrationCount >= maxRegistrations`) -> "full"
+ *   2. Manual early-close override -> "closed"
+ *   3. `nowMs < startMs` -> "scheduled"
+ *   4. `nowMs >= endMs` (exclusive closing boundary) -> "closed"
+ *   5. Otherwise -> "open"
+ */
+export function computeRegistrationStatus(
+  hackathon?: RegistrationWindowSource | null,
+  nowMs: number = Date.now()
+): ComputedRegistrationStatus {
+  if (!hackathon) return "closed";
+  if (
+    typeof hackathon.registrationCount === "number" &&
+    typeof hackathon.maxRegistrations === "number" &&
+    hackathon.registrationCount >= hackathon.maxRegistrations
+  ) {
+    return "full";
+  }
+  if (hackathon.registrationOverride === "closed_early") {
+    return "closed";
+  }
+  const startMs = hackathon.registrationStartAt ? new Date(hackathon.registrationStartAt).getTime() : NaN;
+  const endMs = hackathon.registrationDeadline ? new Date(hackathon.registrationDeadline).getTime() : NaN;
+
+  if (!Number.isNaN(startMs) && nowMs < startMs) {
+    return "scheduled";
+  }
+  if (!Number.isNaN(endMs) && nowMs >= endMs) {
+    return "closed";
+  }
+  if (Number.isNaN(startMs) && Number.isNaN(endMs) && hackathon.registrationStatus) {
+    const fallback = hackathon.registrationStatus;
+    if (fallback === "scheduled" || fallback === "open" || fallback === "closed" || fallback === "full") {
+      return fallback;
+    }
+  }
+  return "open";
+}
+
+export function formatDurationCompact(ms: number): string {
+  const safeMs = Math.max(0, ms);
+  const totalSeconds = Math.floor(safeMs / 1000);
+  const days = Math.floor(totalSeconds / 86400);
+  const hours = Math.floor((totalSeconds % 86400) / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+  const pad = (n: number) => String(n).padStart(2, "0");
+  if (days > 0) return `${days}d ${pad(hours)}h ${pad(minutes)}m`;
+  if (hours > 0) return `${pad(hours)}h ${pad(minutes)}m ${pad(seconds)}s`;
+  return `${pad(minutes)}m ${pad(seconds)}s`;
+}
+
+export function computeRegistrationCountdown(
+  hackathon?: (RegistrationWindowSource & { timezone?: string | null }) | null,
+  nowMs: number = Date.now()
+): {
+  status: ComputedRegistrationStatus;
+  target: string | null;
+  text: string;
+  remainingMs: number;
+  isExpired: boolean;
+  isUrgent: boolean;
+  accessibleLabel: string;
+} {
+  const status = computeRegistrationStatus(hackathon, nowMs);
+  const effectiveTz = resolveHackathonTimezone(hackathon?.timezone);
+  const startStr = hackathon?.registrationStartAt ? new Date(hackathon.registrationStartAt).toISOString() : null;
+  const endStr = hackathon?.registrationDeadline ? new Date(hackathon.registrationDeadline).toISOString() : null;
+
+  if (status === "scheduled" && startStr) {
+    const startMs = new Date(startStr).getTime();
+    const remainingMs = Math.max(0, startMs - nowMs);
+    const text = `Opens in ${formatDurationCompact(remainingMs)}`;
+    return {
+      status,
+      target: startStr,
+      text,
+      remainingMs,
+      isExpired: false,
+      isUrgent: false,
+      accessibleLabel: `${text} (${formatDateTimeWithTz(startStr, effectiveTz)})`,
+    };
+  }
+
+  if (status === "open" && endStr) {
+    const endMs = new Date(endStr).getTime();
+    const remainingMs = Math.max(0, endMs - nowMs);
+    const text = `Closes in ${formatDurationCompact(remainingMs)}`;
+    return {
+      status,
+      target: endStr,
+      text,
+      remainingMs,
+      isExpired: false,
+      isUrgent: remainingMs < 6 * 60 * 60 * 1000,
+      accessibleLabel: `${text} (${formatDateTimeWithTz(endStr, effectiveTz)})`,
+    };
+  }
+
+  if (status === "full") {
+    return {
+      status,
+      target: endStr,
+      text: "Capacity Full",
+      remainingMs: 0,
+      isExpired: true,
+      isUrgent: false,
+      accessibleLabel: "Registration capacity reached",
+    };
+  }
+
+  return {
+    status: "closed",
+    target: endStr,
+    text: "Expired",
+    remainingMs: 0,
+    isExpired: true,
+    isUrgent: false,
+    accessibleLabel: "Registration window has closed",
+  };
+}
+
 export function formatDate(date: string | Date | null | undefined, withTime = true, tz?: string): string {
   if (!date) return "—";
   const d = new Date(date);
   if (Number.isNaN(d.getTime())) return "—";
+  const targetTz = tz && isValidTimeZone(tz) ? tz : DEFAULT_TIMEZONE;
   const options: Intl.DateTimeFormatOptions = {
     day: "2-digit",
     month: "short",
     year: "numeric",
+    timeZone: targetTz,
     ...(withTime ? { hour: "2-digit", minute: "2-digit" } : {}),
   };
-  if (tz) {
-    options.timeZone = tz;
-  }
   return d.toLocaleString("en-IN", options);
 }
 
-export function timeRemaining(deadline: string | Date): string {
+export function timeRemaining(deadline: string | Date, nowMs: number = Date.now()): string {
   const target = new Date(deadline).getTime();
-  const now = Date.now();
-  const diff = target - now;
+  if (Number.isNaN(target)) return "—";
+  const diff = target - nowMs;
   if (diff <= 0) return "Closed";
   const days = Math.floor(diff / (1000 * 60 * 60 * 24));
   const hours = Math.floor((diff / (1000 * 60 * 60)) % 24);
@@ -75,7 +233,7 @@ export function formatDateByTimezone(d: Date | string | null | undefined, tz?: s
   if (!d) return "";
   const dateObj = typeof d === "string" ? new Date(d) : d;
   if (isNaN(dateObj.getTime())) return "";
-  const targetTz = tz || (typeof Intl !== "undefined" ? Intl.DateTimeFormat().resolvedOptions().timeZone : "UTC");
+  const targetTz = tz && isValidTimeZone(tz) ? tz : DEFAULT_TIMEZONE;
   try {
     const formatter = new Intl.DateTimeFormat("en-US", {
       timeZone: targetTz,
@@ -100,7 +258,7 @@ export function formatTimeByTimezone(d: Date | string | null | undefined, tz?: s
   if (!d) return "";
   const dateObj = typeof d === "string" ? new Date(d) : d;
   if (isNaN(dateObj.getTime())) return "";
-  const targetTz = tz || (typeof Intl !== "undefined" ? Intl.DateTimeFormat().resolvedOptions().timeZone : "UTC");
+  const targetTz = tz && isValidTimeZone(tz) ? tz : DEFAULT_TIMEZONE;
   try {
     const formatter = new Intl.DateTimeFormat("en-US", {
       timeZone: targetTz,
@@ -131,7 +289,7 @@ export function parseDateTimeByTimezone(dateStr: string, timeStr: string, tz?: s
   const hours = isNaN(timeParts[0]) ? 0 : timeParts[0];
   const minutes = isNaN(timeParts[1]) ? 0 : timeParts[1];
 
-  const targetTz = tz || (typeof Intl !== "undefined" ? Intl.DateTimeFormat().resolvedOptions().timeZone : "UTC");
+  const targetTz = tz && isValidTimeZone(tz) ? tz : DEFAULT_TIMEZONE;
 
   if (!targetTz || targetTz === "UTC") {
     const ms = Date.UTC(parts[0], parts[1] - 1, parts[2], hours, minutes, 0, 0);
@@ -222,7 +380,7 @@ export function formatDateTimeWithTz(
   try {
     const d = typeof dateVal === "string" ? new Date(dateVal) : dateVal;
     if (isNaN(d.getTime())) return "—";
-    const targetTz = tz || (typeof Intl !== "undefined" ? Intl.DateTimeFormat().resolvedOptions().timeZone : "UTC");
+    const targetTz = tz && isValidTimeZone(tz) ? tz : DEFAULT_TIMEZONE;
 
     const formatter = new Intl.DateTimeFormat("en-IN", {
       timeZone: targetTz,

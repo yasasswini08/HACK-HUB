@@ -274,7 +274,7 @@ const hackathonSchema = new mongoose.Schema(
     timezone: {
       type: String,
       trim: true,
-      default: "UTC",
+      default: "Asia/Kolkata",
     },
 
 

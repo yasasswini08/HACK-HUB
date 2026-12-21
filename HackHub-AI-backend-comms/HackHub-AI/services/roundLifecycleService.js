@@ -15,6 +15,8 @@ const AIReport = require("../models/AIReport");
 const AuditLog = require("../models/AuditLog");
 const LifecycleEvent = require("../models/LifecycleEvent");
 const { resolveRoundRoleType } = require("./roundRoleService");
+const { computeRegistrationStatus } = require("../utils/registrationTiming");
+const { resolveTimeZone, toTimestampMs } = require("../utils/roundSchedule");
 
 const ROUND_LIFECYCLE_STATES = [
   "draft",
@@ -458,9 +460,13 @@ function buildDynamicHackathonTimeline(hackathon, reviewRounds = [], now = new D
   const sortedRounds = [...(reviewRounds || [])].sort(
     (a, b) => Number(a.roundNumber || 0) - Number(b.roundNumber || 0)
   );
-  const timezone = hackathon?.timezone || "Asia/Kolkata";
+  const timezone =
+    hackathon?.timezone && hackathon.timezone !== "UTC"
+      ? resolveTimeZone(hackathon.timezone)
+      : "Asia/Kolkata";
   const stage = hackathon?.lifecycleStage || "draft";
-  const nowMs = new Date(now).getTime();
+  const nowDate = now instanceof Date ? now : new Date(now);
+  const nowMs = nowDate.getTime();
 
   const STAGE_ORDER_MAP = {
     draft: 0,
@@ -477,19 +483,21 @@ function buildDynamicHackathonTimeline(hackathon, reviewRounds = [], now = new D
   const anyRoundActiveOrDone = sortedRounds.some(
     (r) => r.status === "active" || r.status === "completed" || r.submissionStatus === "open"
   );
-  const regStartMs = hackathon?.registrationStartAt ? new Date(hackathon.registrationStartAt).getTime() : null;
-  const regEndMs = hackathon?.registrationDeadline ? new Date(hackathon.registrationDeadline).getTime() : null;
-  const hackStartMs = hackathon?.hackathonStart ? new Date(hackathon.hackathonStart).getTime() : null;
+  const regStartMs = toTimestampMs(hackathon?.registrationStartAt);
+  const regEndMs = toTimestampMs(hackathon?.registrationDeadline);
+  const hackStartMs = toTimestampMs(hackathon?.hackathonStart);
+  const liveRegStatus = computeRegistrationStatus(hackathon, nowDate);
 
   const isRegOpenPast =
-    currentHackStageIdx >= 2 ||
-    hackathon?.registrationStatus === "closed" ||
+    currentHackStageIdx >= 3 ||
+    liveRegStatus === "closed" ||
+    liveRegStatus === "full" ||
     anyRoundActiveOrDone;
-  const isRegOpenActive =
-    !isRegOpenPast && (stage === "registration_open" || hackathon?.registrationStatus === "open");
+  const isRegOpenActive = !isRegOpenPast && liveRegStatus === "open";
 
   const isRegClosedPast = currentHackStageIdx >= 3 || anyRoundActiveOrDone;
-  const isRegClosedActive = !isRegClosedPast && stage === "registration_closed";
+  const isRegClosedActive =
+    !isRegClosedPast && (liveRegStatus === "closed" || liveRegStatus === "full");
 
   const isTeamFinPast = currentHackStageIdx >= 4 || anyRoundActiveOrDone;
   const isTeamFinActive = !isTeamFinPast && stage === "team_finalization";

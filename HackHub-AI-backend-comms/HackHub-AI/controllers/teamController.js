@@ -77,46 +77,31 @@ const formTeams = async (req, res, next) => {
       });
     }
 
-    // ------------------------------------------
-    // Step 3: Fast teamsFormed guard
-    // ------------------------------------------
-    // The Hackathon document carries a teamsFormed
-    // boolean flag (set by the service on success).
-    // Checking it here is an O(1) field read — far
-    // cheaper than Team.countDocuments() which scans
-    // the teams collection.
-    //
-    // The service also has its own countDocuments
-    // check as a deep safety net, but this early
-    // return gives the organizer an instant, clear
-    // message without touching the teams collection.
-    if (hackathon.teamsFormed) {
-      return res.status(400).json({
-        success: false,
-        message:
-          "Teams have already been formed for this hackathon. Formation cannot be triggered again.",
-      });
-    }
-
-
-    // All remaining validation and the full
-    // formation algorithm run inside the service.
-    // If anything fails, the service throws an
-    // error with a statusCode property attached,
-    // which we catch below and forward to the client.
-    const result = await runFormTeams(hackathonId);
+    // Delegate to the idempotent, unified team formation service.
+    // Re-running is safe: it never creates duplicate teams or memberships
+    // and accounts for any newly-eligible unassigned solo registrations.
+    const result = await runFormTeams(hackathonId, {
+      actorId: req.user._id,
+      includeSingleMemberCreatedTeams: Boolean(req.body?.includeSingleMemberCreatedTeams),
+    });
 
     // ------------------------------------------
     // Step 4: Return the result
     // ------------------------------------------
-    res.status(201).json({
+    res.status(result.alreadyFormed ? 200 : 201).json({
       success: true,
       message:
         result.message ||
         `Team formation complete. ${result.totalTeams} team(s) created from ${result.totalStudents} student(s).`,
+      alreadyFormed: Boolean(result.alreadyFormed),
       totalStudents: result.totalStudents,
       totalTeams: result.totalTeams,
+      existingTeamsCount: result.existingTeamsCount,
+      totalTeamsOverall: result.totalTeamsOverall,
+      totalParticipants: result.totalParticipants,
       averageTeamSize: result.averageTeamSize,
+      pendingParticipants: result.pendingParticipants || [],
+      unmatchedCount: result.unmatchedCount || 0,
       teamsCreated: result.teamsCreated,
     });
   } catch (error) {
@@ -1818,8 +1803,8 @@ const finalizeRoster = async (req, res, next) => {
       return res.status(403).json({ success: false, message: "Not authorized. Only the organizer can finalize the roster." });
     }
 
-    const minTeamSize = hackathon.minTeamSize || 2;
-    const maxTeamSize = hackathon.maxTeamSize || 4;
+    const minTeamSize = Number(hackathon.minTeamSize) >= 1 ? Number(hackathon.minTeamSize) : 2;
+    const maxTeamSize = Math.max(minTeamSize, Number(hackathon.maxTeamSize) || 4);
     const teams = await Team.find({ hackathon: hackathonId });
 
     if (teams.length === 0) {

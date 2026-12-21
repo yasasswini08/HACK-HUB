@@ -1,3 +1,4 @@
+import { useState, useEffect } from "react";
 import {
   LayoutDashboard,
   Users,
@@ -41,7 +42,7 @@ import { useJudgeAccounts } from "@/hooks/useJudgeAccounts";
 import { useOrganizerGithubChangeRequests } from "@/hooks/useGithubChangeRequests";
 import { useHackathonProblems } from "@/hooks/useProblemsAndAllocation";
 import { useToast } from "@/hooks/useToast";
-import { formatDate, cn } from "@/lib/utils";
+import { formatDate, cn, computeRegistrationStatus, resolveHackathonTimezone } from "@/lib/utils";
 import type { Hackathon, LifecycleStage } from "@/types";
 import type { OrganizerWorkspaceSection } from "./OrganizerWorkspaceSidebar";
 
@@ -86,7 +87,11 @@ export function OverviewSection({ hackathon: h, onNavigate }: OverviewSectionPro
   const pendingGithubCount = githubReqData?.counts?.pending ?? 0;
   const problems = problemsData?.problems ?? [];
 
-  const totalParticipants = h.registrationCount || registrations.length || 0;
+  const registeredRegsCount = registrations.filter((r) => r.status === "registered").length;
+  const totalParticipants =
+    registeredRegsCount > 0
+      ? Math.max(h.registrationCount || 0, registeredRegsCount)
+      : h.registrationCount || 0;
   const totalTeams = teams.length;
   const finalizedTeamsCount = teams.filter((t) => t.isFinalized).length;
   const unfinalizedTeamsCount = teams.filter((t) => !t.isFinalized).length;
@@ -95,14 +100,27 @@ export function OverviewSection({ hackathon: h, onNavigate }: OverviewSectionPro
   const assignedJudgesCount = judges.length || h.assignedJudges?.length || 0;
   const activeProblemsCount = problems.filter((p) => p.status === "active").length;
 
+  const [now, setNow] = useState<number>(Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+
+  const effectiveTz = resolveHackathonTimezone((h as any)?.timezone);
+  const liveRegStatus = computeRegistrationStatus(h, now);
+  const currentStage: LifecycleStage = h.lifecycleStage || "draft";
+  const isEvaluationContext =
+    currentStage === "evaluation" ||
+    currentStage === "results" ||
+    currentStage === "completed";
+
   const sortedRounds = [...rounds].sort((a, b) => a.roundNumber - b.roundNumber);
   const activeRound =
     sortedRounds.find((r) => r.status === "active") ||
-    sortedRounds.find((r) => h.currentReviewRound && r._id === h.currentReviewRound) ||
-    sortedRounds[0] ||
+    (h.currentReviewRound ? sortedRounds.find((r) => r._id === h.currentReviewRound) : null) ||
+    (isEvaluationContext ? sortedRounds.find((r) => r.status !== "completed") || sortedRounds[0] : null) ||
     null;
 
-  const currentStage: LifecycleStage = h.lifecycleStage || "draft";
   const wf = timeline?.workflowSummary;
   const totalWorkflowStages =
     wf?.totalStages ?? timeline?.totalStagesCount ?? 6 + sortedRounds.length * 4 + 1;
@@ -113,9 +131,23 @@ export function OverviewSection({ hackathon: h, onNavigate }: OverviewSectionPro
       : totalWorkflowStages > 0
       ? Math.round((completedWorkflowStages / totalWorkflowStages) * 100)
       : 0;
-  const resolvedCurrentStageLabel =
-    timeline?.currentStageName ||
-    (activeRound ? `Round ${activeRound.roundNumber} — ${activeRound.title}` : PRE_ROUND_STAGE_LABELS[currentStage] || "Hackathon In Progress");
+  const liveRegStageLabel =
+    liveRegStatus === "open"
+      ? "Registration Open"
+      : liveRegStatus === "scheduled"
+      ? "Registration Upcoming"
+      : liveRegStatus === "full"
+      ? "Registration Full"
+      : "Registration Closed";
+  const isInRegistrationStage =
+    !activeRound &&
+    (currentStage === "draft" ||
+      currentStage === "registration_open" ||
+      currentStage === "registration_closed");
+  const resolvedCurrentStageLabel = isInRegistrationStage
+    ? liveRegStageLabel
+    : timeline?.currentStageName ||
+      (activeRound ? `Round ${activeRound.roundNumber} — ${activeRound.title}` : PRE_ROUND_STAGE_LABELS[currentStage] || "Hackathon In Progress");
 
   const organizerObj = typeof h.organizer === "object" && h.organizer ? h.organizer : null;
 
@@ -252,21 +284,25 @@ export function OverviewSection({ hackathon: h, onNavigate }: OverviewSectionPro
     {
       label: "Registration Opens",
       date: h.registrationStartAt,
-      status: h.registrationStatus === "scheduled" ? "Upcoming" : "Passed",
+      status: liveRegStatus === "scheduled" ? "Upcoming" : "Passed",
     },
     {
       label: "Registration Deadline",
       date: h.registrationDeadline,
       status:
-        h.registrationStatus === "open" || h.registrationStatus === "scheduled"
-          ? "Active Window"
+        liveRegStatus === "open"
+          ? "Open"
+          : liveRegStatus === "scheduled"
+          ? "Scheduled"
+          : liveRegStatus === "full"
+          ? "Full"
           : "Closed",
     },
     {
       label: "Hackathon Start",
       date: h.hackathonStart,
       status:
-        h.hackathonStart && new Date(h.hackathonStart).getTime() > Date.now()
+        h.hackathonStart && new Date(h.hackathonStart).getTime() > now
           ? "Upcoming"
           : h.hackathonStart
           ? "Started"
@@ -276,7 +312,7 @@ export function OverviewSection({ hackathon: h, onNavigate }: OverviewSectionPro
       label: "Hackathon End",
       date: h.hackathonEnd,
       status:
-        h.hackathonEnd && new Date(h.hackathonEnd).getTime() > Date.now()
+        h.hackathonEnd && new Date(h.hackathonEnd).getTime() > now
           ? "Upcoming"
           : h.hackathonEnd
           ? "Ended"
@@ -309,7 +345,7 @@ export function OverviewSection({ hackathon: h, onNavigate }: OverviewSectionPro
                 Hackathon Overview
               </span>
               <StatusBadge status={h.status} />
-              <StatusBadge status={h.registrationStatus} />
+              <StatusBadge status={liveRegStatus} />
               <Badge tone="primary">
                 Stage: {resolvedCurrentStageLabel}
               </Badge>
@@ -1109,7 +1145,7 @@ export function OverviewSection({ hackathon: h, onNavigate }: OverviewSectionPro
                   <div>
                     <p className="font-bold text-[#1F2937]">{d.label}</p>
                     <p className="text-[11px] font-mono text-[#64748B]">
-                      {d.date ? formatDate(d.date, true) : "Not configured"}
+                      {d.date ? formatDate(d.date, true, effectiveTz) : "Not configured"}
                     </p>
                   </div>
                   <Badge
@@ -1173,7 +1209,7 @@ export function OverviewSection({ hackathon: h, onNavigate }: OverviewSectionPro
                     {evt.reason && <p className="text-[11px] text-[#64748B]">{evt.reason}</p>}
                   </div>
                   <span className="text-[11px] font-mono text-slate-400 shrink-0 flex items-center gap-1">
-                    <Clock className="h-3 w-3" /> {formatDate(evt.createdAt, true)}
+                    <Clock className="h-3 w-3" /> {formatDate(evt.createdAt, true, effectiveTz)}
                   </span>
                 </div>
               ))}

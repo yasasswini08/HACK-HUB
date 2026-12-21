@@ -30,6 +30,16 @@ export function RegistrationTimer({
   const showDays = parseInt(countdown.days) > 0;
 
   if (registrationStatus === "open") {
+    if (remainingMs <= 0) {
+      return (
+        <div className={cn("rounded-[24px] border-3 border-[var(--hackhub-ink)] bg-white shadow-[0_6px_0_var(--hackhub-ink)] p-5", className)}>
+          <div className="flex items-center gap-2 text-sm font-bold text-[var(--hackhub-ink)]/60 font-[var(--font-display)]">
+            <AlertCircle className="h-4 w-4" />
+            Expired — Registration Closed
+          </div>
+        </div>
+      );
+    }
     return (
       <div className={cn("rounded-[24px] border-3 border-[var(--hackhub-ink)] bg-white shadow-[0_6px_0_var(--hackhub-ink)] p-5", className)}>
         <div className="flex items-center gap-2 text-sm font-bold text-[var(--hackhub-green-dark)] font-[var(--font-display)]">
@@ -54,6 +64,16 @@ export function RegistrationTimer({
   }
 
   if (registrationStatus === "scheduled") {
+    if (remainingMs <= 0) {
+      return (
+        <div className={cn("rounded-[24px] border-3 border-[var(--hackhub-ink)] bg-white shadow-[0_6px_0_var(--hackhub-ink)] p-5", className)}>
+          <div className="flex items-center gap-2 text-sm font-bold text-[var(--hackhub-green-dark)] font-[var(--font-display)]">
+            <Clock className="h-4 w-4" />
+            Opening now...
+          </div>
+        </div>
+      );
+    }
     return (
       <div className={cn("rounded-[24px] border-3 border-[var(--hackhub-ink)] bg-white shadow-[0_6px_0_var(--hackhub-ink)] p-5", className)}>
         <div className="flex items-center gap-2 text-sm font-bold text-[var(--hackhub-blue)] font-[var(--font-display)]">

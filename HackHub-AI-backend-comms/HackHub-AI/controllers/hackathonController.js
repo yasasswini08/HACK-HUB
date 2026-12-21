@@ -32,6 +32,7 @@ const Judgment = require("../models/Judgment");
 const Team = require("../models/Team");
 const ReviewRound = require("../models/ReviewRound");
 const { syncRegistrationStatus } = require("../utils/registrationTiming");
+const { resolveTimeZone } = require("../utils/roundSchedule");
 const lifecycleService = require("../services/lifecycleService");
 const { getTemplateForType } = require("../config/hackathonTemplates");
 
@@ -175,6 +176,7 @@ const createHackathon = async (req, res, next) => {
       evaluationStrategy: evaluationStrategy || "ai_assisted",
       venue: venue || "",
       physicalEventDetails: physicalEventDetails || undefined,
+      timezone: resolveTimeZone(req.body.timezone),
       reviewRoundsCreated: roundCount,
       registrationFee: registrationFee || 0,
       paymentConfig: paymentConfig || undefined,
@@ -206,6 +208,7 @@ const createHackathon = async (req, res, next) => {
     res.status(201).json({
       success: true,
       message: "Hackathon created successfully with configured round template",
+      serverTime: new Date().toISOString(),
       hackathon,
     });
   } catch (error) {
@@ -485,6 +488,10 @@ const updateHackathon = async (req, res, next) => {
       };
     }
 
+    if (req.body.timezone !== undefined) {
+      req.body.timezone = resolveTimeZone(req.body.timezone);
+    }
+
     const updatedHackathon = await Hackathon.findByIdAndUpdate(
       req.params.id,
       req.body,
@@ -517,6 +524,7 @@ const updateHackathon = async (req, res, next) => {
     res.status(200).json({
       success: true,
       message: "Hackathon updated successfully",
+      serverTime: new Date().toISOString(),
       hackathon: updatedHackathon,
     });
   } catch (error) {
@@ -707,17 +715,20 @@ const updateRegistrationStatus = async (req, res, next) => {
 
     const nextOverride = registrationStatus === "closed" ? "closed_early" : "none";
     hackathon.registrationOverride = nextOverride;
-    const regUpdate = { registrationOverride: nextOverride };
-    if (registrationStatus === "closed" && hackathon.registrationDeadline && new Date() < new Date(hackathon.registrationDeadline)) {
-      const closedAt = new Date();
-      hackathon.registrationDeadline = closedAt;
-      regUpdate.registrationDeadline = closedAt;
-    }
-    await Hackathon.updateOne({ _id: hackathon._id }, { $set: regUpdate });
+    // Preserve the configured registrationDeadline so clearing an early-close
+    // override restores the true schedule-driven status instead of collapsing
+    // the deadline to the moment the organizer clicked "Close Early".
+    await Hackathon.updateOne(
+      { _id: hackathon._id },
+      { $set: { registrationOverride: nextOverride } }
+    );
     await syncRegistrationStatus(hackathon);
+    const { autoSyncLifecycleStage } = require("../services/lifecycleService");
+    await autoSyncLifecycleStage(hackathon);
 
     res.status(200).json({
       success: true,
+      serverTime: new Date().toISOString(),
       message:
         registrationStatus === "closed"
           ? "Registration closed early."

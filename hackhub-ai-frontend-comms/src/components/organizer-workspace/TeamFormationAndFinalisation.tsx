@@ -600,7 +600,7 @@ export function TeamFormationPanel({
             <Button
               onClick={() => handleGenerateAiProposals()}
               loading={generateProposalsMut.isPending}
-              disabled={isRosterFinalized || eligibleSoloCount === 0 || (h.maxTeamSize || 4) <= 1}
+              disabled={isRosterFinalized || eligibleSoloCount === 0}
               className="bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs gap-1.5 shadow-sm px-4 py-2"
             >
               <Sparkles className="h-4 w-4" />
@@ -619,7 +619,10 @@ export function TeamFormationPanel({
                     soloTeamPoolCount === 1 ? "" : "s"
                   }${unassignedOnlyCount > 0 ? `, ${unassignedOnlyCount} unassigned` : ""}).`
                 : "."}
-              {eligibleSoloCount === 1 && " At least 2 eligible solo participants are needed to form a multi-member team; generating proposals will show solo status."}
+              {eligibleSoloCount === 1 && (h.minTeamSize || 2) === 1 &&
+                " Minimum team size is 1 — generating proposals will create a valid 1-member solo team if no partner is available."}
+              {eligibleSoloCount === 1 && (h.minTeamSize || 2) > 1 &&
+                ` At least ${h.minTeamSize || 2} eligible solo participants are needed to form a team; unmatched participants will remain pending.`}
             </span>
           </div>
         )}
@@ -673,8 +676,10 @@ export function TeamFormationPanel({
                       ? "Priority 1: Skill-Complementary"
                       : proposalMeta.matchingStrategy === "fallback"
                       ? "Priority 2: Intelligent Fallback"
+                      : proposalMeta.matchingStrategy === "solo"
+                      ? "Solo Team (Min Size 1)"
                       : proposalMeta.matchingStrategy === "hybrid"
-                      ? "Hybrid (Complementary + Fallback)"
+                      ? "Hybrid (Complementary + Fallback / Solo)"
                       : "None"}
                   </span>
                 </div>
@@ -1052,7 +1057,7 @@ export function TeamFormationPanel({
               type="button"
               onClick={() => handleGenerateAiProposals()}
               loading={generateProposalsMut.isPending}
-              disabled={isRosterFinalized || eligibleSoloCount === 0 || (h.maxTeamSize || 4) <= 1}
+              disabled={isRosterFinalized || eligibleSoloCount === 0}
               className="bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs gap-1 shadow-sm py-1 h-7"
             >
               <Sparkles className="h-3 w-3" /> Match with AI

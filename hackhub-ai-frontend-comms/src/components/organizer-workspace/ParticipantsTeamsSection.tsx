@@ -28,7 +28,7 @@ import { useOrganizerGithubChangeRequests } from "@/hooks/useGithubChangeRequest
 import { TeamFormationPanel, TeamFinalisationPanel } from "./TeamFormationAndFinalisation";
 import { ProblemBankAllocationPanel } from "./ProblemBankAllocationPanel";
 import { OrganizerGithubRequestsSection } from "./OrganizerGithubRequestsSection";
-import { formatDate, cn } from "@/lib/utils";
+import { formatDate, cn, computeRegistrationStatus } from "@/lib/utils";
 import type { Hackathon } from "@/types";
 
 export type ParticipantsTeamsSubTab =
@@ -110,7 +110,7 @@ export function ParticipantsTeamsSection({
             </div>
           </div>
           <div className="flex items-center gap-2 shrink-0">
-            <StatusBadge status={h.registrationStatus} />
+            <StatusBadge status={computeRegistrationStatus(h)} />
             <Badge tone="primary">
               {h.registrationCount} / {h.maxRegistrations} registered
             </Badge>

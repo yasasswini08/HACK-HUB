@@ -25,7 +25,7 @@ import { useOpenThread } from "@/hooks/useConversations";
 import { useMyResult } from "@/hooks/useResults";
 import { useReviewRounds, useCurrentReviewRound } from "@/hooks/useReviewRounds";
 import { useActiveAllocation } from "@/hooks/useProblemsAndAllocation";
-import { formatDate, timeRemaining, initials } from "@/lib/utils";
+import { formatDate, timeRemaining, initials, computeRegistrationStatus, resolveHackathonTimezone } from "@/lib/utils";
 import { useToast } from "@/hooks/useToast";
 import { StudentProgressJourney } from "@/components/student/StudentProgressJourney";
 import { HackathonGuide } from "@/components/student/HackathonGuide";
@@ -152,8 +152,9 @@ export function StudentHackathonDetailPage() {
   const reviewRounds = roundsData?.reviewRounds || [];
   const currentRound = currentRoundData?.reviewRound || null;
   
-  const canWithdraw = myRegistration && !h.teamsFormed && new Date() < new Date(h.registrationDeadline);
-  const canRegister = h.registrationStatus === "open" && !myRegistration && !inProgressRegistration;
+  const liveRegStatus = computeRegistrationStatus(h);
+  const canWithdraw = myRegistration && !h.teamsFormed && Date.now() < new Date(h.registrationDeadline).getTime();
+  const canRegister = liveRegStatus === "open" && !myRegistration && !inProgressRegistration;
 
   const leaderId = team?.leader && typeof team.leader === "object" ? team.leader._id : (typeof team?.leader === "string" ? team.leader : null);
   const isLeader = (myTeamData as any)?.isLeader !== undefined
@@ -525,7 +526,7 @@ export function StudentHackathonDetailPage() {
                               </Badge>
                             </div>
                             <p className="mt-1.5 text-xs text-blue-800 leading-relaxed font-medium">
-                              Submitted on {formatDate(submission.submittedAt, true)} · v{submission.version}. Your project is undergoing screening review.
+                              Submitted on {formatDate(submission.submittedAt, true, resolveHackathonTimezone((h as any)?.timezone))} · v{submission.version}. Your project is undergoing screening review.
                             </p>
                           </div>
                         )}

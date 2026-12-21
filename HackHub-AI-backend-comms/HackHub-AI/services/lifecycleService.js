@@ -30,7 +30,11 @@ const Hackathon = require("../models/Hackathon");
 const LifecycleEvent = require("../models/LifecycleEvent");
 const Registration = require("../models/Registration");
 const Team = require("../models/Team");
-const { computeRegistrationStatus } = require("../utils/registrationTiming");
+const {
+  computeRegistrationStatus,
+  getRegistrationWindowState,
+} = require("../utils/registrationTiming");
+const { resolveTimeZone, formatIstDateTime } = require("../utils/roundSchedule");
 const {
   CANONICAL_STAGE_ORDER,
   CANONICAL_STAGE_DEFINITIONS,
@@ -201,6 +205,12 @@ const autoSyncLifecycleStage = async (hackathon, now = new Date()) => {
   if (regStatus === "open" && hackathon.lifecycleStage !== "registration_open") {
     nextStage = "registration_open";
   } else if (
+    regStatus === "scheduled" &&
+    hackathon.lifecycleStage !== "draft" &&
+    hackathon.registrationOverride !== "closed_early"
+  ) {
+    nextStage = "draft";
+  } else if (
     (regStatus === "closed" || regStatus === "full") &&
     ["draft", "registration_open"].includes(hackathon.lifecycleStage)
   ) {
@@ -264,9 +274,6 @@ const transitionLifecycle = async (hackathonId, organizerId, targetStage, reason
     if (resolvedTarget === "registration_closed" && hackathon.registrationStatus !== "closed") {
       hackathon.registrationStatus = "closed";
       hackathon.registrationOverride = "closed_early";
-      if (hackathon.registrationDeadline && new Date() < new Date(hackathon.registrationDeadline)) {
-        hackathon.registrationDeadline = new Date();
-      }
       await hackathon.save();
     }
     if (["hackathon_active", "problem_allocation"].includes(resolvedTarget)) {
@@ -320,7 +327,7 @@ const transitionLifecycle = async (hackathonId, organizerId, targetStage, reason
       isEarlyStart = true;
       if (!allowEarlyStart) {
         const err = fail(
-          `Hackathon is scheduled to start on ${new Date(hackathon.hackathonStart).toLocaleString()}. Early activation confirmation is required to start before the scheduled start time.`,
+          `Hackathon is scheduled to start on ${formatIstDateTime(hackathon.hackathonStart)}. Early activation confirmation is required to start before the scheduled start time.`,
           400,
           "EARLY_ACTIVATION_CONFIRMATION_REQUIRED"
         );
@@ -361,16 +368,10 @@ const transitionLifecycle = async (hackathonId, organizerId, targetStage, reason
   if (resolvedTarget === "registration_closed") {
     hackathon.registrationStatus = "closed";
     hackathon.registrationOverride = "closed_early";
-    if (hackathon.registrationDeadline && new Date() < new Date(hackathon.registrationDeadline)) {
-      hackathon.registrationDeadline = new Date();
-    }
   } else if (resolvedTarget === "team_finalization") {
     if (hackathon.registrationStatus !== "closed") {
       hackathon.registrationStatus = "closed";
       hackathon.registrationOverride = "closed_early";
-    }
-    if (hackathon.registrationDeadline && new Date() < new Date(hackathon.registrationDeadline)) {
-      hackathon.registrationDeadline = new Date();
     }
   } else if (resolvedTarget === "registration_open") {
     hackathon.registrationStatus = "open";
@@ -510,28 +511,63 @@ const getHistory = async (hackathonId) => {
 // clock outright.
 // ---------------------------------------------
 const getTimer = (hackathon, now = new Date()) => {
-  const registrationStatus = computeRegistrationStatus(hackathon, now);
+  const nowDate = now instanceof Date ? now : new Date(now);
+  const nowMs = nowDate.getTime();
+  const regWindow = getRegistrationWindowState(hackathon, nowDate);
+  const timezone =
+    hackathon?.timezone && hackathon.timezone !== "UTC"
+      ? resolveTimeZone(hackathon.timezone)
+      : "Asia/Kolkata";
 
-  const registration =
-    registrationStatus === "scheduled"
-      ? { phase: "scheduled", label: "Registration opens in", target: hackathon.registrationStartAt }
-      : registrationStatus === "open"
-      ? { phase: "open", label: "Registration closes in", target: hackathon.registrationDeadline }
-      : { phase: registrationStatus, label: null, target: null };
+  const registration = {
+    phase: regWindow.phase,
+    status: regWindow.status,
+    label: regWindow.label,
+    target: regWindow.target,
+    remainingMs: regWindow.remainingMs,
+    isExpired: regWindow.isExpired,
+  };
 
-  let hackathonTimer = { phase: "not_scheduled", label: null, target: null };
-  if (hackathon.hackathonStart && hackathon.hackathonEnd) {
-    if (now < new Date(hackathon.hackathonStart)) {
-      hackathonTimer = { phase: "before_start", label: "Hackathon starts in", target: hackathon.hackathonStart };
-    } else if (now >= new Date(hackathon.hackathonStart) && now <= new Date(hackathon.hackathonEnd)) {
-      hackathonTimer = { phase: "live", label: "Ends in", target: hackathon.hackathonEnd };
+  let hackathonTimer = {
+    phase: "not_scheduled",
+    label: null,
+    target: null,
+    remainingMs: 0,
+    isExpired: false,
+  };
+  if (hackathon?.hackathonStart && hackathon?.hackathonEnd) {
+    const startMs = new Date(hackathon.hackathonStart).getTime();
+    const endMs = new Date(hackathon.hackathonEnd).getTime();
+    if (Number.isFinite(startMs) && nowMs < startMs) {
+      hackathonTimer = {
+        phase: "before_start",
+        label: "Hackathon starts in",
+        target: hackathon.hackathonStart,
+        remainingMs: Math.max(0, startMs - nowMs),
+        isExpired: false,
+      };
+    } else if (Number.isFinite(startMs) && Number.isFinite(endMs) && nowMs >= startMs && nowMs < endMs) {
+      hackathonTimer = {
+        phase: "live",
+        label: "Ends in",
+        target: hackathon.hackathonEnd,
+        remainingMs: Math.max(0, endMs - nowMs),
+        isExpired: false,
+      };
     } else {
-      hackathonTimer = { phase: "ended", label: null, target: null };
+      hackathonTimer = {
+        phase: "ended",
+        label: null,
+        target: null,
+        remainingMs: 0,
+        isExpired: true,
+      };
     }
   }
 
   return {
-    serverTime: now.toISOString(),
+    serverTime: nowDate.toISOString(),
+    timezone,
     lifecycleStage: hackathon.lifecycleStage,
     registration,
     hackathon: hackathonTimer,

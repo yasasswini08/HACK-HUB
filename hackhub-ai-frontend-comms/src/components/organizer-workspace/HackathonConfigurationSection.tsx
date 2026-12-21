@@ -53,7 +53,7 @@ import {
   useUnlockNextRound,
 } from "@/hooks/useReviewRounds";
 import type { TimelineRoundNode } from "@/api/reviewRounds";
-import { formatDate, cn } from "@/lib/utils";
+import { formatDate, cn, computeRegistrationStatus, resolveHackathonTimezone } from "@/lib/utils";
 import type {
   Hackathon,
   LifecycleStage,
@@ -441,6 +441,8 @@ function RegistrationSettingsConfig({
 }) {
   const updateMut = useUpdateHackathon(h._id);
   const regPortalMut = useUpdateRegistrationStatus(h._id);
+  const effectiveTz = resolveHackathonTimezone((h as any)?.timezone);
+  const liveRegStatus = computeRegistrationStatus(h);
 
   const [maxRegistrations, setMaxRegistrations] = useState<number>(h.maxRegistrations || 100);
   const [minTeamSize, setMinTeamSize] = useState<number>(h.minTeamSize || 2);
@@ -520,7 +522,7 @@ function RegistrationSettingsConfig({
           <div>
             <CardTitle className="text-base font-bold text-[#1F2937] flex items-center gap-2">
               Registration Window & Portal Override
-              <StatusBadge status={h.registrationStatus} />
+              <StatusBadge status={liveRegStatus} />
             </CardTitle>
             <CardDescription className="text-xs text-[#64748B]">
               Portal opens and closes automatically based on schedule. Use early-close override if needed.
@@ -541,13 +543,13 @@ function RegistrationSettingsConfig({
             <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
               <p className="text-[10px] font-bold uppercase text-slate-500">Opens At</p>
               <p className="font-mono font-semibold text-[#1F2937] mt-0.5">
-                {h.registrationStartAt ? formatDate(h.registrationStartAt, true) : "Immediately"}
+                {h.registrationStartAt ? formatDate(h.registrationStartAt, true, effectiveTz) : "Immediately"}
               </p>
             </div>
             <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
               <p className="text-[10px] font-bold uppercase text-slate-500">Closes At</p>
               <p className="font-mono font-semibold text-[#1F2937] mt-0.5">
-                {formatDate(h.registrationDeadline, true)}
+                {formatDate(h.registrationDeadline, true, effectiveTz)}
               </p>
             </div>
           </div>
@@ -557,7 +559,7 @@ function RegistrationSettingsConfig({
               size="sm"
               variant="outline"
               loading={regPortalMut.isPending}
-              disabled={h.registrationStatus !== "closed" || h.registrationOverride !== "closed_early"}
+              disabled={h.registrationOverride !== "closed_early"}
               onClick={async () => {
                 try {
                   await regPortalMut.mutateAsync("open");
@@ -574,7 +576,7 @@ function RegistrationSettingsConfig({
               size="sm"
               variant="outline"
               loading={regPortalMut.isPending}
-              disabled={h.registrationStatus !== "open"}
+              disabled={liveRegStatus !== "open"}
               onClick={async () => {
                 try {
                   await regPortalMut.mutateAsync("closed");
@@ -1410,7 +1412,7 @@ function ScheduleLifecycleConfig({
                     {evt.reason && <p className="text-[11px] text-[#64748B]">{evt.reason}</p>}
                   </div>
                   <span className="text-[11px] font-mono text-slate-400 shrink-0 flex items-center gap-1">
-                    <Clock className="h-3 w-3" /> {formatDate(evt.createdAt, true)}
+                    <Clock className="h-3 w-3" /> {formatDate(evt.createdAt, true, resolveHackathonTimezone((h as any)?.timezone))}
                   </span>
                 </div>
               ))}

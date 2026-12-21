@@ -253,12 +253,14 @@ async function main() {
     }
   });
 
-  await runTest("5. updateRegistrationStatus persists override & deadline via updateOne before sync", async () => {
+  await runTest("5. updateRegistrationStatus persists override via updateOne while preserving registrationDeadline", async () => {
     const origFindById = Hackathon.findById;
     const origUpdateOne = Hackathon.updateOne;
+    const origCreateEvent = LifecycleEvent.create;
     const orgId = new mongoose.Types.ObjectId();
     const hackId = new mongoose.Types.ObjectId();
     const updates = [];
+    const eventsCreated = [];
     let saveCalls = 0;
     try {
       const futureDeadline = new Date(Date.now() + 24 * 60 * 60 * 1000);
@@ -267,6 +269,7 @@ async function main() {
         organizer: orgId,
         registrationStatus: "open",
         registrationOverride: "none",
+        lifecycleStage: "registration_open",
         registrationStartAt: new Date(Date.now() - 60 * 60 * 1000),
         registrationDeadline: futureDeadline,
         submissionConfig: { maxFileSizeMb: 25 },
@@ -279,6 +282,10 @@ async function main() {
       Hackathon.updateOne = async (filter, update) => {
         updates.push({ filter, update });
         return { acknowledged: true, modifiedCount: 1 };
+      };
+      LifecycleEvent.create = async (doc) => {
+        eventsCreated.push(doc);
+        return doc;
       };
 
       const res = makeRes();
@@ -296,14 +303,18 @@ async function main() {
 
       assert.strictEqual(res.statusCode, 200);
       assert.strictEqual(saveCalls, 0);
-      assert.strictEqual(updates.length, 2);
-      assert.strictEqual(updates[0].update.$set.registrationOverride, "closed_early");
-      assert.ok(updates[0].update.$set.registrationDeadline instanceof Date);
+      assert.strictEqual(updates.length, 3);
+      assert.deepStrictEqual(updates[0].update, { $set: { registrationOverride: "closed_early" } });
+      assert.strictEqual(h.registrationDeadline.getTime(), futureDeadline.getTime());
       assert.deepStrictEqual(updates[1].update, { $set: { registrationStatus: "closed" } });
+      assert.strictEqual(updates[2].update.$set.lifecycleStage, "registration_closed");
       assert.strictEqual(h.registrationStatus, "closed");
+      assert.strictEqual(h.lifecycleStage, "registration_closed");
+      assert.strictEqual(eventsCreated.length, 1);
     } finally {
       Hackathon.findById = origFindById;
       Hackathon.updateOne = origUpdateOne;
+      LifecycleEvent.create = origCreateEvent;
     }
   });
 

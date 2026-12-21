@@ -15,7 +15,13 @@ import { Input } from "@/components/ui/Input";
 import { Label } from "@/components/ui/Label";
 import { Badge } from "@/components/ui/Badge";
 import { useUpdateHackathon } from "@/hooks/useHackathons";
-import { toLocalDateTimeInput, fromLocalDateTimeInput, formatDate } from "@/lib/utils";
+import {
+  toLocalDateTimeInput,
+  fromLocalDateTimeInput,
+  formatDate,
+  computeRegistrationStatus,
+  resolveHackathonTimezone,
+} from "@/lib/utils";
 import type { Hackathon } from "@/types";
 
 interface HackathonScheduleCardProps {
@@ -38,18 +44,19 @@ export function HackathonScheduleCard({
   const [hackEndInput, setHackEndInput] = useState("");
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
+  const effectiveTimezone = resolveHackathonTimezone((hackathon as any)?.timezone);
+  const liveRegStatus = computeRegistrationStatus(hackathon);
+
   // Sync inputs whenever the hackathon changes or when toggling edit mode
   useEffect(() => {
     if (!isEditing) {
-      setRegStartInput(toLocalDateTimeInput(hackathon.registrationStartAt));
-      setRegEndInput(toLocalDateTimeInput(hackathon.registrationDeadline));
-      setHackStartInput(toLocalDateTimeInput(hackathon.hackathonStart));
-      setHackEndInput(toLocalDateTimeInput(hackathon.hackathonEnd));
+      setRegStartInput(toLocalDateTimeInput(hackathon.registrationStartAt, effectiveTimezone));
+      setRegEndInput(toLocalDateTimeInput(hackathon.registrationDeadline, effectiveTimezone));
+      setHackStartInput(toLocalDateTimeInput(hackathon.hackathonStart, effectiveTimezone));
+      setHackEndInput(toLocalDateTimeInput(hackathon.hackathonEnd, effectiveTimezone));
       setErrorMsg(null);
     }
-  }, [hackathon, isEditing]);
-
-  const userTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+  }, [hackathon, isEditing, effectiveTimezone]);
 
   const isCompleted = hackathon.lifecycleStage === "completed";
   const isRegLocked = ["evaluation", "results"].includes(hackathon.lifecycleStage);
@@ -59,19 +66,19 @@ export function HackathonScheduleCard({
       toast("Schedule cannot be edited: hackathon is already completed.", "error");
       return;
     }
-    setRegStartInput(toLocalDateTimeInput(hackathon.registrationStartAt));
-    setRegEndInput(toLocalDateTimeInput(hackathon.registrationDeadline));
-    setHackStartInput(toLocalDateTimeInput(hackathon.hackathonStart));
-    setHackEndInput(toLocalDateTimeInput(hackathon.hackathonEnd));
+    setRegStartInput(toLocalDateTimeInput(hackathon.registrationStartAt, effectiveTimezone));
+    setRegEndInput(toLocalDateTimeInput(hackathon.registrationDeadline, effectiveTimezone));
+    setHackStartInput(toLocalDateTimeInput(hackathon.hackathonStart, effectiveTimezone));
+    setHackEndInput(toLocalDateTimeInput(hackathon.hackathonEnd, effectiveTimezone));
     setErrorMsg(null);
     setIsEditing(true);
   };
 
   const handleCancelEdit = () => {
-    setRegStartInput(toLocalDateTimeInput(hackathon.registrationStartAt));
-    setRegEndInput(toLocalDateTimeInput(hackathon.registrationDeadline));
-    setHackStartInput(toLocalDateTimeInput(hackathon.hackathonStart));
-    setHackEndInput(toLocalDateTimeInput(hackathon.hackathonEnd));
+    setRegStartInput(toLocalDateTimeInput(hackathon.registrationStartAt, effectiveTimezone));
+    setRegEndInput(toLocalDateTimeInput(hackathon.registrationDeadline, effectiveTimezone));
+    setHackStartInput(toLocalDateTimeInput(hackathon.hackathonStart, effectiveTimezone));
+    setHackEndInput(toLocalDateTimeInput(hackathon.hackathonEnd, effectiveTimezone));
     setErrorMsg(null);
     setIsEditing(false);
     toast("Unsaved schedule edits discarded", "info");
@@ -87,10 +94,10 @@ export function HackathonScheduleCard({
       return;
     }
 
-    const regStartIso = fromLocalDateTimeInput(regStartInput);
-    const regEndIso = fromLocalDateTimeInput(regEndInput);
-    const hackStartIso = fromLocalDateTimeInput(hackStartInput);
-    const hackEndIso = fromLocalDateTimeInput(hackEndInput);
+    const regStartIso = fromLocalDateTimeInput(regStartInput, effectiveTimezone);
+    const regEndIso = fromLocalDateTimeInput(regEndInput, effectiveTimezone);
+    const hackStartIso = fromLocalDateTimeInput(hackStartInput, effectiveTimezone);
+    const hackEndIso = fromLocalDateTimeInput(hackEndInput, effectiveTimezone);
 
     if (!regStartIso || !regEndIso || !hackStartIso || !hackEndIso) {
       const msg = "Please enter valid dates and times for all schedule fields.";
@@ -112,7 +119,7 @@ export function HackathonScheduleCard({
     }
 
     const isRegAlreadyClosed =
-      hackathon.registrationStatus === "closed" ||
+      liveRegStatus === "closed" ||
       hackathon.registrationOverride === "closed_early" ||
       !["draft", "registration_open"].includes(hackathon.lifecycleStage);
 
@@ -137,6 +144,7 @@ export function HackathonScheduleCard({
         registrationDeadline: effectiveRegEndIso,
         hackathonStart: hackStartIso,
         hackathonEnd: hackEndIso,
+        timezone: effectiveTimezone,
         reason: "Hackathon schedule dates updated by organizer",
       });
       toast("Hackathon schedule updated successfully", "success");
@@ -261,7 +269,7 @@ export function HackathonScheduleCard({
               />
             ) : (
               <div className="p-2.5 rounded-lg bg-white border border-gray-200 font-mono text-xs text-[#1F2937] flex items-center justify-between">
-                <span>{hackathon.registrationStartAt ? formatDate(hackathon.registrationStartAt, false) : "Not set"}</span>
+                <span>{hackathon.registrationStartAt ? formatDate(hackathon.registrationStartAt, true, effectiveTimezone) : "Not set"}</span>
                 <Clock className="h-3.5 w-3.5 text-gray-400" />
               </div>
             )}
@@ -289,7 +297,7 @@ export function HackathonScheduleCard({
               />
             ) : (
               <div className="p-2.5 rounded-lg bg-white border border-gray-200 font-mono text-xs text-[#1F2937] flex items-center justify-between">
-                <span>{formatDate(hackathon.registrationDeadline, false)}</span>
+                <span>{formatDate(hackathon.registrationDeadline, true, effectiveTimezone)}</span>
                 <Clock className="h-3.5 w-3.5 text-gray-400" />
               </div>
             )}
@@ -317,7 +325,7 @@ export function HackathonScheduleCard({
               />
             ) : (
               <div className="p-2.5 rounded-lg bg-white border border-gray-200 font-mono text-xs text-[#1F2937] flex items-center justify-between">
-                <span>{hackathon.hackathonStart ? formatDate(hackathon.hackathonStart, false) : "Not set"}</span>
+                <span>{hackathon.hackathonStart ? formatDate(hackathon.hackathonStart, true, effectiveTimezone) : "Not set"}</span>
                 <Clock className="h-3.5 w-3.5 text-gray-400" />
               </div>
             )}
@@ -345,7 +353,7 @@ export function HackathonScheduleCard({
               />
             ) : (
               <div className="p-2.5 rounded-lg bg-white border border-gray-200 font-mono text-xs text-[#1F2937] flex items-center justify-between">
-                <span>{hackathon.hackathonEnd ? formatDate(hackathon.hackathonEnd, false) : "Not set"}</span>
+                <span>{hackathon.hackathonEnd ? formatDate(hackathon.hackathonEnd, true, effectiveTimezone) : "Not set"}</span>
                 <Clock className="h-3.5 w-3.5 text-gray-400" />
               </div>
             )}
@@ -357,7 +365,7 @@ export function HackathonScheduleCard({
           <div className="flex items-center gap-1.5">
             <Clock className="h-3.5 w-3.5 text-[#0284C7]" />
             <span>
-              Timezone: <strong className="text-[#1F2937]">{userTimezone}</strong> (timestamps persist in UTC without drift)
+              Timezone: <strong className="text-[#1F2937]">{effectiveTimezone}</strong> (timestamps persist in UTC without drift)
             </span>
           </div>
           <div>

@@ -378,77 +378,54 @@ async function generateAiTeamProposals(hackathonId, options = {}) {
     };
   }
 
-  // If zero or too few candidates to form even one multi-member team
-  if (eligibleCandidates.length < effectiveMinTeamSize || maxTeamSize === 1) {
-    const soloReason =
-      maxTeamSize === 1
-        ? "Hackathon maximum team size is 1 (individual mode only)."
-        : eligibleCandidates.length === 1
-        ? "Only 1 eligible solo participant is available and no compatible partner or open team capacity exists, so they remain a solo team."
-        : `At least ${effectiveMinTeamSize} eligible solo participants are required to form an AI team (currently ${eligibleCandidates.length} available).`;
-
-    const unmatched = [
-      ...eligibleCandidates.map((c) => ({
-        _id: c.userId,
-        studentId: c.userId,
-        name: c.name,
-        email: c.email,
-        preferredDomain: c.preferredDomain,
-        skills: c.skills,
-        experienceLevel: c.experienceLevel,
-        role: c.primaryRole,
-        sourceType: c.sourceType,
-        currentTeamId: c.currentTeamId,
-        currentTeamName: c.currentTeamName,
-        reason: soloReason,
-      })),
-      ...explicitlyExcluded,
-    ];
-
-    const responseMessage =
-      eligibleCandidates.length === 0
-        ? "No eligible solo participants are currently available for AI team matching."
-        : soloReason;
-
+  // Only return empty early when literally zero eligible solo participants exist.
+  // When minTeamSize === 1 and unassigned solo participants remain (even 1 alone),
+  // formOptimalTeams creates valid 1-member solo team proposals instead of dropping them.
+  if (eligibleCandidates.length === 0) {
     return {
       success: true,
       totalParticipants: registeredCount,
       existingMultiMemberTeamsCount: multiMemberTeamsCount,
       finalizedTeamsCount,
-      totalUnassigned: eligibleCandidates.length + explicitlyExcluded.length,
-      eligibleSoloCount: eligibleCandidates.length,
+      totalUnassigned: explicitlyExcluded.length,
+      eligibleSoloCount: 0,
       eligibleBreakdown,
       optionalSingleMemberCustomTeams,
       proposedTeamsCount: 0,
       matchedParticipantsCount: 0,
-      remainingSoloCount: unmatched.length,
-      unmatchedCount: unmatched.length,
+      remainingSoloCount: explicitlyExcluded.length,
+      unmatchedCount: explicitlyExcluded.length,
       minTeamSize,
       maxTeamSize,
       effectiveMinTeamSize,
       matchingStrategy: "none",
       proposals: [],
-      unmatched,
+      unmatched: explicitlyExcluded,
       summary: {
         totalParticipants: registeredCount,
         existingMultiMemberTeamsCount: multiMemberTeamsCount,
         finalizedTeamsCount,
-        totalEligible: eligibleCandidates.length,
+        totalEligible: 0,
         proposedTeams: 0,
         matchedParticipantsCount: 0,
-        unmatchedCount: unmatched.length,
+        unmatchedCount: explicitlyExcluded.length,
         excludedCount: explicitlyExcluded.length,
         matchingStrategy: "none",
       },
-      message: responseMessage,
+      message: "No eligible solo participants are currently available for AI team matching.",
     };
   }
 
-  // Run Two-Phase Constrained Grouping Engine (Priority 1: Complementary -> Priority 2: Fallback)
+  const maxExistingTeamNumber = (poolData.existingTeams || []).reduce(
+    (max, t) => Math.max(max, Number(t.teamNumber) || 0),
+    0
+  );
+
+  // Run Two-Phase Constrained Grouping Engine (Priority 1: Complementary -> Priority 2: Fallback -> Solo when min=1)
   const result = formOptimalTeams(eligibleCandidates, {
     minTeamSize,
     maxTeamSize,
-    existingTeamCount: multiMemberTeamsCount,
+    existingTeamCount: maxExistingTeamNumber,
   });
 
   const allUnmatched = [...result.unmatched, ...explicitlyExcluded];
@@ -608,6 +585,7 @@ async function applyAcceptedProposals(hackathonId, acceptedProposals, actorId, o
     const minTeamSize = Math.max(1, hackathon.minTeamSize || 2);
     const maxTeamSize = Math.max(minTeamSize, hackathon.maxTeamSize || 4);
     const includeSingleMemberCreatedTeams = Boolean(options.includeSingleMemberCreatedTeams);
+    const defaultTeamStatus = options.defaultStatus === "active" ? "active" : "forming";
 
     // Anti-duplication check: no member repeated inside batch
     const batchMemberIds = new Set();
@@ -826,7 +804,7 @@ async function applyAcceptedProposals(hackathonId, acceptedProposals, actorId, o
           reuseTeam.isSoloTeam = memberIds.length === 1;
           reuseTeam.isNamePending = true;
           reuseTeam.namingStatus = "pending";
-          reuseTeam.status = "forming";
+          reuseTeam.status = defaultTeamStatus;
           reuseTeam.isFinalized = false;
           reuseTeam.finalizedAt = null;
           reuseTeam.isPaid = mergedPaid;
@@ -902,7 +880,7 @@ async function applyAcceptedProposals(hackathonId, acceptedProposals, actorId, o
                 isSoloTeam: memberIds.length === 1,
                 isNamePending: true,
                 namingStatus: "pending",
-                status: "forming",
+                status: defaultTeamStatus,
                 isPaid: mergedPaid,
                 payment: inheritedPayment,
                 inviteCode,

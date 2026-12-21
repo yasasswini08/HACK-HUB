@@ -9,7 +9,7 @@ import {
   CreditCard,
   Calendar,
 } from "lucide-react";
-import { cn, formatDate } from "@/lib/utils";
+import { cn, formatDate, computeRegistrationStatus, resolveHackathonTimezone } from "@/lib/utils";
 import type { Hackathon } from "@/types";
 
 export type OrganizerWorkspaceSection =
@@ -122,36 +122,39 @@ export function OrganizerWorkspaceSidebar({
       ? Math.min(100, Math.round((totalRegistrations / hackathon.maxRegistrations) * 100))
       : 0;
 
+  const effectiveTz = resolveHackathonTimezone((hackathon as any)?.timezone);
+  const liveRegStatus = computeRegistrationStatus(hackathon);
+
   const regStatusLabel =
-    hackathon.registrationStatus === "open"
+    liveRegStatus === "open"
       ? "Registration Open"
-      : hackathon.registrationStatus === "scheduled"
-      ? "Scheduled"
-      : hackathon.registrationStatus === "full"
+      : liveRegStatus === "scheduled"
+      ? "Registration Upcoming"
+      : liveRegStatus === "full"
       ? "Capacity Full"
       : "Registration Closed";
 
   const regStatusColor =
-    hackathon.registrationStatus === "open"
+    liveRegStatus === "open"
       ? "text-emerald-700"
-      : hackathon.registrationStatus === "scheduled"
+      : liveRegStatus === "scheduled"
       ? "text-[#0284C7]"
       : "text-slate-600";
 
   const regDotColor =
-    hackathon.registrationStatus === "open"
+    liveRegStatus === "open"
       ? "bg-emerald-500 animate-pulse"
-      : hackathon.registrationStatus === "scheduled"
+      : liveRegStatus === "scheduled"
       ? "bg-[#0284C7]"
       : "bg-slate-400";
 
   const timelineText =
     hackathon.hackathonStart && hackathon.hackathonEnd
-      ? `${formatDate(hackathon.hackathonStart, false)} – ${formatDate(hackathon.hackathonEnd, false)}`
+      ? `${formatDate(hackathon.hackathonStart, false, effectiveTz)} – ${formatDate(hackathon.hackathonEnd, false, effectiveTz)}`
       : hackathon.hackathonStart
-      ? `Starts ${formatDate(hackathon.hackathonStart, false)}`
+      ? `Starts ${formatDate(hackathon.hackathonStart, false, effectiveTz)}`
       : hackathon.registrationDeadline
-      ? `Reg closes ${formatDate(hackathon.registrationDeadline, false)}`
+      ? `Reg closes ${formatDate(hackathon.registrationDeadline, false, effectiveTz)}`
       : "Schedule not set";
 
   const sidebarContent = (

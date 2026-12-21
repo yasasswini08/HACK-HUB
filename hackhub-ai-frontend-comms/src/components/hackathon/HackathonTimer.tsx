@@ -27,7 +27,7 @@ import { Clock } from "lucide-react";
 import { useHackathonTimer } from "@/hooks/useHackathons";
 
 function formatDuration(ms: number) {
-  if (ms <= 0) return "0s";
+  if (ms <= 0) return "Expired";
   const totalSeconds = Math.floor(ms / 1000);
   const days = Math.floor(totalSeconds / 86400);
   const hours = Math.floor((totalSeconds % 86400) / 3600);

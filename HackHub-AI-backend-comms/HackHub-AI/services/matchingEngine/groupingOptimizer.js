@@ -264,60 +264,163 @@ function buildTeamsForSizes(candidates, targetSizes, options = {}) {
  * @param {Object} options - { minTeamSize, maxTeamSize, existingTeamCount }
  * @returns {Object} { proposals: Array, unmatched: Array, summary: Object }
  */
+function buildProposalObject(teamMembers, teamNum, configuredMinSize, maxTeamSize, idx) {
+  const evaluation = evaluateTeamComposition(teamMembers, configuredMinSize, maxTeamSize, teamNum);
+  const isSoloTeam = teamMembers.length === 1;
+
+  return {
+    proposalId: `prop_${Date.now()}_${idx + 1}`,
+    tempId: `proposal_${idx + 1}`,
+    teamNumberSuggestion: teamNum,
+    teamName: evaluation.proposedTeamName,
+    proposedTeamName: evaluation.proposedTeamName,
+    dominantDomain: evaluation.dominantDomain,
+    matchScore: evaluation.overallScore,
+    compatibilityScore: evaluation.overallScore,
+    matchingStrategy: evaluation.matchingStrategy,
+    strategyLabel: evaluation.strategyLabel,
+    isSoloTeam,
+    size: teamMembers.length,
+    memberCount: teamMembers.length,
+    memberIds: teamMembers.map((m) => m.userId),
+    members: teamMembers.map((m) => ({
+      _id: m.userId,
+      studentId: m.userId,
+      name: m.name,
+      email: m.email,
+      preferredDomain: m.preferredDomain,
+      isInferredDomain: m.isInferredDomain,
+      skills: m.skills,
+      experienceLevel: m.experienceLevel,
+      role: m.primaryRole,
+      primaryRole: m.primaryRole,
+      contribution: m.contribution,
+      teamFormationMode: m.teamFormationMode,
+      sourceType: m.sourceType || "unassigned",
+      currentTeamId: m.currentTeamId || null,
+      currentTeamName: m.currentTeamName || null,
+    })),
+    rationale: evaluation.rationale,
+    matchRationale: evaluation.rationale,
+    sharedDomainExplanation: evaluation.sharedDomainExplanation,
+    complementarySkillsExplanation: evaluation.complementarySkillsExplanation,
+    memberSummaries: evaluation.memberSummaries,
+    coveredPillars: evaluation.coveredPillars,
+    coveredPillarLabels: evaluation.coveredPillarLabels,
+    missingCoverage: evaluation.missingCoverage,
+    warnings: evaluation.warnings,
+    complementarySkills: [...new Set(teamMembers.flatMap((m) => m.skills || []))],
+    domainInterests: [...new Set(teamMembers.flatMap((m) => m.domainInterests || []))],
+    averageTeamExperience: teamMembers.some((m) => m.experienceLevel === "advanced")
+      ? "Advanced"
+      : teamMembers.some((m) => m.experienceLevel === "intermediate")
+      ? "Intermediate"
+      : "Beginner",
+  };
+}
+
+function summarizeProposalsResult(proposals, unmatched, totalEligible, configuredMinSize, maxTeamSize, effectiveMinSize) {
+  const complementaryProposalsCount = proposals.filter((p) => p.matchingStrategy === "complementary").length;
+  const fallbackProposalsCount = proposals.filter((p) => p.matchingStrategy === "fallback").length;
+  const soloProposalsCount = proposals.filter((p) => p.matchingStrategy === "solo").length;
+
+  let matchingStrategy = "none";
+  const activeStrategies = [
+    complementaryProposalsCount > 0 ? "complementary" : null,
+    fallbackProposalsCount > 0 ? "fallback" : null,
+    soloProposalsCount > 0 ? "solo" : null,
+  ].filter(Boolean);
+  if (activeStrategies.length > 1) {
+    matchingStrategy = "hybrid";
+  } else if (activeStrategies.length === 1) {
+    matchingStrategy = activeStrategies[0];
+  }
+
+  const matchedParticipantsCount = proposals.reduce((sum, p) => sum + (p.members?.length || 0), 0);
+
+  return {
+    proposals,
+    unmatched,
+    summary: {
+      totalEligible,
+      proposedTeams: proposals.length,
+      matchedParticipantsCount,
+      unmatchedCount: unmatched.length,
+      minTeamSize: configuredMinSize,
+      maxTeamSize,
+      effectiveMinSize,
+      matchingStrategy,
+      complementaryProposalsCount,
+      fallbackProposalsCount,
+      soloProposalsCount,
+    },
+  };
+}
+
 function formOptimalTeams(candidates = [], options = {}) {
   const configuredMinSize = Math.max(1, Number(options.minTeamSize) || 2);
   const maxTeamSize = Math.max(configuredMinSize, Number(options.maxTeamSize) || 4);
   const existingTeamCount = Number(options.existingTeamCount) || 0;
 
-  // When maxTeamSize >= 2, team matching should form teams of >= 2 even if minTeamSize is 1,
-  // so solo registrants are never unnecessarily split into 1-member teams.
+  // When maxTeamSize >= 2, team matching still prefers forming multi-member teams (>= 2)
+  // first even when minTeamSize is 1. Any remaining unassigned participant (no Team doc yet)
+  // is then promoted to a valid 1-member solo team proposal when configuredMinSize === 1.
   const effectiveMinSize = maxTeamSize >= 2 ? Math.max(2, configuredMinSize) : 1;
 
   // Edge Case: maxTeamSize === 1 (individual-only hackathon)
   if (maxTeamSize === 1) {
-    return {
-      proposals: [],
-      unmatched: candidates.map((c) => ({
-        ...c,
-        reason: "Hackathon is configured for individual participation only (maximum team size is 1).",
-      })),
-      summary: {
-        totalEligible: candidates.length,
-        proposedTeams: 0,
-        matchedParticipantsCount: 0,
-        unmatchedCount: candidates.length,
-        minTeamSize: configuredMinSize,
-        maxTeamSize,
-        effectiveMinSize,
-        matchingStrategy: "none",
-      },
-    };
+    const proposals = [];
+    const unmatched = [];
+    let proposalIdx = 0;
+    for (const c of candidates) {
+      if ((c.sourceType || "unassigned") === "unassigned") {
+        const teamNum = existingTeamCount + proposalIdx + 1;
+        proposals.push(buildProposalObject([c], teamNum, configuredMinSize, maxTeamSize, proposalIdx));
+        proposalIdx += 1;
+      } else {
+        unmatched.push({
+          ...c,
+          _id: c.userId,
+          studentId: c.userId,
+          role: c.primaryRole,
+          reason: "Hackathon is configured for individual participation only (maximum team size is 1).",
+        });
+      }
+    }
+    return summarizeProposalsResult(proposals, unmatched, candidates.length, configuredMinSize, maxTeamSize, effectiveMinSize);
   }
 
   // Edge Case: Insufficient candidates for even one multi-member team
   if (candidates.length < effectiveMinSize) {
-    const reason =
-      candidates.length === 1
-        ? "Only 1 eligible solo participant is available and no compatible partner or open team capacity exists, so they will remain a solo team."
-        : `Not enough eligible solo participants to form a team (need at least ${effectiveMinSize}, only ${candidates.length} available).`;
+    const proposals = [];
+    const unmatched = [];
+    let proposalIdx = 0;
 
-    return {
-      proposals: [],
-      unmatched: candidates.map((c) => ({
-        ...c,
-        reason,
-      })),
-      summary: {
-        totalEligible: candidates.length,
-        proposedTeams: 0,
-        matchedParticipantsCount: 0,
-        unmatchedCount: candidates.length,
-        minTeamSize: configuredMinSize,
-        maxTeamSize,
-        effectiveMinSize,
-        matchingStrategy: "none",
-      },
-    };
+    for (const c of candidates) {
+      // Rule B & D: When minTeamSize === 1, an unassigned solo participant (team: null)
+      // MUST become a real 1-member team instead of being dropped or left orphaned.
+      // Participants who already own an unfinalized 1-member solo_team document stay in
+      // `unmatched` so no duplicate Team document is proposed for them.
+      if (configuredMinSize === 1 && (c.sourceType || "unassigned") === "unassigned") {
+        const teamNum = existingTeamCount + proposalIdx + 1;
+        proposals.push(buildProposalObject([c], teamNum, configuredMinSize, maxTeamSize, proposalIdx));
+        proposalIdx += 1;
+      } else {
+        const reason =
+          candidates.length === 1
+            ? "Only 1 eligible solo participant is available and no compatible partner or open team capacity exists, so they will remain a solo team."
+            : `Not enough eligible solo participants to form a team (need at least ${effectiveMinSize}, only ${candidates.length} available).`;
+        unmatched.push({
+          ...c,
+          _id: c.userId,
+          studentId: c.userId,
+          role: c.primaryRole,
+          reason,
+        });
+      }
+    }
+
+    return summarizeProposalsResult(proposals, unmatched, candidates.length, configuredMinSize, maxTeamSize, effectiveMinSize);
   }
 
   // Stable deterministic ordering
@@ -404,64 +507,26 @@ function formOptimalTeams(candidates = [], options = {}) {
   }
 
   // Build Proposal Objects with Rich Explainability & Strategy Classification
-  const proposals = formedTeams.map((teamMembers, idx) => {
-    const teamNum = existingTeamCount + idx + 1;
-    const evaluation = evaluateTeamComposition(teamMembers, configuredMinSize, maxTeamSize, teamNum);
+  const proposals = formedTeams.map((teamMembers, idx) =>
+    buildProposalObject(teamMembers, existingTeamCount + idx + 1, configuredMinSize, maxTeamSize, idx)
+  );
 
-    return {
-      proposalId: `prop_${Date.now()}_${idx + 1}`,
-      tempId: `proposal_${idx + 1}`,
-      teamNumberSuggestion: teamNum,
-      teamName: evaluation.proposedTeamName,
-      proposedTeamName: evaluation.proposedTeamName,
-      dominantDomain: evaluation.dominantDomain,
-      matchScore: evaluation.overallScore,
-      compatibilityScore: evaluation.overallScore,
-      matchingStrategy: evaluation.matchingStrategy,
-      strategyLabel: evaluation.strategyLabel,
-      size: teamMembers.length,
-      memberCount: teamMembers.length,
-      memberIds: teamMembers.map((m) => m.userId),
-      members: teamMembers.map((m) => ({
-        _id: m.userId,
-        studentId: m.userId,
-        name: m.name,
-        email: m.email,
-        preferredDomain: m.preferredDomain,
-        isInferredDomain: m.isInferredDomain,
-        skills: m.skills,
-        experienceLevel: m.experienceLevel,
-        role: m.primaryRole,
-        primaryRole: m.primaryRole,
-        contribution: m.contribution,
-        teamFormationMode: m.teamFormationMode,
-        sourceType: m.sourceType || "unassigned",
-        currentTeamId: m.currentTeamId || null,
-        currentTeamName: m.currentTeamName || null,
-      })),
-      rationale: evaluation.rationale,
-      matchRationale: evaluation.rationale,
-      sharedDomainExplanation: evaluation.sharedDomainExplanation,
-      complementarySkillsExplanation: evaluation.complementarySkillsExplanation,
-      memberSummaries: evaluation.memberSummaries,
-      coveredPillars: evaluation.coveredPillars,
-      coveredPillarLabels: evaluation.coveredPillarLabels,
-      missingCoverage: evaluation.missingCoverage,
-      warnings: evaluation.warnings,
-      complementarySkills: [...new Set(teamMembers.flatMap((m) => m.skills || []))],
-      domainInterests: [...new Set(teamMembers.flatMap((m) => m.domainInterests || []))],
-      averageTeamExperience: teamMembers.some((m) => m.experienceLevel === "advanced")
-        ? "Advanced"
-        : teamMembers.some((m) => m.experienceLevel === "intermediate")
-        ? "Intermediate"
-        : "Beginner",
-    };
-  });
+  // Rule D: When minTeamSize === 1, any leftover unassigned participant (no Team doc yet)
+  // becomes a valid 1-member solo team proposal instead of being orphaned.
+  const stillUnmatchedPool = [];
+  for (const c of unassignedPool) {
+    if (configuredMinSize === 1 && (c.sourceType || "unassigned") === "unassigned") {
+      const idx = proposals.length;
+      proposals.push(buildProposalObject([c], existingTeamCount + idx + 1, configuredMinSize, maxTeamSize, idx));
+    } else {
+      stillUnmatchedPool.push(c);
+    }
+  }
 
   // Format Unmatched Participants with Honest Reasons
-  const unmatched = unassignedPool.map((c) => {
+  const unmatched = stillUnmatchedPool.map((c) => {
     let reason = "";
-    if (unassignedPool.length === 1) {
+    if (stillUnmatchedPool.length === 1) {
       reason =
         "Only 1 remaining solo participant could not fit into available team capacity without exceeding maximum team size.";
     } else if (!c.preferredDomain && (!c.skills || c.skills.length === 0)) {
@@ -486,35 +551,14 @@ function formOptimalTeams(candidates = [], options = {}) {
     };
   });
 
-  const complementaryProposalsCount = proposals.filter((p) => p.matchingStrategy === "complementary").length;
-  const fallbackProposalsCount = proposals.filter((p) => p.matchingStrategy === "fallback").length;
-  let matchingStrategy = "none";
-  if (complementaryProposalsCount > 0 && fallbackProposalsCount > 0) {
-    matchingStrategy = "hybrid";
-  } else if (complementaryProposalsCount > 0) {
-    matchingStrategy = "complementary";
-  } else if (fallbackProposalsCount > 0) {
-    matchingStrategy = "fallback";
-  }
-
-  const matchedParticipantsCount = proposals.reduce((sum, p) => sum + (p.members?.length || 0), 0);
-
-  return {
+  return summarizeProposalsResult(
     proposals,
     unmatched,
-    summary: {
-      totalEligible: candidates.length,
-      proposedTeams: proposals.length,
-      matchedParticipantsCount,
-      unmatchedCount: unmatched.length,
-      minTeamSize: configuredMinSize,
-      maxTeamSize,
-      effectiveMinSize,
-      matchingStrategy,
-      complementaryProposalsCount,
-      fallbackProposalsCount,
-    },
-  };
+    candidates.length,
+    configuredMinSize,
+    maxTeamSize,
+    effectiveMinSize
+  );
 }
 
 module.exports = {

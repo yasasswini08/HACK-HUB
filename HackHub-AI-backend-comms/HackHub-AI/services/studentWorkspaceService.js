@@ -545,10 +545,14 @@ const getWorkspaceData = async (hackathonId, studentId, options = {}) => {
   let deadlinePhase = stage;
   let deadlineLabel = "No active deadline";
 
-  if (stage === "registration_open" || regStatus === "open") {
+  if (regStatus === "open" && ["draft", "registration_open", "registration_closed"].includes(stage)) {
     activeDeadline = hackathon.registrationDeadline;
     deadlinePhase = "registration";
     deadlineLabel = "Registration closes in";
+  } else if (regStatus === "scheduled" && hackathon.registrationStartAt && ["draft", "registration_open"].includes(stage)) {
+    activeDeadline = hackathon.registrationStartAt;
+    deadlinePhase = "registration_scheduled";
+    deadlineLabel = "Registration opens in";
   } else if (stage === "registration_closed" || stage === "team_finalization" || stage === "problem_allocation") {
     activeDeadline = hackathon.hackathonStart;
     deadlinePhase = "countdown_to_start";

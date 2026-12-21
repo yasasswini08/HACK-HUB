@@ -9,11 +9,11 @@ import { Textarea } from "@/components/ui/Textarea";
 import { Label } from "@/components/ui/Label";
 import { useCreateHackathon } from "@/hooks/useHackathons";
 import { useToast } from "@/hooks/useToast";
+import { DEFAULT_TIMEZONE, fromLocalDateTimeInput, toLocalDateTimeInput } from "@/lib/utils";
 import { HackathonType, HACKATHON_TYPE_CONFIGS, type AllocationStrategy } from "@/types";
 
 function toLocalInputValue(d: Date) {
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  return toLocalDateTimeInput(d, DEFAULT_TIMEZONE);
 }
 
 const STEPS = [
@@ -112,6 +112,14 @@ export function CreateHackathonPage() {
     ];
 
     try {
+      const regStartIso = fromLocalDateTimeInput(registrationStartAt, DEFAULT_TIMEZONE);
+      const regEndIso = fromLocalDateTimeInput(registrationDeadline, DEFAULT_TIMEZONE);
+      if (!regStartIso || !regEndIso) {
+        return toast("Please enter valid registration start and deadline dates", "error");
+      }
+      const hackStartIso = hackathonStart ? fromLocalDateTimeInput(hackathonStart, DEFAULT_TIMEZONE) : null;
+      const hackEndIso = hackathonEnd ? fromLocalDateTimeInput(hackathonEnd, DEFAULT_TIMEZONE) : null;
+
       const result = await createMut.mutateAsync({
         title,
         description,
@@ -119,10 +127,11 @@ export function CreateHackathonPage() {
         minTeamSize,
         maxTeamSize,
         maxRegistrations,
-        registrationStartAt: new Date(registrationStartAt).toISOString(),
-        registrationDeadline: new Date(registrationDeadline).toISOString(),
-        hackathonStart: hackathonStart ? new Date(hackathonStart).toISOString() : null,
-        hackathonEnd: hackathonEnd ? new Date(hackathonEnd).toISOString() : null,
+        registrationStartAt: regStartIso,
+        registrationDeadline: regEndIso,
+        hackathonStart: hackStartIso,
+        hackathonEnd: hackEndIso,
+        timezone: DEFAULT_TIMEZONE,
         numberOfRounds: HACKATHON_TYPE_CONFIGS[hackathonType].rounds.length,
         hackathonType,
         deliveryMode,

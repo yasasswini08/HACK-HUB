@@ -160,7 +160,8 @@ function evaluateTeamComposition(members, minTeamSize = 2, maxTeamSize = 4, team
     coverageBonus = 0;
   }
 
-  // Priority 1 vs Priority 2 strategy classification
+  // Priority 1 vs Priority 2 vs Valid Solo Team classification
+  const isSoloTeam = size === 1 && isSizeValid;
   const distinctRoles = [
     ...new Set(
       members
@@ -173,8 +174,14 @@ function evaluateTeamComposition(members, minTeamSize = 2, maxTeamSize = 4, team
     (distinctPillarsCount >= 2 || complementaryPairCount >= 1) &&
     membersWithSpecializedSkills >= 2;
 
-  const matchingStrategy = isComplementaryTeam ? "complementary" : "fallback";
-  const strategyLabel = isComplementaryTeam
+  const matchingStrategy = isSoloTeam
+    ? "solo"
+    : isComplementaryTeam
+    ? "complementary"
+    : "fallback";
+  const strategyLabel = isSoloTeam
+    ? "Solo Participant Team (Min Size 1)"
+    : isComplementaryTeam
     ? "Priority 1: Skill-Complementary Match"
     : "Priority 2: Intelligent Fallback Match";
 
@@ -212,7 +219,9 @@ function evaluateTeamComposition(members, minTeamSize = 2, maxTeamSize = 4, team
   });
 
   const coveredLabels = coveredPillarNames.map((p) => PILLAR_DISPLAY_LABELS[p] || p);
-  const complementarySkillsExplanation = isComplementaryTeam
+  const complementarySkillsExplanation = isSoloTeam
+    ? `Valid 1-member solo team under hackathon rules (minimum team size: ${minTeamSize}, maximum: ${maxTeamSize}). ${memberSummaries.join(". ")}.`
+    : isComplementaryTeam
     ? `${memberSummaries.join(". ")}. Combined capabilities: ${coveredLabels.join(", ")}.`
     : `${FALLBACK_EXPLANATION} ${
         coveredLabels.length > 0
@@ -226,12 +235,16 @@ function evaluateTeamComposition(members, minTeamSize = 2, maxTeamSize = 4, team
     calculatedScore -= 4;
   }
 
-  const overallScore = Math.min(100, Math.max(10, Math.round(calculatedScore)));
+  const overallScore = isSoloTeam
+    ? 100
+    : Math.min(100, Math.max(10, Math.round(calculatedScore)));
 
   // 6. Proposed Team Name Generation
   let teamName = "";
   const templates = DOMAIN_NAME_TEMPLATES[dominantDomain] || [];
-  if (templates.length > 0 && isComplementaryTeam) {
+  if (isSoloTeam) {
+    teamName = `${members[0].name || `Participant ${teamIndex}`} (Solo)`;
+  } else if (templates.length > 0 && isComplementaryTeam) {
     const templateName = templates[(teamIndex - 1) % templates.length];
     teamName = `${templateName} (Team ${teamIndex})`;
   } else {
@@ -239,9 +252,17 @@ function evaluateTeamComposition(members, minTeamSize = 2, maxTeamSize = 4, team
     teamName = `AI Team ${teamIndex} (${firstNames})`;
   }
 
-  // Overall readable explanation (Priority 1 vs Priority 2)
+  // Overall readable explanation (Priority 1 vs Priority 2 vs Solo)
   const rationaleParts = [];
-  if (isComplementaryTeam) {
+  if (isSoloTeam) {
+    rationaleParts.push(
+      `Assigned as a valid 1-member solo team (configured team size: ${minTeamSize}-${maxTeamSize}).`
+    );
+    if (sharedDomainExplanation) rationaleParts.push(sharedDomainExplanation);
+    if (missingCoverage.length > 0) {
+      rationaleParts.push(`Missing skill coverage: ${missingCoverage.join(", ")}.`);
+    }
+  } else if (isComplementaryTeam) {
     rationaleParts.push(memberSummaries.join("; ") + ".");
     rationaleParts.push(`Together they cover ${coveredLabels.join(" + ")}.`);
     if (sharedDomainExplanation) rationaleParts.push(sharedDomainExplanation);

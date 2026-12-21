@@ -28,7 +28,11 @@ const Payment = require("../models/Payment");
 const AuditLog = require("../models/AuditLog");
 const { sendRegistrationConfirmation, sendTeamInvitationEmail } = require("./emailService");
 const { notify, notifyMany } = require("./notificationService");
-const { assertRegistrationOpen, syncRegistrationStatus } = require("../utils/registrationTiming");
+const {
+  assertRegistrationOpen,
+  syncRegistrationStatus,
+  computeRegistrationStatus,
+} = require("../utils/registrationTiming");
 const { autoSyncLifecycleStage } = require("./lifecycleService");
 const { generateUniqueInviteCode } = require("../utils/inviteCodeGenerator");
 const { getFrontendUrl } = require("../utils/frontendUrl");
@@ -555,9 +559,9 @@ const resolveTeamInviteContext = async ({
 
   // Check registration window (already-registered participants awaiting team
   // finalization may join unfinalized teams during team_finalization).
+  const liveRegStatus = computeRegistrationStatus(hackathon, new Date());
   const isRegistrationClosed =
-    hackathon.registrationStatus === "closed" ||
-    (hackathon.registrationDeadline && new Date() > new Date(hackathon.registrationDeadline));
+    liveRegStatus === "closed" || liveRegStatus === "full";
   if (isRegistrationClosed) {
     const existingReg = await Registration.findOne({
       student: studentId,

@@ -16,7 +16,14 @@ import {
 import { useReviewRounds } from "@/hooks/useReviewRounds";
 import type { Hackathon, ReviewRound, LifecycleStage } from "@/types";
 import type { WorkspaceDeadline } from "@/api/studentWorkspace";
-import { cn } from "@/lib/utils";
+import {
+  cn,
+  computeRegistrationStatus,
+  computeRegistrationCountdown,
+  formatDateTimeWithTz,
+  formatDurationCompact,
+  resolveHackathonTimezone,
+} from "@/lib/utils";
 
 export interface HackathonStatusTimerProps {
   hackathon?: Hackathon | any;
@@ -37,15 +44,42 @@ export function HackathonStatusTimer({
 }: HackathonStatusTimerProps) {
   // Live tick every second for real-time countdown updates
   const [now, setNow] = useState<number>(Date.now());
+  const [serverOffsetMs, setServerOffsetMs] = useState<number>(0);
   const qc = useQueryClient();
 
   const hackathonId = hackathon?._id || hackathon?.id;
+  const effectiveTz = resolveHackathonTimezone(hackathon?.timezone);
 
   // React Query deduplicated query — reuses existing cache with zero extra network requests
   const { data: roundsData } = useReviewRounds(hackathonId);
   const reviewRounds: ReviewRound[] = roundsData?.reviewRounds || [];
 
-  // Determine active round
+  // Anchor countdown clock to server-authoritative time whenever provided
+  const serverTimeStr: string | null =
+    hackathon?.serverTime ||
+    (passedDeadline as any)?.serverTime ||
+    (roundsData as any)?.serverTime ||
+    null;
+
+  useEffect(() => {
+    if (!serverTimeStr) return;
+    const parsed = new Date(serverTimeStr).getTime();
+    if (!Number.isNaN(parsed)) {
+      setServerOffsetMs(parsed - Date.now());
+    }
+  }, [serverTimeStr]);
+
+  const serverNow = now + serverOffsetMs;
+
+  // Lifecycle Stage
+  const lifecycleStage: LifecycleStage = hackathon?.lifecycleStage || "draft";
+  const status: string = hackathon?.status || "upcoming";
+  const isEvaluationStage =
+    lifecycleStage === "evaluation" ||
+    lifecycleStage === "results" ||
+    lifecycleStage === "completed";
+
+  // Determine active round — NEVER grab an upcoming Round 1 during registration/pre-evaluation
   const activeRound =
     passedRound !== undefined
       ? passedRound
@@ -53,17 +87,29 @@ export function HackathonStatusTimer({
         (hackathon?.currentReviewRound
           ? reviewRounds.find((r) => r._id === hackathon.currentReviewRound)
           : null) ||
-        reviewRounds[0] ||
-        null;
+        (isEvaluationStage
+          ? reviewRounds.find((r) => r.status === "completed") || reviewRounds[0] || null
+          : null);
 
   useEffect(() => {
+    const regStartMs = hackathon?.registrationStartAt ? new Date(hackathon.registrationStartAt).getTime() : null;
+    const regEndMs = hackathon?.registrationDeadline ? new Date(hackathon.registrationDeadline).getTime() : null;
     const startMs = activeRound?.startAt ? new Date(activeRound.startAt).getTime() : null;
     const endMs = activeRound?.deadline || activeRound?.endAt ? new Date(activeRound.deadline || activeRound.endAt!).getTime() : null;
     const timer = setInterval(() => {
       const tick = Date.now();
+      const tickServer = tick + serverOffsetMs;
       setNow((prev) => {
+        const prevServer = prev + serverOffsetMs;
         if (hackathonId) {
-          if ((startMs !== null && prev < startMs && tick >= startMs) || (endMs !== null && prev <= endMs && tick > endMs)) {
+          const crossed =
+            (regStartMs !== null && prevServer < regStartMs && tickServer >= regStartMs) ||
+            (regEndMs !== null && prevServer < regEndMs && tickServer >= regEndMs) ||
+            (startMs !== null && prevServer < startMs && tickServer >= startMs) ||
+            (endMs !== null && prevServer < endMs && tickServer >= endMs);
+          if (crossed) {
+            qc.invalidateQueries({ queryKey: ["hackathons", hackathonId] });
+            qc.invalidateQueries({ queryKey: ["hackathons"] });
             qc.invalidateQueries({ queryKey: ["reviewRounds", hackathonId] });
             qc.invalidateQueries({ queryKey: ["student-workspace", hackathonId] });
             qc.invalidateQueries({ queryKey: ["hackathons", hackathonId, "timer"] });
@@ -73,11 +119,19 @@ export function HackathonStatusTimer({
       });
     }, 1000);
     return () => clearInterval(timer);
-  }, [activeRound?.startAt, activeRound?.deadline, activeRound?.endAt, hackathonId, qc]);
+  }, [
+    hackathon?.registrationStartAt,
+    hackathon?.registrationDeadline,
+    activeRound?.startAt,
+    activeRound?.deadline,
+    activeRound?.endAt,
+    hackathonId,
+    serverOffsetMs,
+    qc,
+  ]);
 
-  // Lifecycle Stage
-  const lifecycleStage: LifecycleStage = hackathon?.lifecycleStage || "draft";
-  const status: string = hackathon?.status || "upcoming";
+  const liveRegStatus = computeRegistrationStatus(hackathon, serverNow);
+  const regCountdown = computeRegistrationCountdown(hackathon, serverNow);
 
   // ─────────────────────────────────────────────
   // 1. STATUS BADGE DERIVATION
@@ -106,7 +160,10 @@ export function HackathonStatusTimer({
     }
 
     // 2. Evaluation / Active Round Stage
-    if (lifecycleStage === "evaluation" || (activeRound && (activeRound.status === "active" || activeRound.status === "completed"))) {
+    if (
+      lifecycleStage === "evaluation" ||
+      (activeRound && (activeRound.status === "active" || activeRound.status === "completed"))
+    ) {
       if (activeRound) {
         if (activeRound.status === "completed") {
           return {
@@ -135,19 +192,9 @@ export function HackathonStatusTimer({
         const roundStartMs = activeRound.startAt ? new Date(activeRound.startAt).getTime() : null;
         const roundEndMs = activeRound.deadline || activeRound.endAt ? new Date(activeRound.deadline || activeRound.endAt!).getTime() : null;
         const isManuallyOpened = Boolean((activeRound as any).manualOpenOverride);
-        const isFutureOpening = roundStartMs !== null && now < roundStartMs && !isManuallyOpened;
-        const isPassedDeadline = roundEndMs !== null && now > roundEndMs;
+        const isFutureOpening = roundStartMs !== null && serverNow < roundStartMs && !isManuallyOpened;
+        const isPassedDeadline = roundEndMs !== null && serverNow >= roundEndMs;
 
-        // 1. During valid active window: check organizer submissionStatus when not future-scheduled
-        if (!isFutureOpening && !isPassedDeadline && activeRound.submissionStatus === "open") {
-          return {
-            label: `Round ${activeRound.roundNumber} Submissions Open`,
-            tone: "orange",
-            icon: Unlock,
-          };
-        }
-
-        // 2. Scheduled future opening (when not manually opened)
         if (isFutureOpening) {
           return {
             label: `Round ${activeRound.roundNumber} Submissions Scheduled`,
@@ -162,8 +209,6 @@ export function HackathonStatusTimer({
             icon: Lock,
           };
         }
-
-        // 3. During valid submission window: check organizer submissionStatus
         if (activeRound.submissionStatus === "open") {
           return {
             label: `Round ${activeRound.roundNumber} Submissions Open`,
@@ -171,7 +216,6 @@ export function HackathonStatusTimer({
             icon: Unlock,
           };
         }
-
         if (activeRound.submissionStatus === "closed") {
           if (role === "judge") {
             return {
@@ -229,8 +273,34 @@ export function HackathonStatusTimer({
       };
     }
 
-    // 6. Registration Closed
-    if (lifecycleStage === "registration_closed" || hackathon?.registrationStatus === "closed") {
+    // 6. Registration Window (single authoritative calculation from timestamps)
+    if (liveRegStatus === "open") {
+      return {
+        label: "Registration Open",
+        tone: "orange",
+        icon: Unlock,
+      };
+    }
+    if (liveRegStatus === "scheduled") {
+      return {
+        label: "Registration Upcoming",
+        tone: "blue",
+        icon: Clock,
+      };
+    }
+    if (liveRegStatus === "full") {
+      return {
+        label: "Registration Full",
+        tone: "gray",
+        icon: Lock,
+      };
+    }
+    if (
+      liveRegStatus === "closed" &&
+      (lifecycleStage === "registration_open" ||
+        lifecycleStage === "registration_closed" ||
+        hackathon?.registrationDeadline)
+    ) {
       return {
         label: "Registration Closed",
         tone: "gray",
@@ -238,16 +308,7 @@ export function HackathonStatusTimer({
       };
     }
 
-    // 7. Registration Open
-    if (lifecycleStage === "registration_open" || hackathon?.registrationStatus === "open") {
-      return {
-        label: "Registration Open",
-        tone: "orange",
-        icon: Unlock,
-      };
-    }
-
-    // 8. Created (Never display "Draft")
+    // 7. Created fallback (Never display "Draft")
     return {
       label: "Created",
       tone: "gray",
@@ -267,24 +328,21 @@ export function HackathonStatusTimer({
   }
 
   const getTargetDeadline = (): string | null => {
-    // 1. Active Round Context takes priority over stale outer deadline strings
+    // 1. Active Round Context takes priority when a round is actually active/evaluating
     if (activeRound) {
       const roundStartMs = activeRound.startAt ? new Date(activeRound.startAt).getTime() : null;
       const isManuallyOpened = Boolean((activeRound as any).manualOpenOverride);
-      const isFutureOpening = roundStartMs !== null && now < roundStartMs && !isManuallyOpened;
+      const isFutureOpening = roundStartMs !== null && serverNow < roundStartMs && !isManuallyOpened;
 
-      // If round is active with submissions open
       if (activeRound.submissionStatus === "open") {
         if (isFutureOpening) {
           return activeRound.startAt || null;
         }
         return activeRound.deadline || activeRound.endAt || hackathon?.submissionDeadline || passedDeadline?.deadline || null;
       }
-      // If upcoming round with future scheduled opening
       if ((activeRound.status === "upcoming" || activeRound.status === "pending") && isFutureOpening && activeRound.startAt) {
         return activeRound.startAt;
       }
-      // If submissions closed and in evaluation -> evaluation deadline or endAt
       if (activeRound.submissionStatus === "closed" || lifecycleStage === "evaluation") {
         return activeRound.endAt || activeRound.deadline || hackathon?.hackathonEnd || passedDeadline?.deadline || null;
       }
@@ -300,23 +358,18 @@ export function HackathonStatusTimer({
 
     // 3. Lifecycle Stage Context
     switch (lifecycleStage) {
-      case "registration_open":
-        return hackathon?.registrationDeadline || null;
-      case "registration_closed":
       case "team_finalization":
-        return hackathon?.hackathonStart || hackathon?.registrationDeadline || null;
-      case "hackathon_active":
       case "problem_allocation":
+        return hackathon?.hackathonStart || null;
+      case "hackathon_active":
         return hackathon?.hackathonEnd || hackathon?.submissionDeadline || null;
       case "evaluation":
-        return hackathon?.hackathonEnd || null;
       case "results":
         return hackathon?.hackathonEnd || null;
       case "completed":
         return null;
-      case "draft":
       default:
-        return hackathon?.registrationStartAt || null;
+        return hackathon?.registrationDeadline || hackathon?.registrationStartAt || null;
     }
   };
 
@@ -329,6 +382,37 @@ export function HackathonStatusTimer({
         isUrgent: false,
         isCompleted: true,
         accessibleLabel: "Hackathon has concluded",
+      };
+    }
+
+    // During registration stages without an active round, use unified registration countdown
+    const isInRegistrationRange =
+      !activeRound &&
+      (lifecycleStage === "draft" ||
+        lifecycleStage === "registration_open" ||
+        lifecycleStage === "registration_closed");
+
+    if (isInRegistrationRange) {
+      if (liveRegStatus === "closed" && lifecycleStage === "registration_closed" && hackathon?.hackathonStart) {
+        const startMs = new Date(hackathon.hackathonStart).getTime();
+        if (!Number.isNaN(startMs) && startMs > serverNow) {
+          const diff = startMs - serverNow;
+          const text = `Starts in ${formatDurationCompact(diff)}`;
+          return {
+            targetDate: hackathon.hackathonStart,
+            countdownText: text,
+            isUrgent: diff < 6 * 60 * 60 * 1000,
+            isCompleted: false,
+            accessibleLabel: `${text} (${formatDateTimeWithTz(hackathon.hackathonStart, effectiveTz)})`,
+          };
+        }
+      }
+      return {
+        targetDate: regCountdown.target,
+        countdownText: regCountdown.text,
+        isUrgent: regCountdown.isUrgent,
+        isCompleted: regCountdown.isExpired,
+        accessibleLabel: regCountdown.accessibleLabel,
       };
     }
 
@@ -355,62 +439,39 @@ export function HackathonStatusTimer({
       };
     }
 
-    const diff = target - now;
+    const diff = target - serverNow;
 
-    // Deadline Passed / Expired
+    // Deadline Passed / Expired — never show negative countdown
     if (diff <= 0) {
       return {
         targetDate: targetStr,
-        countdownText: "Deadline Passed",
+        countdownText: "Expired",
         isUrgent: false,
         isCompleted: true,
-        accessibleLabel: "Configured deadline has passed",
+        accessibleLabel: `Deadline passed (${formatDateTimeWithTz(targetStr, effectiveTz)})`,
       };
     }
 
-    // Positive Remaining Time
-    const days = Math.floor(diff / (1000 * 60 * 60 * 24));
-    const hours = Math.floor((diff % (1000 * 60 * 60 * 24)) / (1000 * 60 * 60));
-    const minutes = Math.floor((diff % (1000 * 60 * 60)) / (1000 * 60));
-    const seconds = Math.floor((diff % (1000 * 60)) / 1000);
-
     const isUrgent = diff < 6 * 60 * 60 * 1000; // < 6 hours
-
-    const pad = (n: number) => String(n).padStart(2, "0");
-
     const isManuallyOpened = Boolean((activeRound as any)?.manualOpenOverride);
     const isFutureOpening = Boolean(
       activeRound &&
       !isManuallyOpened &&
       activeRound.startAt &&
-      now < new Date(activeRound.startAt).getTime()
+      serverNow < new Date(activeRound.startAt).getTime()
     );
 
-    let formattedTime = "";
-    if (isFutureOpening) {
-      if (days > 0) {
-        formattedTime = `Opens in ${pad(days)}d ${pad(hours)}h ${pad(minutes)}m`;
-      } else if (hours > 0) {
-        formattedTime = `Opens in ${pad(hours)}h ${pad(minutes)}m ${pad(seconds)}s`;
-      } else {
-        formattedTime = `Opens in ${pad(minutes)}m ${pad(seconds)}s`;
-      }
-    } else {
-      if (days > 0) {
-        formattedTime = `${pad(days)}d ${pad(hours)}h ${pad(minutes)}m`;
-      } else if (hours > 0) {
-        formattedTime = `${pad(hours)}h ${pad(minutes)}m ${pad(seconds)}s remaining`;
-      } else {
-        formattedTime = `${pad(minutes)}m ${pad(seconds)}s remaining`;
-      }
-    }
+    const formatted = formatDurationCompact(diff);
+    const formattedTime = isFutureOpening
+      ? `Opens in ${formatted}`
+      : `${formatted} remaining`;
 
     return {
       targetDate: targetStr,
       countdownText: formattedTime,
       isUrgent,
       isCompleted: false,
-      accessibleLabel: `${formattedTime} remaining until ${new Date(targetStr).toLocaleString()}`,
+      accessibleLabel: `${formattedTime} (${formatDateTimeWithTz(targetStr, effectiveTz)})`,
     };
   };
 

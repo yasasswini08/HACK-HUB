@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/Card";
 import { Badge } from "@/components/ui/Badge";
 import { ChevronDown, ChevronUp, BookOpen, Calendar, Layers, Award, Info } from "lucide-react";
-import { cn, formatDate } from "@/lib/utils";
+import { cn, formatDate, resolveHackathonTimezone } from "@/lib/utils";
 import type { Hackathon, ReviewRound } from "@/types";
 
 interface HackathonGuideProps {
@@ -13,6 +13,7 @@ interface HackathonGuideProps {
 
 export function HackathonGuide({ hackathon, reviewRounds, className }: HackathonGuideProps) {
   const [expanded, setExpanded] = useState(false);
+  const effectiveTz = resolveHackathonTimezone((hackathon as any)?.timezone);
 
   return (
     <Card className={cn("overflow-hidden transition-all duration-300", className)}>
@@ -54,19 +55,19 @@ export function HackathonGuide({ hackathon, reviewRounds, className }: Hackathon
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
               <div className="rounded-xl border-2 border-[var(--hackhub-ink)] bg-white p-3 shadow-[0_4px_0_var(--hackhub-ink)]">
                 <p className="text-xs font-bold text-gray-500 uppercase">Registration Start</p>
-                <p className="font-medium mt-1">{hackathon.registrationStartAt ? formatDate(hackathon.registrationStartAt) : "N/A"}</p>
+                <p className="font-medium mt-1">{hackathon.registrationStartAt ? formatDate(hackathon.registrationStartAt, true, effectiveTz) : "N/A"}</p>
               </div>
               <div className="rounded-xl border-2 border-[var(--hackhub-ink)] bg-white p-3 shadow-[0_4px_0_var(--hackhub-ink)]">
                 <p className="text-xs font-bold text-gray-500 uppercase">Registration End</p>
-                <p className="font-medium mt-1">{hackathon.registrationDeadline ? formatDate(hackathon.registrationDeadline) : "N/A"}</p>
+                <p className="font-medium mt-1">{hackathon.registrationDeadline ? formatDate(hackathon.registrationDeadline, true, effectiveTz) : "N/A"}</p>
               </div>
               <div className="rounded-xl border-2 border-[var(--hackhub-ink)] bg-white p-3 shadow-[0_4px_0_var(--hackhub-ink)]">
                 <p className="text-xs font-bold text-gray-500 uppercase">Hackathon Start</p>
-                <p className="font-medium mt-1">{hackathon.hackathonStart ? formatDate(hackathon.hackathonStart) : "N/A"}</p>
+                <p className="font-medium mt-1">{hackathon.hackathonStart ? formatDate(hackathon.hackathonStart, true, effectiveTz) : "N/A"}</p>
               </div>
               <div className="rounded-xl border-2 border-[var(--hackhub-ink)] bg-white p-3 shadow-[0_4px_0_var(--hackhub-ink)]">
                 <p className="text-xs font-bold text-gray-500 uppercase">Submission End</p>
-                <p className="font-medium mt-1">{hackathon.submissionDeadline ? formatDate(hackathon.submissionDeadline) : "N/A"}</p>
+                <p className="font-medium mt-1">{hackathon.submissionDeadline ? formatDate(hackathon.submissionDeadline, true, effectiveTz) : "N/A"}</p>
               </div>
             </div>
           </section>
@@ -102,7 +103,7 @@ export function HackathonGuide({ hackathon, reviewRounds, className }: Hackathon
                       </Badge>
                       {round.deadline && (
                         <span className="text-xs text-gray-500 bg-gray-100 px-2 py-1 rounded-full border border-gray-300">
-                          Due: {formatDate(round.deadline, true)}
+                          Due: {formatDate(round.deadline, true, round.timezone || effectiveTz)}
                         </span>
                       )}
                     </div>

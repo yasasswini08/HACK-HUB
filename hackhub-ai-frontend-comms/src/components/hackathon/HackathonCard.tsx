@@ -11,7 +11,7 @@ import {
 } from "lucide-react";
 import { StatusBadge } from "@/components/common/StatusBadge";
 import { Button } from "@/components/ui/Button";
-import { formatDate, timeRemaining } from "@/lib/utils";
+import { formatDate, timeRemaining, computeRegistrationStatus, resolveHackathonTimezone } from "@/lib/utils";
 import type { Hackathon } from "@/types";
 
 interface HackathonCardProps {
@@ -42,6 +42,7 @@ export function OrganizerHackathonCard({
   const capacityPercent =
     maxReg > 0 ? Math.min(100, Math.round((regCount / maxReg) * 100)) : 0;
   const judgeCount = (hackathon.assignedJudges || []).length;
+  const effectiveTz = resolveHackathonTimezone((hackathon as any)?.timezone);
 
   return (
     <div className="flex flex-col justify-between h-full p-5 bg-white border-3 border-[var(--hackhub-ink)] rounded-[24px] shadow-[0_6px_0_var(--hackhub-ink)] transition-all duration-200 hover:-translate-y-1 hover:shadow-[0_10px_0_var(--hackhub-ink)]">
@@ -108,8 +109,8 @@ export function OrganizerHackathonCard({
             <Calendar className="h-3.5 w-3.5 shrink-0" />
             <span className="truncate">
               {hackathon.registrationDeadline
-                ? `Registration closes: ${formatDate(hackathon.registrationDeadline, false)} · ${timeRemaining(hackathon.registrationDeadline)}`
-                : `Created: ${formatDate(hackathon.createdAt, false)}`}
+                ? `Registration closes: ${formatDate(hackathon.registrationDeadline, true, effectiveTz)} · ${timeRemaining(hackathon.registrationDeadline)}`
+                : `Created: ${formatDate(hackathon.createdAt, false, effectiveTz)}`}
             </span>
           </div>
           <div className="flex items-center gap-1.5">
@@ -150,6 +151,8 @@ export function HackathonCard({
   // Student / Default Hackathon Card
   const organizerName =
     typeof hackathon.organizer === "string" ? "Organizer" : hackathon.organizer.name;
+  const effectiveTz = resolveHackathonTimezone((hackathon as any)?.timezone);
+  const liveRegStatus = computeRegistrationStatus(hackathon);
 
   return (
     <Link to={`${basePath}/${hackathon._id}`}>
@@ -166,13 +169,13 @@ export function HackathonCard({
 
         <div className="mt-4 flex flex-wrap items-center gap-2">
           <StatusBadge status={hackathon.status} />
-          <StatusBadge status={hackathon.registrationStatus} />
+          <StatusBadge status={liveRegStatus} />
         </div>
 
         <div className="mt-4 space-y-2 border-t-2 border-[var(--hackhub-ink)]/10 pt-3 text-xs text-[var(--hackhub-ink)]/60">
           <div className="flex items-center gap-1.5">
             <Calendar className="h-3.5 w-3.5" />
-            Registration closes {formatDate(hackathon.registrationDeadline, false)} · {timeRemaining(hackathon.registrationDeadline)}
+            Registration closes {formatDate(hackathon.registrationDeadline, true, effectiveTz)} · {timeRemaining(hackathon.registrationDeadline)}
           </div>
           <div className="flex items-center gap-1.5">
             <Users className="h-3.5 w-3.5" />

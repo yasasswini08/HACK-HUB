@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+oimport React, { useState } from "react";
 import {
   Layers, Clock, ChevronRight, Users, Lock, Unlock, UserPlus,
   Rocket, Code2, Trophy, FileCheck, Calendar, Settings,
@@ -11,7 +11,15 @@ import { Dialog } from "@/components/ui/Dialog";
 import { Input } from "@/components/ui/Input";
 import { Label } from "@/components/ui/Label";
 import type { Hackathon, LifecycleStage, ReviewRound, Team, Registration, Submission, LifecycleEvent } from "@/types";
-import { formatDate, cn, toLocalDateTimeInput, fromLocalDateTimeInput } from "@/lib/utils";
+import {
+  formatDate,
+  cn,
+  toLocalDateTimeInput,
+  fromLocalDateTimeInput,
+  computeRegistrationStatus,
+  resolveHackathonTimezone,
+  formatDurationCompact,
+} from "@/lib/utils";
 import { ScheduleConfirmationModal } from "./ScheduleConfirmationModal";
 import { StageScheduleEditorModal } from "./StageScheduleEditorModal";
 import {
@@ -101,7 +109,8 @@ export function LifecycleCommandCenter({
   // ─────────────────────────────────────────────
   // 1. DATE, DURATION & COUNTDOWN HELPERS
   // ─────────────────────────────────────────────
-  const effectiveTz = (h as any)?.timezone || "UTC";
+  const effectiveTz = resolveHackathonTimezone((h as any)?.timezone);
+  const liveRegStatus = computeRegistrationStatus(h);
 
   const formatDateTime = (dateStr?: string | null, includeTime = true) => {
     if (!dateStr) return "—";
@@ -145,14 +154,11 @@ export function LifecycleCommandCenter({
     if (!targetStr) return { text: "Flexible window", isPast: false };
     try {
       const target = new Date(targetStr).getTime();
+      if (Number.isNaN(target)) return { text: "Scheduled", isPast: false };
       const now = Date.now();
       const diff = target - now;
-      if (diff <= 0) return { text: "Window ended", isPast: true };
-      const days = Math.floor(diff / (1000 * 60 * 60 * 24));
-      const hours = Math.floor((diff % (1000 * 60 * 60 * 24)) / (1000 * 60 * 60));
-      const minutes = Math.floor((diff % (1000 * 60 * 60)) / (1000 * 60));
-      if (days > 0) return { text: `${days}d ${hours}h ${minutes}m`, isPast: false };
-      return { text: `${hours}h ${minutes}m`, isPast: false };
+      if (diff <= 0) return { text: "Expired", isPast: true };
+      return { text: formatDurationCompact(diff), isPast: false };
     } catch {
       return { text: "Active", isPast: false };
     }
@@ -164,11 +170,17 @@ export function LifecycleCommandCenter({
   const currentBackendStage: LifecycleStage = h.lifecycleStage || "draft";
   const sortedRounds = [...rounds].sort((a, b) => (a.roundNumber || 0) - (b.roundNumber || 0));
 
-  // Determine current active review round if in evaluation stage
-  const activeRound = sortedRounds.find((r) => r.status === "active") ||
-    sortedRounds.find((r) => h.currentReviewRound && r._id.toString() === h.currentReviewRound.toString()) ||
-    sortedRounds.find((r) => r.status !== "completed") ||
-    sortedRounds[0];
+  const isEvalPhaseActive =
+    ["evaluation", "results", "completed"].includes(currentBackendStage) ||
+    currentBackendStage.startsWith("round_");
+
+  // Determine current active review round only when in evaluation phase or a round is explicitly active
+  const currentRoundId = h.currentReviewRound ? h.currentReviewRound.toString() : null;
+  const activeRound =
+    sortedRounds.find((r) => r.status === "active") ||
+    (currentRoundId ? sortedRounds.find((r) => r._id.toString() === currentRoundId) : null) ||
+    (isEvalPhaseActive ? sortedRounds.find((r) => r.status !== "completed") || sortedRounds[0] : null) ||
+    null;
 
   const PRE_ROUND_SEQUENCE: LifecycleStage[] = [
     "draft",
@@ -181,8 +193,26 @@ export function LifecycleCommandCenter({
 
   const getPreRoundStatus = (stageKey: LifecycleStage): "completed" | "current" | "upcoming" => {
     // If backend stage has progressed into evaluation or later
-    if (["evaluation", "results", "completed"].includes(currentBackendStage) || currentBackendStage.startsWith("round_")) {
+    if (isEvalPhaseActive) {
       return "completed";
+    }
+
+    // Drive registration stages directly from live computed registration window
+    if (["draft", "registration_open", "registration_closed"].includes(currentBackendStage)) {
+      if (stageKey === "draft") {
+        return liveRegStatus === "scheduled" ? "current" : "completed";
+      }
+      if (stageKey === "registration_open") {
+        return liveRegStatus === "open"
+          ? "current"
+          : liveRegStatus === "closed" || liveRegStatus === "full"
+          ? "completed"
+          : "upcoming";
+      }
+      if (stageKey === "registration_closed") {
+        return liveRegStatus === "closed" || liveRegStatus === "full" ? "current" : "upcoming";
+      }
+      return "upcoming";
     }
 
     const currentIdx = PRE_ROUND_SEQUENCE.indexOf(currentBackendStage);
@@ -364,7 +394,7 @@ export function LifecycleCommandCenter({
       const startAtMs = round.startAt ? new Date(round.startAt).getTime() : (round.startDate ? new Date(round.startDate).getTime() : 0);
       const deadlineMs = round.deadline ? new Date(round.deadline).getTime() : 0;
       const isScheduled = startAtMs > 0 && nowMs < startAtMs;
-      const isPastDeadline = deadlineMs > 0 && nowMs > deadlineMs;
+      const isPastDeadline = deadlineMs > 0 && nowMs >= deadlineMs;
       const isSubOpen = typeof round.isSubmissionOpen === "boolean"
         ? round.isSubmissionOpen
         : (round.submissionStatus === "open" && !isScheduled && !isPastDeadline);

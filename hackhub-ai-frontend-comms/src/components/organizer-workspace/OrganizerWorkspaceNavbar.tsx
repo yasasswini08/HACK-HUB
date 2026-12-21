@@ -51,8 +51,9 @@ export function OrganizerWorkspaceNavbar({
       }
       const roundStartMs = activeRound.startAt ? new Date(activeRound.startAt).getTime() : null;
       const roundEndMs = activeRound.deadline || activeRound.endAt ? new Date(activeRound.deadline || activeRound.endAt!).getTime() : null;
-      const isFutureOpening = roundStartMs !== null && now < roundStartMs;
-      const isPassedDeadline = roundEndMs !== null && now > roundEndMs;
+      const isManuallyOpened = Boolean((activeRound as any).manualOpenOverride);
+      const isFutureOpening = roundStartMs !== null && now < roundStartMs && !isManuallyOpened;
+      const isPassedDeadline = roundEndMs !== null && now >= roundEndMs;
 
       if (isFutureOpening) {
         return {
@@ -105,7 +106,7 @@ export function OrganizerWorkspaceNavbar({
     const diff = target - now;
     if (diff <= 0) {
       return {
-        text: "Deadline Passed",
+        text: "Expired",
         icon: <Clock className="h-4 w-4 text-rose-500" />,
         isUrgent: false,
       };

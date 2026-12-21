@@ -13,6 +13,8 @@ import {
   fromLocalDateTimeInput,
   formatDateByTimezone,
   formatTimeByTimezone,
+  computeRegistrationStatus,
+  resolveHackathonTimezone,
 } from "@/lib/utils";
 import { getTimezoneOptions } from "@/lib/timezones";
 import type { UnifiedStage } from "./LifecycleCommandCenter";
@@ -71,10 +73,10 @@ export function StageScheduleEditorModal({
     if (!isOpen || !stage) return;
     setFormError(null);
 
-    const browserTz = typeof Intl !== "undefined" ? Intl.DateTimeFormat().resolvedOptions().timeZone : "UTC";
+    const fallbackTz = resolveHackathonTimezone((h as any)?.timezone);
     const initialTz = isRound && rawRound
-      ? (rawRound.timezone || (h as any)?.timezone || browserTz || "Asia/Kolkata")
-      : ((h as any)?.timezone || browserTz || "Asia/Kolkata");
+      ? (rawRound.timezone || fallbackTz)
+      : fallbackTz;
     setTimezone(initialTz);
     setScheduleReason("");
 
@@ -341,7 +343,7 @@ export function StageScheduleEditorModal({
         };
 
         const isRegAlreadyClosed =
-          h.registrationStatus === "closed" ||
+          computeRegistrationStatus(h) === "closed" ||
           h.registrationOverride === "closed_early" ||
           !["draft", "registration_open"].includes(h.lifecycleStage);
 

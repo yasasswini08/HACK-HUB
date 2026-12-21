@@ -16,7 +16,7 @@ import { Card } from "@/components/ui/Card";
 import { Button } from "@/components/ui/Button";
 import { Badge } from "@/components/ui/Badge";
 import { StatusBadge } from "@/components/common/StatusBadge";
-import { formatDate } from "@/lib/utils";
+import { formatDate, resolveHackathonTimezone } from "@/lib/utils";
 import type { Hackathon, ReviewRound } from "@/types";
 import type { JudgeWorkspaceSection } from "./JudgeWorkspaceSidebar";
 
@@ -271,13 +271,13 @@ export function JudgeOverviewSection({
             <div className="flex justify-between py-1 border-b border-[var(--hackhub-ink)]/10">
               <span>Registration Deadline:</span>
               <span className="font-semibold text-[var(--hackhub-ink)]">
-                {formatDate(hackathon.registrationDeadline, false)}
+                {formatDate(hackathon.registrationDeadline, true, resolveHackathonTimezone((hackathon as any)?.timezone))}
               </span>
             </div>
             <div className="flex justify-between py-1 border-b border-[var(--hackhub-ink)]/10">
               <span>Submission Deadline:</span>
               <span className="font-semibold text-[var(--hackhub-ink)]">
-                {hackathon.submissionDeadline ? formatDate(hackathon.submissionDeadline, false) : "TBD"}
+                {hackathon.submissionDeadline ? formatDate(hackathon.submissionDeadline, true, resolveHackathonTimezone((hackathon as any)?.timezone)) : "TBD"}
               </span>
             </div>
             <div className="flex justify-between py-1">

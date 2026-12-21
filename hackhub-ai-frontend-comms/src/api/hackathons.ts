@@ -30,6 +30,7 @@ export interface CreateHackathonPayload {
   teamFormationModes?: ("existing_team" | "individual_ai")[];
   problemAllocationStrategy?: AllocationStrategy;
   problemEvaluationStrategy?: ProblemEvaluationStrategy;
+  timezone?: string;
   hackathonType?: "full_stack" | "frontend" | "model" | "other";
   deliveryMode?: "online" | "offline" | "hybrid";
   evaluationStrategy?: "manual" | "ai_assisted" | "hybrid";
