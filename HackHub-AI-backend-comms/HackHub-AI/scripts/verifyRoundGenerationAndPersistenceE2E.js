@@ -132,8 +132,8 @@ async function runTestA_FullStack() {
   const dbRounds = await ReviewRound.find({ hackathon: hackathon._id }).sort({ roundNumber: 1 }).lean();
   assert(dbRounds.length === 3, "MongoDB reviewrounds collection contains exactly 3 rounds");
   assert(dbRounds[0].title === "Idea Submission" && dbRounds[0].evaluatorType === "ai", "Round 1 is 'Idea Submission' (AI)");
-  assert(dbRounds[1].title === "Model Development" && dbRounds[1].evaluatorType === "ai", "Round 2 is 'Model Development' (AI)");
-  assert(dbRounds[2].title === "Full-stack Integration & Final Demo" && dbRounds[2].evaluatorType === "ai", "Round 3 is 'Full-stack Integration & Final Demo' (AI)");
+  assert(dbRounds[1].title === "Project Development" && dbRounds[1].evaluatorType === "ai", "Round 2 is 'Project Development' (AI)");
+  assert(dbRounds[2].title === "Deployment & Technical Presentation" && dbRounds[2].evaluatorType === "ai", "Round 3 is 'Deployment & Technical Presentation' (AI)");
   assert(dbRounds[0].startDate !== "" && dbRounds[0].endDate !== "", "Round 1 has populated schedule dates");
 
   // Organizer retrieval API

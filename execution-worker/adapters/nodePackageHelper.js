@@ -86,14 +86,16 @@ async function runNodeInstall(projectDir, options = {}) {
   }
 
   const { cmd, manager, lockfile } = resolved;
+  const isOfflineNetwork = Boolean(sandboxEnv?.__DOCKER_CONFIG__?.enabled && !sandboxEnv?.__DOCKER_CONFIG__?.installNetwork);
+  const netFlags = isOfflineNetwork ? ["--fetch-retries=0", "--fetch-timeout=4000"] : [];
   const args =
     manager === "pnpm"
       ? ["install", "--frozen-lockfile", "--ignore-scripts"]
       : manager === "yarn"
         ? ["install", "--frozen-lockfile", "--ignore-scripts", "--non-interactive"]
         : lockfile === "package-lock.json"
-          ? ["ci", "--ignore-scripts", "--no-audit", "--no-fund"]
-          : ["install", "--ignore-scripts", "--no-audit", "--no-fund"];
+          ? ["ci", "--ignore-scripts", "--no-audit", "--no-fund", ...netFlags]
+          : ["install", "--ignore-scripts", "--no-audit", "--no-fund", ...netFlags];
 
   if (onLog) {
     onLog({ level: "info", stage: "INSTALLING_DEPENDENCIES", message: `Running: ${cmd} ${args.join(" ")}` });
@@ -108,11 +110,22 @@ async function runNodeInstall(projectDir, options = {}) {
     env: sandboxEnv,
   });
 
+  const combinedErr = `${res.stderr || ""}\n${res.stdout || ""}`;
+  const offlineRegistryErr =
+    res.exitCode !== 0 &&
+    /ENETUNREACH|EAI_AGAIN|ENOTFOUND|getaddrinfo|network request to .* failed|ERR_PNPM_FETCH/i.test(combinedErr);
+
   return {
     exitCode: res.exitCode,
     durationMs: res.durationMs,
     packageManager: cmd,
     output: res.stdout || res.stderr,
+    ...(offlineRegistryErr
+      ? {
+          environmentLimitation:
+            "Dependency registry download was blocked under strict --network=none sandbox isolation. Vendor dependencies cleanly or enable EXECUTION_ALLOW_INSTALL_NETWORK=true for isolated install.",
+        }
+      : {}),
     errors: res.exitCode !== 0 ? [res.stderr || res.stdout || `${cmd} install failed`] : [],
   };
 }

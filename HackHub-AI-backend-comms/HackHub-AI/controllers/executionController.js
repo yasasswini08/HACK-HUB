@@ -147,6 +147,8 @@ const retryExecution = async (req, res, next) => {
       {
         previousJobId: prevJob._id,
         roundNumber: prevJob.roundNumber,
+        interactive: true,
+        triggerSource: req.user?.role === "organizer" ? "organizer_retry" : "judge",
       }
     );
 
@@ -209,6 +211,101 @@ const handleInternalComplete = async (req, res, next) => {
   }
 };
 
+function extractCookiesMap(cookieHeader = "") {
+  const out = {};
+  for (const part of String(cookieHeader || "").split(";")) {
+    const idx = part.indexOf("=");
+    if (idx <= 0) continue;
+    const k = part.slice(0, idx).trim();
+    const v = part.slice(idx + 1).trim();
+    if (k) {
+      try { out[k] = decodeURIComponent(v); } catch { out[k] = v; }
+    }
+  }
+  return out;
+}
+
+const getExecutionPreviewSession = async (req, res, next) => {
+  try {
+    const data = await executionService.issuePreviewSession(req.params.executionId, req.user);
+    res.json({ success: true, ...data });
+  } catch (err) {
+    next(err);
+  }
+};
+
+const stopExecutionPreview = async (req, res, next) => {
+  try {
+    const data = await executionService.stopPreviewSessionForJob(req.params.executionId, req.user);
+    res.json(data);
+  } catch (err) {
+    next(err);
+  }
+};
+
+const proxyExecutionPreview = async (req, res, next) => {
+  try {
+    const executionId = req.params.executionId;
+    const subPathRaw = req.params[0] ? `/${req.params[0]}` : "/";
+    const reqUrlObj = new URL(req.originalUrl, "http://localhost");
+    reqUrlObj.searchParams.delete("pt");
+    const forwardQuery = reqUrlObj.searchParams.toString();
+    const forwardPath = `${subPathRaw}${forwardQuery ? `?${forwardQuery}` : ""}`;
+
+    const authHeader = String(req.headers.authorization || "");
+    const bearerToken = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+    const cookies = extractCookiesMap(req.headers.cookie || "");
+    const cookieKey = `hh_ep_${String(executionId).replace(/[^a-zA-Z0-9_-]/g, "")}`;
+    const previewToken = String(req.query?.pt || "");
+    const bodyBase64 =
+      req.body && Buffer.isBuffer(req.body)
+        ? req.body.toString("base64")
+        : req.body && typeof req.body === "object" && Object.keys(req.body).length > 0
+          ? Buffer.from(JSON.stringify(req.body), "utf8").toString("base64")
+          : "";
+
+    const result = await executionService.proxyPreviewRequest(
+      executionId,
+      {
+        previewToken,
+        cookieToken: cookies[cookieKey] || "",
+        bearerToken,
+      },
+      {
+        method: req.method,
+        forwardPath,
+        headers: req.headers,
+        bodyBase64,
+      }
+    );
+
+    res.removeHeader("X-Frame-Options");
+    res.setHeader(
+      "Content-Security-Policy",
+      `frame-ancestors ${(result.frameAncestors || ["'self'"]).join(" ")}`
+    );
+    if (result.verifiedPreviewToken) {
+      const encodedId = encodeURIComponent(result.jobId);
+      const isHttps = req.secure || req.headers["x-forwarded-proto"] === "https";
+      res.cookie(cookieKey, result.verifiedPreviewToken, {
+        httpOnly: true,
+        sameSite: isHttps ? "none" : "lax",
+        secure: isHttps,
+        maxAge: 180000,
+        path: `/api/judge/executions/${encodedId}/preview`,
+      });
+    }
+    for (const [hk, hv] of Object.entries(result.headers || {})) {
+      const kl = hk.toLowerCase();
+      if (["content-security-policy", "x-frame-options", "set-cookie", "content-length", "transfer-encoding"].includes(kl)) continue;
+      res.setHeader(hk, hv);
+    }
+    res.status(result.statusCode || 200).send(result.body);
+  } catch (err) {
+    next(err);
+  }
+};
+
 module.exports = {
   startExecution,
   getExecutionStatus,
@@ -219,4 +316,7 @@ module.exports = {
   listSubmissionExecutions,
   handleInternalProgress,
   handleInternalComplete,
+  getExecutionPreviewSession,
+  stopExecutionPreview,
+  proxyExecutionPreview,
 };

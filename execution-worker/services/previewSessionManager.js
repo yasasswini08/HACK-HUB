@@ -1,0 +1,338 @@
+// =============================================
+//   HackHub AI Execution Worker — Live Preview Session Manager
+// =============================================
+// Manages bounded, time-limited live preview leases for healthy
+// Round 2 execution jobs and forwards HTTP requests strictly inside
+// the active sandbox (via docker exec HTTP bridge in --network=none
+// container mode, or local 127.0.0.1 loopback in local_dev/container_self).
+// Zero raw container ports are ever published to the host network.
+// =============================================
+
+const http = require("http");
+const { spawn } = require("child_process");
+const { getDockerCommand, getDockerCliEnv } = require("../security/isolationRuntime");
+
+const MAX_ACTIVE_PREVIEWS = Math.max(1, Number(process.env.MAX_ACTIVE_PREVIEWS) || 4);
+const DEFAULT_PREVIEW_TTL_MS = Math.min(
+  300000,
+  Math.max(15000, Number(process.env.MAX_PREVIEW_TTL_MS) || 180000)
+);
+const MAX_PROXY_RESPONSE_BYTES = 4 * 1024 * 1024;
+
+// Single-request in-container HTTP client run inside `docker exec -i <container> node -e ...`
+// Reads JSON `{ port, method, path, headers, bodyBase64 }` on stdin and writes JSON result on stdout.
+const IN_CONTAINER_PROXY_SCRIPT = [
+  "const http = require('http');",
+  "let raw = '';",
+  "process.stdin.setEncoding('utf8');",
+  "process.stdin.on('data', (c) => { if (raw.length < 2 * 1024 * 1024) raw += c; });",
+  "process.stdin.on('end', () => {",
+  "  let reqSpec;",
+  "  try { reqSpec = JSON.parse(raw || '{}'); } catch (e) { process.stdout.write(JSON.stringify({ ok: false, statusCode: 400, error: 'bad request payload' })); return; }",
+  "  const port = Number(reqSpec.port);",
+  "  const reqPath = typeof reqSpec.path === 'string' && reqSpec.path.startsWith('/') ? reqSpec.path : '/';",
+  "  const method = String(reqSpec.method || 'GET').toUpperCase();",
+  "  const bodyBuf = reqSpec.bodyBase64 ? Buffer.from(String(reqSpec.bodyBase64), 'base64') : null;",
+  "  const headers = { ...(reqSpec.headers || {}) };",
+  "  if (bodyBuf && !headers['content-length'] && !headers['Content-Length']) headers['content-length'] = String(bodyBuf.length);",
+  "  const req = http.request({ hostname: '127.0.0.1', port, path: reqPath, method, headers, timeout: 10000 }, (res) => {",
+  "    const chunks = [];",
+  "    let total = 0;",
+  "    res.on('data', (d) => {",
+  "      if (total < " + MAX_PROXY_RESPONSE_BYTES + ") { const slice = d.slice(0, " + MAX_PROXY_RESPONSE_BYTES + " - total); chunks.push(slice); total += slice.length; }",
+  "    });",
+  "    res.on('end', () => {",
+  "      const outHeaders = {};",
+  "      for (const [k, v] of Object.entries(res.headers || {})) {",
+  "        const kl = k.toLowerCase();",
+  "        if (kl === 'set-cookie' || kl === 'transfer-encoding' || kl === 'connection' || kl === 'content-length') continue;",
+  "        outHeaders[kl] = Array.isArray(v) ? v.join(', ') : String(v);",
+  "      }",
+  "      process.stdout.write(JSON.stringify({ ok: true, statusCode: res.statusCode || 200, headers: outHeaders, bodyBase64: Buffer.concat(chunks).toString('base64') }));",
+  "    });",
+  "  });",
+  "  req.on('timeout', () => { req.destroy(new Error('timeout')); });",
+  "  req.on('error', (err) => {",
+  "    process.stdout.write(JSON.stringify({ ok: false, statusCode: 502, error: err.code || err.message || 'proxy failed' }));",
+  "  });",
+  "  if (bodyBuf && bodyBuf.length > 0) req.write(bodyBuf);",
+  "  req.end();",
+  "});",
+].join(" ");
+
+const activePreviews = new Map();
+
+function sanitizeProxyHeaders(rawHeaders = {}) {
+  const blocked = new Set([
+    "host",
+    "connection",
+    "cookie",
+    "authorization",
+    "x-execution-secret",
+    "content-length",
+    "transfer-encoding",
+    "origin",
+    "referer",
+  ]);
+  const safe = {};
+  for (const [k, v] of Object.entries(rawHeaders || {})) {
+    const kl = String(k || "").toLowerCase();
+    if (!kl || blocked.has(kl)) continue;
+    if (Array.isArray(v)) safe[kl] = v.join(", ").slice(0, 2000);
+    else if (v !== undefined && v !== null) safe[kl] = String(v).slice(0, 2000);
+  }
+  return safe;
+}
+
+async function stopPreviewSession(jobId) {
+  const entry = activePreviews.get(jobId);
+  if (!entry) return false;
+  activePreviews.delete(jobId);
+  if (entry.timer) {
+    clearTimeout(entry.timer);
+    entry.timer = null;
+  }
+  if (typeof entry.cleanup === "function") {
+    try {
+      await entry.cleanup();
+    } catch (_) {}
+  }
+  return true;
+}
+
+async function stopAllPreviewSessions() {
+  const ids = Array.from(activePreviews.keys());
+  await Promise.allSettled(ids.map((id) => stopPreviewSession(id)));
+}
+
+async function registerPreviewSession({
+  jobId,
+  port,
+  containerName = "",
+  provider = "",
+  ttlMs = DEFAULT_PREVIEW_TTL_MS,
+  _spawn = spawn,
+  cleanup,
+}) {
+  if (!jobId || !port) return null;
+  if (activePreviews.has(jobId)) {
+    await stopPreviewSession(jobId);
+  }
+
+  // Enforce bounded preview lease count (evict oldest active preview first)
+  while (activePreviews.size >= MAX_ACTIVE_PREVIEWS) {
+    const oldestKey = activePreviews.keys().next().value;
+    if (!oldestKey) break;
+    await stopPreviewSession(oldestKey);
+  }
+
+  const effectiveTtl = Math.min(300000, Math.max(15000, Number(ttlMs) || DEFAULT_PREVIEW_TTL_MS));
+  const now = Date.now();
+  const expiresAt = new Date(now + effectiveTtl);
+
+  const timer = setTimeout(() => {
+    stopPreviewSession(jobId).catch(() => {});
+  }, effectiveTtl);
+  if (typeof timer.unref === "function") timer.unref();
+
+  const session = {
+    jobId,
+    port: Number(port),
+    containerName: containerName || "",
+    provider: provider || "",
+    createdAt: new Date(now),
+    expiresAt,
+    _spawn,
+    cleanup,
+    timer,
+  };
+  activePreviews.set(jobId, session);
+  return {
+    active: true,
+    jobId,
+    expiresAt: expiresAt.toISOString(),
+  };
+}
+
+function getPreviewSessionStatus(jobId) {
+  const entry = activePreviews.get(jobId);
+  if (!entry) return { active: false, jobId };
+  if (Date.now() >= entry.expiresAt.getTime()) {
+    stopPreviewSession(jobId).catch(() => {});
+    return { active: false, jobId };
+  }
+  return {
+    active: true,
+    jobId,
+    expiresAt: entry.expiresAt.toISOString(),
+    provider: entry.provider,
+  };
+}
+
+function execContainerHttpRequest({ containerName, port, method, forwardPath, headers, bodyBase64, _spawn = spawn }) {
+  return new Promise((resolve) => {
+    const dockerCmd = getDockerCommand();
+    const dockerEnv = getDockerCliEnv();
+    const child = _spawn(
+      dockerCmd,
+      ["exec", "-i", containerName, "node", "-e", IN_CONTAINER_PROXY_SCRIPT],
+      { env: dockerEnv, stdio: ["pipe", "pipe", "pipe"], detached: false }
+    );
+    let stdout = "";
+    let stderr = "";
+    let finished = false;
+    const timer = setTimeout(() => {
+      if (finished) return;
+      finished = true;
+      try { child.kill("SIGKILL"); } catch (_) {}
+      resolve({ ok: false, statusCode: 504, headers: { "content-type": "application/json" }, bodyBase64: Buffer.from(JSON.stringify({ error: "Preview container request timed out." })).toString("base64") });
+    }, 12000);
+
+    child.stdout.on("data", (d) => {
+      if (stdout.length < 8 * 1024 * 1024) stdout += d.toString("utf8");
+    });
+    child.stderr.on("data", (d) => {
+      if (stderr.length < 16 * 1024) stderr += d.toString("utf8");
+    });
+    child.on("close", () => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+      try {
+        const parsed = JSON.parse(stdout.trim() || "{}");
+        if (parsed && typeof parsed.statusCode === "number") {
+          return resolve(parsed);
+        }
+      } catch (_) {}
+      return resolve({
+        ok: false,
+        statusCode: 502,
+        headers: { "content-type": "application/json" },
+        bodyBase64: Buffer.from(JSON.stringify({ error: "Preview HTTP bridge failed inside container." })).toString("base64"),
+      });
+    });
+    child.on("error", (err) => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+      resolve({
+        ok: false,
+        statusCode: 502,
+        headers: { "content-type": "application/json" },
+        bodyBase64: Buffer.from(JSON.stringify({ error: err.message })).toString("base64"),
+      });
+    });
+
+    child.stdin.write(JSON.stringify({ port, method, path: forwardPath, headers, bodyBase64 }));
+    child.stdin.end();
+  });
+}
+
+function directLoopbackHttpRequest({ port, method, forwardPath, headers, bodyBase64 }) {
+  return new Promise((resolve) => {
+    const bodyBuf = bodyBase64 ? Buffer.from(String(bodyBase64), "base64") : null;
+    const reqHeaders = { ...headers };
+    if (bodyBuf && !reqHeaders["content-length"]) reqHeaders["content-length"] = String(bodyBuf.length);
+    const req = http.request(
+      {
+        hostname: "127.0.0.1",
+        port,
+        path: forwardPath,
+        method,
+        headers: reqHeaders,
+        timeout: 10000,
+      },
+      (res) => {
+        const chunks = [];
+        let total = 0;
+        res.on("data", (d) => {
+          if (total < MAX_PROXY_RESPONSE_BYTES) {
+            const slice = d.slice(0, MAX_PROXY_RESPONSE_BYTES - total);
+            chunks.push(slice);
+            total += slice.length;
+          }
+        });
+        res.on("end", () => {
+          const outHeaders = {};
+          for (const [k, v] of Object.entries(res.headers || {})) {
+            const kl = k.toLowerCase();
+            if (["set-cookie", "transfer-encoding", "connection", "content-length"].includes(kl)) continue;
+            outHeaders[kl] = Array.isArray(v) ? v.join(", ") : String(v);
+          }
+          resolve({
+            ok: true,
+            statusCode: res.statusCode || 200,
+            headers: outHeaders,
+            bodyBase64: Buffer.concat(chunks).toString("base64"),
+          });
+        });
+      }
+    );
+    req.on("timeout", () => req.destroy(new Error("timeout")));
+    req.on("error", (err) => {
+      resolve({
+        ok: false,
+        statusCode: 502,
+        headers: { "content-type": "application/json" },
+        bodyBase64: Buffer.from(JSON.stringify({ error: err.code || err.message || "Preview server unreachable" })).toString("base64"),
+      });
+    });
+    if (bodyBuf && bodyBuf.length > 0) req.write(bodyBuf);
+    req.end();
+  });
+}
+
+async function forwardHttpToPreviewSession(jobId, { method = "GET", forwardPath = "/", headers = {}, bodyBase64 = "" } = {}) {
+  const session = activePreviews.get(jobId);
+  if (!session) {
+    return {
+      ok: false,
+      statusCode: 404,
+      headers: { "content-type": "application/json" },
+      bodyBase64: Buffer.from(JSON.stringify({ error: "Live preview session has expired or is not active." })).toString("base64"),
+    };
+  }
+  if (Date.now() >= session.expiresAt.getTime()) {
+    await stopPreviewSession(jobId);
+    return {
+      ok: false,
+      statusCode: 410,
+      headers: { "content-type": "application/json" },
+      bodyBase64: Buffer.from(JSON.stringify({ error: "Live preview session TTL expired and was cleaned up." })).toString("base64"),
+    };
+  }
+
+  const cleanPath = typeof forwardPath === "string" && forwardPath.startsWith("/") ? forwardPath : `/${String(forwardPath || "")}`;
+  const cleanMethod = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"].includes(String(method).toUpperCase())
+    ? String(method).toUpperCase()
+    : "GET";
+  const cleanHeaders = sanitizeProxyHeaders(headers);
+
+  if (session.provider === "docker_container" && session.containerName) {
+    return await execContainerHttpRequest({
+      containerName: session.containerName,
+      port: session.port,
+      method: cleanMethod,
+      forwardPath: cleanPath,
+      headers: cleanHeaders,
+      bodyBase64,
+      _spawn: session._spawn || spawn,
+    });
+  }
+  return await directLoopbackHttpRequest({
+    port: session.port,
+    method: cleanMethod,
+    forwardPath: cleanPath,
+    headers: cleanHeaders,
+    bodyBase64,
+  });
+}
+
+module.exports = {
+  registerPreviewSession,
+  getPreviewSessionStatus,
+  stopPreviewSession,
+  stopAllPreviewSessions,
+  forwardHttpToPreviewSession,
+  activePreviews,
+};

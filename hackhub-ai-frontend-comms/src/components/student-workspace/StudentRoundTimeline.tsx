@@ -390,7 +390,11 @@ export function StudentRoundProgressCard({
                       ) : (
                         <Circle className="h-3.5 w-3.5 text-slate-400 shrink-0" />
                       )}
-                      <span>{isSubmitted ? "Project proposal submitted" : "Submit your proposal"}</span>
+                      <span>
+                        {roundNum === 1
+                          ? (isSubmitted ? "Project proposal submitted" : "Submit your proposal")
+                          : (isSubmitted ? "Project deliverables submitted" : "Submit project deliverables")}
+                      </span>
                     </div>
 
                     <div className="flex items-center gap-1.5">

@@ -39,9 +39,10 @@ const handleGithubGetCallback = async (req, res, next) => {
   // Resolve target frontend callback URL (strictly allowlisted via validateFrontendRedirect!)
   let targetFrontend = "";
   let intent = "register";
-  if (state && process.env.JWT_SECRET) {
+  const jwtSecret = String(process.env.JWT_SECRET || "").trim();
+  if (state && jwtSecret) {
     try {
-      const decoded = jwt.verify(state, process.env.JWT_SECRET);
+      const decoded = jwt.verify(state, jwtSecret);
       intent = decoded.intent || "register";
       if (decoded.frontendRedirect) {
         targetFrontend = githubOAuthService.validateFrontendRedirect(decoded.frontendRedirect);

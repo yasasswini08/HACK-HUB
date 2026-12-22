@@ -17,6 +17,7 @@ const LifecycleEvent = require("../models/LifecycleEvent");
 const { resolveRoundRoleType } = require("./roundRoleService");
 const { computeRegistrationStatus } = require("../utils/registrationTiming");
 const { resolveTimeZone, toTimestampMs } = require("../utils/roundSchedule");
+const { normalizeRoundDisplayTitle } = require("../config/hackathonTemplates");
 
 const ROUND_LIFECYCLE_STATES = [
   "draft",
@@ -622,6 +623,11 @@ function buildDynamicHackathonTimeline(hackathon, reviewRounds = [], now = new D
     const lState = computed.lifecycleState;
     const meta = roundMetadata[String(r._id)] || {};
     const rolePolicy = resolveRoundRoleType(r, sortedRounds);
+    const displayRoundTitle =
+      normalizeRoundDisplayTitle(r.title, r.roundNumber, hackathon?.hackathonType) || `Round ${r.roundNumber}`;
+    const prevDisplayRoundTitle = prevRound
+      ? normalizeRoundDisplayTitle(prevRound.title, prevRound.roundNumber, hackathon?.hackathonType) || `Round ${prevRound.roundNumber}`
+      : "";
     const isFinalRound = rIdx === totalRoundsCount - 1;
     const nextRoundObj = sortedRounds[rIdx + 1] || null;
     const nextRoundNum = Number(r.roundNumber || rIdx + 1) + 1;
@@ -838,7 +844,7 @@ function buildDynamicHackathonTimeline(hackathon, reviewRounds = [], now = new D
       statusExplanation =
         computed.blockedReason ||
         (prevRound
-          ? `Blocked until Round ${prevRound.roundNumber} (${prevRound.title || `Round ${prevRound.roundNumber}`}) completes evaluation, qualification, and results publication.`
+          ? `Blocked until Round ${prevRound.roundNumber} (${prevDisplayRoundTitle}) completes evaluation, qualification, and results publication.`
           : `Blocked until Round ${Number(r.roundNumber) - 1} completes evaluation, qualification, and results publication.`);
     } else if (lState === "qualification_pending") {
       statusExplanation = isFinalRound
@@ -856,7 +862,7 @@ function buildDynamicHackathonTimeline(hackathon, reviewRounds = [], now = new D
         ? `Final results published. Mark round completed to conclude the hackathon.`
         : `Round ${r.roundNumber} results published. Eligible to unlock Round ${nextRoundNum}.`;
     } else if (lState === "open") {
-      statusExplanation = `Submissions are currently open for ${r.title || `Round ${r.roundNumber}`}.`;
+      statusExplanation = `Submissions are currently open for ${displayRoundTitle}.`;
     } else if (prevRound) {
       statusExplanation = `Will open after Round ${prevRound.roundNumber} qualification and results publication.`;
     } else if (r.startAt) {
@@ -868,7 +874,7 @@ function buildDynamicHackathonTimeline(hackathon, reviewRounds = [], now = new D
     const roundNode = {
       _id: r._id,
       roundNumber: r.roundNumber,
-      title: r.title || `Round ${r.roundNumber}`,
+      title: displayRoundTitle,
       description: r.description || r.purpose || "",
       roundType: r.roundType,
       evaluatorType: r.evaluatorType,

@@ -162,11 +162,170 @@ const parseGithubUrl = (url) => {
 //     topics,
 //     provenance: { ... }
 //   }
+function buildStaticInspectionPlan({
+  detectedProjectFiles = [],
+  rootItems = [],
+  langs = {},
+  primaryLanguage = "",
+  envVarNames = [],
+  committedSecretFiles = [],
+} = {}) {
+  const lowerFiles = (detectedProjectFiles || []).map((f) => String(f || "").toLowerCase());
+  const rootNames = (rootItems || []).map((it) => String(it?.name || "").toLowerCase());
+  const hasFile = (name) => lowerFiles.includes(name) || lowerFiles.some((f) => f.endsWith(`/${name}`)) || rootNames.includes(name);
+
+  const hasDockerfile = hasFile("dockerfile");
+  const hasCompose = hasFile("docker-compose.yml") || hasFile("docker-compose.yaml") || hasFile("compose.yaml") || hasFile("compose.yml");
+  const hasPackageJson = hasFile("package.json");
+  const hasRequirementsTxt = hasFile("requirements.txt");
+  const hasPyproject = hasFile("pyproject.toml") || hasFile("setup.py");
+  const hasPom = hasFile("pom.xml");
+  const hasGradle = hasFile("build.gradle") || hasFile("build.gradle.kts");
+  const hasIndexHtml = hasFile("index.html");
+
+  const packageManager = hasFile("pnpm-lock.yaml")
+    ? "pnpm"
+    : hasFile("yarn.lock")
+      ? "yarn"
+      : hasFile("package-lock.json") || hasPackageJson
+        ? "npm"
+        : hasRequirementsTxt || hasPyproject
+          ? "pip"
+          : hasPom
+            ? "maven"
+            : hasGradle
+              ? "gradle"
+              : "none";
+
+  // Detect monorepo components from sub-paths
+  const componentMap = new Map();
+  for (const rel of detectedProjectFiles || []) {
+    const clean = String(rel || "").replace(/^\/+/, "");
+    const segs = clean.split("/");
+    if (segs.length >= 2) {
+      const dir = segs.length >= 3 && (segs[0] === "apps" || segs[0] === "packages" || segs[0] === "services")
+        ? `${segs[0]}/${segs[1]}`
+        : segs[0];
+      const lowerDir = dir.toLowerCase();
+      if (!componentMap.has(dir)) {
+        const role = /^(?:backend|server|api|services\/|apps\/api|apps\/backend)/.test(lowerDir)
+          ? "backend"
+          : /^(?:frontend|client|web|ui|apps\/web|apps\/frontend)/.test(lowerDir)
+            ? "frontend"
+            : "service";
+        componentMap.set(dir, { path: dir, role, manifests: [] });
+      }
+      componentMap.get(dir).manifests.push(clean);
+    }
+  }
+  const components = Array.from(componentMap.values());
+  const isMonorepo = components.length >= 2 || (components.length === 1 && !rootNames.includes("package.json") && !rootNames.includes("requirements.txt"));
+
+  let framework = "Unknown";
+  let language = primaryLanguage || Object.keys(langs || {})[0] || "Unknown";
+  let installCommand = "";
+  let buildCommand = "";
+  let testCommand = "";
+  let startCommand = "";
+  let defaultPort = 4200;
+
+  if (isMonorepo) {
+    framework = "Full-Stack Monorepo";
+    installCommand = packageManager === "pnpm" ? "pnpm install --frozen-lockfile" : hasPackageJson ? "npm ci / install per service" : "per-service install";
+    buildCommand = "per-service build (dist / compileall / package)";
+    testCommand = "per-service test runner";
+    startCommand = "backend API + frontend preview";
+  } else if (hasPackageJson) {
+    language = langs.TypeScript ? "TypeScript" : "JavaScript";
+    if (lowerFiles.some((f) => f.includes("next.config"))) {
+      framework = "Next.js";
+      startCommand = "npx next start -p <PORT>";
+      buildCommand = "npx next build";
+    } else if (lowerFiles.some((f) => f.includes("vite.config"))) {
+      framework = "React / Vite";
+      buildCommand = `${packageManager === "npm" ? "npm run" : packageManager} build`;
+      startCommand = "npx vite preview --port <PORT>";
+    } else {
+      framework = "Node.js Application";
+      buildCommand = hasFile("tsconfig.json") ? "npm run build" : "optional build script";
+      startCommand = "npm start / node server.js";
+    }
+    installCommand = packageManager === "pnpm" ? "pnpm install --frozen-lockfile" : packageManager === "yarn" ? "yarn install --frozen-lockfile" : hasFile("package-lock.json") ? "npm ci" : "npm install";
+    testCommand = `${packageManager === "npm" ? "npm" : packageManager} test`;
+  } else if (hasRequirementsTxt || hasPyproject || lowerFiles.some((f) => f.endsWith(".py"))) {
+    language = "Python";
+    framework = lowerFiles.some((f) => f.includes("manage.py"))
+      ? "Django"
+      : lowerFiles.some((f) => f.includes("main.py"))
+        ? "FastAPI / ASGI"
+        : "Python / Flask";
+    installCommand = hasRequirementsTxt ? "pip install -r requirements.txt" : "isolated venv setup";
+    buildCommand = "python3 -m compileall .";
+    testCommand = "pytest / python3 -m unittest";
+    startCommand = "uvicorn / flask / python3 app.py";
+  } else if (hasPom || hasGradle) {
+    language = "Java";
+    framework = hasPom ? "Maven Java / Spring" : "Gradle Java / Spring";
+    installCommand = hasPom ? "mvn -B dependency:resolve" : "gradle --no-daemon dependencies";
+    buildCommand = hasPom ? "mvn -B package -DskipTests" : "gradle --no-daemon build -x test";
+    testCommand = hasPom ? "mvn -B test" : "gradle --no-daemon test";
+    startCommand = "java -jar target/*.jar";
+  } else if (hasDockerfile) {
+    framework = "Docker Containerized App";
+    buildCommand = "docker build";
+    startCommand = "docker run (no-network sandbox)";
+  } else if (hasIndexHtml) {
+    language = "HTML/CSS/JS";
+    framework = "Static Web App";
+    installCommand = "none required";
+    buildCommand = "none required";
+    startCommand = "static HTTP server on /workspace";
+  }
+
+  const warnings = [];
+  if ((committedSecretFiles || []).length > 0) {
+    warnings.push(`Committed secret/env file(s) detected: ${committedSecretFiles.join(", ")}. Remove credentials before evaluation.`);
+  }
+  if (hasCompose) {
+    warnings.push("docker-compose manifest detected; execution worker runs service directories without nested Docker Compose daemons.");
+  }
+  if ((detectedProjectFiles || []).length === 0) {
+    warnings.push("No standard dependency or build manifest found at root or depth <= 2.");
+  }
+
+  const confidence = framework !== "Unknown" && (detectedProjectFiles || []).length > 0
+    ? (isMonorepo || components.length > 0 || hasPackageJson || hasRequirementsTxt || hasPom || hasGradle ? "high" : "medium")
+    : "low";
+
+  return {
+    language,
+    framework,
+    packageManager,
+    isMonorepo,
+    components,
+    hasDockerfile,
+    hasCompose,
+    commands: {
+      installCommand,
+      buildCommand,
+      testCommand,
+      startCommand,
+    },
+    defaultPort,
+    healthPaths: ["/health", "/api/health", "/"],
+    envVarNames: Array.from(new Set(envVarNames || [])).slice(0, 40),
+    committedSecretFiles: committedSecretFiles || [],
+    warnings,
+    confidence,
+  };
+}
+
 const analyzeRepository = async (githubUrl, options = {}) => {
   const {
     authToken = "",
     branch = "",
     commitSha = "",
+    teamMemberGithubIds,
     teamGithubUsernames = [],
     allowServerFallback = true,
   } = options;
@@ -230,45 +389,153 @@ const analyzeRepository = async (githubUrl, options = {}) => {
 
   let detectedProjectFiles = rootItems
     .map((item) => item?.name || "")
-    .filter((n) => PROJECT_MANIFEST_FILES.has(String(n).toLowerCase()) || /\.(js|ts|py|java|go)$/i.test(n));
+    .filter((n) =>
+      PROJECT_MANIFEST_FILES.has(String(n).toLowerCase()) ||
+      /^(?:vite|next)\.config\.(?:js|mjs|cjs|ts)$/i.test(n) ||
+      /^tsconfig\.json$/i.test(n) ||
+      /\.(js|ts|py|java|go)$/i.test(n)
+    );
 
-  // Monorepo fallback: detect manifests up to depth 2 via git trees API if none found at root
-  if (detectedProjectFiles.length === 0 && resolvedCommitSha) {
+  // Also scan depth<=2 tree for monorepos and extra config manifests without reading secret files
+  let treeEntries = [];
+  if (resolvedCommitSha) {
     try {
       const treeData = await githubFetch(
         `${repoUrl}/git/trees/${encodeURIComponent(resolvedCommitSha)}?recursive=1`,
         authToken,
         fetchOpts
       );
-      const treeEntries = Array.isArray(treeData?.tree) ? treeData.tree : [];
-      detectedProjectFiles = treeEntries
+      treeEntries = Array.isArray(treeData?.tree) ? treeData.tree : [];
+      const treeManifests = treeEntries
         .filter((e) => e?.type === "blob" && typeof e?.path === "string")
         .filter((e) => e.path.split("/").length <= 3)
         .filter((e) => {
           const base = e.path.split("/").pop().toLowerCase();
-          return PROJECT_MANIFEST_FILES.has(base);
+          return (
+            PROJECT_MANIFEST_FILES.has(base) ||
+            /^(?:vite|next)\.config\.(?:js|mjs|cjs|ts)$/i.test(base) ||
+            base === "tsconfig.json"
+          );
         })
-        .slice(0, 25)
+        .slice(0, 30)
         .map((e) => e.path);
+      if (detectedProjectFiles.length === 0) {
+        detectedProjectFiles = treeManifests;
+      } else {
+        detectedProjectFiles = Array.from(new Set([...detectedProjectFiles, ...treeManifests])).slice(0, 35);
+      }
     } catch (_) {}
   }
 
-  // Verify team ownership / collaborator alignment if team usernames are provided
+  // Flag committed secret/env filenames without ever fetching their contents
+  const committedSecretFiles = rootItems
+    .map((item) => item?.name || "")
+    .filter((n) => {
+      const lower = String(n).toLowerCase();
+      return (
+        (lower === ".env" || (lower.startsWith(".env.") && !/\.(example|sample|template)$/.test(lower))) ||
+        /\.(pem|key|p12|pfx)$/i.test(lower)
+      );
+    });
+
+  // Extract env variable NAMES ONLY from .env.example / .env.sample / env.example (never values)
+  const envVarNames = [];
+  const envExampleItem = rootItems.find((item) =>
+    [".env.example", ".env.sample", ".env.template", "env.example"].includes(String(item?.name || "").toLowerCase())
+  );
+  if (envExampleItem?.name) {
+    try {
+      const envExData = await githubFetch(
+        `${repoUrl}/contents/${encodeURIComponent(envExampleItem.name)}?ref=${encodeURIComponent(targetRef)}`,
+        authToken,
+        fetchOpts
+      );
+      if (envExData?.content) {
+        const decodedEnv = Buffer.from(envExData.content, "base64").toString("utf8").slice(0, 16384);
+        for (const line of decodedEnv.split(/\r?\n/)) {
+          const trimmed = line.trim();
+          if (!trimmed || trimmed.startsWith("#")) continue;
+          const m = trimmed.match(/^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]{1,64})\s*=/);
+          if (m) envVarNames.push(m[1]);
+        }
+      }
+    } catch (_) {}
+  }
+
+  // Strict numeric GitHub Owner ID verification (no username-only or contributor bypass)
+  const repoOwnerId = r?.owner?.id != null ? String(r.owner.id).trim() : "";
+  const repoOwnerType = String(r?.owner?.type || "User").trim();
+  const repoOwnerLogin = String(r?.owner?.login || owner || "").trim();
+  const verifiedMemberIds = Array.from(
+    new Set(
+      (Array.isArray(teamMemberGithubIds) ? teamMemberGithubIds : [])
+        .map((id) => String(id || "").trim())
+        .filter((id) => /^\d+$/.test(id))
+    )
+  );
   const normalizedTeamLogins = (teamGithubUsernames || [])
     .map((u) => String(u || "").trim().toLowerCase())
     .filter(Boolean);
-  const contribLogins = (Array.isArray(contribs) ? contribs : []).map((c) => String(c.login || "").toLowerCase());
-  const ownerLoginLower = String(owner || "").toLowerCase();
-  const hasTeamHandles = normalizedTeamLogins.length > 0;
-  const ownershipMatched =
-    hasTeamHandles &&
-    (normalizedTeamLogins.includes(ownerLoginLower) ||
-      normalizedTeamLogins.some((u) => contribLogins.includes(u)));
-  const ownershipNote = !hasTeamHandles
-    ? "No verified team GitHub handles configured for ownership verification. Manual review recommended if required."
-    : ownershipMatched
-      ? `Verified against team GitHub identity (${normalizedTeamLogins.includes(ownerLoginLower) ? "repo owner" : "repository contributor"}).`
-      : `Repository owner '@${owner}' does not match verified team GitHub handle(s) (${normalizedTeamLogins.join(", ")}). Organizer review advised.`;
+
+  let ownershipMatched = false;
+  let matchedTeamMemberGithubId = "";
+  let ownershipNote = "";
+
+  if (verifiedMemberIds.length === 0) {
+    ownershipMatched = false;
+    ownershipNote =
+      "Repository ownership requires at least one current team member with a verified numeric GitHub account ID (linked via OAuth).";
+  } else if (repoOwnerType === "Organization") {
+    // Organization repos are allowed ONLY when a verified team member's OAuth token proves active admin/owner membership
+    const tokenStr = typeof authToken === "string" ? authToken.trim() : "";
+    let orgVerified = false;
+    if (tokenStr) {
+      try {
+        const [tokenUser, orgMembership] = await Promise.all([
+          githubFetch(`${GITHUB_API}/user`, tokenStr, { allowServerFallback: false }),
+          githubFetch(
+            `${GITHUB_API}/user/memberships/orgs/${encodeURIComponent(repoOwnerLogin)}`,
+            tokenStr,
+            { allowServerFallback: false }
+          ),
+        ]);
+        const tokenUserId = tokenUser?.id != null ? String(tokenUser.id).trim() : "";
+        if (
+          tokenUserId &&
+          verifiedMemberIds.includes(tokenUserId) &&
+          String(orgMembership?.state || "").toLowerCase() === "active" &&
+          String(orgMembership?.role || "").toLowerCase() === "admin"
+        ) {
+          orgVerified = true;
+          matchedTeamMemberGithubId = tokenUserId;
+        }
+      } catch (_) {}
+    }
+    ownershipMatched = orgVerified;
+    ownershipNote = orgVerified
+      ? `Verified Organization Admin ownership (@${repoOwnerLogin}) via team member GitHub ID #${matchedTeamMemberGithubId}.`
+      : `Organization repository (@${repoOwnerLogin}) is not verified as owned/administered by a current team member. Connect an org-owner team member's GitHub OAuth or submit a team-member-owned personal repository.`;
+  } else {
+    // Personal User repo: STRICT numeric r.owner.id match against active verified team members ONLY (NO collaborator bypass!)
+    if (repoOwnerId && verifiedMemberIds.includes(repoOwnerId)) {
+      ownershipMatched = true;
+      matchedTeamMemberGithubId = repoOwnerId;
+      ownershipNote = `Verified repository ownership via numeric GitHub owner ID (#${repoOwnerId}, @${repoOwnerLogin}).`;
+    } else {
+      ownershipMatched = false;
+      const contribLogins = (Array.isArray(contribs) ? contribs : []).map((c) => String(c.login || "").toLowerCase());
+      const isOnlyCollaborator =
+        normalizedTeamLogins.length > 0 && normalizedTeamLogins.some((u) => contribLogins.includes(u));
+      const handleLookalike = normalizedTeamLogins.includes(repoOwnerLogin.toLowerCase());
+      if (handleLookalike) {
+        ownershipNote = `GitHub owner ID mismatch: @${repoOwnerLogin} (ID #${repoOwnerId || "unknown"}) does not match any verified team member's numeric GitHub ID.`;
+      } else if (isOnlyCollaborator) {
+        ownershipNote = `Collaborator-only access rejected: @${repoOwnerLogin} (ID #${repoOwnerId || "unknown"}) is not owned by any verified team member.`;
+      } else {
+        ownershipNote = `Repository owner @${repoOwnerLogin} (ID #${repoOwnerId || "unknown"}) does not match any current verified team member's GitHub ID.`;
+      }
+    }
+  }
 
   // Decode README preview (first 500 chars)
   let readmePreview = "";
@@ -336,10 +603,22 @@ const analyzeRepository = async (githubUrl, options = {}) => {
           : "low",
   };
 
+  const inspectionPlan = buildStaticInspectionPlan({
+    detectedProjectFiles,
+    rootItems,
+    langs,
+    primaryLanguage: r.language || "",
+    envVarNames,
+    committedSecretFiles,
+  });
+
   return {
     valid: true,
     canonicalUrl,
-    owner,
+    owner: repoOwnerLogin || owner,
+    repoOwnerId,
+    repoOwnerType,
+    matchedTeamMemberGithubId,
     repo,
     fullName: r.full_name,
     description: r.description || "",
@@ -348,6 +627,7 @@ const analyzeRepository = async (githubUrl, options = {}) => {
     resolvedBranch,
     commitSha: resolvedCommitSha,
     detectedProjectFiles,
+    inspectionPlan,
     requiredFilesPresent: detectedProjectFiles.length > 0,
     ownershipVerified: ownershipMatched,
     ownershipNote,
@@ -376,5 +656,6 @@ const analyzeRepository = async (githubUrl, options = {}) => {
 module.exports = {
   parseGithubUrl,
   analyzeRepository,
+  buildStaticInspectionPlan,
   PROJECT_MANIFEST_FILES,
 };

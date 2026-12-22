@@ -111,11 +111,25 @@ class PythonAdapter extends BaseAdapter {
       env: sandboxEnv,
     });
 
+    const combinedErr = `${res.stderr || ""}\n${res.stdout || ""}`;
+    const offlinePipErr =
+      res.exitCode !== 0 &&
+      /NewConnectionError|NameResolutionError|Temporary failure in name resolution|ConnectionError|Could not find a version/i.test(
+        combinedErr
+      ) &&
+      Boolean(sandboxEnv?.__DOCKER_CONFIG__?.enabled && !sandboxEnv?.__DOCKER_CONFIG__?.installNetwork);
+
     return {
       exitCode: res.exitCode,
       durationMs: res.durationMs,
       packageManager: "pip",
       output: res.stdout || res.stderr,
+      ...(offlinePipErr
+        ? {
+            environmentLimitation:
+              "PyPI package download blocked under strict --network=none sandbox isolation. Vendor wheels or enable EXECUTION_ALLOW_INSTALL_NETWORK=true for install stage.",
+          }
+        : {}),
       errors: res.exitCode !== 0 ? [res.stderr || res.stdout || "pip install failed"] : [],
     };
   }

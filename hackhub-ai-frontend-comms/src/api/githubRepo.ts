@@ -1,9 +1,33 @@
 import apiClient from "./client";
 
+export interface RepoInspectionPlan {
+  language: string;
+  framework: string;
+  packageManager: string;
+  isMonorepo: boolean;
+  components: Array<{ path: string; role: string; manifests: string[] }>;
+  hasDockerfile: boolean;
+  hasCompose: boolean;
+  commands: {
+    installCommand: string;
+    buildCommand: string;
+    testCommand: string;
+    startCommand: string;
+  };
+  defaultPort: number;
+  healthPaths: string[];
+  envVarNames: string[];
+  committedSecretFiles: string[];
+  warnings: string[];
+  confidence: "high" | "medium" | "low";
+}
+
 export interface RepoValidationResult {
   valid: boolean;
   canonicalUrl: string;
   owner: string;
+  repoOwnerId?: string;
+  repoOwnerType?: string;
   repo: string;
   fullName: string;
   description: string;
@@ -12,6 +36,7 @@ export interface RepoValidationResult {
   resolvedBranch: string;
   commitSha: string;
   detectedProjectFiles: string[];
+  inspectionPlan?: RepoInspectionPlan;
   requiredFilesPresent: boolean;
   ownershipVerified: boolean;
   ownershipNote: string;
@@ -23,6 +48,7 @@ export interface RepoValidationResult {
 
 export interface RepoAccessStatus {
   success: boolean;
+  githubId?: string;
   githubVerified: boolean;
   githubUsername: string;
   hasPrivateRepoAccess: boolean;

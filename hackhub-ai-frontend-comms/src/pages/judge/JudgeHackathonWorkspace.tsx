@@ -13,6 +13,7 @@ import { useMentorWorkspace } from "@/hooks/useMentorship";
 import { useHackathonTeams } from "@/hooks/useTeams";
 import { useOpenThread } from "@/hooks/useConversations";
 import { useToast } from "@/hooks/useToast";
+import { normalizeRoundTitleForDisplay } from "@/lib/utils";
 
 import { JudgeWorkspaceNavbar } from "@/components/judge-workspace/JudgeWorkspaceNavbar";
 import {
@@ -292,14 +293,17 @@ export function JudgeHackathonWorkspace() {
 
   // Dynamic Rounds Configuration from Database (2, 3, or N rounds)
   const r1Obj = reviewRounds.find((r) => r.roundNumber === 1);
-  const roundNavigationOptions = reviewRounds.map((r) => ({
-    roundNumber: r.roundNumber,
-    badgeText: `R${r.roundNumber}`,
-    title: `Round ${r.roundNumber} — ${r.title}`,
-    shortTitle: `R${r.roundNumber} — ${r.title}`,
-    status: r.status,
-    roundObj: r,
-  }));
+  const roundNavigationOptions = reviewRounds.map((r) => {
+    const displayTitle = normalizeRoundTitleForDisplay(r.title, r.roundNumber, hackathon?.hackathonType) || r.title;
+    return {
+      roundNumber: r.roundNumber,
+      badgeText: `R${r.roundNumber}`,
+      title: `Round ${r.roundNumber} — ${displayTitle}`,
+      shortTitle: `R${r.roundNumber} — ${displayTitle}`,
+      status: r.status,
+      roundObj: { ...r, title: displayTitle },
+    };
+  });
 
   return (
     <div className="min-h-screen flex flex-col bg-[#fbf9f5]">

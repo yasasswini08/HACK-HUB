@@ -149,33 +149,75 @@ async function verifyRound2GithubPayload({ hackathonId, team, studentId, githubL
     throw err;
   }
 
-  // Resolve team verified GitHub usernames & stored private-repo OAuth token (if connected)
+  // Resolve current active verified team members' numeric GitHub IDs & OAuth tokens
   let hydratedTeam = team;
-  if (team && (!team.leader?.githubUsername || !Array.isArray(team.members) || !team.members[0]?.githubUsername)) {
-    hydratedTeam = await Team.findById(team._id).populate("leader members", "githubUsername githubVerified").lean().catch(() => team);
+  if (
+    team &&
+    (
+      !team.leader?.githubId && !team.leader?.githubUserId && !team.leader?.githubUsername ||
+      (Array.isArray(team.members) && team.members.length > 0 && typeof team.members[0] === "string")
+    )
+  ) {
+    hydratedTeam = await Team.findById(team._id)
+      .populate("leader members", "githubId githubUserId githubUsername githubVerified")
+      .lean()
+      .catch(() => team);
   }
   const teamGithubUsernames = [];
-  if (hydratedTeam?.leader?.githubUsername) teamGithubUsernames.push(hydratedTeam.leader.githubUsername);
+  const teamMemberGithubIds = [];
+  const addTeamMemberIdentity = (u) => {
+    if (!u || typeof u !== "object") return;
+    const numericId = String(u.githubId || u.githubUserId || "").trim();
+    if (u.githubVerified !== false && /^\d+$/.test(numericId)) {
+      teamMemberGithubIds.push(numericId);
+    }
+    if (u.githubUsername) teamGithubUsernames.push(u.githubUsername);
+  };
+  addTeamMemberIdentity(hydratedTeam?.leader);
   for (const m of hydratedTeam?.members || []) {
-    const u = m?.user || m;
-    if (u?.githubUsername) teamGithubUsernames.push(u.githubUsername);
+    addTeamMemberIdentity(m?.user || m);
   }
 
-  const authToken = await githubOAuthService.resolveTeamGithubToken({
-    actorUserId: studentId,
-    team: hydratedTeam,
-  });
+  const rawTokens = typeof githubOAuthService.resolveTeamGithubTokens === "function"
+    ? await githubOAuthService.resolveTeamGithubTokens({
+        actorUserId: studentId,
+        team: hydratedTeam,
+      })
+    : [await githubOAuthService.resolveTeamGithubToken({ actorUserId: studentId, team: hydratedTeam })].filter(Boolean);
+
+  const candidateTokens = Array.from(
+    new Set(
+      (rawTokens || [])
+        .map((entry) => (typeof entry === "string" ? entry.trim() : typeof entry?.token === "string" ? entry.token.trim() : ""))
+        .filter(Boolean)
+    )
+  );
+  const authToken = candidateTokens[0] || "";
 
   try {
     const analysis = await githubService.analyzeRepository(parsed.canonicalUrl, {
       authToken,
       branch: branch || parsed.branchFromUrl || "",
       commitSha: commitSha || parsed.commitFromUrl || "",
-      teamGithubUsernames,
+      teamMemberGithubIds: Array.from(new Set(teamMemberGithubIds)),
+      teamGithubUsernames: Array.from(new Set(teamGithubUsernames)),
     });
+
+    if (!analysis?.ownershipVerified) {
+      const ownerErr = new Error(
+        analysis?.ownershipNote ||
+          "Repository ownership verification failed: repository owner's GitHub ID does not match any current verified team member."
+      );
+      ownerErr.statusCode = 403;
+      ownerErr.errorCode = "GITHUB_OWNERSHIP_MISMATCH";
+      throw ownerErr;
+    }
+
     return {
       canonicalUrl: analysis.canonicalUrl,
       owner: analysis.owner,
+      repoOwnerId: analysis.repoOwnerId || "",
+      repoOwnerType: analysis.repoOwnerType || "",
       repo: analysis.repo,
       branch: analysis.resolvedBranch || branch || analysis.defaultBranch || "main",
       commitSha: analysis.commitSha || commitSha || "",
@@ -186,6 +228,7 @@ async function verifyRound2GithubPayload({ hackathonId, team, studentId, githubL
       accessMethod: analysis.accessMethod || "public",
       ownershipVerified: Boolean(analysis.ownershipVerified),
       detectedProjectFiles: analysis.detectedProjectFiles || [],
+      inspectionPlan: analysis.inspectionPlan || null,
     };
   } catch (err) {
     // Reject hard errors (invalid URL, private without OAuth, 404 nonexistent, commit not found)
@@ -1251,6 +1294,8 @@ const createOrUpdateDraft = async (hackathonId, studentId, data = {}) => {
         : prevRound?.envDocs || "",
     // Clear stale verification whenever repo URL, branch, or commit changes in draft!
     repoOwner: repoFieldsChanged ? "" : (prevRound?.repoOwner || ""),
+    repoOwnerId: repoFieldsChanged ? "" : (prevRound?.repoOwnerId || ""),
+    repoOwnerType: repoFieldsChanged ? "" : (prevRound?.repoOwnerType || ""),
     repoName: repoFieldsChanged ? "" : (prevRound?.repoName || ""),
     repoVisibility: repoFieldsChanged ? "" : (prevRound?.repoVisibility || ""),
     repoVerified: repoFieldsChanged ? false : Boolean(prevRound?.repoVerified),
@@ -1259,6 +1304,7 @@ const createOrUpdateDraft = async (hackathonId, studentId, data = {}) => {
     repoAccessMethod: repoFieldsChanged ? "" : (prevRound?.repoAccessMethod || ""),
     ownershipVerified: repoFieldsChanged ? false : Boolean(prevRound?.ownershipVerified),
     detectedProjectFiles: repoFieldsChanged ? [] : (prevRound?.detectedProjectFiles || []),
+    repoInspection: repoFieldsChanged ? null : (prevRound?.repoInspection || null),
     demoLink:
       demoLink !== undefined
         ? norm(demoLink)
@@ -3423,6 +3469,8 @@ const submitProject = async (hackathonId, studentId, data = {}) => {
       branch: resolvedBranchFinal,
       commitSha: resolvedCommitFinal,
       repoOwner: verifiedRepoMeta ? verifiedRepoMeta.owner : (prevEntry?.repoOwner || ""),
+      repoOwnerId: verifiedRepoMeta ? (verifiedRepoMeta.repoOwnerId || "") : (prevEntry?.repoOwnerId || ""),
+      repoOwnerType: verifiedRepoMeta ? (verifiedRepoMeta.repoOwnerType || "") : (prevEntry?.repoOwnerType || ""),
       repoName: verifiedRepoMeta ? verifiedRepoMeta.repo : (prevEntry?.repoName || ""),
       repoVisibility: verifiedRepoMeta ? verifiedRepoMeta.visibility : (prevEntry?.repoVisibility || ""),
       repoVerified: verifiedRepoMeta ? verifiedRepoMeta.verified : Boolean(prevEntry?.repoVerified),
@@ -3431,6 +3479,7 @@ const submitProject = async (hackathonId, studentId, data = {}) => {
       repoAccessMethod: verifiedRepoMeta ? verifiedRepoMeta.accessMethod : (prevEntry?.repoAccessMethod || ""),
       ownershipVerified: verifiedRepoMeta ? verifiedRepoMeta.ownershipVerified : Boolean(prevEntry?.ownershipVerified),
       detectedProjectFiles: verifiedRepoMeta ? verifiedRepoMeta.detectedProjectFiles : (prevEntry?.detectedProjectFiles || []),
+      repoInspection: verifiedRepoMeta ? (verifiedRepoMeta.inspectionPlan || null) : (prevEntry?.repoInspection || null),
       setupInstructions: resolvedSetupInstructions,
       envDocs: resolvedEnvDocs,
       isImmutable: Boolean(
@@ -3506,10 +3555,15 @@ const submitProject = async (hackathonId, studentId, data = {}) => {
       commitSha: resolvedCommitFinal,
       branch: resolvedBranchFinal,
       repoOwner: verifiedRepoMeta ? verifiedRepoMeta.owner : (prevEntry?.repoOwner || ""),
+      repoOwnerId: verifiedRepoMeta ? (verifiedRepoMeta.repoOwnerId || "") : (prevEntry?.repoOwnerId || ""),
+      repoOwnerType: verifiedRepoMeta ? (verifiedRepoMeta.repoOwnerType || "") : (prevEntry?.repoOwnerType || ""),
       repoName: verifiedRepoMeta ? verifiedRepoMeta.repo : (prevEntry?.repoName || ""),
       repoVisibility: verifiedRepoMeta ? verifiedRepoMeta.visibility : (prevEntry?.repoVisibility || ""),
       repoVerified: verifiedRepoMeta ? true : Boolean(prevEntry?.repoVerified),
       repoAccessMethod: verifiedRepoMeta ? (verifiedRepoMeta.accessMethod || "unverified") : (prevEntry?.repoAccessMethod || "unverified"),
+      ownershipVerified: verifiedRepoMeta ? Boolean(verifiedRepoMeta.ownershipVerified) : Boolean(prevEntry?.ownershipVerified),
+      detectedProjectFiles: verifiedRepoMeta ? (verifiedRepoMeta.detectedProjectFiles || []) : (prevEntry?.detectedProjectFiles || []),
+      repoInspection: verifiedRepoMeta ? (verifiedRepoMeta.inspectionPlan || null) : (prevEntry?.repoInspection || null),
       setupInstructions: resolvedSetupInstructions,
       submissionRole: actorPermission.isLeader ? "leader" : "delegated_member",
       submittedBy: studentId,

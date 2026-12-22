@@ -19,6 +19,7 @@ const {
 } = require("../security/processManager");
 const { redactSecretValues } = require("../security/envSanitizer");
 const { resolveIsolationProvider } = require("../security/isolationProvider");
+const { registerPreviewSession, stopPreviewSession } = require("./previewSessionManager");
 
 /**
  * Executes a full code execution job in an isolated disposable sandbox.
@@ -38,6 +39,7 @@ async function executeSandboxJob(jobData, onProgress = null) {
     roundNumber = 2,
     teamId = "",
     hackathonId = "",
+    keepPreviewAliveMs = 0,
     _abortState = null,
     _isolation = null,
     _dockerSpawn = undefined,
@@ -94,6 +96,8 @@ async function executeSandboxJob(jobData, onProgress = null) {
   let status = "COMPLETED";
   let errorCode = "";
   let failureReason = "";
+  let previewLeaseRegistered = false;
+  let cleanupDone = false;
 
   const report = {
     jobId,
@@ -162,6 +166,8 @@ async function executeSandboxJob(jobData, onProgress = null) {
       startupDurationMs: 0,
       healthCheckStatus: "pending",
       reachabilityUrl: "",
+      previewAvailable: false,
+      previewExpiresAt: null,
       apiProbes: [],
       consoleErrors: [],
       exitCode: null,
@@ -369,7 +375,31 @@ async function executeSandboxJob(jobData, onProgress = null) {
       _spawn: _dockerSpawn,
       _execFile: _dockerExecFile,
     };
-    const installRes = await adapter.install(sandboxDir, adapterOpts);
+    let installRes = await adapter.install(sandboxDir, adapterOpts);
+    // Optional opt-in isolated registry install retry ONLY when --network=none blocked dependency fetch
+    // and operator explicitly enabled EXECUTION_ALLOW_INSTALL_NETWORK=true.
+    if (
+      prepared.provider === "docker_container" &&
+      process.env.EXECUTION_ALLOW_INSTALL_NETWORK === "true" &&
+      installRes?.exitCode !== 0 &&
+      /network|--network=none|ENETUNREACH|EAI_AGAIN|ENOTFOUND|Temporary failure/i.test(
+        `${installRes.environmentLimitation || ""} ${installRes.output || ""} ${(installRes.errors || []).join(" ")}`
+      )
+    ) {
+      addLog({
+        stage: "INSTALLING_DEPENDENCIES",
+        message: "Retrying dependency install inside isolated ephemeral install container before returning to --network=none runtime.",
+      });
+      const installEnv = {
+        ...sandboxEnv,
+        __DOCKER_CONFIG__: {
+          ...sandboxEnv.__DOCKER_CONFIG__,
+          containerName: "",
+          installNetwork: true,
+        },
+      };
+      installRes = await adapter.install(sandboxDir, { ...adapterOpts, sandboxEnv: installEnv });
+    }
     report.installResult = {
       status: installRes.environmentLimitation
         ? "environment_limitation"
@@ -464,6 +494,13 @@ async function executeSandboxJob(jobData, onProgress = null) {
     allocatedPort = port;
     report.runtimeResult.port = port;
 
+    const requestedPreviewMs = Math.min(300000, Math.max(0, Number(keepPreviewAliveMs) || 0));
+    const runtimeTimeoutMs =
+      requestedPreviewMs > 0
+        ? Math.max(effectiveTimeoutMs, requestedPreviewMs + 90000)
+        : effectiveTimeoutMs;
+    const runtimeStartOpts = { ...adapterOpts, timeoutMs: runtimeTimeoutMs };
+
     if (buildRes.status === "failed" && adapter.name !== "StaticHtmlAdapter") {
       report.runtimeResult.status = "skipped_build_failed";
       report.runtimeResult.healthCheckStatus = "skipped";
@@ -471,7 +508,7 @@ async function executeSandboxJob(jobData, onProgress = null) {
       addLog({ stage: "STARTING_APPLICATION", level: "warn", message: "Skipping server startup because build failed." });
     } else {
       try {
-        appHandle = await adapter.start(sandboxDir, port, adapterOpts);
+        appHandle = await adapter.start(sandboxDir, port, runtimeStartOpts);
         if (appHandle && !appHandle.noMainHandle) {
           report.runtimeResult.reachabilityUrl = appHandle.reachabilityUrl;
           report.detectedRuntime.entryPoint = appHandle.entryPoint;
@@ -592,6 +629,34 @@ async function executeSandboxJob(jobData, onProgress = null) {
 
     if (timedOut) return finalizeReport("TIMED_OUT", failureReason);
     if (isAborted()) return finalizeReport("CANCELLED", "Job cancelled before completion.");
+
+    if (
+      requestedPreviewMs > 0 &&
+      report.runtimeResult.status === "healthy" &&
+      appHandle &&
+      !appHandle.noMainHandle &&
+      appHandle.port
+    ) {
+      const lease = await registerPreviewSession({
+        jobId,
+        port: appHandle.port,
+        containerName: appHandle.containerName || dockerSession?.containerName || "",
+        provider: prepared.provider,
+        ttlMs: requestedPreviewMs,
+        _spawn: _dockerSpawn,
+        cleanup: cleanupAllResources,
+      });
+      if (lease && lease.active) {
+        previewLeaseRegistered = true;
+        report.runtimeResult.previewAvailable = true;
+        report.runtimeResult.previewExpiresAt = lease.expiresAt;
+        addLog({
+          stage: "CAPTURING_EVIDENCE",
+          message: `Live interactive preview lease active until ${lease.expiresAt} (isolated on 127.0.0.1:${appHandle.port}).`,
+        });
+      }
+    }
+
     updateStage("CAPTURING_EVIDENCE", 98);
     return finalizeReport(status, failureReason);
   } catch (uncaught) {
@@ -604,9 +669,19 @@ async function executeSandboxJob(jobData, onProgress = null) {
     return finalizeReport(status, failureReason);
   } finally {
     if (deadlineTimer) clearTimeout(deadlineTimer);
+    if (previewLeaseRegistered && !timedOut && !isAborted() && report.status !== "FAILED") {
+      // Container & workspace cleanup transferred to previewSessionManager TTL/stop/shutdown lifecycle
+    } else {
+      await stopPreviewSession(jobId).catch(() => {});
+      await cleanupAllResources();
+    }
+  }
+
+  async function cleanupAllResources() {
+    if (cleanupDone) return;
+    cleanupDone = true;
     // Graceful teardown of running student processes (including multi-service child handles)
     if (appHandle) {
-      addLog({ stage: "CLEANUP", message: "Terminating student application process tree..." });
       try {
         if (Array.isArray(appHandle.allHandles)) {
           for (const h of appHandle.allHandles) {

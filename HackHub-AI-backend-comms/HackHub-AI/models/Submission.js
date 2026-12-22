@@ -118,6 +118,14 @@ const submissionSchema = new mongoose.Schema(
           type: String,
           default: "",
         },
+        repoOwnerId: {
+          type: String,
+          default: "",
+        },
+        repoOwnerType: {
+          type: String,
+          default: "",
+        },
         repoName: {
           type: String,
           default: "",
@@ -151,6 +159,10 @@ const submissionSchema = new mongoose.Schema(
         detectedProjectFiles: {
           type: [String],
           default: [],
+        },
+        repoInspection: {
+          type: mongoose.Schema.Types.Mixed,
+          default: null,
         },
         setupInstructions: {
           type: String,

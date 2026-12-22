@@ -12,6 +12,12 @@ const express = require("express");
 const cors = require("cors");
 const { executeSandboxJob } = require("./services/sandboxRunner");
 const { cancelJobProcesses } = require("./security/processManager");
+const {
+  getPreviewSessionStatus,
+  stopPreviewSession,
+  stopAllPreviewSessions,
+  forwardHttpToPreviewSession,
+} = require("./services/previewSessionManager");
 const { validateCallbackUrl, createPinnedLookup } = require("./security/ssrfValidator");
 const { getIsolationCapabilities } = require("./security/isolationRuntime");
 
@@ -339,10 +345,16 @@ const WORKER_TERMINAL_STATUSES = new Set([
 ]);
 
 // Cancel a running execution job (sets abort flag AND kills process trees; never overwrites terminal jobs)
-app.post("/cancel/:jobId", verifyWorkerSecret, (req, res) => {
+app.post("/cancel/:jobId", verifyWorkerSecret, async (req, res) => {
   const { jobId } = req.params;
+  const stoppedPreview = await stopPreviewSession(jobId).catch(() => false);
   const existing = jobCache.get(jobId);
   if (existing && WORKER_TERMINAL_STATUSES.has(existing.status)) {
+    if (stoppedPreview) {
+      if (existing.runtimeResult) existing.runtimeResult.previewAvailable = false;
+      cacheJob(jobId, existing);
+      return res.json({ success: true, message: "Live preview session terminated." });
+    }
     return res.status(409).json({
       success: false,
       error: `Job ${jobId} is already in terminal status '${existing.status}'.`,
@@ -357,6 +369,29 @@ app.post("/cancel/:jobId", verifyWorkerSecret, (req, res) => {
   cacheJob(jobId, data);
 
   res.json({ success: true, message: cancelled ? "Job processes terminated." : "Job cancellation recorded." });
+});
+
+// Live preview session endpoints (strictly authenticated via X-Execution-Secret)
+app.get("/preview/:jobId/status", verifyWorkerSecret, (req, res) => {
+  res.json({ success: true, ...getPreviewSessionStatus(req.params.jobId) });
+});
+
+app.post("/preview/:jobId/stop", verifyWorkerSecret, async (req, res) => {
+  const { jobId } = req.params;
+  const stopped = await stopPreviewSession(jobId);
+  const cached = jobCache.get(jobId);
+  if (cached && cached.runtimeResult) {
+    cached.runtimeResult.previewAvailable = false;
+    cacheJob(jobId, cached);
+  }
+  res.json({ success: true, stopped, active: false });
+});
+
+app.post("/preview/:jobId/request", verifyWorkerSecret, async (req, res) => {
+  const { jobId } = req.params;
+  const { method = "GET", forwardPath = "/", headers = {}, bodyBase64 = "" } = req.body || {};
+  const result = await forwardHttpToPreviewSession(jobId, { method, forwardPath, headers, bodyBase64 });
+  res.json(result);
 });
 
 // Centralized error handler (returns 403 for rejected CORS origins; masks 500s in hardened envs)
@@ -385,6 +420,7 @@ function gracefulShutdown(signal) {
     st.aborted = true;
     cancelJobProcesses(jid);
   }
+  stopAllPreviewSessions().catch(() => {});
   if (hadActive) {
     const t = setTimeout(() => process.exit(0), 1600);
     if (typeof t.unref === "function") t.unref();

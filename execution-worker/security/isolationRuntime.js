@@ -244,6 +244,54 @@ function buildHardenedDockerArgs({
 }
 
 /**
+ * Generates hardened `docker run` arguments strictly for package-manager dependency
+ * download (`--ignore-scripts` / `--only-binary=:all:`), used ONLY when
+ * EXECUTION_ALLOW_INSTALL_NETWORK=true before the `--network=none` runtime container starts.
+ * All rootfs, capability, user, CPU/memory/PIDs, and noexec limits remain enforced.
+ */
+function buildInstallContainerArgs({
+  image,
+  workspaceDir,
+  workdir = "/workspace",
+  cmd = [],
+  containerName = "",
+  detached = false,
+}) {
+  if (!image || !workspaceDir) {
+    throw new Error("Container image and workspaceDir are required.");
+  }
+  const args = ["run"];
+  if (detached) args.push("-d");
+  args.push(
+    "--rm",
+    "--init",
+    "--read-only",
+    "--network=bridge",
+    "--cap-drop=ALL",
+    "--security-opt=no-new-privileges",
+    "--user=10001:10001",
+    "--cpus=1.0",
+    "--memory=1024m",
+    "--memory-swap=1024m",
+    "--pids-limit=128",
+    "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,mode=1777,size=512m",
+    "--tmpfs", "/home/hackhub:rw,noexec,nosuid,nodev,uid=10001,gid=10001,mode=0755,size=128m",
+    "-v", `${workspaceDir}:/workspace:rw`,
+    "-w", workdir,
+    "-e", "HOME=/home/hackhub",
+    "-e", "TMPDIR=/tmp",
+    "-e", "CI=true",
+    "-e", "NPM_CONFIG_IGNORE_SCRIPTS=true",
+    "-e", "NPM_CONFIG_AUDIT=false",
+    "-e", "NPM_CONFIG_FUND=false",
+    "-e", "PIP_NO_INPUT=1"
+  );
+  if (containerName) args.push("--name", containerName);
+  args.push(image, ...cmd);
+  return args;
+}
+
+/**
  * Builds `docker exec` arguments to run a command or app startup inside an already
  * running hardened per-job container (`--network=none`, `--read-only`, `--cap-drop=ALL`).
  * Strips any potentially sensitive variable names so secrets cannot leak into argv.
@@ -273,6 +321,7 @@ function buildDockerExecArgs({
 module.exports = {
   getIsolationCapabilities,
   buildHardenedDockerArgs,
+  buildInstallContainerArgs,
   buildDockerExecArgs,
   getDockerCommand,
   resolveDockerBinDir,

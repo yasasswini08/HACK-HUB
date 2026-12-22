@@ -61,17 +61,27 @@ const validateRepository = async (req, res) => {
           { "members.user": req.user._id },
         ],
         status: { $nin: ["forming", "deleted"] },
-      }).populate("leader members", "githubUsername githubVerified");
+      }).populate("leader members", "githubId githubUserId githubUsername githubVerified");
     }
 
     const teamLogins = [];
-    if (team) {
-      if (team.leader?.githubUsername) teamLogins.push(team.leader.githubUsername);
-      for (const m of team.members || []) {
-        if (m?.githubUsername) teamLogins.push(m.githubUsername);
+    const teamMemberGithubIds = [];
+    const collectVerifiedUser = (u) => {
+      if (!u) return;
+      const numericId = String(u.githubId || u.githubUserId || "").trim();
+      const verified = u.githubVerified !== false && /^\d+$/.test(numericId);
+      if (verified) {
+        teamMemberGithubIds.push(numericId);
       }
-    } else if (req.user?.githubUsername) {
-      teamLogins.push(req.user.githubUsername);
+      if (u.githubUsername) teamLogins.push(u.githubUsername);
+    };
+    if (team) {
+      collectVerifiedUser(team.leader);
+      for (const m of team.members || []) {
+        collectVerifiedUser(m?.user || m);
+      }
+    } else if (req.user) {
+      collectVerifiedUser(req.user);
     }
 
     const rawCandidates = typeof githubOAuthService.resolveTeamGithubTokens === "function"
@@ -98,6 +108,7 @@ const validateRepository = async (req, res) => {
           authToken: tok,
           branch,
           commitSha,
+          teamMemberGithubIds,
           teamGithubUsernames: teamLogins,
           allowServerFallback,
         });

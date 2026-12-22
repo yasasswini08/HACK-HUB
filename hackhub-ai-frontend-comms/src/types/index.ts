@@ -1366,7 +1366,7 @@ export const HACKATHON_TYPE_CONFIGS: Record<
 > = {
   full_stack: {
     label: "Full-stack Development",
-    description: "Complete application development spanning idea submission, core model development, and full-stack integration demo.",
+    description: "Complete application development spanning idea submission, project development, and deployment & technical presentation.",
     rounds: [
       {
         roundNumber: 1,
@@ -1377,14 +1377,14 @@ export const HACKATHON_TYPE_CONFIGS: Record<
       },
       {
         roundNumber: 2,
-        title: "Model Development",
+        title: "Project Development",
         evaluationMethod: "ai",
         submissionLabel: "GitHub repository URL",
         description: "Inspection of codebase, architecture, backend endpoints, APIs, tests, and progress against requirements.",
       },
       {
         roundNumber: 3,
-        title: "Full-stack Integration & Final Demo",
+        title: "Deployment & Technical Presentation",
         evaluationMethod: "ai",
         submissionLabel: "Live demo URL / video walkthrough",
         description: "End-to-end integration, frontend-backend connectivity, persistence, error handling, and demonstration polish.",
@@ -1512,13 +1512,16 @@ export interface TestResult {
 }
 
 export interface RuntimeResult {
-  status: "healthy" | "started" | "failed" | "timeout" | "skipped" | "not_applicable" | "pending";
+  status: "healthy" | "degraded" | "started" | "failed" | "timeout" | "skipped" | "skipped_build_failed" | "sandbox_restricted" | "unverified_sandbox" | "unsupported" | "not_applicable" | "pending";
   port?: number | null;
   startupDurationMs?: number;
-  healthCheckStatus: "passed" | "failed" | "skipped" | "pending";
+  healthCheckStatus: "passed" | "partial" | "failed" | "skipped" | "sandbox_blocked" | "unverified_sandbox" | "not_applicable" | "pending";
   reachabilityUrl?: string;
+  previewAvailable?: boolean;
+  previewExpiresAt?: string | null;
   exitCode?: number | null;
   errors?: string[];
+  consoleErrors?: string[];
 }
 
 export interface ExecutionScreenshot {
@@ -1584,7 +1587,24 @@ export interface ExecutionJob {
   judge: string | User;
   sourceType: "github" | "zip" | "artifact";
   sourceUrl: string;
+  sourceBranch?: string;
+  targetCommitSha?: string;
   sourceRevision?: string;
+  errorCode?: string;
+  installResult?: {
+    status?: string;
+    command?: string;
+    packageManager?: string;
+    outputSummary?: string;
+    environmentLimitation?: string;
+    errors?: string[];
+  } | null;
+  previewSession?: {
+    active?: boolean;
+    expiresAt?: string | null;
+    issuedAt?: string | null;
+    stoppedAt?: string | null;
+  } | null;
   status: ExecutionStatus;
   progressStage: string;
   progressPercent: number;

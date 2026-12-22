@@ -39,6 +39,7 @@ const {
   getTemplateForType,
   resolveRoundsForHackathon,
   getEffectiveRoundEvaluator,
+  normalizeRoundDisplayTitle,
 } = require("../config/hackathonTemplates");
 const { runInTransaction } = require("../utils/transactionHelper");
 
@@ -1077,6 +1078,10 @@ const getReviewRounds = async (hackathonId, userId) => {
   let prevRound = null;
   for (const r of rounds) {
     await reconcileRoundWindowState(r, hackathon, now, prevRound);
+    const normalizedTitle = normalizeRoundDisplayTitle(r.title, r.roundNumber, hackathon.hackathonType);
+    if (normalizedTitle && normalizedTitle !== r.title) {
+      r.title = normalizedTitle;
+    }
     prevRound = r;
   }
 
@@ -1114,6 +1119,10 @@ const getCurrentReviewRound = async (hackathonId, userId) => {
 
   if (activeRound) {
     await reconcileRoundWindowState(activeRound, hackathon, new Date());
+    const normalizedTitle = normalizeRoundDisplayTitle(activeRound.title, activeRound.roundNumber, hackathon.hackathonType);
+    if (normalizedTitle && normalizedTitle !== activeRound.title) {
+      activeRound.title = normalizedTitle;
+    }
   }
 
   return activeRound;

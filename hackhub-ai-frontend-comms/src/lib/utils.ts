@@ -423,3 +423,27 @@ export function formatDateTimeWithTz(
     }
   }
 }
+
+/**
+ * Normalizes legacy Full-stack round titles to "Project Development" (R2) and
+ * "Deployment & Technical Presentation" (R3) while keeping AI/ML ("model")
+ * hackathons untouched.
+ */
+export function normalizeRoundTitleForDisplay(
+  title?: string | null,
+  roundNumber?: number | null,
+  hackathonType?: string | null
+): string {
+  const raw = String(title || "").trim();
+  const hType = String(hackathonType || "full_stack").toLowerCase();
+  if (hType === "model") return raw;
+  const num = Number(roundNumber || 0);
+  if (num === 2 && raw === "Model Development") return "Project Development";
+  if (num === 3 && raw === "Full-stack Integration & Final Demo") return "Deployment & Technical Presentation";
+  if (!raw) {
+    if (num === 1) return "Idea Submission";
+    if (num === 2) return hType === "frontend" ? "Prototype Evaluation" : "Project Development";
+    if (num === 3) return "Deployment & Technical Presentation";
+  }
+  return raw;
+}

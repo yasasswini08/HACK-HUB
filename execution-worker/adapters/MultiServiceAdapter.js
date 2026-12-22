@@ -38,22 +38,51 @@ class MultiServiceAdapter extends BaseAdapter {
 
       // Only trigger if root doesn't already declare a single cohesive app manifest
       const rootHasPkg = entries.some((e) => e.isFile() && (e.name === "package.json" || e.name === "requirements.txt" || e.name === "main.py"));
-      const backendCandidate = ["backend", "server", "api"].find((n) => dirNames.has(n));
-      const frontendCandidate = ["frontend", "client", "web", "ui"].find((n) => dirNames.has(n));
+      const backendNames = new Set(["backend", "server", "api"]);
+      const frontendNames = new Set(["frontend", "client", "web", "ui"]);
 
-      if (!backendCandidate && !frontendCandidate) return false;
-      if (rootHasPkg && !backendCandidate) return false;
+      const candidateDirs = [];
+      for (const e of entries) {
+        if (!e.isDirectory()) continue;
+        const lower = e.name.toLowerCase();
+        if (backendNames.has(lower)) {
+          candidateDirs.push({ role: "backend", name: e.name, dir: path.join(projectDir, e.name) });
+        } else if (frontendNames.has(lower)) {
+          candidateDirs.push({ role: "frontend", name: e.name, dir: path.join(projectDir, e.name) });
+        } else if ((lower === "apps" || lower === "services" || lower === "packages") && !rootHasPkg) {
+          const nested = await fs.readdir(path.join(projectDir, e.name), { withFileTypes: true }).catch(() => []);
+          for (const ne of nested) {
+            if (!ne.isDirectory()) continue;
+            const nLower = ne.name.toLowerCase();
+            if (backendNames.has(nLower) || frontendNames.has(nLower)) {
+              candidateDirs.push({
+                role: backendNames.has(nLower) ? "backend" : "frontend",
+                name: `${e.name}/${ne.name}`,
+                dir: path.join(projectDir, e.name, ne.name),
+              });
+            }
+          }
+        }
+      }
+
+      if (candidateDirs.length === 0) return false;
+      const hasBackend = candidateDirs.some((c) => c.role === "backend");
+      if (rootHasPkg && !hasBackend) return false;
+
+      // Order backend before frontend cleanly
+      const orderedCandidates = [
+        ...candidateDirs.filter((c) => c.role === "backend"),
+        ...candidateDirs.filter((c) => c.role === "frontend"),
+      ];
 
       const discovered = [];
-      for (const name of [backendCandidate, frontendCandidate].filter(Boolean)) {
-        const origEntry = entries.find((e) => e.isDirectory() && e.name.toLowerCase() === name);
-        const subDir = path.join(projectDir, origEntry.name);
-        const AdapterClassOrInst = await this._matchDir(subDir);
+      for (const cand of orderedCandidates) {
+        const AdapterClassOrInst = await this._matchDir(cand.dir);
         if (AdapterClassOrInst) {
           discovered.push({
-            role: name === backendCandidate ? "backend" : "frontend",
-            name: origEntry.name,
-            dir: subDir,
+            role: cand.role,
+            name: cand.name,
+            dir: cand.dir,
             adapter: AdapterClassOrInst,
           });
         }

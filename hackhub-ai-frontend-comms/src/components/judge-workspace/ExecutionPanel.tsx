@@ -36,6 +36,9 @@ import {
   Check,
   ArrowRight,
   Info,
+  Globe,
+  RefreshCw,
+  Lock,
 } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { Badge } from "@/components/ui/Badge";
@@ -43,6 +46,7 @@ import { Card } from "@/components/ui/Card";
 import { Spinner } from "@/components/ui/Spinner";
 import { Dialog } from "@/components/ui/Dialog";
 import { useToast } from "@/hooks/useToast";
+import { resolveFullPreviewUrl } from "@/api/executions";
 import {
   useSubmissionExecutions,
   useExecutionStatus,
@@ -50,6 +54,8 @@ import {
   useStartExecution,
   useCancelExecution,
   useRetryExecution,
+  useStartPreviewSession,
+  useStopPreviewSession,
 } from "@/hooks/useExecutions";
 import type {
   ExecutionJob,
@@ -109,8 +115,26 @@ export function ExecutionPanel({
   const [autoScroll, setAutoScroll] = useState(true);
   const [previewScreenshotUrl, setPreviewScreenshotUrl] = useState<string | null>(null);
   const [copiedLogs, setCopiedLogs] = useState(false);
+  const [livePreviewUrl, setLivePreviewUrl] = useState<string>("");
+  const [livePreviewExpiresAt, setLivePreviewExpiresAt] = useState<string | null>(null);
+  const [livePreviewReason, setLivePreviewReason] = useState<string>("");
+  const [previewIframeKey, setPreviewIframeKey] = useState<number>(0);
 
   const submissionId = submission?._id;
+  const roundSub = useMemo(() => {
+    const entries = Array.isArray(submission?.roundSubmissions) ? submission.roundSubmissions : [];
+    return entries.find((r: any) => Number(r.roundNumber) === Number(roundNumber)) || null;
+  }, [submission?.roundSubmissions, roundNumber]);
+
+  const resolvedTitle =
+    roundSub?.title || submission?.title || team?.teamName || "Project Submission";
+  const resolvedGithubLink =
+    roundSub?.githubLink ||
+    (roundNumber === 1 || !submission?.roundSubmissions?.length ? submission?.githubLink : "") ||
+    "";
+  const resolvedVisibility = roundSub?.repoVisibility || "";
+  const resolvedBranch = roundSub?.branch || "";
+  const resolvedRevision = roundSub?.commitSha || "";
 
   // Query execution history for this submission
   const {
@@ -130,6 +154,9 @@ export function ExecutionPanel({
   const currentExecution: ExecutionJob | null = statusData?.execution || latestExecution;
 
   const isExecuting = currentExecution?.status && ACTIVE_STATUSES.includes(currentExecution.status);
+  const isTerminal = Boolean(currentExecution?.status && !ACTIVE_STATUSES.includes(currentExecution.status));
+  const resolvedRepoUrl = resolvedGithubLink || currentExecution?.sourceUrl || "";
+  const resolvedSha = currentExecution?.sourceRevision || currentExecution?.targetCommitSha || resolvedRevision || "";
 
   // Real-time logs query for active job
   const { data: logsData } = useExecutionLogs(activeJobId, 0, !!isExecuting);
@@ -138,6 +165,50 @@ export function ExecutionPanel({
   const startExecutionMut = useStartExecution();
   const cancelExecutionMut = useCancelExecution();
   const retryExecutionMut = useRetryExecution();
+  const startPreviewMut = useStartPreviewSession();
+  const stopPreviewMut = useStopPreviewSession();
+
+  useEffect(() => {
+    setLivePreviewUrl("");
+    setLivePreviewExpiresAt(null);
+    setLivePreviewReason("");
+  }, [activeJobId]);
+
+  const handleLaunchPreview = async () => {
+    if (!activeJobId) return;
+    try {
+      const res = await startPreviewMut.mutateAsync(activeJobId);
+      if (res.active && res.previewUrl) {
+        setLivePreviewUrl(resolveFullPreviewUrl(res.previewUrl));
+        setLivePreviewExpiresAt(res.expiresAt || null);
+        setLivePreviewReason("");
+        setPreviewIframeKey((k) => k + 1);
+      } else {
+        setLivePreviewUrl("");
+        setLivePreviewExpiresAt(null);
+        setLivePreviewReason(res.reason || "Live preview session is not active.");
+        toast(res.reason || "Live preview is no longer active.", "info");
+      }
+    } catch (err: any) {
+      const msg = err?.response?.data?.message || err?.message || "Failed to launch live preview.";
+      setLivePreviewReason(msg);
+      toast(msg, "error");
+    }
+  };
+
+  const handleStopPreview = async () => {
+    if (!activeJobId) return;
+    try {
+      await stopPreviewMut.mutateAsync(activeJobId);
+      setLivePreviewUrl("");
+      setLivePreviewExpiresAt(null);
+      setLivePreviewReason("Live preview session stopped cleanly.");
+      toast("Live preview container stopped.", "info");
+      refetchHistory();
+    } catch (err: any) {
+      toast(err?.response?.data?.message || err?.message || "Failed to stop preview.", "error");
+    }
+  };
 
   // Auto-scroll terminal when new logs arrive
   useEffect(() => {
@@ -229,8 +300,14 @@ export function ExecutionPanel({
     const currentStatus = currentExecution.status;
 
     if (currentStatus === "COMPLETED") return "completed";
-    if (currentStatus === "FAILED" || currentStatus === "CANCELLED" || currentStatus === "TIMED_OUT") {
+    if (["FAILED", "CANCELLED", "TIMED_OUT", "UNSUPPORTED"].includes(currentStatus)) {
       if (currentExecution.progressStage === stageKey) return "failed";
+      const currentIndex = LIFECYCLE_STAGES.findIndex((s) => s.key === currentExecution.progressStage);
+      const thisIndex = LIFECYCLE_STAGES.findIndex((s) => s.key === stageKey);
+      if (currentIndex >= 0) {
+        return thisIndex < currentIndex ? "completed" : "pending";
+      }
+      return thisIndex === 0 ? "failed" : "pending";
     }
 
     const currentIndex = LIFECYCLE_STAGES.findIndex((s) => s.key === currentExecution.progressStage);
@@ -252,16 +329,16 @@ export function ExecutionPanel({
                 Round {roundNumber} Execution
               </span>
               <h2 className="text-xl font-bold text-[var(--hackhub-ink)] font-[var(--font-display)]">
-                {submission?.title || team?.teamName || "Project Submission"}
+                {resolvedTitle}
               </h2>
               {currentExecution && (
                 <Badge
                   tone={
                     currentExecution.status === "COMPLETED"
                       ? "success"
-                      : currentExecution.status === "FAILED"
+                      : currentExecution.status === "FAILED" || currentExecution.status === "TIMED_OUT"
                       ? "danger"
-                      : isExecuting
+                      : currentExecution.status === "UNSUPPORTED" || currentExecution.status === "PARTIAL_SUCCESS" || isExecuting
                       ? "warning"
                       : "muted"
                   }
@@ -275,25 +352,36 @@ export function ExecutionPanel({
             <div className="flex items-center gap-3 text-xs text-[var(--hackhub-ink)]/70 flex-wrap">
               <span>Team #{team?.teamNumber || "N/A"}: <strong>{team?.teamName}</strong></span>
               <span>•</span>
-              {submission?.githubLink ? (
+              {resolvedRepoUrl ? (
                 <a
-                  href={submission.githubLink}
+                  href={resolvedRepoUrl}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="inline-flex items-center gap-1 text-blue-600 hover:underline font-semibold"
                 >
                   <FileCode className="h-3.5 w-3.5" />
-                  Source: {submission.githubLink.replace("https://github.com/", "")}
+                  Source: {resolvedRepoUrl.replace(/^https?:\/\/(www\.)?github\.com\//i, "")}
                   <ExternalLink className="h-3 w-3" />
                 </a>
               ) : (
-                <span className="text-amber-700">No public repository URL linked</span>
+                <span className="text-amber-700">No repository URL linked for Round {roundNumber}</span>
               )}
-              {currentExecution?.sourceRevision && (
+              {resolvedVisibility && (
+                <span className="inline-flex items-center gap-1 font-mono bg-slate-100 px-2 py-0.5 rounded text-[11px] border border-slate-200 capitalize">
+                  {resolvedVisibility === "private" && <Lock className="h-2.5 w-2.5 text-amber-700" />}
+                  {resolvedVisibility}
+                </span>
+              )}
+              {(resolvedBranch || currentExecution?.sourceBranch) && (
+                <span className="font-mono bg-slate-100 px-2 py-0.5 rounded text-[11px] border border-slate-200">
+                  {resolvedBranch || currentExecution?.sourceBranch}
+                </span>
+              )}
+              {resolvedSha && (
                 <>
                   <span>•</span>
                   <span className="font-mono bg-slate-100 px-2 py-0.5 rounded text-[11px] border border-slate-200">
-                    SHA: {currentExecution.sourceRevision.slice(0, 7)}
+                    SHA: {resolvedSha.slice(0, 7)}
                   </span>
                 </>
               )}
@@ -410,6 +498,46 @@ export function ExecutionPanel({
         </div>
       </div>
 
+      {/* ── Diagnostic Failure / Unsupported Environment Banner ── */}
+      {currentExecution &&
+        ["UNSUPPORTED", "FAILED", "TIMED_OUT", "CANCELLED", "PARTIAL_SUCCESS"].includes(currentExecution.status) && (
+          <div
+            className={`border-3 rounded-[20px] p-4 shadow-[0_3px_0_var(--hackhub-ink)] text-xs space-y-1.5 ${
+              currentExecution.status === "PARTIAL_SUCCESS"
+                ? "bg-amber-50 border-[var(--hackhub-ink)] text-amber-950"
+                : "bg-rose-50 border-[var(--hackhub-ink)] text-rose-950"
+            }`}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 font-extrabold text-sm">
+                <AlertTriangle className="h-4 w-4 shrink-0" />
+                <span>
+                  {currentExecution.errorCode === "ENVIRONMENT_UNAVAILABLE" || currentExecution.status === "UNSUPPORTED"
+                    ? "Isolated Sandbox Runtime Unavailable / Unsupported Stack"
+                    : currentExecution.status === "PARTIAL_SUCCESS"
+                    ? "Execution Completed with Partial Warnings"
+                    : `Execution ${currentExecution.status.replace(/_/g, " ")}`}
+                </span>
+              </div>
+              {currentExecution.errorCode && (
+                <span className="font-mono text-[10px] font-bold px-2 py-0.5 rounded bg-white border border-current/25">
+                  {currentExecution.errorCode}
+                </span>
+              )}
+            </div>
+            {currentExecution.failureReason && (
+              <p className="leading-relaxed font-medium">{currentExecution.failureReason}</p>
+            )}
+            {Array.isArray(currentExecution.evidence?.limitations) && currentExecution.evidence.limitations.length > 0 && (
+              <ul className="list-disc pl-4 text-[11px] opacity-90 space-y-0.5">
+                {currentExecution.evidence.limitations.map((lim, i) => (
+                  <li key={i}>{lim}</li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
+
       {/* ── Verified Execution Evidence Grid ── */}
       {currentExecution && (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -418,10 +546,12 @@ export function ExecutionPanel({
             <span className="text-xs font-bold text-[var(--hackhub-ink)]/60 uppercase">Runtime & Ecosystem</span>
             <div className="mt-2 space-y-1">
               <div className="font-bold text-sm text-[var(--hackhub-ink)]">
-                {currentExecution.detectedRuntime?.runtimeAdapter || "Auto-detecting..."}
+                {currentExecution.detectedRuntime?.runtimeAdapter ||
+                  (isTerminal ? "Runtime not detected" : "Auto-detecting...")}
               </div>
               <div className="text-xs text-[var(--hackhub-ink)]/70">
-                {currentExecution.detectedRuntime?.language || "Language"} • {currentExecution.detectedRuntime?.framework || "Framework"}
+                {currentExecution.detectedRuntime?.language || (isTerminal ? "—" : "Language")} •{" "}
+                {currentExecution.detectedRuntime?.framework || (isTerminal ? "Stopped" : "Framework")}
               </div>
               {currentExecution.detectedRuntime?.entryPoint && (
                 <div className="text-[11px] font-mono text-slate-600 truncate">
@@ -444,7 +574,10 @@ export function ExecutionPanel({
                     : "bg-slate-100 text-slate-700"
                 }`}
               >
-                {currentExecution.buildResult?.status?.toUpperCase() || "PENDING"}
+                {(
+                  currentExecution.buildResult?.status ||
+                  (isTerminal ? "NOT_RUN" : "PENDING")
+                ).toUpperCase()}
               </span>
               {currentExecution.buildResult?.durationMs ? (
                 <span className="text-xs font-mono text-slate-500">
@@ -453,7 +586,9 @@ export function ExecutionPanel({
               ) : null}
             </div>
             <p className="mt-2 text-xs text-[var(--hackhub-ink)]/70 line-clamp-2">
-              {currentExecution.buildResult?.outputSummary || "Build step not completed."}
+              {currentExecution.buildResult?.outputSummary ||
+                currentExecution.installResult?.environmentLimitation ||
+                (isTerminal ? "Build stage was not executed." : "Build step in progress...")}
             </p>
           </div>
 
@@ -472,7 +607,7 @@ export function ExecutionPanel({
               >
                 {currentExecution.testResult?.status === "no_tests_found"
                   ? "NO TESTS FOUND"
-                  : currentExecution.testResult?.status?.toUpperCase() || "PENDING"}
+                  : (currentExecution.testResult?.status || (isTerminal ? "NOT_RUN" : "PENDING")).toUpperCase()}
               </span>
               {currentExecution.testResult?.totalTests ? (
                 <span className="text-xs font-mono font-bold text-slate-700">
@@ -485,6 +620,8 @@ export function ExecutionPanel({
                 ? "No automated tests declared in project."
                 : currentExecution.testResult?.command
                 ? `Command: ${currentExecution.testResult.command}`
+                : isTerminal
+                ? "Automated tests were not reached."
                 : "Awaiting test discovery."}
             </p>
           </div>
@@ -502,7 +639,7 @@ export function ExecutionPanel({
                     : "bg-slate-100 text-slate-700"
                 }`}
               >
-                {currentExecution.runtimeResult?.status?.toUpperCase() || "PENDING"}
+                {(currentExecution.runtimeResult?.status || (isTerminal ? "NOT_STARTED" : "PENDING")).toUpperCase()}
               </span>
               {currentExecution.runtimeResult?.port && (
                 <span className="text-xs font-mono font-bold text-slate-600">
@@ -512,10 +649,92 @@ export function ExecutionPanel({
             </div>
             <p className="mt-2 text-xs text-[var(--hackhub-ink)]/70">
               {currentExecution.runtimeResult?.healthCheckStatus === "passed"
-                ? "Application booted and passed local HTTP health checks."
-                : currentExecution.runtimeResult?.errors?.[0] || "Awaiting application startup."}
+                ? "Application booted and passed isolated HTTP health checks."
+                : currentExecution.runtimeResult?.errors?.[0] ||
+                  (isTerminal ? "Application did not reach healthy startup." : "Awaiting application startup.")}
             </p>
           </div>
+        </div>
+      )}
+
+      {/* ── Secure Live Application Preview (Isolated Container HTTP Proxy) ── */}
+      {currentExecution && currentExecution.runtimeResult?.healthCheckStatus === "passed" && (
+        <div className="bg-white border-3 border-[var(--hackhub-ink)] rounded-[20px] p-5 shadow-[0_4px_0_var(--hackhub-ink)] space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <h3 className="text-base font-bold text-[var(--hackhub-ink)] font-[var(--font-display)] flex items-center gap-2">
+                <Globe className="h-4 w-4 text-emerald-600" />
+                Isolated Live Application Preview
+              </h3>
+              <p className="text-xs text-slate-600">
+                Proxied securely inside the sandboxed container session with short-lived judge-only access.
+                {livePreviewExpiresAt
+                  ? ` Active until ${new Date(livePreviewExpiresAt).toLocaleTimeString()}.`
+                  : ""}
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {!livePreviewUrl ? (
+                <Button
+                  size="sm"
+                  onClick={handleLaunchPreview}
+                  disabled={startPreviewMut.isPending}
+                  className="font-bold bg-emerald-600 hover:bg-emerald-700 text-white border-2 border-[var(--hackhub-ink)] shadow-[0_2px_0_var(--hackhub-ink)]"
+                >
+                  <Globe className="h-3.5 w-3.5 mr-1.5" />
+                  {startPreviewMut.isPending ? "Connecting..." : "Launch Live Preview"}
+                </Button>
+              ) : (
+                <>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setPreviewIframeKey((k) => k + 1)}
+                    className="font-bold border-2 border-[var(--hackhub-ink)]"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5 mr-1" />
+                    Refresh
+                  </Button>
+                  <a
+                    href={livePreviewUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md text-xs font-bold border-2 border-[var(--hackhub-ink)] bg-slate-50 hover:bg-slate-100 text-[var(--hackhub-ink)]"
+                  >
+                    Open Tab <ExternalLink className="h-3 w-3" />
+                  </a>
+                  <Button
+                    size="sm"
+                    variant="destructive"
+                    onClick={handleStopPreview}
+                    disabled={stopPreviewMut.isPending}
+                    className="font-bold border-2 border-[var(--hackhub-ink)]"
+                  >
+                    <Square className="h-3.5 w-3.5 mr-1 fill-current" />
+                    Stop Preview
+                  </Button>
+                </>
+              )}
+            </div>
+          </div>
+
+          {livePreviewReason && !livePreviewUrl && (
+            <div className="rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2 text-xs text-amber-900">
+              {livePreviewReason}
+            </div>
+          )}
+
+          {livePreviewUrl && (
+            <div className="rounded-xl border-2 border-[var(--hackhub-ink)] overflow-hidden bg-slate-50">
+              <iframe
+                key={previewIframeKey}
+                title={`Live Sandbox Preview — ${resolvedTitle}`}
+                src={livePreviewUrl}
+                sandbox="allow-scripts allow-forms allow-modals"
+                className="w-full h-[460px] bg-white"
+              />
+            </div>
+          )}
         </div>
       )}
 
@@ -716,7 +935,7 @@ export function ExecutionPanel({
       >
         <div className="space-y-4 text-sm text-[var(--hackhub-ink)]">
           <p>
-            You are about to launch an isolated code execution job for <strong>{team?.teamName}</strong> ({submission?.title}).
+            You are about to launch an isolated code execution job for <strong>{team?.teamName}</strong> ({resolvedTitle}).
           </p>
           <div className="p-3.5 bg-blue-50 border-2 border-blue-200 rounded-xl space-y-1 text-xs text-blue-900">
             <div className="font-bold flex items-center gap-1.5">

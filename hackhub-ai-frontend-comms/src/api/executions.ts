@@ -96,6 +96,16 @@ export async function retryExecution(
   return data;
 }
 
+export interface PreviewSessionResponse {
+  success: boolean;
+  active: boolean;
+  jobId?: string;
+  previewUrl?: string;
+  apiPreviewUrl?: string;
+  expiresAt?: string | null;
+  reason?: string;
+}
+
 /**
  * Lists execution history for a submission.
  */
@@ -106,4 +116,32 @@ export async function listSubmissionExecutions(
     `/judge/submissions/${submissionId}/executions`
   );
   return data;
+}
+
+/**
+ * Requests an authenticated, time-limited live preview session URL for a running sandbox job.
+ */
+export async function createExecutionPreviewSession(
+  executionId: string
+): Promise<PreviewSessionResponse> {
+  const { data } = await apiClient.post(`/judge/executions/${executionId}/preview/session`);
+  return data;
+}
+
+/**
+ * Stops an active live preview session and destroys its sandbox container immediately.
+ */
+export async function stopExecutionPreviewSession(
+  executionId: string
+): Promise<{ success: boolean; stopped: boolean; active: boolean }> {
+  const { data } = await apiClient.post(`/judge/executions/${executionId}/preview/stop`);
+  return data;
+}
+
+export function resolveFullPreviewUrl(previewPath?: string | null): string {
+  if (!previewPath) return "";
+  if (/^https?:\/\//i.test(previewPath)) return previewPath;
+  const base = String(apiClient.defaults.baseURL || "").replace(/\/+$/, "");
+  const suffix = previewPath.startsWith("/") ? previewPath : `/${previewPath}`;
+  return `${base}${suffix}`;
 }

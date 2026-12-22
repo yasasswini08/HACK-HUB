@@ -3,6 +3,9 @@ import { useSearchParams, useNavigate } from "react-router-dom";
 import { CheckCircle2, AlertCircle, Loader2 } from "lucide-react";
 import { authApi } from "@/api/auth";
 
+// Guard against React StrictMode double-invoking the one-time OAuth nonce exchange in dev
+const inFlightOAuthExchanges = new Map<string, Promise<any>>();
+
 export function GithubOAuthCallbackPage() {
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
@@ -12,6 +15,7 @@ export function GithubOAuthCallbackPage() {
   useEffect(() => {
     const code = searchParams.get("code");
     const state = searchParams.get("state");
+    const githubOAuth = searchParams.get("githubOAuth");
     const error = searchParams.get("error");
     const errorDescription = searchParams.get("error_description");
     const ticket = searchParams.get("ticket");
@@ -19,15 +23,38 @@ export function GithubOAuthCallbackPage() {
     const id = searchParams.get("id");
     const avatarUrl = searchParams.get("avatarUrl");
 
-    if (error) {
+    if (error || githubOAuth === "error") {
       setStatus("error");
-      setMessage(errorDescription || `GitHub authorization was cancelled or denied (${error}).`);
+      setMessage(errorDescription || searchParams.get("message") || `GitHub authorization failed (${error || "verification_failed"}).`);
       if (window.opener) {
         window.opener.postMessage(
-          { type: "GITHUB_OAUTH_ERROR", message: errorDescription || error },
+          { type: "GITHUB_OAUTH_ERROR", message: errorDescription || error || "verification_failed" },
           window.location.origin
         );
         setTimeout(() => window.close(), 2500);
+      }
+      return;
+    }
+
+    if (githubOAuth === "connected") {
+      setStatus("success");
+      setMessage(
+        username
+          ? `Successfully connected GitHub repository access for @${username}!`
+          : "GitHub private repository access connected successfully!"
+      );
+      if (window.opener) {
+        window.opener.postMessage(
+          {
+            type: "GITHUB_REPO_OAUTH_CONNECTED",
+            username: username || "",
+            hasRepoAccessToken: searchParams.get("hasRepoAccessToken") === "true",
+          },
+          window.location.origin
+        );
+        setTimeout(() => window.close(), 1200);
+      } else {
+        setTimeout(() => navigate("/student/hackathons", { replace: true }), 1500);
       }
       return;
     }
@@ -68,8 +95,14 @@ export function GithubOAuthCallbackPage() {
       return;
     }
 
-    authApi
-      .handleGithubCallback(code, state)
+    const cacheKey = `${code}:${state}`;
+    let exchangePromise = inFlightOAuthExchanges.get(cacheKey);
+    if (!exchangePromise) {
+      exchangePromise = authApi.handleGithubCallback(code, state);
+      inFlightOAuthExchanges.set(cacheKey, exchangePromise);
+    }
+
+    exchangePromise
       .then((res) => {
         setStatus("success");
         setMessage(`Successfully verified @${res.githubUser.username}!`);

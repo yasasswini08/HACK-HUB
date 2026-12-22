@@ -10,6 +10,8 @@ import {
   cancelExecution,
   retryExecution,
   listSubmissionExecutions,
+  createExecutionPreviewSession,
+  stopExecutionPreviewSession,
   type StartExecutionPayload,
 } from "@/api/executions";
 import type { ExecutionStatus } from "@/types";
@@ -108,6 +110,22 @@ export function useRetryExecution() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (executionId: string) => retryExecution(executionId),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["executions"] });
+    },
+  });
+}
+
+export function useStartPreviewSession() {
+  return useMutation({
+    mutationFn: (executionId: string) => createExecutionPreviewSession(executionId),
+  });
+}
+
+export function useStopPreviewSession() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (executionId: string) => stopExecutionPreviewSession(executionId),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["executions"] });
     },

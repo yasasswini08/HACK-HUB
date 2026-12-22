@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   GitBranch,
   Globe,
@@ -54,6 +54,7 @@ interface Round2RepoSubmissionFormProps {
   selectedRound?: ReviewRound | null;
   roundSub: any | null;
   team: any | null;
+  executionSummary?: any | null;
   form: Round2FormState;
   onChangeForm: (patch: Partial<Round2FormState>) => void;
   isLeader: boolean;
@@ -73,6 +74,7 @@ export function Round2RepoSubmissionForm({
   selectedRound,
   roundSub,
   team,
+  executionSummary,
   form,
   onChangeForm,
   isLeader,
@@ -95,6 +97,7 @@ export function Round2RepoSubmissionForm({
   const [validating, setValidating] = useState(false);
   const [validationResult, setValidationResult] = useState<RepoValidationResult | null>(null);
   const [validationError, setValidationError] = useState<string>("");
+  const oauthHandledRef = useRef(false);
 
   const currentQualifiedRound = Number(team?.currentQualifiedRound || 1);
   const teamStatus = String(team?.status || "").toLowerCase();
@@ -120,24 +123,37 @@ export function Round2RepoSubmissionForm({
 
   useEffect(() => {
     loadRepoAccessStatus();
+    if (oauthHandledRef.current) return;
     // Handle return from GitHub OAuth callback (?githubOAuth=connected|error)
     const params = new URLSearchParams(window.location.search);
     const oauthState = params.get("githubOAuth");
     if (oauthState === "connected") {
+      oauthHandledRef.current = true;
       toast(
         params.get("hasRepoAccessToken") === "true"
           ? "GitHub private repository OAuth access connected successfully."
-          : "GitHub account connected.",
+          : "GitHub account verified and connected.",
         "success"
       );
       params.delete("githubOAuth");
+      params.delete("intent");
       params.delete("hasRepoAccessToken");
+      params.delete("username");
       const next = `${window.location.pathname}${params.toString() ? `?${params.toString()}` : ""}${window.location.hash}`;
       window.history.replaceState({}, "", next);
     } else if (oauthState === "error") {
-      toast(params.get("message") || "GitHub OAuth connection failed.", "error");
+      oauthHandledRef.current = true;
+      const errMsg =
+        params.get("message") ||
+        params.get("error_description") ||
+        params.get("error") ||
+        "GitHub OAuth connection failed.";
+      setValidationError(errMsg);
+      toast(errMsg, "error");
       params.delete("githubOAuth");
       params.delete("message");
+      params.delete("error");
+      params.delete("error_description");
       const next = `${window.location.pathname}${params.toString() ? `?${params.toString()}` : ""}${window.location.hash}`;
       window.history.replaceState({}, "", next);
     }
@@ -349,6 +365,56 @@ export function Round2RepoSubmissionForm({
               ))}
             </div>
           )}
+
+            {roundSub?.repoInspection && (
+            <div className="rounded-lg border border-amber-200 bg-white/80 p-2.5 text-[11px] space-y-1">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-bold text-slate-700">
+                  Execution Readiness Plan ({roundSub.repoInspection.framework || roundSub.repoInspection.language || "Detected Stack"})
+                </span>
+                {roundSub.repoInspection.confidence && (
+                  <Badge tone="muted" className="text-[10px] uppercase">
+                    {roundSub.repoInspection.confidence} confidence
+                  </Badge>
+                )}
+              </div>
+              {roundSub.repoInspection.commands?.startCommand && (
+                <p className="font-mono text-[10px] text-slate-600 truncate">
+                  Start: {roundSub.repoInspection.commands.startCommand} · Health: {(roundSub.repoInspection.healthPaths || ["/"]).join(", ")}
+                </p>
+              )}
+            </div>
+          )}
+
+          {executionSummary && Number(executionSummary.roundNumber) === Number(roundNumber) && (
+            <div className="rounded-lg border border-slate-200 bg-white p-2.5 text-[11px] space-y-1">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-bold text-slate-800">
+                  Latest Judge Sandbox Check · {executionSummary.framework || executionSummary.language || "Automated Verification"}
+                </span>
+                <Badge
+                  tone={
+                    executionSummary.status === "COMPLETED"
+                      ? "success"
+                      : ["PARTIAL_SUCCESS", "QUEUED", "PREPARING", "BUILDING", "RUNNING_TESTS", "STARTING_APPLICATION"].includes(executionSummary.status)
+                        ? "warning"
+                        : "danger"
+                  }
+                  className="text-[10px] uppercase"
+                >
+                  {executionSummary.status}
+                </Badge>
+              </div>
+              <div className="flex flex-wrap gap-3 text-[10px] text-slate-600">
+                {executionSummary.buildStatus && <span>Build: <strong>{executionSummary.buildStatus}</strong></span>}
+                {executionSummary.testStatus && <span>Tests: <strong>{executionSummary.testStatus}</strong></span>}
+                {executionSummary.runtimeStatus && <span>Runtime: <strong>{executionSummary.runtimeStatus}</strong></span>}
+              </div>
+              {executionSummary.failureReason && (
+                <p className="text-[10px] text-rose-700">{executionSummary.failureReason}</p>
+              )}
+            </div>
+          )}
         </div>
       )}
 
@@ -364,14 +430,23 @@ export function Round2RepoSubmissionForm({
               <p className="text-[11px] text-slate-500">Checking GitHub authorization status...</p>
             ) : repoAccess?.hasPrivateRepoAccess ? (
               <p className="text-[11px] text-emerald-700 font-medium">
-                Connected as <strong>@{repoAccess.githubUsername}</strong> with encrypted OAuth{" "}
+                Connected as <strong>@{repoAccess.githubUsername}</strong>
+                {repoAccess.githubId ? ` (ID #${repoAccess.githubId})` : ""} with encrypted OAuth{" "}
                 <code className="bg-emerald-100 px-1 rounded">repo</code> scope. Used only to clone
                 &amp; inspect your submission inside the isolated runner.
               </p>
+            ) : repoAccess?.githubVerified && repoAccess?.githubUsername ? (
+              <p className="text-[11px] text-sky-800 font-medium">
+                Linked GitHub identity: <strong>@{repoAccess.githubUsername}</strong>
+                {repoAccess.githubId ? ` (ID #${repoAccess.githubId})` : ""} — ready to verify{" "}
+                <strong>public</strong> repositories. Connect GitHub OAuth only if submitting a{" "}
+                <strong>private</strong> repository.
+              </p>
             ) : (
               <p className="text-[11px] text-slate-600">
-                Public repos require no login. For private repositories, authorize via GitHub OAuth
-                — never paste Personal Access Tokens into form fields.
+                Public repos owned by a verified team member require no extra OAuth token. Link your
+                GitHub account (and grant <code className="bg-slate-200 px-1 rounded">repo</code>{" "}
+                scope for private repos) — never paste Personal Access Tokens.
               </p>
             )}
           </div>
@@ -576,6 +651,46 @@ export function Round2RepoSubmissionForm({
                     {f}
                   </span>
                 ))}
+              </div>
+            )}
+
+            {validationResult.inspectionPlan && (
+              <div className="rounded-lg border border-emerald-200 bg-white/90 p-3 text-[11px] space-y-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-extrabold text-emerald-950">
+                    Execution Plan: {validationResult.inspectionPlan.framework} ({validationResult.inspectionPlan.packageManager})
+                  </span>
+                  <Badge tone="muted" className="text-[10px] uppercase">
+                    {validationResult.inspectionPlan.confidence} confidence
+                  </Badge>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1 text-[10px] font-mono text-slate-700">
+                  {validationResult.inspectionPlan.commands?.installCommand && (
+                    <div>Install: {validationResult.inspectionPlan.commands.installCommand}</div>
+                  )}
+                  {validationResult.inspectionPlan.commands?.buildCommand && (
+                    <div>Build: {validationResult.inspectionPlan.commands.buildCommand}</div>
+                  )}
+                  {validationResult.inspectionPlan.commands?.testCommand && (
+                    <div>Test: {validationResult.inspectionPlan.commands.testCommand}</div>
+                  )}
+                  {validationResult.inspectionPlan.commands?.startCommand && (
+                    <div>Start: {validationResult.inspectionPlan.commands.startCommand}</div>
+                  )}
+                </div>
+                {validationResult.inspectionPlan.envVarNames?.length > 0 && (
+                  <div className="text-[10px] text-slate-600">
+                    <strong>Env Keys Required (.env.example):</strong>{" "}
+                    <span className="font-mono">
+                      {validationResult.inspectionPlan.envVarNames.join(", ")}
+                    </span>
+                  </div>
+                )}
+                {validationResult.inspectionPlan.warnings?.length > 0 && (
+                  <div className="rounded border border-amber-200 bg-amber-50 px-2 py-1 text-[10px] text-amber-900">
+                    {validationResult.inspectionPlan.warnings.join(" • ")}
+                  </div>
+                )}
               </div>
             )}
 

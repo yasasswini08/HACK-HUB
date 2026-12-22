@@ -47,7 +47,7 @@ import { useAuth } from "@/hooks/useAuth";
 import { submissionsApi } from "@/api/submissions";
 import { useToast } from "@/hooks/useToast";
 import { useReviewRounds } from "@/hooks/useReviewRounds";
-import { cn, formatDateTimeWithTz } from "@/lib/utils";
+import { cn, formatDateTimeWithTz, normalizeRoundTitleForDisplay } from "@/lib/utils";
 import type { StudentWorkspaceData } from "@/api/studentWorkspace";
 import type { PreCheckResult } from "@/api/originality";
 import type { SubmissionVersion, ReviewRound, ExternalReferenceItem } from "@/types";
@@ -832,7 +832,9 @@ export function HackathonBaseSection({ data }: HackathonBaseSectionProps) {
                 </div>
                 <div>
                   <h3 className="font-extrabold text-base text-[var(--hackhub-ink)] font-[var(--font-display)]">
-                    {selectedRoundNumber === 1 ? "Round 1 — Idea Submission" : `Round ${selectedRoundNumber} — Deliverables`}
+                    {selectedRoundNumber === 1
+                      ? "Round 1 — Idea Submission"
+                      : `Round ${selectedRoundNumber} — ${normalizeRoundTitleForDisplay(selectedRound?.title, selectedRoundNumber, hackathon?.hackathonType) || "Project Development"}`}
                   </h3>
                   <p className="text-[11px] text-slate-500">
                     {selectedRoundNumber === 1
@@ -875,6 +877,7 @@ export function HackathonBaseSection({ data }: HackathonBaseSectionProps) {
                 selectedRound={selectedRound}
                 roundSub={selectedRoundSub}
                 team={team}
+                executionSummary={(data as any)?.executionSummary || null}
                 form={{
                   title: form.title,
                   description: form.description,

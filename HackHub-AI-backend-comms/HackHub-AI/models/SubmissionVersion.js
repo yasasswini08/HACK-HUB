@@ -187,6 +187,16 @@ const submissionVersionSchema = new mongoose.Schema(
       trim: true,
       default: "",
     },
+    repoOwnerId: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+    repoOwnerType: {
+      type: String,
+      trim: true,
+      default: "",
+    },
     repoName: {
       type: String,
       trim: true,
@@ -208,6 +218,10 @@ const submissionVersionSchema = new mongoose.Schema(
     detectedProjectFiles: {
       type: [String],
       default: [],
+    },
+    repoInspection: {
+      type: mongoose.Schema.Types.Mixed,
+      default: null,
     },
     submittedBy: {
       type: mongoose.Schema.Types.ObjectId,

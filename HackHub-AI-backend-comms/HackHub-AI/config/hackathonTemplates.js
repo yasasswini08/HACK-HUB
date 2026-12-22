@@ -14,7 +14,7 @@ const HACKATHON_TEMPLATES = {
   full_stack: {
     type: "full_stack",
     label: "Full-stack Development",
-    description: "Complete application development spanning idea submission, core model/backend development, and full-stack integration demo.",
+    description: "Complete application development spanning idea submission, project development, and deployment & technical presentation.",
     rounds: [
       {
         roundNumber: 1,
@@ -78,7 +78,7 @@ const HACKATHON_TEMPLATES = {
       {
         roundNumber: 2,
         reviewOrder: 2,
-        title: "Model Development",
+        title: "Project Development",
         roundType: "code",
         submissionType: "github",
         purpose: "Evaluate actual implementation progress, backend/frontend integration, APIs, data flow, code evidence, technical quality, and completeness.",
@@ -137,7 +137,7 @@ const HACKATHON_TEMPLATES = {
       {
         roundNumber: 3,
         reviewOrder: 3,
-        title: "Full-stack Integration & Final Demo",
+        title: "Deployment & Technical Presentation",
         roundType: "demo",
         submissionType: "demo",
         purpose: "Evaluate end-to-end integration, major app flows, frontend-backend connectivity, persistence, error handling, usability, and demonstrable functionality.",
@@ -518,9 +518,24 @@ function resolveRoundsForHackathon(hackathonType, deliveryMode = "online", round
   });
 }
 
+/**
+ * Normalizes legacy Full-stack round display titles without mutating AI/ML ("model")
+ * hackathons or overwriting custom organizer titles.
+ */
+function normalizeRoundDisplayTitle(title, roundNumber, hackathonType = "full_stack") {
+  const raw = String(title || "").trim();
+  const hType = String(hackathonType || "full_stack").toLowerCase();
+  if (hType === "model") return raw;
+  const num = Number(roundNumber || 0);
+  if (num === 2 && raw === "Model Development") return "Project Development";
+  if (num === 3 && raw === "Full-stack Integration & Final Demo") return "Deployment & Technical Presentation";
+  return raw;
+}
+
 module.exports = {
   HACKATHON_TEMPLATES,
   getTemplateForType,
   getEffectiveRoundEvaluator,
   resolveRoundsForHackathon,
+  normalizeRoundDisplayTitle,
 };

@@ -3,7 +3,7 @@
 // =============================================
 // Validates:
 // 1. Exact canonical rounds per domain:
-//    - full_stack: exactly 3 rounds (Idea Submission, Model Development, Full-stack Integration & Final Demo)
+//    - full_stack: exactly 3 rounds (Idea Submission, Project Development, Deployment & Technical Presentation)
 //    - frontend: exactly 2 rounds (Idea Submission, Prototype Evaluation)
 //    - model: exactly 2 rounds (Idea Submission, Model Development & Validation combined)
 // 2. Delivery mode determines evaluator strategy:
@@ -101,8 +101,8 @@ async function run() {
   const fsTemplate = getTemplateForType("full_stack");
   assert(fsTemplate.rounds.length === 3, "Full-stack development has exactly 3 rounds");
   assert(fsTemplate.rounds[0].title === "Idea Submission", "Full-stack R1 is Idea Submission");
-  assert(fsTemplate.rounds[1].title === "Model Development", "Full-stack R2 is Model Development");
-  assert(fsTemplate.rounds[2].title === "Full-stack Integration & Final Demo", "Full-stack R3 is Full-stack Integration & Final Demo");
+  assert(fsTemplate.rounds[1].title === "Project Development", "Full-stack R2 is Project Development");
+  assert(fsTemplate.rounds[2].title === "Deployment & Technical Presentation", "Full-stack R3 is Deployment & Technical Presentation");
 
   const feTemplate = getTemplateForType("frontend");
   assert(feTemplate.rounds.length === 2, "Frontend development has exactly 2 rounds");
@@ -152,10 +152,10 @@ async function run() {
   assert(fsOnlineRounds[0].title === "Idea Submission", "R1 title is Idea Submission");
   assert(fsOnlineRounds[0].roundMode === "online", "R1 roundMode is 'online'");
   assert(fsOnlineRounds[0].evaluatorType === "ai", "R1 evaluatorType is 'ai'");
-  assert(fsOnlineRounds[1].title === "Model Development", "R2 title is Model Development");
+  assert(fsOnlineRounds[1].title === "Project Development", "R2 title is Project Development");
   assert(fsOnlineRounds[1].roundMode === "online", "R2 roundMode is 'online'");
   assert(fsOnlineRounds[1].evaluatorType === "ai", "R2 evaluatorType is 'ai'");
-  assert(fsOnlineRounds[2].title === "Full-stack Integration & Final Demo", "R3 title is Full-stack Integration & Final Demo");
+  assert(fsOnlineRounds[2].title === "Deployment & Technical Presentation", "R3 title is Deployment & Technical Presentation");
   assert(fsOnlineRounds[2].roundMode === "online", "R3 roundMode is 'online'");
   assert(fsOnlineRounds[2].evaluatorType === "ai", "R3 evaluatorType is 'ai'");
 

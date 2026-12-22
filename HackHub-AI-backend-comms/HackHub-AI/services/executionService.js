@@ -19,12 +19,15 @@ const Hackathon = require("../models/Hackathon");
 const ReviewRound = require("../models/ReviewRound");
 const JudgeAssignment = require("../models/JudgeAssignment");
 const Team = require("../models/Team");
+const User = require("../models/User");
+const jwt = require("jsonwebtoken");
 require("../models/ProblemStatement");
 const githubOAuthService = require("./githubOAuthService");
 const { hasMentorOrCOIConflict } = require("./roundRoleService");
 const pythonAiClient = require("./pythonAiClient");
 const { isHardenedEnv } = require("../config/env");
 const { normalizeServiceUrl } = require("../utils/serviceUrl");
+const { getFrontendUrl, CANONICAL_PRODUCTION_FRONTEND } = require("../utils/frontendUrl");
 
 const TERMINAL_STATUSES = [
   "COMPLETED",
@@ -48,6 +51,26 @@ const ACTIVE_STATUSES = [
   "CAPTURING_EVIDENCE",
   "ANALYZING_RESULTS",
 ];
+
+const WORKER_STATUS_NORMALIZATION = {
+  ENVIRONMENT_UNAVAILABLE: { status: "UNSUPPORTED", errorCode: "ENVIRONMENT_UNAVAILABLE" },
+  SANDBOX_INITIALIZATION_FAILED: { status: "FAILED", errorCode: "SANDBOX_INITIALIZATION_FAILED" },
+  SECURITY_BLOCKED: { status: "FAILED", errorCode: "SECURITY_BLOCKED" },
+};
+
+const activeWorkerSyncs = new Map();
+
+function normalizeWorkerReport(rawReport) {
+  if (!rawReport || typeof rawReport !== "object") return rawReport;
+  const rawStatus = String(rawReport.status || "").trim();
+  const mapped = WORKER_STATUS_NORMALIZATION[rawStatus];
+  if (!mapped) return rawReport;
+  return {
+    ...rawReport,
+    status: mapped.status,
+    errorCode: rawReport.errorCode || mapped.errorCode,
+  };
+}
 
 /**
  * Verifies that the user is an authorized judge or organizer for this hackathon and team.
@@ -226,6 +249,7 @@ async function startExecution(submissionId, requestingUser, options = {}, intern
       "callbackUrl",
       "waitForCompletion",
       "previousJobId",
+      "interactive",
     ].filter((key) => options[key] !== undefined);
     if (forbiddenOverrides.length > 0) {
       const err = new Error(
@@ -368,11 +392,60 @@ async function startExecution(submissionId, requestingUser, options = {}, intern
     throw err;
   }
 
+  // Revalidate verified repository ownership before execution when team/repo ownership provenance is recorded
+  if (sourceUrl && !internalFiles.length) {
+    if (roundSub?.repoVerified === true && roundSub?.ownershipVerified === false) {
+      const err = new Error(
+        "Execution blocked: submitted GitHub repository failed team ownership verification."
+      );
+      err.statusCode = 403;
+      err.errorCode = "REPO_OWNERSHIP_REVOKED";
+      throw err;
+    }
+    const storedOwnerId = String(roundSub?.repoOwnerId || "").trim();
+    if (storedOwnerId && /^\d+$/.test(storedOwnerId) && typeof Team?.findById === "function") {
+      const latestTeam = await Team.findById(teamId)
+        .populate("leader members", "githubId githubUserId githubVerified")
+        .lean()
+        .catch(() => null);
+      if (latestTeam) {
+        const currentVerifiedIds = new Set();
+        const collectId = (u) => {
+          if (!u || typeof u !== "object") return;
+          const nid = String(u.githubId || u.githubUserId || "").trim();
+          if (u.githubVerified !== false && /^\d+$/.test(nid)) currentVerifiedIds.add(nid);
+        };
+        collectId(latestTeam.leader);
+        for (const m of latestTeam.members || []) collectId(m?.user || m);
+        if (roundSub?.repoOwnerType === "Organization") {
+          if (currentVerifiedIds.size === 0) {
+            const err = new Error(
+              "Execution blocked: team no longer has a verified GitHub member associated with this repository."
+            );
+            err.statusCode = 403;
+            err.errorCode = "REPO_OWNERSHIP_REVOKED";
+            throw err;
+          }
+        } else if (!currentVerifiedIds.has(storedOwnerId)) {
+          const err = new Error(
+            `Execution blocked: repository owner (GitHub ID #${storedOwnerId}) is no longer an active verified member of this team.`
+          );
+          err.statusCode = 403;
+          err.errorCode = "REPO_OWNERSHIP_REVOKED";
+          throw err;
+        }
+      }
+    }
+  }
+
   const prevAttemptsCount = await ExecutionJob.countDocuments({ submission: submissionId, roundNumber });
   const jobId = `exec_${Date.now()}_${crypto.randomBytes(4).toString("hex")}`;
+  const isInteractiveRun = !isTrustedInternal || Boolean(options.interactive);
   const triggerSource = isTrustedInternal && options.triggerSource
     ? options.triggerSource
-    : (userRole === "organizer" ? "organizer_batch" : "judge");
+    : (isInteractiveRun
+        ? (options.previousJobId && userRole === "organizer" ? "organizer_retry" : "judge")
+        : (userRole === "organizer" ? "organizer_batch" : "judge"));
   const evaluationBatchId = isTrustedInternal && options.evaluationBatchId ? options.evaluationBatchId : null;
 
   let executionJob;
@@ -393,6 +466,7 @@ async function startExecution(submissionId, requestingUser, options = {}, intern
       sourceBranch,
       targetCommitSha,
       sourceRevision: targetCommitSha || "",
+      repoOwnerId: String(roundSub?.repoOwnerId || ""),
       status: "QUEUED",
       progressStage: "QUEUED",
       progressPercent: 5,
@@ -441,6 +515,10 @@ async function startExecution(submissionId, requestingUser, options = {}, intern
     branch: sourceBranch,
     targetCommitSha,
     ephemeralAuthToken,
+    keepPreviewAliveMs:
+      isInteractiveRun || triggerSource === "judge"
+        ? Math.min(300000, Math.max(0, Number(options.keepPreviewAliveMs ?? 180000)))
+        : Math.min(300000, Math.max(0, Number(options.keepPreviewAliveMs || 0))),
   };
 
   if (isTrustedInternal && options.waitForCompletion) {
@@ -492,9 +570,10 @@ async function pollWorkerUntilComplete(workerUrl, workerSecret, jobId, timeoutMs
 
       if (res.ok) {
         const data = await res.json();
-        const remoteStatus = data?.status || data?.report?.status;
+        const normalizedReport = normalizeWorkerReport(data.report || data);
+        const remoteStatus = normalizedReport?.status;
         if (remoteStatus && TERMINAL_STATUSES.includes(remoteStatus)) {
-          const completedJob = await handleJobCompletion(jobId, data.report || data);
+          const completedJob = await handleJobCompletion(jobId, normalizedReport);
           if (completedJob && completedJob.aiAnalysis && completedJob.aiAnalysis.status && completedJob.aiAnalysis.status !== "pending") {
             return;
           }
@@ -582,6 +661,7 @@ async function dispatchJobToWorker(job, metadata = {}, dispatchOpts = {}) {
     targetCommitSha: metadata.targetCommitSha || job.targetCommitSha || "",
     ephemeralAuthToken: metadata.ephemeralAuthToken || "",
     files: metadata.files || [],
+    keepPreviewAliveMs: Number(metadata.keepPreviewAliveMs || 0),
     callbackUrl: backendCallbackUrl,
   };
 
@@ -765,6 +845,13 @@ async function handleJobCompletion(jobId, report) {
   if (report?.buildResult) updateFields.buildResult = report.buildResult;
   if (report?.testResult) updateFields.testResult = report.testResult;
   if (report?.runtimeResult) updateFields.runtimeResult = report.runtimeResult;
+  if (report?.runtimeResult?.previewAvailable) {
+    updateFields.previewSession = {
+      active: true,
+      expiresAt: report.runtimeResult.previewExpiresAt || null,
+      issuedAt: now,
+    };
+  }
   if (report?.evidence) updateFields.evidence = report.evidence;
   if (report?.isolation) updateFields.isolation = report.isolation;
   if (typeof report?.durationMs === "number") updateFields.durationMs = report.durationMs;
@@ -885,6 +972,144 @@ async function handleJobCompletion(jobId, report) {
   return job;
 }
 
+async function reloadPopulatedExecutionJob(jobKey) {
+  try {
+    return await ExecutionJob.findOne({ jobId: jobKey })
+      .populate("team", "_id teamName teamNumber")
+      .populate("judge", "_id name email");
+  } catch (_) {
+    return null;
+  }
+}
+
+/**
+ * Fallback status synchronization when worker completion or progress webhooks fail.
+ * Coalesces concurrent status fetches per jobId and never breaks offline/stale-grace jobs.
+ */
+async function syncExecutionJobFromWorker(job) {
+  if (!job || !ACTIVE_STATUSES.includes(job.status)) return job;
+  const workerUrl = normalizeServiceUrl(process.env.EXECUTION_WORKER_URL || "");
+  if (!workerUrl) return job;
+
+  const jobKey = String(job.jobId || "").trim();
+  if (!jobKey) return job;
+
+  if (activeWorkerSyncs.has(jobKey)) {
+    return await activeWorkerSyncs.get(jobKey);
+  }
+
+  const syncPromise = (async () => {
+    const workerSecret = (process.env.EXECUTION_WORKER_SECRET || "").trim();
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 3000);
+    let res;
+    try {
+      res = await fetch(`${workerUrl}/status/${encodeURIComponent(jobKey)}`, {
+        headers: workerSecret ? { "X-Execution-Secret": workerSecret } : {},
+        signal: ctrl.signal,
+      });
+    } catch (_) {
+      return job;
+    } finally {
+      clearTimeout(timer);
+    }
+
+    if (res.status === 404) {
+      const refTime = job.updatedAt || job.startedAt;
+      const refMs = refTime ? new Date(refTime).getTime() : NaN;
+      const ageMs = Number.isFinite(refMs) ? Date.now() - refMs : 0;
+      const stale404ThresholdMs = job.status === "QUEUED" ? 30000 : 15000;
+      if (ageMs >= stale404ThresholdMs) {
+        const lostMsg =
+          "Execution worker no longer holds active state for this job (worker restarted or cache expired before completion webhook arrived).";
+        const lostUpdate = {
+          $set: {
+            status: "FAILED",
+            progressStage: "FAILED",
+            errorCode: "SANDBOX_INITIALIZATION_FAILED",
+            failureReason: lostMsg,
+            completedAt: new Date(),
+          },
+          $push: {
+            logs: {
+              timestamp: new Date(),
+              stage: "FAILED",
+              level: "error",
+              message: lostMsg,
+            },
+          },
+        };
+        if (typeof ExecutionJob.findOneAndUpdate === "function") {
+          await ExecutionJob.findOneAndUpdate(
+            { jobId: jobKey, status: { $in: ACTIVE_STATUSES } },
+            lostUpdate,
+            { new: true }
+          ).catch(() => null);
+          return (await reloadPopulatedExecutionJob(jobKey)) || job;
+        }
+        Object.assign(job, lostUpdate.$set);
+        if (Array.isArray(job.logs)) job.logs.push(lostUpdate.$push.logs);
+        if (typeof job.save === "function") {
+          await job.save().catch(() => {});
+        }
+      }
+      return job;
+    }
+
+    if (!res.ok) return job;
+
+    const data = await res.json().catch(() => null);
+    const normalizedReport = normalizeWorkerReport(data?.report || data);
+    if (!normalizedReport || typeof normalizedReport !== "object") return job;
+
+    const effectiveStatus = String(normalizedReport.status || "").trim();
+    if (effectiveStatus && TERMINAL_STATUSES.includes(effectiveStatus)) {
+      const completedJob = await handleJobCompletion(jobKey, normalizedReport).catch(() => null);
+      const reloaded = await reloadPopulatedExecutionJob(jobKey);
+      if (reloaded && TERMINAL_STATUSES.includes(reloaded.status)) {
+        return reloaded;
+      }
+      if (completedJob) {
+        if (job.team && (!completedJob.team || typeof completedJob.team !== "object")) {
+          completedJob.team = job.team;
+        }
+        if (job.judge && (!completedJob.judge || typeof completedJob.judge !== "object")) {
+          completedJob.judge = job.judge;
+        }
+        return completedJob;
+      }
+      return job;
+    }
+
+    if (effectiveStatus && ACTIVE_STATUSES.includes(effectiveStatus)) {
+      const nextPct = Number.isFinite(Number(normalizedReport.progressPercent))
+        ? Math.max(0, Math.min(100, Number(normalizedReport.progressPercent)))
+        : undefined;
+      const shouldUpdate =
+        effectiveStatus !== job.status ||
+        (nextPct !== undefined && nextPct > Number(job.progressPercent || 0));
+      if (shouldUpdate) {
+        const $set = { status: effectiveStatus, progressStage: effectiveStatus };
+        if (nextPct !== undefined) $set.progressPercent = nextPct;
+        if (typeof ExecutionJob.updateOne === "function") {
+          await ExecutionJob.updateOne(
+            { jobId: jobKey, status: { $in: ACTIVE_STATUSES } },
+            { $set }
+          ).catch(() => {});
+        }
+        Object.assign(job, $set);
+      }
+    }
+
+    return job;
+  })().finally(() => {
+    activeWorkerSyncs.delete(jobKey);
+  });
+
+  activeWorkerSyncs.set(jobKey, syncPromise);
+  return await syncPromise;
+}
+
 /**
  * Retrieves execution job status by ID.
  */
@@ -905,7 +1130,7 @@ async function getExecutionStatus(jobIdOrId, requestingUser) {
 
   await verifyJudgeExecutionAccess(job.hackathon, job.team._id || job.team, requestingUser._id, requestingUser.role, job.round || null);
 
-  return job;
+  return await syncExecutionJobFromWorker(job);
 }
 
 /**
@@ -981,11 +1206,8 @@ async function cancelExecution(jobIdOrId, requestingUser) {
     throw err;
   }
 
-  // Request worker cancellation (never fall back to localhost in production)
-  const workerUrl = normalizeServiceUrl(
-    process.env.EXECUTION_WORKER_URL || "",
-    isHardenedEnv() ? "" : "http://127.0.0.1:5050"
-  );
+  // Request worker cancellation (never fall back to unconfigured URLs)
+  const workerUrl = normalizeServiceUrl(process.env.EXECUTION_WORKER_URL || "");
   const workerSecret = (process.env.EXECUTION_WORKER_SECRET || "").trim();
 
   if (workerUrl) {
@@ -1059,9 +1281,309 @@ async function listSubmissionExecutions(submissionId, requestingUser) {
 
   const executions = await ExecutionJob.find({ submission: submissionId })
     .sort({ createdAt: -1 })
-    .select("jobId attemptNumber status progressStage progressPercent detectedRuntime buildResult.status testResult.status runtimeResult.status durationMs startedAt completedAt createdAt");
+    .select("jobId attemptNumber status progressStage progressPercent detectedRuntime buildResult.status testResult.status runtimeResult.status runtimeResult.previewAvailable runtimeResult.previewExpiresAt previewSession durationMs startedAt completedAt updatedAt createdAt");
+
+  if (Array.isArray(executions) && executions.some((ex) => ACTIVE_STATUSES.includes(ex?.status))) {
+    return await Promise.all(
+      executions.map((ex) => (ACTIVE_STATUSES.includes(ex?.status) ? syncExecutionJobFromWorker(ex) : ex))
+    );
+  }
 
   return executions;
+}
+
+function derivePreviewHmacKey() {
+  const base = String(process.env.EXECUTION_PREVIEW_SECRET || process.env.JWT_SECRET || "").trim();
+  if (!base) {
+    if (isHardenedEnv()) {
+      const err = new Error("Preview signing secret is not configured.");
+      err.statusCode = 503;
+      throw err;
+    }
+    return crypto.createHmac("sha256", "hackhub_dev_preview_fallback").update("execution_preview_v1").digest();
+  }
+  return crypto.createHmac("sha256", base).update("hackhub:execution_preview_v1").digest();
+}
+
+function signPreviewToken({ jobId, userId, role, expMs }) {
+  const payload = {
+    scope: "execution_preview",
+    jobId: String(jobId),
+    userId: String(userId),
+    role: String(role || "judge"),
+    exp: Number(expMs),
+  };
+  const encoded = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
+  const sig = crypto.createHmac("sha256", derivePreviewHmacKey()).update(encoded).digest("base64url");
+  return `${encoded}.${sig}`;
+}
+
+function verifyPreviewToken(token, expectedJobId) {
+  if (!token || typeof token !== "string") return null;
+  const parts = token.split(".");
+  if (parts.length !== 2) return null;
+  const [encoded, providedSig] = parts;
+  if (!encoded || !providedSig) return null;
+  const expectedSig = crypto.createHmac("sha256", derivePreviewHmacKey()).update(encoded).digest("base64url");
+  const bufA = Buffer.from(providedSig, "utf8");
+  const bufB = Buffer.from(expectedSig, "utf8");
+  if (bufA.length !== bufB.length || !crypto.timingSafeEqual(bufA, bufB)) return null;
+  try {
+    const parsed = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8"));
+    if (parsed?.scope !== "execution_preview") return null;
+    if (expectedJobId && String(parsed.jobId) !== String(expectedJobId)) return null;
+    if (!parsed.exp || Date.now() >= Number(parsed.exp)) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function getAllowedPreviewFrameAncestors() {
+  const ancestors = new Set(["'self'"]);
+  for (const cand of [
+    getFrontendUrl(),
+    CANONICAL_PRODUCTION_FRONTEND,
+    process.env.FRONTEND_URL,
+    process.env.CORS_ORIGIN,
+    ...(process.env.CORS_ORIGINS ? process.env.CORS_ORIGINS.split(",") : []),
+    ...(!isHardenedEnv() ? ["http://localhost:5173", "http://127.0.0.1:5173", "http://localhost:3000"] : []),
+  ]) {
+    const clean = String(cand || "").trim();
+    if (!clean) continue;
+    try {
+      ancestors.add(new URL(clean).origin);
+    } catch (_) {}
+  }
+  return Array.from(ancestors);
+}
+
+async function issuePreviewSession(jobIdOrId, requestingUser) {
+  const job = await getExecutionStatus(jobIdOrId, requestingUser);
+  const workerUrl = normalizeServiceUrl(process.env.EXECUTION_WORKER_URL || "");
+  const workerSecret = (process.env.EXECUTION_WORKER_SECRET || "").trim();
+  if (!workerUrl) {
+    return {
+      active: false,
+      previewUrl: "",
+      reason: "Execution worker URL is not configured; live preview is unavailable.",
+    };
+  }
+
+  let workerStatus = { active: false };
+  try {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 5000);
+    const res = await fetch(`${workerUrl}/preview/${encodeURIComponent(job.jobId)}/status`, {
+      headers: workerSecret ? { "X-Execution-Secret": workerSecret } : {},
+      signal: ctrl.signal,
+    }).finally(() => clearTimeout(timer));
+    if (res.ok) workerStatus = await res.json();
+  } catch (_) {}
+
+  if (!workerStatus?.active) {
+    await ExecutionJob.updateOne(
+      { _id: job._id },
+      { $set: { "previewSession.active": false, "runtimeResult.previewAvailable": false } }
+    ).catch(() => {});
+    return {
+      active: false,
+      previewUrl: "",
+      reason: "Live preview container is no longer running. Click Run Project or Rerun to start a fresh interactive preview.",
+    };
+  }
+
+  const expiresAtMs = workerStatus.expiresAt
+    ? new Date(workerStatus.expiresAt).getTime()
+    : Date.now() + 180000;
+  const pt = signPreviewToken({
+    jobId: job.jobId,
+    userId: requestingUser._id,
+    role: requestingUser.role,
+    expMs: expiresAtMs,
+  });
+
+  await ExecutionJob.updateOne(
+    { _id: job._id },
+    {
+      $set: {
+        previewSession: {
+          active: true,
+          issuedToJudge: requestingUser._id,
+          issuedAt: new Date(),
+          expiresAt: new Date(expiresAtMs),
+        },
+        "runtimeResult.previewAvailable": true,
+        "runtimeResult.previewExpiresAt": new Date(expiresAtMs),
+      },
+    }
+  ).catch(() => {});
+
+  const encodedJob = encodeURIComponent(job.jobId);
+  const encodedPt = encodeURIComponent(pt);
+  return {
+    active: true,
+    jobId: job.jobId,
+    expiresAt: new Date(expiresAtMs).toISOString(),
+    previewUrl: `/judge/executions/${encodedJob}/preview/?pt=${encodedPt}`,
+    apiPreviewUrl: `/api/judge/executions/${encodedJob}/preview/?pt=${encodedPt}`,
+  };
+}
+
+async function stopPreviewSessionForJob(jobIdOrId, requestingUser) {
+  const job = await getExecutionStatus(jobIdOrId, requestingUser);
+  const workerUrl = normalizeServiceUrl(process.env.EXECUTION_WORKER_URL || "");
+  const workerSecret = (process.env.EXECUTION_WORKER_SECRET || "").trim();
+  let stopped = false;
+  if (workerUrl) {
+    try {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 5000);
+      const res = await fetch(`${workerUrl}/preview/${encodeURIComponent(job.jobId)}/stop`, {
+        method: "POST",
+        headers: workerSecret ? { "X-Execution-Secret": workerSecret } : {},
+        signal: ctrl.signal,
+      }).finally(() => clearTimeout(timer));
+      if (res.ok) {
+        const d = await res.json();
+        stopped = Boolean(d?.stopped);
+      }
+    } catch (_) {}
+  }
+
+  await ExecutionJob.updateOne(
+    { _id: job._id },
+    {
+      $set: {
+        "previewSession.active": false,
+        "previewSession.stoppedAt": new Date(),
+        "runtimeResult.previewAvailable": false,
+      },
+    }
+  ).catch(() => {});
+
+  return { success: true, stopped, active: false };
+}
+
+async function proxyPreviewRequest(jobIdOrId, authContext = {}, reqDetails = {}) {
+  const filters = [{ jobId: String(jobIdOrId || "") }];
+  if (jobIdOrId && mongoose.Types.ObjectId.isValid(String(jobIdOrId)) && String(jobIdOrId).length === 24) {
+    filters.push({ _id: jobIdOrId });
+  }
+  const job = await ExecutionJob.findOne({ $or: filters });
+  if (!job) {
+    const err = new Error("Execution job not found.");
+    err.statusCode = 404;
+    throw err;
+  }
+
+  let actorUser = null;
+  const candidatePt = String(authContext.previewToken || authContext.cookieToken || "").trim();
+  const parsedPt = candidatePt ? verifyPreviewToken(candidatePt, job.jobId) : null;
+
+  if (parsedPt && parsedPt.userId) {
+    actorUser = await User.findById(parsedPt.userId).select("_id role accountStatus").lean();
+  } else if (authContext.bearerToken) {
+    try {
+      const decoded = jwt.verify(authContext.bearerToken, String(process.env.JWT_SECRET || "").trim());
+      if (decoded?.id) {
+        actorUser = await User.findById(decoded.id).select("_id role accountStatus").lean();
+      }
+    } catch (_) {}
+  }
+
+  if (!actorUser || actorUser.accountStatus === "suspended" || actorUser.accountStatus === "deleted") {
+    const err = new Error("Unauthorized preview access. Please relaunch preview from Judge Workspace.");
+    err.statusCode = 401;
+    throw err;
+  }
+  if (!["judge", "organizer", "admin"].includes(actorUser.role)) {
+    const err = new Error("Forbidden: preview access is restricted to authorized judges and organizers.");
+    err.statusCode = 403;
+    throw err;
+  }
+
+  await verifyJudgeExecutionAccess(job.hackathon, job.team, actorUser._id, actorUser.role, job.round || null);
+
+  const workerUrl = normalizeServiceUrl(process.env.EXECUTION_WORKER_URL || "");
+  const workerSecret = (process.env.EXECUTION_WORKER_SECRET || "").trim();
+  if (!workerUrl) {
+    const err = new Error("Execution worker unavailable.");
+    err.statusCode = 503;
+    throw err;
+  }
+
+  const forwardPath = String(reqDetails.forwardPath || "/").startsWith("/")
+    ? String(reqDetails.forwardPath || "/")
+    : `/${String(reqDetails.forwardPath || "")}`;
+
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 14000);
+  let workerResp;
+  try {
+    const res = await fetch(`${workerUrl}/preview/${encodeURIComponent(job.jobId)}/request`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...(workerSecret ? { "X-Execution-Secret": workerSecret } : {}),
+      },
+      body: JSON.stringify({
+        method: reqDetails.method || "GET",
+        forwardPath,
+        headers: reqDetails.headers || {},
+        bodyBase64: reqDetails.bodyBase64 || "",
+      }),
+      signal: ctrl.signal,
+    });
+    workerResp = await res.json();
+  } finally {
+    clearTimeout(timer);
+  }
+
+  if (workerResp?.statusCode === 404 || workerResp?.statusCode === 410) {
+    await ExecutionJob.updateOne(
+      { _id: job._id },
+      { $set: { "previewSession.active": false, "runtimeResult.previewAvailable": false } }
+    ).catch(() => {});
+  }
+
+  const encodedJob = encodeURIComponent(job.jobId);
+  const baseHref = `/api/judge/executions/${encodedJob}/preview/`;
+  const headersOut = { ...(workerResp?.headers || {}) };
+  let bodyBuf = workerResp?.bodyBase64
+    ? Buffer.from(String(workerResp.bodyBase64), "base64")
+    : Buffer.alloc(0);
+
+  const ct = String(headersOut["content-type"] || "").toLowerCase();
+  if (ct.includes("text/html") && bodyBuf.length > 0) {
+    let html = bodyBuf.toString("utf8");
+    const ptSuffix = parsedPt && candidatePt ? `?pt=${encodeURIComponent(candidatePt)}` : "";
+    // Rewrite root-absolute src/href/action references inside HTML cleanly into the authenticated preview proxy path
+    html = html.replace(
+      /\b(href|src|action)=["']\/(?!\/|api\/judge\/executions\/)([^"'?#]+)(\?[^"']*)?(["'])/gi,
+      (_m, attr, rel, qs, qEnd) => {
+        const cleanQs = qs ? (ptSuffix ? `${qs}&pt=${encodeURIComponent(candidatePt)}` : qs) : ptSuffix;
+        return `${attr}="${baseHref}${rel}${cleanQs}${qEnd}`;
+      }
+    );
+    if (!/<base\b/i.test(html)) {
+      if (/<head\b[^>]*>/i.test(html)) {
+        html = html.replace(/<head\b[^>]*>/i, (m) => `${m}\n<base href="${baseHref}">`);
+      } else {
+        html = `<base href="${baseHref}">\n${html}`;
+      }
+    }
+    bodyBuf = Buffer.from(html, "utf8");
+  }
+
+  return {
+    jobId: job.jobId,
+    statusCode: workerResp?.statusCode || 200,
+    headers: headersOut,
+    body: bodyBuf,
+    verifiedPreviewToken: parsedPt ? candidatePt : "",
+    frameAncestors: getAllowedPreviewFrameAncestors(),
+  };
 }
 
 module.exports = {
@@ -1075,4 +1597,9 @@ module.exports = {
   listSubmissionExecutions,
   handleProgressUpdate,
   handleJobCompletion,
+  issuePreviewSession,
+  stopPreviewSessionForJob,
+  proxyPreviewRequest,
+  signPreviewToken,
+  verifyPreviewToken,
 };

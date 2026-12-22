@@ -9,6 +9,7 @@ import { NotificationBell } from "@/components/notifications/NotificationBell";
 import { ProfileDropdown } from "@/components/layout/ProfileDropdown";
 import { Button } from "@/components/ui/Button";
 import { HackathonStatusTimer } from "@/components/common/HackathonStatusTimer";
+import { normalizeRoundTitleForDisplay } from "@/lib/utils";
 import type { Hackathon, ReviewRound } from "@/types";
 
 interface JudgeWorkspaceNavbarProps {
@@ -81,7 +82,7 @@ export function JudgeWorkspaceNavbar({
                 : "Judge Workspace"}
             </span>
             <span className="text-xs text-slate-400 font-medium truncate hidden md:inline">
-              › Round {activeRound?.roundNumber || 1} ({activeRound?.title || "Idea Submission"})
+              › Round {activeRound?.roundNumber || 1} ({normalizeRoundTitleForDisplay(activeRound?.title, activeRound?.roundNumber || 1, hackathon?.hackathonType) || "Idea Submission"})
             </span>
           </div>
         </div>

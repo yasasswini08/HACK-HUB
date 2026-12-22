@@ -21,6 +21,7 @@ const OriginalityReport = require("../models/OriginalityReport");
 const RoundResult = require("../models/RoundResult");
 const AIReport = require("../models/AIReport");
 const ReviewRound = require("../models/ReviewRound");
+const ExecutionJob = require("../models/ExecutionJob");
 const Conversation = require("../models/Conversation");
 const Message = require("../models/Message");
 const User = require("../models/User");
@@ -36,6 +37,7 @@ const SubmissionDelegation = require("../models/SubmissionDelegation");
 const SubmissionApprovalRequest = require("../models/SubmissionApprovalRequest");
 const { computeRegistrationStatus } = require("../utils/registrationTiming");
 const { generateUniqueInviteCode } = require("../utils/inviteCodeGenerator");
+const { normalizeRoundDisplayTitle } = require("../config/hackathonTemplates");
 
 const fail = (message, statusCode = 400) => {
   const err = new Error(message);
@@ -336,6 +338,7 @@ const getWorkspaceData = async (hackathonId, studentId, options = {}) => {
   let myResult = null;
   let announcements = [];
   let judgeConversations = [];
+  let executionSummary = null;
   let submissionAuthorization = null;
   let latestApprovalRequest = null;
 
@@ -348,8 +351,51 @@ const getWorkspaceData = async (hackathonId, studentId, options = {}) => {
           "-presentationFile.extraction.extractedText -presentationFile.extraction.slides -roundSubmissions.presentationFile.extraction.extractedText -roundSubmissions.presentationFile.extraction.slides"
         )
         .lean()
-        .then((sub) => {
+        .then(async (sub) => {
           submission = sub;
+          const hasRound2Entry =
+            sub &&
+            (Number(sub.roundNumber || 1) >= 2 ||
+              (Array.isArray(sub.roundSubmissions) &&
+                sub.roundSubmissions.some((rs) => Number(rs.roundNumber) >= 2)));
+          const canQueryExec =
+            hasRound2Entry &&
+            sub?._id &&
+            typeof ExecutionJob?.findOne === "function" &&
+            (mongoose.connection?.readyState === 1 ||
+              ExecutionJob.findOne !== mongoose.Model.findOne);
+          if (canQueryExec) {
+            const ex = await ExecutionJob.findOne({ submission: sub._id })
+              .sort({ createdAt: -1 })
+              .select(
+                "jobId roundNumber status progressStage progressPercent detectedRuntime.framework detectedRuntime.language buildResult.status testResult.status testResult.totalTests testResult.passedTests testResult.failedTests runtimeResult.status failureReason errorCode evidence.limitations startedAt completedAt durationMs"
+              )
+              .lean()
+              .catch(() => null);
+            if (ex) {
+              executionSummary = {
+                jobId: ex.jobId,
+                roundNumber: ex.roundNumber || 2,
+                status: ex.status,
+                progressStage: ex.progressStage,
+                progressPercent: ex.progressPercent || 0,
+                framework: ex.detectedRuntime?.framework || "",
+                language: ex.detectedRuntime?.language || "",
+                buildStatus: ex.buildResult?.status || "",
+                testStatus: ex.testResult?.status || "",
+                totalTests: ex.testResult?.totalTests || 0,
+                passedTests: ex.testResult?.passedTests || 0,
+                failedTests: ex.testResult?.failedTests || 0,
+                runtimeStatus: ex.runtimeResult?.status || "",
+                errorCode: ex.errorCode || "",
+                failureReason: ex.failureReason || "",
+                limitations: Array.isArray(ex.evidence?.limitations) ? ex.evidence.limitations.slice(0, 5) : [],
+                startedAt: ex.startedAt || null,
+                completedAt: ex.completedAt || null,
+                durationMs: ex.durationMs || 0,
+              };
+            }
+          }
         })
     );
     teamQueries.push(
@@ -1046,6 +1092,7 @@ const getWorkspaceData = async (hackathonId, studentId, options = {}) => {
       },
       originalityPreCheck: preCheck,
       originalityReport: originalityReport,
+      executionSummary,
       aiScreening: safeAiReport
         ? {
             _id: safeAiReport._id,
@@ -1082,7 +1129,7 @@ const getWorkspaceData = async (hackathonId, studentId, options = {}) => {
           _id: r._id,
           roundNumber: r.roundNumber,
           reviewOrder: r.reviewOrder || r.roundNumber,
-          title: r.title,
+          title: normalizeRoundDisplayTitle(r.title, r.roundNumber, hackathon?.hackathonType) || r.title,
           description: r.description,
           evaluatorType: r.evaluatorType || "judge",
           roundType: r.roundType,

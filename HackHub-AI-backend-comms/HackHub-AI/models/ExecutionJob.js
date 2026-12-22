@@ -99,6 +99,15 @@ const executionJobSchema = new mongoose.Schema(
       default: "",
       trim: true,
     },
+    repoOwnerId: {
+      type: String,
+      default: "",
+      trim: true,
+    },
+    previewSession: {
+      type: mongoose.Schema.Types.Mixed,
+      default: null,
+    },
     gitProvenance: {
       type: mongoose.Schema.Types.Mixed,
       default: null,
@@ -246,6 +255,8 @@ const executionJobSchema = new mongoose.Schema(
         default: "pending",
       },
       reachabilityUrl: { type: String, default: "" },
+      previewAvailable: { type: Boolean, default: false },
+      previewExpiresAt: { type: Date, default: null },
       exitCode: { type: Number, default: null },
       errors: { type: [String], default: [] },
       consoleErrors: { type: [String], default: [] },

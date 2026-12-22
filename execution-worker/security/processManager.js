@@ -9,6 +9,7 @@ const path = require("path");
 const { getSanitizedEnv, redactSecretValues } = require("./envSanitizer");
 const {
   buildHardenedDockerArgs,
+  buildInstallContainerArgs,
   buildDockerExecArgs,
   getDockerCommand,
   getDockerCliEnv,
@@ -65,7 +66,8 @@ function buildDockerCommandInvocation({ command, args = [], cwd = "", dockerConf
   }
 
   const containerName = buildContainerName(jobId || dockerConfig.jobId);
-  const dockerArgs = buildHardenedDockerArgs({
+  const argsBuilder = dockerConfig.installNetwork ? buildInstallContainerArgs : buildHardenedDockerArgs;
+  const dockerArgs = argsBuilder({
     image: dockerConfig.image || "hackhub-sandbox:latest",
     workspaceDir,
     workdir: containerWorkdir,
