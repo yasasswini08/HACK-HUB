@@ -296,9 +296,46 @@ const syncEvaluationExceptions = async ({
   reasonSuffix = "",
 }) => {
   try {
-    if (!Array.isArray(exceptionFlags) || exceptionFlags.length === 0) return [];
+    const activeFlags = Array.isArray(exceptionFlags)
+      ? Array.from(new Set(exceptionFlags.filter(Boolean).map(String)))
+      : [];
+
+    // Auto-resolve stale open/retrying exceptions that no longer apply after successful retry/re-eval
+    const _mongoose = require("mongoose");
+    const canUpdateExceptions =
+      typeof EvaluationException.updateMany === "function" &&
+      (EvaluationException.db?.readyState === 1 ||
+        _mongoose.connection?.readyState === 1 ||
+        EvaluationException.updateMany !== _mongoose.Model.updateMany);
+    if (canUpdateExceptions) {
+      await EvaluationException.updateMany(
+        {
+          hackathon: hackathonId,
+          reviewRound: roundId,
+          team: teamId,
+          status: { $in: ["open", "retrying"] },
+          ...(activeFlags.length > 0 ? { exceptionType: { $nin: activeFlags } } : {}),
+        },
+        {
+          $set: {
+            status: "resolved",
+            resolvedAt: new Date(),
+            resolutionNotes: "Automatically resolved after subsequent extraction/evaluation run.",
+          },
+          $push: {
+            processingHistory: {
+              event: "auto_resolved",
+              details: "Cleared automatically after subsequent evaluation run.",
+              timestamp: new Date(),
+            },
+          },
+        }
+      ).catch(() => {});
+    }
+
+    if (activeFlags.length === 0) return [];
     const created = [];
-    for (const flag of exceptionFlags) {
+    for (const flag of activeFlags) {
       const validTypes = [
         "extraction_failure",
         "extraction_failed",
@@ -1087,6 +1124,20 @@ const runEvaluationForTeam = async (team, submission, reviewRound, options = {})
             presentationSlides: activePresFile.extraction.slides,
             presentationPageCount: Number(activePresFile.extraction.pageCount || activePresFile.extraction.slides.length) || undefined,
             presentationNotesIncluded: Boolean(activePresFile.extraction.notesIncluded),
+            presentationOcrRequired: Boolean(activePresFile.extraction.ocrRequired),
+            presentationOcrStatus: activePresFile.extraction.ocrStatus || "",
+            presentationPagesRequiringOcr: Array.isArray(activePresFile.extraction.pagesRequiringOcr)
+              ? activePresFile.extraction.pagesRequiringOcr
+              : [],
+            presentationPagesProcessedWithOcr: Array.isArray(activePresFile.extraction.pagesProcessedWithOcr)
+              ? activePresFile.extraction.pagesProcessedWithOcr
+              : [],
+            presentationPagesFailedOcr: Array.isArray(activePresFile.extraction.pagesFailedOcr)
+              ? activePresFile.extraction.pagesFailedOcr
+              : [],
+            presentationMissingSections: Array.isArray(activePresFile.extraction.missingSections)
+              ? activePresFile.extraction.missingSections
+              : [],
           }
         : {}),
       presentationFileName: activePresFile?.originalName || "",
@@ -1124,6 +1175,7 @@ const runEvaluationForTeam = async (team, submission, reviewRound, options = {})
       title: problemStatement.title,
       summary: problemStatement.summary || "",
       description: problemStatement.description || "",
+      motivation: problemStatement.motivation || "",
       domain: problemStatement.domain || "general",
       category: problemStatement.category || "",
       difficulty: problemStatement.difficulty || "",
@@ -1136,6 +1188,31 @@ const runEvaluationForTeam = async (team, submission, reviewRound, options = {})
       requiredSkills: Array.isArray(problemStatement.requiredSkills) ? problemStatement.requiredSkills : [],
       recommendedTechnologies: Array.isArray(problemStatement.recommendedTechnologies) ? problemStatement.recommendedTechnologies : [],
       tags: Array.isArray(problemStatement.tags) ? problemStatement.tags : [],
+      evaluationCriteria: Array.isArray(problemStatement.evaluationCriteria) ? problemStatement.evaluationCriteria : [],
+      roundProblemRequirements: Array.isArray(reviewRound?.problemRequirements) ? reviewRound.problemRequirements : [],
+      version: problemStatement.updatedAt ? new Date(problemStatement.updatedAt).toISOString() : String(problemStatement.version || ""),
+    } : !missingAssignedProblem && ((Array.isArray(reviewRound?.problemRequirements) && reviewRound.problemRequirements.length > 0) || reviewRound?.problemStatement) ? {
+      _id: "",
+      code: "ROUND-PS",
+      title: reviewRound.title || "Hackathon Round Problem",
+      summary: "",
+      description: reviewRound.problemStatement || "",
+      motivation: "",
+      domain: reviewRound.evaluationDomain || "general",
+      category: "",
+      difficulty: "",
+      targetAudience: "",
+      objectives: [],
+      functionalRequirements: [],
+      constraints: "",
+      expectedOutcome: "",
+      acceptanceCriteria: [],
+      requiredSkills: [],
+      recommendedTechnologies: [],
+      tags: [],
+      evaluationCriteria: [],
+      roundProblemRequirements: Array.isArray(reviewRound.problemRequirements) ? reviewRound.problemRequirements : [],
+      version: reviewRound.updatedAt ? new Date(reviewRound.updatedAt).toISOString() : "",
     } : null;
 
     // ── Round 1 Specialized 7-Agent Idea Evaluation Pipeline ──
@@ -1147,20 +1224,42 @@ const runEvaluationForTeam = async (team, submission, reviewRound, options = {})
         }).sort({ hackathon: -1, deployedAt: -1 });
 
         const resolvedDomain = reviewRound.evaluationDomain || problemStatement?.domain || "Full-stack Development";
-        const r1CriteriaPayload = rawCriteria.map((c) => ({
-          key: c.key || (c.criterion ? c.criterion.toLowerCase().replace(/[^a-z0-9]+/g, "_") : (c.name ? c.name.toLowerCase().replace(/[^a-z0-9]+/g, "_") : "criterion")),
-          name: c.criterion || c.name || "Criterion",
-          description: c.description || "",
-          weight: Number(c.weight || c.maxScore || 20),
-          scoringGuidance: c.scoringGuidance || "",
-          mandatory: Boolean(c.mandatory),
-          minimumQualifyingScore: Number(c.passingScore || 0),
-        }));
-
         const resolvedScale =
           typeof reviewRound.scoringScale === "number"
             ? reviewRound.scoringScale
             : Number(reviewRound.scoringScale?.max || 10);
+        const r1CriteriaPayload = rawCriteria.map((c) => {
+          const rawWeight = c.weight !== undefined && c.weight !== null ? Number(c.weight) : Number(c.maxScore ?? 20);
+          const rawMaxScore = c.maxScore !== undefined && c.maxScore !== null ? Number(c.maxScore) : rawWeight;
+          const rawPassing = Number(c.passingScore ?? 0);
+          // Convert legacy [0, maxScore] mandatory passing thresholds onto [0, scoringScale] cleanly
+          const normalizedPassing =
+            rawPassing > resolvedScale && rawMaxScore > resolvedScale && rawMaxScore > 0
+              ? Math.round((rawPassing / rawMaxScore) * resolvedScale * 100) / 100
+              : rawPassing;
+          return {
+            key: c.key || (c.criterion ? c.criterion.toLowerCase().replace(/[^a-z0-9]+/g, "_") : (c.name ? c.name.toLowerCase().replace(/[^a-z0-9]+/g, "_") : "criterion")),
+            name: c.criterion || c.name || "Criterion",
+            description: c.description || "",
+            aiPrompt: c.aiPrompt || "",
+            weight: Number.isFinite(rawWeight) ? rawWeight : 20,
+            maxScore: Number.isFinite(rawMaxScore) ? rawMaxScore : 20,
+            scoringGuidance: c.scoringGuidance || "",
+            evidenceExpected: c.evidenceExpected || "",
+            mandatory: Boolean(c.mandatory),
+            minimumQualifyingScore: normalizedPassing,
+            passingScore: rawPassing,
+          };
+        });
+
+        const roundSubReq = reviewRound.submissionRequirements?.toObject
+          ? reviewRound.submissionRequirements.toObject()
+          : reviewRound.submissionRequirements || {};
+        const r1SubmissionRequirements = {
+          ...roundSubReq,
+          purpose: reviewRound.purpose || "",
+          roundDescription: reviewRound.description || "",
+        };
 
         const r1ExceptionRules = {
           ...(reviewRound.exceptionRules?.toObject
@@ -1213,6 +1312,7 @@ const runEvaluationForTeam = async (team, submission, reviewRound, options = {})
               submission: r1SubmissionPayload,
               criteria: r1CriteriaPayload.length > 0 ? r1CriteriaPayload : null,
               exceptionRules: r1ExceptionRules,
+              submissionRequirements: r1SubmissionRequirements,
             });
           } finally {
             delete r1SubmissionPayload.pptx_bytes_b64;
@@ -1317,6 +1417,12 @@ const runEvaluationForTeam = async (team, submission, reviewRound, options = {})
               activePresFile.extraction.ocrSummary = docIntel.ocrTokenUsage
                 ? `${ocrProviderName || "ocr"}/${ocrModelName || "model"} (${docIntel.ocrTokenUsage.totalTokens || 0} tokens)`
                 : "";
+              activePresFile.extraction.extractionAttemptId = String(docIntel.extractionAttemptId || "");
+              activePresFile.extraction.extractionDurationMs = Number(docIntel.processingDurationMs || 0) || 0;
+              activePresFile.extraction.ocrTelemetry = docIntel.ocrTelemetry || null;
+              activePresFile.extraction.missingSections = Array.isArray(docIntel.missingSections)
+                ? docIntel.missingSections
+                : [];
               activePresFile.extraction.warnings = docIntel.processingWarnings || [];
               activePresFile.extraction.errors = docIntel.processingErrors || [];
               activePresFile.extraction.processedAt = new Date();
@@ -1360,6 +1466,8 @@ const runEvaluationForTeam = async (team, submission, reviewRound, options = {})
             strengths: cs.strengths || [],
             concerns: cs.weaknesses || [],
             missingRequirements: cs.missingEvidence || [],
+            deductionReasons: cs.deductionReasons || [],
+            relevanceClassification: cs.relevanceClassification || "",
           }));
 
           const executiveSummary = {
@@ -1439,14 +1547,31 @@ const runEvaluationForTeam = async (team, submission, reviewRound, options = {})
             ? "Upload a text-selectable PDF/PPTX export, or enable managed OCR (`OCR_ENABLED=true` with `GEMINI_API_KEY`) on the Python AI service, then retry."
             : "Click Retry Extraction or ask the team to re-upload a valid, uncorrupted PPTX/PDF deck.";
 
+          const isPartialExtraction =
+            !isExtractionFailure &&
+            Boolean(
+              ev.partialExtraction ||
+                ev.evaluationCompleteness === "partial_extraction" ||
+                docIntel.documentStatus === "partial" ||
+                extStatus === "partial" ||
+                ocrStatus === "ocr_partial"
+            );
+
           return {
             criterionScores,
             totalScore: isExtractionFailure ? null : ev.overallScore,
-            evaluationCompleteness: isExtractionFailure ? "not_assessed" : "full",
-            statusOverride: isExtractionFailure ? "failed" : undefined,
+            evaluationCompleteness: isExtractionFailure
+              ? "not_assessed"
+              : isPartialExtraction
+              ? "partial_extraction"
+              : "full",
+            statusOverride: isExtractionFailure ? "failed" : isPartialExtraction ? "partial" : undefined,
+            extractionAttemptId: String(docIntel.extractionAttemptId || ""),
+            extractionDurationMs: Number(docIntel.processingDurationMs || 0) || 0,
             recommendation: isExtractionFailure ? "needs_manual_review" : normalizeRecommendation(ev.recommendation),
+            recommendationReason: ev.recommendationReason || "",
             overallFeedback,
-            evaluationPrompt: `Round 1 7-Agent Evaluation (${ev.promptVersion || "round1-7req-prompt-v2.0"})`,
+            evaluationPrompt: `Round 1 7-Agent Evaluation (${ev.promptVersion || "round1-7req-prompt-v3.0"})`,
             providerResponseId: `round1-7agent-${submission._id}-${Date.now()}`,
             generationTimeMs: Date.now() - startTime,
             retryCount: 0,
@@ -1460,7 +1585,12 @@ const runEvaluationForTeam = async (team, submission, reviewRound, options = {})
             recoverable: isExtractionFailure ? resolvedRecoverable : null,
             failureReason: isExtractionFailure ? rawFailureDetail : null,
             howToFix: isExtractionFailure ? howToFixMsg : null,
-            conflicts: ev.contradictions || [],
+            scoredMax: ev.scoredMax ?? null,
+            unverifiedMax: ev.unverifiedMax ?? 0,
+            verifiedCoveragePct: ev.verifiedCoveragePct ?? 100,
+            submissionRequirementCoverage: ev.submissionRequirementCoverage || [],
+            disagreementDetails: ev.disagreementDetails || null,
+            conflicts: (Array.isArray(ev.conflicts) && ev.conflicts.length > 0) ? ev.conflicts : (ev.contradictions || []),
             overallConfidence: isExtractionFailure
               ? null
               : typeof ev.confidence === "number" && !isNaN(ev.confidence)
@@ -1515,8 +1645,8 @@ const runEvaluationForTeam = async (team, submission, reviewRound, options = {})
             reproducibility: {},
             limitations: ev.documentIntelligence?.processingWarnings || [],
             domain: ev.domain || resolvedDomain,
-            rubricVersion: ev.rubricVersion || reviewRound.rubricVersion || "rubric-v2.0",
-            modelVersion: ev.modelVersion || deployedModel?.modelVersion || "hackhub-round1-7req-v2.0",
+            rubricVersion: ev.rubricVersion || reviewRound.rubricVersion || "rubric-v3.0",
+            modelVersion: ev.modelVersion || deployedModel?.modelVersion || "hackhub-round1-7req-v3.0",
             agentOutputs: ev.agentOutputs || [],
             confidenceBreakdown: ev.confidenceBreakdown || {},
             agentDisagreementScore: ev.agentDisagreementScore || 0,
@@ -1528,6 +1658,8 @@ const runEvaluationForTeam = async (team, submission, reviewRound, options = {})
             presentationCompleteness: ev.presentationCompleteness || null,
             contentQualityReport: ev.contentQualityReport || null,
             problemAlignment: ev.problemAlignment || null,
+            problemUnderstanding: ev.problemUnderstanding || null,
+            evidenceBreakdown: ev.evidenceBreakdown || null,
             crossRequirementConsistency: ev.crossRequirementConsistency || null,
             technicalFeasibility: ev.technicalFeasibility || null,
             technicalConcerns: ev.technicalConcerns || [],
@@ -2155,6 +2287,81 @@ const runEvaluationForTeam = async (team, submission, reviewRound, options = {})
 //
 // Creates an AIReport or updates an existing
 // "pending" or "failed" one.
+function normalizeReportCriteriaAndTotal({ evaluationResult, reviewRound, rawScore, isNullAllowed }) {
+  const criteriaList = evaluationResult.criterionScores || [];
+  const rawMaxRubric = criteriaList.reduce(
+    (acc, c) => acc + (typeof c.maxScore === "number" ? c.maxScore : 25),
+    0
+  );
+  const roundMaxRubric = (reviewRound.evaluationCriteria || []).reduce(
+    (acc, c) => acc + (typeof c.maxScore === "number" ? c.maxScore : 25),
+    0
+  );
+  const maxRubricScore = rawMaxRubric > 0 ? rawMaxRubric : (roundMaxRubric > 0 ? roundMaxRubric : 100);
+
+  const normalizedCriterionScores = criteriaList.map((cs) => {
+    const max = typeof cs.maxScore === "number" && cs.maxScore >= 0 ? cs.maxScore : 25;
+    const isUnverified =
+      cs.verified === false ||
+      cs.evaluationBasis === "not_assessed" ||
+      cs.evaluationBasis === "unverified_execution" ||
+      cs.evaluationBasis === "insufficient_evidence";
+    const scoreVal = isUnverified && cs.score === null
+      ? null
+      : (typeof cs.score === "number" && !isNaN(cs.score)
+          ? Math.max(0, Math.min(max, Math.round(cs.score * 100) / 100))
+          : 0);
+    return {
+      key: String(cs.key || "criterion"),
+      name: String(cs.name || cs.criterion || cs.key || ""),
+      score: scoreVal,
+      maxScore: max,
+      verified: cs.verified !== false,
+      evaluationBasis: String(cs.evaluationBasis || ""),
+      evidenceSource: String(cs.evidenceSource || "ai_agent"),
+      feedback: String(cs.feedback || ""),
+      confidence:
+        cs.confidence === null
+          ? null
+          : typeof cs.confidence === "number" && !isNaN(cs.confidence)
+          ? Math.max(0, Math.min(1, cs.confidence))
+          : 0.85,
+      evidence: Array.isArray(cs.evidence) ? cs.evidence : [],
+      evidenceType: cs.evidenceType || "VERIFIED",
+      strengths: Array.isArray(cs.strengths) ? cs.strengths : [],
+      concerns: Array.isArray(cs.concerns) ? cs.concerns : [],
+      missingRequirements: Array.isArray(cs.missingRequirements) ? cs.missingRequirements : [],
+      deductionReasons: Array.isArray(cs.deductionReasons) ? cs.deductionReasons : [],
+      relevanceClassification: String(cs.relevanceClassification || ""),
+    };
+  });
+
+  let normalizedTotalScore = isNullAllowed
+    ? null
+    : Math.max(0, Math.min(maxRubricScore, Math.round(rawScore * 100) / 100));
+
+  // Reconcile full-coverage weighted sums so sum(criterionScores.score) === totalScore with zero rounding drift
+  const allCriteriaNumeric =
+    normalizedCriterionScores.length > 0 &&
+    normalizedCriterionScores.every((c) => typeof c.score === "number" && c.verified !== false);
+  if (
+    !isNullAllowed &&
+    normalizedTotalScore !== null &&
+    allCriteriaNumeric &&
+    evaluationResult.evaluationCompleteness !== "partial_extraction" &&
+    evaluationResult.evaluationCompleteness !== "partial_unverified_execution"
+  ) {
+    const criteriaSum = Math.round(
+      normalizedCriterionScores.reduce((acc, c) => acc + c.score, 0) * 100
+    ) / 100;
+    if (Math.abs(criteriaSum - normalizedTotalScore) <= 0.1) {
+      normalizedTotalScore = Math.max(0, Math.min(maxRubricScore, criteriaSum));
+    }
+  }
+
+  return { normalizedCriterionScores, normalizedTotalScore };
+}
+
 const generateAIReport = async (hackathonId, teamId, judgeId, options = {}) => {
   // ──────────────────────────────────────────
   // GUARD 1: Hackathon exists + Judge assigned
@@ -2270,12 +2477,37 @@ const generateAIReport = async (hackathonId, teamId, judgeId, options = {}) => {
   // Set status to "pending" before running AI
   // so concurrent requests don't double-evaluate
   // ──────────────────────────────────────────
+  if (
+    existingReport &&
+    existingReport.status === "pending" &&
+    !options.force &&
+    !options.regenerate &&
+    existingReport.updatedAt &&
+    Date.now() - new Date(existingReport.updatedAt).getTime() < 120000
+  ) {
+    const err = new Error("An AI evaluation is already in progress for this team in this round.");
+    err.statusCode = 409;
+    err.code = "EVALUATION_IN_PROGRESS";
+    throw err;
+  }
+
   let report;
 
   if (existingReport) {
-    // Update existing failed/pending report
+    // Update existing failed or stale pending report while resetting stale failure/semantic fields
     existingReport.status = "pending";
     existingReport.criterionScores = [];
+    existingReport.totalScore = null;
+    existingReport.overallFeedback = "";
+    existingReport.failedCriterion = null;
+    existingReport.failureCode = null;
+    existingReport.recoverable = null;
+    existingReport.failureReason = null;
+    existingReport.howToFix = null;
+    existingReport.conflicts = [];
+    existingReport.disagreementDetails = null;
+    existingReport.exceptionFlags = [];
+    existingReport.submissionRequirementCoverage = [];
     await existingReport.save();
     report = existingReport;
   } else {
@@ -2406,50 +2638,11 @@ const generateAIReport = async (hackathonId, teamId, judgeId, options = {}) => {
     });
   }
 
-  const maxRubricScore = (evaluationResult.criterionScores || []).reduce(
-    (acc, c) => acc + (c.maxScore || 25),
-    0
-  ) || (reviewRound.evaluationCriteria || []).reduce(
-    (acc, c) => acc + (c.maxScore || 25),
-    0
-  ) || 100;
-
-  const normalizedTotalScore = isNullAllowed
-    ? null
-    : Math.max(0, Math.min(maxRubricScore, Math.round(rawScore * 10) / 10));
-
-  // Normalize criteria scores (preserve null score on unverified/not_assessed criteria — never blindly coerce to 0!)
-  const normalizedCriterionScores = (evaluationResult.criterionScores || []).map((cs) => {
-    const max = typeof cs.maxScore === "number" && cs.maxScore > 0 ? cs.maxScore : 25;
-    const isUnverified =
-      cs.verified === false ||
-      cs.evaluationBasis === "not_assessed" ||
-      cs.evaluationBasis === "unverified_execution" ||
-      cs.evaluationBasis === "insufficient_evidence";
-    const scoreVal = isUnverified && cs.score === null
-      ? null
-      : (typeof cs.score === "number" && !isNaN(cs.score) ? Math.max(0, Math.min(max, Math.round(cs.score * 10) / 10)) : 0);
-    return {
-      key: String(cs.key || "criterion"),
-      name: String(cs.name || cs.criterion || cs.key || ""),
-      score: scoreVal,
-      maxScore: max,
-      verified: cs.verified !== false,
-      evaluationBasis: String(cs.evaluationBasis || ""),
-      evidenceSource: String(cs.evidenceSource || "ai_agent"),
-      feedback: String(cs.feedback || ""),
-      confidence:
-        cs.confidence === null
-          ? null
-          : typeof cs.confidence === "number" && !isNaN(cs.confidence)
-          ? Math.max(0, Math.min(1, cs.confidence))
-          : 0.85,
-      evidence: Array.isArray(cs.evidence) ? cs.evidence : [],
-      evidenceType: cs.evidenceType || "VERIFIED",
-      strengths: Array.isArray(cs.strengths) ? cs.strengths : [],
-      concerns: Array.isArray(cs.concerns) ? cs.concerns : [],
-      missingRequirements: Array.isArray(cs.missingRequirements) ? cs.missingRequirements : [],
-    };
+  const { normalizedCriterionScores, normalizedTotalScore } = normalizeReportCriteriaAndTotal({
+    evaluationResult,
+    reviewRound,
+    rawScore,
+    isNullAllowed,
   });
 
   const hasFailedCriterion = normalizedCriterionScores.some(
@@ -2472,6 +2665,7 @@ const generateAIReport = async (hackathonId, teamId, judgeId, options = {}) => {
         totalScore: normalizedTotalScore,
         overallFeedback: evaluationResult.overallFeedback || "AI evaluation completed.",
         recommendation: normalizeRecommendation(evaluationResult.recommendation),
+        recommendationReason: evaluationResult.recommendationReason || "",
         evaluationPrompt: evaluationResult.evaluationPrompt || "Multi-Agent Verification Pipeline",
         providerResponseId: evaluationResult.providerResponseId || "",
         generationTimeMs: evaluationResult.generationTimeMs || 0,
@@ -2500,8 +2694,8 @@ const generateAIReport = async (hackathonId, teamId, judgeId, options = {}) => {
         limitations: evaluationResult.limitations || [],
         multiAgentReport: evaluationResult.multiAgentReport || null,
         domain: evaluationResult.domain || reviewRound.evaluationDomain || "Full-stack Development",
-        rubricVersion: evaluationResult.rubricVersion || reviewRound.rubricVersion || "rubric-v2.0",
-        modelVersion: evaluationResult.modelVersion || "hackhub-round1-7req-v2.0",
+        rubricVersion: evaluationResult.rubricVersion || reviewRound.rubricVersion || "rubric-v3.0",
+        modelVersion: evaluationResult.modelVersion || "hackhub-round1-7req-v3.0",
         agentOutputs: evaluationResult.agentOutputs || [],
         confidenceBreakdown: evaluationResult.confidenceBreakdown || {},
         agentDisagreementScore: evaluationResult.agentDisagreementScore || 0,
@@ -2513,6 +2707,10 @@ const generateAIReport = async (hackathonId, teamId, judgeId, options = {}) => {
         presentationCompleteness: evaluationResult.presentationCompleteness || null,
         contentQualityReport: evaluationResult.contentQualityReport || null,
         problemAlignment: evaluationResult.problemAlignment || null,
+        problemUnderstanding: evaluationResult.problemUnderstanding || null,
+        evidenceBreakdown: evaluationResult.evidenceBreakdown || null,
+        submissionRequirementCoverage: evaluationResult.submissionRequirementCoverage || [],
+        disagreementDetails: evaluationResult.disagreementDetails || null,
         crossRequirementConsistency: evaluationResult.crossRequirementConsistency || null,
         technicalFeasibility: evaluationResult.technicalFeasibility || null,
         technicalConcerns: evaluationResult.technicalConcerns || [],
@@ -2523,6 +2721,8 @@ const generateAIReport = async (hackathonId, teamId, judgeId, options = {}) => {
         repoIntelligence: evaluationResult.repoIntelligence || null,
         round2Report: evaluationResult.round2Report || null,
         evaluationCompleteness: evaluationResult.evaluationCompleteness || "",
+        extractionAttemptId: evaluationResult.extractionAttemptId || "",
+        extractionDurationMs: evaluationResult.extractionDurationMs || 0,
         scoredMax: evaluationResult.scoredMax ?? null,
         unverifiedMax: evaluationResult.unverifiedMax ?? 0,
         verifiedCoveragePct: evaluationResult.verifiedCoveragePct ?? 100,
@@ -2598,17 +2798,15 @@ const generateAIReport = async (hackathonId, teamId, judgeId, options = {}) => {
     console.warn(`[aiEvaluationService] Could not link AIReport to Judgment: ${jLinkErr.message}`);
   }
 
-  if (Array.isArray(completedReport.exceptionFlags) && completedReport.exceptionFlags.length > 0) {
-    await syncEvaluationExceptions({
-      hackathonId,
-      roundId: reviewRound._id,
-      teamId,
-      submissionId: submission._id,
-      aiReportId: completedReport._id,
-      exceptionFlags: completedReport.exceptionFlags,
-      agentOutputs: completedReport.agentOutputs || [],
-    });
-  }
+  await syncEvaluationExceptions({
+    hackathonId,
+    roundId: reviewRound._id,
+    teamId,
+    submissionId: submission._id,
+    aiReportId: completedReport._id,
+    exceptionFlags: completedReport.exceptionFlags || [],
+    agentOutputs: completedReport.agentOutputs || [],
+  });
   await markQualificationPreviewsStale(hackathonId, reviewRound._id, `AI evaluation completed for team ${team.teamName}`);
 
   return completedReport;
@@ -2876,6 +3074,28 @@ const regenerateAIReport = async (hackathonId, teamId, judgeId, options = {}) =>
           scoredMax: null,
           unverifiedMax: 0,
           verifiedCoveragePct: 100,
+          failedCriterion: null,
+          failureCode: null,
+          recoverable: null,
+          failureReason: null,
+          howToFix: null,
+          conflicts: [],
+          disagreementDetails: null,
+          exceptionFlags: [],
+          assignedProblemSnapshot: null,
+          sevenRequirements: null,
+          presentationCompleteness: null,
+          submissionRequirementCoverage: [],
+          contentQualityReport: null,
+          problemAlignment: null,
+          problemUnderstanding: null,
+          evidenceBreakdown: null,
+          crossRequirementConsistency: null,
+          technicalFeasibility: null,
+          technicalConcerns: [],
+          agentOutputs: [],
+          missingInformation: [],
+          improvementSuggestions: [],
         },
       },
       { upsert: true, new: true }
@@ -2991,49 +3211,11 @@ const regenerateAIReport = async (hackathonId, teamId, judgeId, options = {}) =>
     });
   }
 
-  const maxRubricScore = (evaluationResult.criterionScores || []).reduce(
-    (acc, c) => acc + (c.maxScore || 25),
-    0
-  ) || (reviewRound.evaluationCriteria || []).reduce(
-    (acc, c) => acc + (c.maxScore || 25),
-    0
-  ) || 100;
-
-  const normalizedTotalScore = isNullAllowed
-    ? null
-    : Math.max(0, Math.min(maxRubricScore, Math.round(rawScore * 10) / 10));
-
-  const normalizedCriterionScores = (evaluationResult.criterionScores || []).map((cs) => {
-    const max = typeof cs.maxScore === "number" && cs.maxScore > 0 ? cs.maxScore : 25;
-    const isUnverified =
-      cs.verified === false ||
-      cs.evaluationBasis === "not_assessed" ||
-      cs.evaluationBasis === "unverified_execution" ||
-      cs.evaluationBasis === "insufficient_evidence";
-    const scoreVal = isUnverified && cs.score === null
-      ? null
-      : (typeof cs.score === "number" && !isNaN(cs.score) ? Math.max(0, Math.min(max, Math.round(cs.score * 10) / 10)) : 0);
-    return {
-      key: String(cs.key || "criterion"),
-      name: String(cs.name || cs.criterion || cs.key || ""),
-      score: scoreVal,
-      maxScore: max,
-      verified: cs.verified !== false,
-      evaluationBasis: String(cs.evaluationBasis || ""),
-      evidenceSource: String(cs.evidenceSource || "ai_agent"),
-      feedback: String(cs.feedback || ""),
-      confidence:
-        cs.confidence === null
-          ? null
-          : typeof cs.confidence === "number" && !isNaN(cs.confidence)
-          ? Math.max(0, Math.min(1, cs.confidence))
-          : 0.85,
-      evidence: Array.isArray(cs.evidence) ? cs.evidence : [],
-      evidenceType: cs.evidenceType || "VERIFIED",
-      strengths: Array.isArray(cs.strengths) ? cs.strengths : [],
-      concerns: Array.isArray(cs.concerns) ? cs.concerns : [],
-      missingRequirements: Array.isArray(cs.missingRequirements) ? cs.missingRequirements : [],
-    };
+  const { normalizedCriterionScores, normalizedTotalScore } = normalizeReportCriteriaAndTotal({
+    evaluationResult,
+    reviewRound,
+    rawScore,
+    isNullAllowed,
   });
 
   const hasFailedCriterion = normalizedCriterionScores.some(
@@ -3081,16 +3263,29 @@ const regenerateAIReport = async (hackathonId, teamId, judgeId, options = {}) =>
         limitations: evaluationResult.limitations || [],
         multiAgentReport: evaluationResult.multiAgentReport || null,
         domain: evaluationResult.domain || reviewRound.evaluationDomain || "Full-stack Development",
-        rubricVersion: evaluationResult.rubricVersion || reviewRound.rubricVersion || "rubric-v1.0",
+        rubricVersion: evaluationResult.rubricVersion || reviewRound.rubricVersion || "rubric-v3.0",
         modelVersion:
           evaluationResult.modelVersion ||
-          (roundNumRegen >= 2 ? "hackhub-round2-8agent-heuristic_fallback" : "hackhub-round1-7req-v2.0"),
+          (roundNumRegen >= 2 ? "hackhub-round2-8agent-heuristic_fallback" : "hackhub-round1-7req-v3.0"),
+        recommendationReason: evaluationResult.recommendationReason || "",
         agentOutputs: evaluationResult.agentOutputs || [],
         confidenceBreakdown: evaluationResult.confidenceBreakdown || {},
         agentDisagreementScore: evaluationResult.agentDisagreementScore || 0,
         missingInformation: evaluationResult.missingInformation || [],
         improvementSuggestions: evaluationResult.improvementSuggestions || [],
         exceptionFlags: evaluationResult.exceptionFlags || [],
+        assignedProblemSnapshot: evaluationResult.assignedProblemSnapshot || null,
+        sevenRequirements: evaluationResult.sevenRequirements || null,
+        presentationCompleteness: evaluationResult.presentationCompleteness || null,
+        contentQualityReport: evaluationResult.contentQualityReport || null,
+        problemAlignment: evaluationResult.problemAlignment || null,
+        problemUnderstanding: evaluationResult.problemUnderstanding || null,
+        evidenceBreakdown: evaluationResult.evidenceBreakdown || null,
+        submissionRequirementCoverage: evaluationResult.submissionRequirementCoverage || [],
+        disagreementDetails: evaluationResult.disagreementDetails || null,
+        crossRequirementConsistency: evaluationResult.crossRequirementConsistency || null,
+        technicalFeasibility: evaluationResult.technicalFeasibility || null,
+        technicalConcerns: evaluationResult.technicalConcerns || [],
         roundNumber: evaluationResult.roundNumber || reviewRound.roundNumber || 1,
         executionJob: evaluationResult.executionJob || null,
         repositoryMetadata: evaluationResult.repositoryMetadata || null,
@@ -3098,6 +3293,8 @@ const regenerateAIReport = async (hackathonId, teamId, judgeId, options = {}) =>
         repoIntelligence: evaluationResult.repoIntelligence || null,
         round2Report: evaluationResult.round2Report || null,
         evaluationCompleteness: evaluationResult.evaluationCompleteness || "",
+        extractionAttemptId: evaluationResult.extractionAttemptId || "",
+        extractionDurationMs: evaluationResult.extractionDurationMs || 0,
         scoredMax: evaluationResult.scoredMax ?? null,
         unverifiedMax: evaluationResult.unverifiedMax ?? 0,
         verifiedCoveragePct: evaluationResult.verifiedCoveragePct ?? 100,
@@ -3173,17 +3370,15 @@ const regenerateAIReport = async (hackathonId, teamId, judgeId, options = {}) =>
     console.warn(`[aiEvaluationService] Could not link AIReport to Judgment: ${jLinkErr.message}`);
   }
 
-  if (Array.isArray(completedReport.exceptionFlags) && completedReport.exceptionFlags.length > 0) {
-    await syncEvaluationExceptions({
-      hackathonId,
-      roundId: reviewRound._id,
-      teamId,
-      submissionId: submission._id,
-      aiReportId: completedReport._id,
-      exceptionFlags: completedReport.exceptionFlags,
-      agentOutputs: completedReport.agentOutputs || [],
-    });
-  }
+  await syncEvaluationExceptions({
+    hackathonId,
+    roundId: reviewRound._id,
+    teamId,
+    submissionId: submission._id,
+    aiReportId: completedReport._id,
+    exceptionFlags: completedReport.exceptionFlags || [],
+    agentOutputs: completedReport.agentOutputs || [],
+  });
   await markQualificationPreviewsStale(hackathonId, reviewRound._id, `AI evaluation regenerated for team ${team.teamName}`);
 
   return completedReport;

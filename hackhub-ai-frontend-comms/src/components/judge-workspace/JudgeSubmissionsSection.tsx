@@ -71,7 +71,8 @@ export function JudgeSubmissionsSection({
   const { data: judgmentsData, isLoading: judgmentsLoading } = useJudgmentsForRound(
     hackathonId,
     selectedRound?._id,
-    selectedRoundNumber
+    selectedRoundNumber,
+    { enabled: Boolean(hackathonId) && Boolean(selectedRound?._id) }
   );
   const { data: myScoresData, isLoading: myScoresLoading } = useMyRoundEvaluationScores(
     hackathonId,

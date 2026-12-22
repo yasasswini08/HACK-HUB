@@ -625,19 +625,34 @@ const generateQualificationPreview = async (hackathonId, roundId, organizerId, o
 
     if (rep) {
       if (rep.status === "completed" || rep.status === "partial") {
-        // Compute normalized comparable 0-100 score so partial /65 reports never rank unfairly below full /100 reports!
-        const scoredCs = (rep.criterionScores || []).filter(
+        // Round 2 partial_unverified_execution (or legacy partial reports with skipped/unverified
+        // criteria) should be re-normalized across verified criteria. Round 1 partial_extraction is
+        // already weighted and scored out of 100 across all rubric criteria.
+        const criterionList = Array.isArray(rep.criterionScores) ? rep.criterionScores : [];
+        const hasUnverifiedOrSkippedCriteria = criterionList.some(
+          (cs) => cs.verified === false || cs.score === null || cs.score === undefined
+        );
+        const isPartialExtraction = rep.evaluationCompleteness === "partial_extraction";
+        const shouldRenormalizePartial =
+          rep.status === "partial" &&
+          !isPartialExtraction &&
+          (rep.evaluationCompleteness === "partial_unverified_execution" || hasUnverifiedOrSkippedCriteria);
+
+        const scoredCs = criterionList.filter(
           (cs) => cs.verified !== false && cs.score !== null && cs.score !== undefined && cs.maxScore > 0
         );
         const scoredMaxSum = scoredCs.reduce((s, cs) => s + Number(cs.maxScore || 0), 0);
         const scoredValSum = scoredCs.reduce((s, cs) => s + Number(cs.score || 0), 0);
         const rawTotal = rep.totalScore !== undefined && rep.totalScore !== null ? Number(rep.totalScore) : null;
         const normalizedPct =
-          rep.status === "partial" && scoredMaxSum > 0
+          shouldRenormalizePartial && scoredMaxSum > 0
             ? Math.round((scoredValSum / scoredMaxSum) * 1000) / 10
             : rawTotal;
         evaluationStatus = rep.status === "partial" ? "partial" : "completed";
-        overallScore = rep.evaluationCompleteness === "insufficient_evidence" ? null : normalizedPct;
+        overallScore =
+          rep.evaluationCompleteness === "insufficient_evidence" || rep.evaluationCompleteness === "not_assessed"
+            ? null
+            : normalizedPct;
         confidence = Number(rep.overallConfidence ?? (rep.status === "partial" ? 0.55 : 0.8));
       } else if (rep.status === "failed") {
         evaluationStatus = "failed";
@@ -665,11 +680,15 @@ const generateQualificationPreview = async (hackathonId, roundId, organizerId, o
         if (cs.verified === false || cs.score === null || cs.score === undefined) continue;
         const def = roundCritMap.get(cs.key);
         if (def?.mandatory && def.passingScore > 0) {
+          const effectivePassingScore =
+            def.passingScore > roundScaleMax && def.maxScore > roundScaleMax
+              ? Math.round((def.passingScore / def.maxScore) * roundScaleMax * 100) / 100
+              : def.passingScore;
           const normalizedOut10 = cs.maxScore ? (cs.score / cs.maxScore) * roundScaleMax : cs.score;
-          if (normalizedOut10 < def.passingScore) {
+          if (normalizedOut10 < effectivePassingScore) {
             eligibilityFailure = {
               category: "evaluation_weakness",
-              message: `Did not meet mandatory minimum on "${def.name || def.criterion || cs.key}" (${Math.round(normalizedOut10 * 10) / 10}/${roundScaleMax} vs required ${def.passingScore}).`,
+              message: `Did not meet mandatory minimum on "${def.name || def.criterion || cs.key}" (${Math.round(normalizedOut10 * 10) / 10}/${roundScaleMax} vs required ${effectivePassingScore}).`,
             };
             break;
           }

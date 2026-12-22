@@ -17,6 +17,8 @@ from __future__ import annotations
 import base64
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field, asdict
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 import io
 import json
 import logging
@@ -27,6 +29,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import uuid
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import httpx
@@ -80,9 +83,12 @@ class OCRDocumentResult:
     warnings: List[str] = field(default_factory=list)
     errors: List[str] = field(default_factory=list)
     errorCategory: Optional[str] = None
+    ocrAttemptId: str = field(default_factory=lambda: f"ocr_{uuid.uuid4().hex[:12]}")
+    attempts: List[Dict[str, Any]] = field(default_factory=list)
 
     def to_summary_dict(self) -> Dict[str, Any]:
         return {
+            "ocrAttemptId": self.ocrAttemptId,
             "documentId": self.documentId,
             "activated": self.activated,
             "provider": self.provider,
@@ -99,6 +105,7 @@ class OCRDocumentResult:
             "warnings": list(self.warnings),
             "errors": list(self.errors),
             "errorCategory": self.errorCategory,
+            "attempts": list(self.attempts),
         }
 
 
@@ -109,12 +116,20 @@ class _OCRConcurrencyGate:
         self._cond = threading.Condition()
         self._active = 0
 
-    def acquire(self) -> None:
+    def acquire(self, timeout_s: Optional[float] = None) -> bool:
         limit = max(1, int(getattr(settings, "OCR_MAX_CONCURRENT_REQUESTS", 2)))
+        deadline = (time.monotonic() + max(0.0, float(timeout_s))) if timeout_s is not None else None
         with self._cond:
             while self._active >= limit:
-                self._cond.wait()
+                if deadline is not None:
+                    rem = deadline - time.monotonic()
+                    if rem <= 0:
+                        return False
+                    self._cond.wait(timeout=rem)
+                else:
+                    self._cond.wait()
             self._active += 1
+            return True
 
     def release(self) -> None:
         with self._cond:
@@ -144,14 +159,20 @@ def normalize_image_for_ocr(
     max_bytes: Optional[int] = None,
 ) -> Tuple[Optional[bytes], str, Optional[str]]:
     """
-    Validate, protect against pixel bombs, composite transparency over white,
-    downscale preserving aspect ratio, and return (normalized_bytes, mime_type, warning).
+    Validate, protect against pixel bombs, filter tiny decorative artifacts,
+    composite transparency over white, downscale preserving aspect ratio,
+    optimize payload format (compact JPEG when preferred/beneficial), and return
+    (normalized_bytes, mime_type, warning).
     """
     if not raw_bytes:
         return None, "", "Skipped empty image blob."
 
-    dim_cap = max(256, int(max_dim or getattr(settings, "OCR_MAX_IMAGE_DIMENSION", 1600)))
+    dim_cap = max(256, int(max_dim or getattr(settings, "OCR_MAX_IMAGE_DIMENSION", 1280)))
     byte_cap = max(64 * 1024, int(max_bytes or getattr(settings, "OCR_MAX_IMAGE_BYTES", 4 * 1024 * 1024)))
+    min_edge = max(8, int(getattr(settings, "OCR_MIN_IMAGE_EDGE_PX", 24)))
+    prefer_jpeg = bool(getattr(settings, "OCR_PREFER_JPEG", True))
+    jpeg_quality = min(92, max(50, int(getattr(settings, "OCR_JPEG_QUALITY", 82))))
+
     if len(raw_bytes) > byte_cap * 5:
         return None, "", f"Skipped oversized embedded image ({len(raw_bytes)} bytes exceeds safe OCR cap)."
 
@@ -167,6 +188,8 @@ def normalize_image_for_ocr(
             w, h = img.size
             if w <= 0 or h <= 0 or (w * h) > MAX_DECODED_IMAGE_PIXELS:
                 return None, "", f"Rejected image dimensions ({w}x{h}) exceeding pixel safety cap."
+            if w < min_edge or h < min_edge:
+                return None, "", f"Skipped tiny decorative asset ({w}x{h}px < {min_edge}px minimum edge)."
             img.load()
         except Image.DecompressionBombError:
             return None, "", "Rejected image decompression bomb exceeding pixel limit."
@@ -196,19 +219,41 @@ def normalize_image_for_ocr(
             img.close()
             img = converted
 
-        out_buf = io.BytesIO()
-        img.save(out_buf, format="PNG", optimize=True)
-        data = out_buf.getvalue()
-        mime = "image/png"
-        if len(data) > byte_cap:
-            out_buf.close()
-            for q in (85, 72, 58):
+        # Reject solid single-color decorative spacer backgrounds quickly without OCR spend
+        try:
+            extrema = img.getextrema()
+            if extrema and all((hi - lo) <= 2 for (lo, hi) in extrema):
+                return None, "", "Skipped uniform solid-color decorative image."
+        except Exception:
+            pass
+
+        cur_w, cur_h = img.size
+        use_jpeg_primary = prefer_jpeg and (cur_w * cur_h) >= (120 * 120)
+        if use_jpeg_primary:
+            data = b""
+            mime = "image/jpeg"
+            for q in (jpeg_quality, 70, 56):
+                if out_buf is not None:
+                    out_buf.close()
                 out_buf = io.BytesIO()
                 img.save(out_buf, format="JPEG", quality=q, optimize=True)
                 data = out_buf.getvalue()
-                mime = "image/jpeg"
                 if len(data) <= byte_cap:
                     break
+        else:
+            out_buf = io.BytesIO()
+            img.save(out_buf, format="PNG", optimize=True)
+            data = out_buf.getvalue()
+            mime = "image/png"
+            if len(data) > byte_cap:
+                out_buf.close()
+                for q in (jpeg_quality, 70, 56):
+                    out_buf = io.BytesIO()
+                    img.save(out_buf, format="JPEG", quality=q, optimize=True)
+                    data = out_buf.getvalue()
+                    mime = "image/jpeg"
+                    if len(data) <= byte_cap:
+                        break
         if len(data) > byte_cap:
             return None, "", f"Image remained above OCR size budget ({len(data)} bytes) after compression."
         return data, mime, None
@@ -353,6 +398,31 @@ class ManagedOCRService:
             "message": f"Unknown OCR_PROVIDER '{provider}'.",
         }
 
+    @staticmethod
+    def _parse_retry_after_seconds(ra_raw: Optional[str], max_backoff: float) -> float:
+        if not ra_raw:
+            return 0.0
+        raw = str(ra_raw).strip()
+        if not raw:
+            return 0.0
+        try:
+            val = float(raw)
+            if val > 0:
+                return min(max_backoff, max(0.05, val))
+        except ValueError:
+            pass
+        try:
+            dt = parsedate_to_datetime(raw)
+            if dt is not None:
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=timezone.utc)
+                delta = (dt - datetime.now(timezone.utc)).total_seconds()
+                if delta > 0:
+                    return min(max_backoff, max(0.05, delta))
+        except Exception:
+            pass
+        return 0.0
+
     def _call_gemini_ocr_parts(
         self,
         parts: List[Dict[str, Any]],
@@ -363,8 +433,9 @@ class ManagedOCRService:
         deadline_monotonic: float,
     ) -> Tuple[List[OCRPageResult], Dict[str, Any]]:
         """
-        Invoke Gemini Vision API with bounded concurrency, timeouts, exponential backoff,
-        and strict structured schema validation. Returns (page_results, meta_dict).
+        Invoke Gemini Vision API with bounded concurrency, separate connect/read
+        timeouts, minimum-viable budget guards (preventing hopeless <6s requests),
+        safe backoff/Retry-After handling, and structured telemetry.
         """
         key = _resolve_gemini_key()
         primary_model = _resolve_ocr_model()
@@ -372,9 +443,13 @@ class ManagedOCRService:
         if primary_model != "gemini-flash-latest":
             models_to_try.append("gemini-flash-latest")
 
-        timeout_s = max(1.0, float(getattr(settings, "OCR_TIMEOUT_SECONDS", 25.0)))
+        connect_s = max(0.5, float(getattr(settings, "OCR_CONNECT_TIMEOUT_SECONDS", 5.0)))
+        timeout_s = max(0.5, float(getattr(settings, "OCR_TIMEOUT_SECONDS", 25.0)))
+        min_viable_cfg = max(0.5, float(getattr(settings, "OCR_MIN_VIABLE_REQUEST_SECONDS", 6.0)))
+        effective_min_viable = min(min_viable_cfg, timeout_s)
         max_retries = max(0, int(getattr(settings, "OCR_MAX_RETRIES", 2)))
         retry_base = max(0.05, float(getattr(settings, "OCR_RETRY_BASE_SECONDS", 0.75)))
+        retry_max_backoff = max(retry_base, float(getattr(settings, "OCR_RETRY_MAX_BACKOFF_SECONDS", 8.0)))
 
         payload = {
             "contents": [{"parts": parts}],
@@ -383,11 +458,17 @@ class ManagedOCRService:
                 "responseMimeType": "application/json",
             },
         }
+        payload_bytes = sum(
+            len(str((p.get("inlineData") or p.get("inline_data") or {}).get("data") or ""))
+            for p in parts
+            if isinstance(p, dict)
+        )
         headers = {
             "Content-Type": "application/json",
             "x-goog-api-key": key,
         }
 
+        expected_list = [int(p) for p in expected_pages]
         meta: Dict[str, Any] = {
             "model": primary_model,
             "promptTokens": 0,
@@ -395,40 +476,181 @@ class ManagedOCRService:
             "totalTokens": 0,
             "errorCategory": None,
             "errorMessage": "",
+            "attempts": [],
         }
+
+        def _record_attempt(
+            *,
+            model_name: str,
+            attempt_num: int,
+            req_t: float,
+            conn_t: float,
+            elapsed_ms: int,
+            status_code: Optional[int],
+            outcome: str,
+            err_cat: Optional[str] = None,
+            retry_delay_ms: int = 0,
+        ) -> None:
+            meta["attempts"].append({
+                "sourceKind": source_kind,
+                "pages": list(expected_list),
+                "model": model_name,
+                "attempt": attempt_num + 1,
+                "connectTimeoutSeconds": round(conn_t, 2),
+                "timeoutSeconds": round(req_t, 2),
+                "elapsedMs": elapsed_ms,
+                "payloadBytes": payload_bytes,
+                "statusCode": status_code,
+                "outcome": outcome,
+                "errorCategory": err_cat,
+                "retryDelayMs": retry_delay_ms,
+            })
+
+        def _budget_error_msg(rem: float) -> str:
+            if rem <= 0.2:
+                return "Per-document OCR time budget exceeded."
+            return (
+                f"Per-document OCR time budget insufficient for viable request "
+                f"({rem:.1f}s remaining < {effective_min_viable:.1f}s minimum)."
+            )
 
         for model_name in models_to_try:
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent"
             for attempt in range(max_retries + 1):
                 remaining_doc = deadline_monotonic - time.monotonic()
-                if remaining_doc <= 0.2:
+                if remaining_doc < effective_min_viable or remaining_doc <= 0.2:
                     meta["errorCategory"] = "timeout"
-                    meta["errorMessage"] = "Per-document OCR time budget exceeded."
+                    meta["errorMessage"] = _budget_error_msg(remaining_doc)
+                    _record_attempt(
+                        model_name=model_name,
+                        attempt_num=attempt,
+                        req_t=0.0,
+                        conn_t=0.0,
+                        elapsed_ms=0,
+                        status_code=None,
+                        outcome="budget_exhausted",
+                        err_cat="timeout",
+                    )
+                    logger.warning(
+                        "OCR request skipped: %s (doc=%s, pages=%s, remaining=%.2fs, min_viable=%.2fs)",
+                        meta["errorMessage"],
+                        doc_id,
+                        expected_list,
+                        remaining_doc,
+                        effective_min_viable,
+                    )
                     return [], meta
 
-                req_timeout = min(timeout_s, remaining_doc)
-                _ocr_gate.acquire()
+                wait_budget = max(0.05, remaining_doc - max(0.0, effective_min_viable - 0.05))
+                acquired = _ocr_gate.acquire(timeout_s=wait_budget)
+                if not acquired:
+                    rem_after_wait = deadline_monotonic - time.monotonic()
+                    meta["errorCategory"] = "timeout"
+                    meta["errorMessage"] = _budget_error_msg(rem_after_wait)
+                    _record_attempt(
+                        model_name=model_name,
+                        attempt_num=attempt,
+                        req_t=0.0,
+                        conn_t=0.0,
+                        elapsed_ms=0,
+                        status_code=None,
+                        outcome="gate_budget_exhausted",
+                        err_cat="timeout",
+                    )
+                    return [], meta
+
+                req_t0 = time.monotonic()
+                resp = None
+                req_timeout = 0.0
+                eff_connect = 0.0
                 try:
-                    with httpx.Client(timeout=req_timeout) as client:
+                    # Re-check budget AFTER waiting on concurrency gate to prevent shrunk-timeout cascades
+                    remaining_doc = deadline_monotonic - req_t0
+                    if remaining_doc < effective_min_viable or remaining_doc <= 0.2:
+                        meta["errorCategory"] = "timeout"
+                        meta["errorMessage"] = _budget_error_msg(remaining_doc)
+                        _record_attempt(
+                            model_name=model_name,
+                            attempt_num=attempt,
+                            req_t=0.0,
+                            conn_t=0.0,
+                            elapsed_ms=0,
+                            status_code=None,
+                            outcome="budget_exhausted_post_gate",
+                            err_cat="timeout",
+                        )
+                        return [], meta
+
+                    req_timeout = min(timeout_s, remaining_doc)
+                    eff_connect = min(connect_s, req_timeout)
+                    httpx_timeout = httpx.Timeout(
+                        timeout=req_timeout,
+                        connect=eff_connect,
+                        read=req_timeout,
+                        write=min(15.0, req_timeout),
+                        pool=min(eff_connect, req_timeout),
+                    )
+                    with httpx.Client(timeout=httpx_timeout) as client:
                         resp = client.post(url, headers=headers, json=payload)
                 except httpx.TimeoutException:
+                    elapsed_ms = int((time.monotonic() - req_t0) * 1000)
                     meta["errorCategory"] = "timeout"
                     meta["errorMessage"] = f"Gemini OCR request timed out after {req_timeout:.1f}s."
-                    if attempt < max_retries and (deadline_monotonic - time.monotonic()) > 0.5:
-                        delay = min(retry_base * (2 ** attempt) + random.uniform(0, 0.2), max(0.1, deadline_monotonic - time.monotonic() - 0.5))
+                    delay = min(retry_max_backoff, retry_base * (2 ** attempt) + random.uniform(0, 0.25))
+                    rem_after_sleep = deadline_monotonic - (time.monotonic() + delay)
+                    will_retry = attempt < max_retries and rem_after_sleep >= effective_min_viable
+                    _record_attempt(
+                        model_name=model_name,
+                        attempt_num=attempt,
+                        req_t=req_timeout,
+                        conn_t=eff_connect,
+                        elapsed_ms=elapsed_ms,
+                        status_code=None,
+                        outcome="timeout",
+                        err_cat="timeout",
+                        retry_delay_ms=int(delay * 1000) if will_retry else 0,
+                    )
+                    logger.warning(
+                        "OCR attempt timed out (doc=%s, pages=%s, model=%s, attempt=%d/%d, read_timeout=%.1fs, elapsed=%dms, will_retry=%s)",
+                        doc_id,
+                        expected_list,
+                        model_name,
+                        attempt + 1,
+                        max_retries + 1,
+                        req_timeout,
+                        elapsed_ms,
+                        will_retry,
+                    )
+                    if will_retry:
                         time.sleep(delay)
                         continue
                     return [], meta
                 except httpx.RequestError as net_err:
+                    elapsed_ms = int((time.monotonic() - req_t0) * 1000)
                     meta["errorCategory"] = "provider_error"
                     meta["errorMessage"] = f"Gemini OCR network error: {type(net_err).__name__}"
-                    if attempt < max_retries and (deadline_monotonic - time.monotonic()) > 0.5:
-                        delay = min(retry_base * (2 ** attempt), max(0.1, deadline_monotonic - time.monotonic() - 0.5))
+                    delay = min(retry_max_backoff, retry_base * (2 ** attempt) + random.uniform(0, 0.2))
+                    rem_after_sleep = deadline_monotonic - (time.monotonic() + delay)
+                    will_retry = attempt < max_retries and rem_after_sleep >= effective_min_viable
+                    _record_attempt(
+                        model_name=model_name,
+                        attempt_num=attempt,
+                        req_t=req_timeout,
+                        conn_t=eff_connect,
+                        elapsed_ms=elapsed_ms,
+                        status_code=None,
+                        outcome="network_error",
+                        err_cat="provider_error",
+                        retry_delay_ms=int(delay * 1000) if will_retry else 0,
+                    )
+                    if will_retry:
                         time.sleep(delay)
                         continue
                     return [], meta
                 finally:
                     _ocr_gate.release()
+
+                elapsed_ms = int((time.monotonic() - req_t0) * 1000)
 
                 if resp.status_code == 200:
                     data = resp.json()
@@ -444,6 +666,16 @@ class ManagedOCRService:
                     if not candidates:
                         meta["errorCategory"] = "empty"
                         meta["errorMessage"] = "Gemini Vision returned no candidate output."
+                        _record_attempt(
+                            model_name=model_name,
+                            attempt_num=attempt,
+                            req_t=req_timeout,
+                            conn_t=eff_connect,
+                            elapsed_ms=elapsed_ms,
+                            status_code=200,
+                            outcome="empty_candidates",
+                            err_cat="empty",
+                        )
                         return [], meta
                     c_parts = candidates[0].get("content", {}).get("parts", [])
                     raw_text = "".join(str(p.get("text") or "") for p in c_parts if isinstance(p, dict))
@@ -454,6 +686,16 @@ class ManagedOCRService:
                     if parsed is None:
                         meta["errorCategory"] = "provider_error"
                         meta["errorMessage"] = "Gemini Vision OCR returned non-JSON structured output."
+                        _record_attempt(
+                            model_name=model_name,
+                            attempt_num=attempt,
+                            req_t=req_timeout,
+                            conn_t=eff_connect,
+                            elapsed_ms=elapsed_ms,
+                            status_code=200,
+                            outcome="invalid_json",
+                            err_cat="provider_error",
+                        )
                         return [], meta
                     pages = self._validate_ocr_json(
                         parsed,
@@ -461,43 +703,90 @@ class ManagedOCRService:
                         doc_id=doc_id,
                         source_kind=source_kind,
                     )
+                    _record_attempt(
+                        model_name=model_name,
+                        attempt_num=attempt,
+                        req_t=req_timeout,
+                        conn_t=eff_connect,
+                        elapsed_ms=elapsed_ms,
+                        status_code=200,
+                        outcome="success",
+                    )
                     return pages, meta
 
                 if resp.status_code in (401, 403):
                     meta["errorCategory"] = "auth_error"
                     meta["errorMessage"] = f"Gemini Vision authentication/permission error (HTTP {resp.status_code})."
+                    _record_attempt(
+                        model_name=model_name,
+                        attempt_num=attempt,
+                        req_t=req_timeout,
+                        conn_t=eff_connect,
+                        elapsed_ms=elapsed_ms,
+                        status_code=resp.status_code,
+                        outcome="auth_error",
+                        err_cat="auth_error",
+                    )
                     return [], meta
 
                 if resp.status_code == 404:
                     meta["errorCategory"] = "provider_error"
                     meta["errorMessage"] = f"Gemini model '{model_name}' unavailable (HTTP 404)."
-                    break  # try next fallback model
+                    _record_attempt(
+                        model_name=model_name,
+                        attempt_num=attempt,
+                        req_t=req_timeout,
+                        conn_t=eff_connect,
+                        elapsed_ms=elapsed_ms,
+                        status_code=404,
+                        outcome="model_not_found",
+                        err_cat="provider_error",
+                    )
+                    break  # ONLY fall back to next model when model itself returns 404
 
                 if resp.status_code == 429 or resp.status_code >= 500:
                     is_quota = resp.status_code == 429
-                    meta["errorCategory"] = "quota_exceeded" if is_quota else "provider_error"
+                    cat = "quota_exceeded" if is_quota else "provider_error"
+                    meta["errorCategory"] = cat
                     meta["errorMessage"] = (
                         f"Gemini Vision quota/rate limit exceeded (HTTP {resp.status_code})."
                         if is_quota
                         else f"Gemini Vision temporary error (HTTP {resp.status_code})."
                     )
-                    if attempt < max_retries and (deadline_monotonic - time.monotonic()) > 0.5:
-                        retry_after = 0.0
-                        try:
-                            ra_raw = resp.headers.get("Retry-After")
-                            if ra_raw:
-                                retry_after = min(5.0, max(0.1, float(ra_raw)))
-                        except Exception:
-                            retry_after = 0.0
-                        delay = max(retry_base * (2 ** attempt) + random.uniform(0, 0.25), retry_after)
-                        delay = min(delay, max(0.1, deadline_monotonic - time.monotonic() - 0.5))
+                    retry_after = self._parse_retry_after_seconds(resp.headers.get("Retry-After"), retry_max_backoff)
+                    exp_delay = retry_base * (2 ** attempt) + random.uniform(0, 0.25)
+                    delay = min(retry_max_backoff, max(exp_delay, retry_after))
+                    rem_after_sleep = deadline_monotonic - (time.monotonic() + delay)
+                    will_retry = attempt < max_retries and rem_after_sleep >= effective_min_viable
+                    _record_attempt(
+                        model_name=model_name,
+                        attempt_num=attempt,
+                        req_t=req_timeout,
+                        conn_t=eff_connect,
+                        elapsed_ms=elapsed_ms,
+                        status_code=resp.status_code,
+                        outcome="rate_limited" if is_quota else "server_error",
+                        err_cat=cat,
+                        retry_delay_ms=int(delay * 1000) if will_retry else 0,
+                    )
+                    if will_retry:
                         time.sleep(delay)
                         continue
                     return [], meta
 
-                # 400 or other client error
+                # 400 or other permanent client error — do not retry or fallback model
                 meta["errorCategory"] = "provider_error"
                 meta["errorMessage"] = f"Gemini Vision rejected request (HTTP {resp.status_code})."
+                _record_attempt(
+                    model_name=model_name,
+                    attempt_num=attempt,
+                    req_t=req_timeout,
+                    conn_t=eff_connect,
+                    elapsed_ms=elapsed_ms,
+                    status_code=resp.status_code,
+                    outcome="client_error",
+                    err_cat="provider_error",
+                )
                 return [], meta
 
         return [], meta
@@ -734,6 +1023,8 @@ class ManagedOCRService:
             res.totalTokens += int(m.get("totalTokens") or 0)
             if m.get("model") and not res.model:
                 res.model = str(m["model"])
+            if isinstance(m.get("attempts"), list):
+                res.attempts.extend(m["attempts"])
         res.estimatedCostUsd = _estimate_cost_usd(res.promptTokens, res.candidatesTokens)
 
         page_map = {p.pageNumber: p for p in res.pages}
@@ -747,7 +1038,9 @@ class ManagedOCRService:
         categories = [m.get("errorCategory") for m in batch_metas if m.get("errorCategory")]
         err_msgs = [str(m.get("errorMessage")) for m in batch_metas if m.get("errorMessage")]
         if err_msgs:
-            res.errors.extend(list(dict.fromkeys(err_msgs)))
+            # Preserve unique chronological messages up to 5 entries without flooding UI strings
+            unique_msgs = list(dict.fromkeys(err_msgs))[:5]
+            res.errors.extend(unique_msgs)
 
         if res.pagesProcessedWithOcr:
             any_partial_page = any(page_map[p].status == "partial" for p in res.pagesProcessedWithOcr if p in page_map)
@@ -755,6 +1048,11 @@ class ManagedOCRService:
                 res.status = "ocr_partial"
                 if categories:
                     res.errorCategory = categories[0]
+                if res.pagesFailedOcr:
+                    res.warnings.append(
+                        f"Partial OCR: extracted {len(res.pagesProcessedWithOcr)}/{len(requested_pages)} page(s)/slide(s); "
+                        f"incomplete on page(s): {', '.join(map(str, res.pagesFailedOcr))}."
+                    )
             else:
                 res.status = "ocr_completed"
         elif any(p.status == "unsupported_language" for p in res.pages):
@@ -879,23 +1177,38 @@ class ManagedOCRService:
             res.errors.append("Embedded slide images could not be decoded into raster images for OCR.")
             return res
 
-        batch_limit = max(1, int(getattr(settings, "OCR_PPTX_BATCH_SIZE", 4)))
-        payload_cap = max(512 * 1024, int(getattr(settings, "OCR_MAX_BATCH_PAYLOAD_BYTES", 6 * 1024 * 1024)))
+        batch_limit = max(1, int(getattr(settings, "OCR_PPTX_BATCH_SIZE", 3)))
+        parts_limit = max(1, int(getattr(settings, "OCR_MAX_BATCH_PARTS", 4)))
+        payload_cap = max(256 * 1024, int(getattr(settings, "OCR_MAX_BATCH_PAYLOAD_BYTES", 3 * 1024 * 1024)))
         batches: List[List[int]] = []
         cur_batch: List[int] = []
         cur_bytes = 0
+        cur_parts = 0
         for s_no in sorted(normalized_by_slide.keys()):
-            s_bytes = sum(len(b) for b, _ in normalized_by_slide[s_no])
-            if cur_batch and (len(cur_batch) >= batch_limit or (cur_bytes + s_bytes) > payload_cap):
+            s_imgs = normalized_by_slide[s_no]
+            s_bytes = sum(len(b) for b, _ in s_imgs)
+            s_parts = len(s_imgs)
+            if cur_batch and (
+                len(cur_batch) >= batch_limit
+                or (cur_bytes + s_bytes) > payload_cap
+                or (cur_parts + s_parts) > parts_limit
+            ):
                 batches.append(cur_batch)
                 cur_batch = []
                 cur_bytes = 0
+                cur_parts = 0
             cur_batch.append(s_no)
             cur_bytes += s_bytes
+            cur_parts += s_parts
         if cur_batch:
             batches.append(cur_batch)
 
-        deadline = t0 + max(5.0, float(getattr(settings, "OCR_DOC_TOTAL_TIMEOUT_SECONDS", 55.0)))
+        timeout_s = max(0.5, float(getattr(settings, "OCR_TIMEOUT_SECONDS", 25.0)))
+        effective_min_viable = min(
+            max(0.5, float(getattr(settings, "OCR_MIN_VIABLE_REQUEST_SECONDS", 6.0))),
+            timeout_s,
+        )
+        deadline = t0 + max(1.0, float(getattr(settings, "OCR_DOC_TOTAL_TIMEOUT_SECONDS", 90.0)))
         all_metas: List[Dict[str, Any]] = []
 
         def _run_batch(slide_nums: List[int]) -> Tuple[List[OCRPageResult], Dict[str, Any]]:
@@ -917,19 +1230,42 @@ class ManagedOCRService:
                 deadline_monotonic=deadline,
             )
 
+        timed_out_batches: List[List[int]] = []
         workers = min(len(batches), max(1, int(getattr(settings, "OCR_MAX_CONCURRENT_REQUESTS", 2))))
         if workers <= 1 or len(batches) == 1:
             for b in batches:
                 p_res, meta = _run_batch(b)
                 res.pages.extend(p_res)
                 all_metas.append(meta)
+                if len(b) > 1 and meta.get("errorCategory") == "timeout":
+                    timed_out_batches.append(b)
         else:
             with ThreadPoolExecutor(max_workers=workers) as pool:
-                futs = [pool.submit(_run_batch, b) for b in batches]
-                for fut in as_completed(futs):
+                fut_to_batch = {pool.submit(_run_batch, b): b for b in batches}
+                for fut in as_completed(fut_to_batch):
+                    b = fut_to_batch[fut]
                     p_res, meta = fut.result()
                     res.pages.extend(p_res)
                     all_metas.append(meta)
+                    if len(b) > 1 and meta.get("errorCategory") == "timeout":
+                        timed_out_batches.append(b)
+
+        # Adaptive single-slide fallback recovery: when a multi-slide batch times out and
+        # viable document budget remains, recover missing slides one-by-one.
+        if timed_out_batches:
+            recovered_pages = {p.pageNumber for p in res.pages if p.status in ("completed", "partial")}
+            for failed_batch in timed_out_batches:
+                for single_s in failed_batch:
+                    if single_s in recovered_pages:
+                        continue
+                    if (deadline - time.monotonic()) < effective_min_viable:
+                        break
+                    p_res, meta = _run_batch([single_s])
+                    res.pages.extend(p_res)
+                    all_metas.append(meta)
+                    for p in p_res:
+                        if p.status in ("completed", "partial"):
+                            recovered_pages.add(p.pageNumber)
 
         res.pages.sort(key=lambda p: p.pageNumber)
         normalized_by_slide.clear()
@@ -990,8 +1326,8 @@ class ManagedOCRService:
         # Build bounded mini-PDF batches (containing ONLY the pages requiring OCR)
         import pypdf  # type: ignore
 
-        batch_size = max(1, int(getattr(settings, "OCR_PDF_BATCH_SIZE", 4)))
-        payload_cap = max(512 * 1024, int(getattr(settings, "OCR_MAX_BATCH_PAYLOAD_BYTES", 6 * 1024 * 1024)))
+        batch_size = max(1, int(getattr(settings, "OCR_PDF_BATCH_SIZE", 3)))
+        payload_cap = max(256 * 1024, int(getattr(settings, "OCR_MAX_BATCH_PAYLOAD_BYTES", 3 * 1024 * 1024)))
         mini_batches: List[Tuple[List[int], bytes, Optional[List[Tuple[int, bytes, str]]]]] = []
 
         def _slice_pdf_bytes(p_nums: List[int]) -> Optional[bytes]:
@@ -1055,7 +1391,12 @@ class ManagedOCRService:
                 mini_batches.append(([single_pno], b"", imgs))
                 idx += 1
 
-        deadline = t0 + max(5.0, float(getattr(settings, "OCR_DOC_TOTAL_TIMEOUT_SECONDS", 55.0)))
+        timeout_s = max(0.5, float(getattr(settings, "OCR_TIMEOUT_SECONDS", 25.0)))
+        effective_min_viable = min(
+            max(0.5, float(getattr(settings, "OCR_MIN_VIABLE_REQUEST_SECONDS", 6.0))),
+            timeout_s,
+        )
+        deadline = t0 + max(1.0, float(getattr(settings, "OCR_DOC_TOTAL_TIMEOUT_SECONDS", 90.0)))
         all_metas: List[Dict[str, Any]] = []
 
         def _run_pdf_batch(item: Tuple[List[int], bytes, Optional[List[Tuple[int, bytes, str]]]]) -> Tuple[List[OCRPageResult], Dict[str, Any]]:
@@ -1104,21 +1445,58 @@ class ManagedOCRService:
             return [], {
                 "errorCategory": "provider_error",
                 "errorMessage": f"Page(s) {p_nums} exceeded OCR payload limit and yielded no extractable images.",
+                "attempts": [],
             }
 
+        timed_out_pdf_pages: List[int] = []
         workers = min(len(mini_batches), max(1, int(getattr(settings, "OCR_MAX_CONCURRENT_REQUESTS", 2))))
         if workers <= 1 or len(mini_batches) == 1:
             for item in mini_batches:
                 p_res, meta = _run_pdf_batch(item)
                 res.pages.extend(p_res)
                 all_metas.append(meta)
+                if len(item[0]) > 1 and meta.get("errorCategory") == "timeout":
+                    timed_out_pdf_pages.extend(item[0])
         else:
             with ThreadPoolExecutor(max_workers=workers) as pool:
-                futs = [pool.submit(_run_pdf_batch, item) for item in mini_batches]
-                for fut in as_completed(futs):
+                fut_to_item = {pool.submit(_run_pdf_batch, item): item for item in mini_batches}
+                for fut in as_completed(fut_to_item):
+                    item = fut_to_item[fut]
                     p_res, meta = fut.result()
                     res.pages.extend(p_res)
                     all_metas.append(meta)
+                    if len(item[0]) > 1 and meta.get("errorCategory") == "timeout":
+                        timed_out_pdf_pages.extend(item[0])
+
+        # Adaptive single-page fallback recovery when multi-page PDF batch timed out
+        if timed_out_pdf_pages:
+            recovered_pdf = {p.pageNumber for p in res.pages if p.status in ("completed", "partial")}
+            for single_pno in timed_out_pdf_pages:
+                if single_pno in recovered_pdf:
+                    continue
+                if (deadline - time.monotonic()) < effective_min_viable:
+                    break
+                sliced = _slice_pdf_bytes([single_pno])
+                single_item: Tuple[List[int], bytes, Optional[List[Tuple[int, bytes, str]]]]
+                if sliced and len(sliced) <= payload_cap:
+                    single_item = ([single_pno], sliced, None)
+                else:
+                    s_imgs: List[Tuple[int, bytes, str]] = []
+                    try:
+                        pg = reader.pages[single_pno - 1]
+                        for pimg in (getattr(pg, "images", None) or [])[:int(getattr(settings, "OCR_MAX_IMAGES_PER_SLIDE", 4))]:
+                            nb, mime, _warn = normalize_image_for_ocr(getattr(pimg, "data", b""))
+                            if nb:
+                                s_imgs.append((single_pno, nb, mime))
+                    except Exception:
+                        pass
+                    single_item = ([single_pno], b"", s_imgs)
+                p_res, meta = _run_pdf_batch(single_item)
+                res.pages.extend(p_res)
+                all_metas.append(meta)
+                for p in p_res:
+                    if p.status in ("completed", "partial"):
+                        recovered_pdf.add(p.pageNumber)
 
         res.pages.sort(key=lambda p: p.pageNumber)
         mini_batches.clear()

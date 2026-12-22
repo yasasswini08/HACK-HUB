@@ -4,12 +4,13 @@ import { judgmentsApi, type CreateJudgmentPayload, type UpdateJudgmentPayload } 
 export function useJudgmentsForRound(
   hackathonId: string | undefined,
   roundId?: string,
-  roundNumber?: number
+  roundNumber?: number,
+  options?: { enabled?: boolean }
 ) {
   return useQuery({
     queryKey: ["judgments", hackathonId, roundId, roundNumber],
     queryFn: () => judgmentsApi.getForRound(hackathonId as string, roundId, roundNumber),
-    enabled: !!hackathonId,
+    enabled: !!hackathonId && (options?.enabled ?? true),
   });
 }
 

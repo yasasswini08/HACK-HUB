@@ -373,11 +373,19 @@ const login = async (req, res, next) => {
 // the user's data to req.user.
 const getMe = async (req, res, next) => {
   try {
-    // req.user.id is set by authMiddleware after
-    // verifying the JWT token.
-    // .select("-password") fetches all user fields
-    // EXCEPT the password — we never send it back.
-    const user = await User.findById(req.user.id).select("-password");
+    // Reuse authoritative user already loaded from DB by protect() middleware when populated.
+    if (req.user && req.user.email && req.user.role) {
+      return res.status(200).json({
+        success: true,
+        user: req.user,
+      });
+    }
+
+    const userQuery = User.findById(req.user.id || req.user._id).select(
+      "-password -activationToken -activationTokenExpires"
+    );
+    const user =
+      typeof userQuery?.lean === "function" ? await userQuery.lean() : await userQuery;
 
     if (!user) {
       return res.status(404).json({
@@ -388,7 +396,7 @@ const getMe = async (req, res, next) => {
 
     res.status(200).json({
       success: true,
-      user,
+      user: { ...user, id: String(user._id || user.id) },
     });
   } catch (error) {
     next(error);
@@ -666,12 +674,16 @@ const updateProfile = async (req, res, next) => {
 
     await user.save();
 
-    const updatedUser = await User.findById(user._id).select("-password");
+    const updatedUser = typeof user.toObject === "function" ? user.toObject() : { ...user };
+    delete updatedUser.password;
+    delete updatedUser.activationToken;
+    delete updatedUser.activationTokenExpires;
+    delete updatedUser.githubAccessTokenEncrypted;
 
     res.status(200).json({
       success: true,
       message: "Profile updated successfully",
-      user: updatedUser,
+      user: { ...updatedUser, id: String(updatedUser._id || updatedUser.id) },
     });
   } catch (error) {
     next(error);

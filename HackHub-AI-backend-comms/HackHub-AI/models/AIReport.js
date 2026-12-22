@@ -137,7 +137,7 @@ const criterionScoreSchema = new mongoose.Schema(
     maxScore: {
       type: Number,
       required: [true, "Max score is required"],
-      min: [1, "Max score must be at least 1"],
+      min: [0, "Max score cannot be negative"],
     },
 
     // ------------------------------------------
@@ -195,6 +195,8 @@ const criterionScoreSchema = new mongoose.Schema(
     strengths: { type: [String], default: [] },
     concerns: { type: [String], default: [] },
     missingRequirements: { type: [String], default: [] },
+    deductionReasons: { type: [String], default: [] },
+    relevanceClassification: { type: String, trim: true, default: "" },
   },
   { _id: true } // Each criterion score has its own _id
 );
@@ -373,6 +375,12 @@ const aiReportSchema = new mongoose.Schema(
         if (lower === "needs_review") return "needs_manual_review";
         return lower;
       },
+    },
+
+    recommendationReason: {
+      type: String,
+      trim: true,
+      default: "",
     },
 
     validationModeUsed: {
@@ -749,6 +757,22 @@ const aiReportSchema = new mongoose.Schema(
       type: mongoose.Schema.Types.Mixed,
       default: null,
     },
+    problemUnderstanding: {
+      type: mongoose.Schema.Types.Mixed,
+      default: null,
+    },
+    evidenceBreakdown: {
+      type: mongoose.Schema.Types.Mixed,
+      default: null,
+    },
+    submissionRequirementCoverage: {
+      type: mongoose.Schema.Types.Mixed,
+      default: [],
+    },
+    disagreementDetails: {
+      type: mongoose.Schema.Types.Mixed,
+      default: null,
+    },
     crossRequirementConsistency: {
       type: mongoose.Schema.Types.Mixed,
       default: null,
@@ -788,8 +812,16 @@ const aiReportSchema = new mongoose.Schema(
     },
     evaluationCompleteness: {
       type: String,
-      enum: ["full", "partial_unverified_execution", "insufficient_evidence", "not_assessed", ""],
+      enum: ["full", "partial_extraction", "partial_unverified_execution", "insufficient_evidence", "not_assessed", ""],
       default: "",
+    },
+    extractionAttemptId: {
+      type: String,
+      default: "",
+    },
+    extractionDurationMs: {
+      type: Number,
+      default: 0,
     },
     scoredMax: {
       type: Number,

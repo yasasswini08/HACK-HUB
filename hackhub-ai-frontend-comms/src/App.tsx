@@ -1,50 +1,71 @@
+import { lazy, Suspense, type ComponentType, type LazyExoticComponent } from "react";
 import { Routes, Route, Navigate } from "react-router-dom";
 import { PublicLayout } from "@/components/layout/PublicLayout";
 import { DashboardLayout } from "@/components/layout/DashboardLayout";
 import { ProtectedRoute } from "@/components/common/ProtectedRoute";
+import { ErrorBoundary } from "@/components/common/ErrorBoundary";
+import { Spinner } from "@/components/ui/Spinner";
 
-import { LandingPage } from "@/pages/landing/LandingPage";
-import { LoginPage } from "@/pages/auth/LoginPage";
-import { RegisterPage } from "@/pages/auth/RegisterPage";
-import { ForgotPasswordPage } from "@/pages/auth/ForgotPasswordPage";
-import { JudgeActivationPage } from "@/pages/auth/JudgeActivationPage";
-import { GithubOAuthCallbackPage } from "@/pages/auth/GithubOAuthCallbackPage";
-import { NotFoundPage } from "@/pages/misc/NotFoundPage";
-import { SettingsPage } from "@/pages/shared/SettingsPage";
-import { NotificationsPage } from "@/pages/shared/NotificationsPage";
-import { ProblemLibraryPage } from "@/pages/shared/ProblemLibraryPage";
+function lazyNamed<T extends Record<K, ComponentType<any>>, K extends keyof T>(
+  loader: () => Promise<T>,
+  exportName: K
+): LazyExoticComponent<T[K]> {
+  return lazy(() =>
+    loader().then((mod) => ({ default: mod[exportName] }))
+  );
+}
 
-import { StudentDashboard } from "@/pages/student/StudentDashboard";
-import { HackathonListPage } from "@/pages/student/HackathonListPage";
-import { StudentHackathonDetailPage } from "@/pages/student/StudentHackathonDetailPage";
-import { StudentHackathonRouter } from "@/pages/student/StudentHackathonRouter";
-import { StudentHackathonWorkspacePage } from "@/pages/student/StudentHackathonWorkspacePage";
-import { RegistrationWizardPage } from "@/pages/student/RegistrationWizardPage";
-import { MyRegistrationsPage } from "@/pages/student/MyRegistrationsPage";
-import { CertificatesPage } from "@/pages/student/CertificatesPage";
-import { MentorChatPage } from "@/pages/student/MentorChatPage";
-import { StudentOriginalityPreCheckPage } from "@/pages/student/StudentOriginalityPreCheckPage";
-import { MessagesPage } from "@/pages/shared/MessagesPage";
+const LandingPage = lazyNamed(() => import("@/pages/landing/LandingPage"), "LandingPage");
+const LoginPage = lazyNamed(() => import("@/pages/auth/LoginPage"), "LoginPage");
+const RegisterPage = lazyNamed(() => import("@/pages/auth/RegisterPage"), "RegisterPage");
+const ForgotPasswordPage = lazyNamed(() => import("@/pages/auth/ForgotPasswordPage"), "ForgotPasswordPage");
+const JudgeActivationPage = lazyNamed(() => import("@/pages/auth/JudgeActivationPage"), "JudgeActivationPage");
+const GithubOAuthCallbackPage = lazyNamed(() => import("@/pages/auth/GithubOAuthCallbackPage"), "GithubOAuthCallbackPage");
+const NotFoundPage = lazyNamed(() => import("@/pages/misc/NotFoundPage"), "NotFoundPage");
+const SettingsPage = lazyNamed(() => import("@/pages/shared/SettingsPage"), "SettingsPage");
+const NotificationsPage = lazyNamed(() => import("@/pages/shared/NotificationsPage"), "NotificationsPage");
+const ProblemLibraryPage = lazyNamed(() => import("@/pages/shared/ProblemLibraryPage"), "ProblemLibraryPage");
 
-import { OrganizerDashboard } from "@/pages/organizer/OrganizerDashboard";
-import { OrganizerHackathonListPage } from "@/pages/organizer/OrganizerHackathonListPage";
-import { CreateHackathonPage } from "@/pages/organizer/CreateHackathonPage";
-import { OrganizerHackathonManagePage } from "@/pages/organizer/OrganizerHackathonManagePage";
-import { ScreeningManagementPage } from "@/pages/organizer/ScreeningManagementPage";
+const StudentDashboard = lazyNamed(() => import("@/pages/student/StudentDashboard"), "StudentDashboard");
+const HackathonListPage = lazyNamed(() => import("@/pages/student/HackathonListPage"), "HackathonListPage");
+const StudentHackathonRouter = lazyNamed(() => import("@/pages/student/StudentHackathonRouter"), "StudentHackathonRouter");
+const StudentHackathonWorkspacePage = lazyNamed(() => import("@/pages/student/StudentHackathonWorkspacePage"), "StudentHackathonWorkspacePage");
+const RegistrationWizardPage = lazyNamed(() => import("@/pages/student/RegistrationWizardPage"), "RegistrationWizardPage");
+const MyRegistrationsPage = lazyNamed(() => import("@/pages/student/MyRegistrationsPage"), "MyRegistrationsPage");
+const CertificatesPage = lazyNamed(() => import("@/pages/student/CertificatesPage"), "CertificatesPage");
+const MentorChatPage = lazyNamed(() => import("@/pages/student/MentorChatPage"), "MentorChatPage");
+const StudentOriginalityPreCheckPage = lazyNamed(() => import("@/pages/student/StudentOriginalityPreCheckPage"), "StudentOriginalityPreCheckPage");
+const MessagesPage = lazyNamed(() => import("@/pages/shared/MessagesPage"), "MessagesPage");
 
-import { JudgeDashboard } from "@/pages/judge/JudgeDashboard";
-import { JudgeAssignedHackathonsPage } from "@/pages/judge/JudgeAssignedHackathonsPage";
-import { JudgeHackathonWorkspace } from "@/pages/judge/JudgeHackathonWorkspace";
-import { JudgeProjectScreeningPage } from "@/pages/judge/JudgeProjectScreeningPage";
+const OrganizerDashboard = lazyNamed(() => import("@/pages/organizer/OrganizerDashboard"), "OrganizerDashboard");
+const OrganizerHackathonListPage = lazyNamed(() => import("@/pages/organizer/OrganizerHackathonListPage"), "OrganizerHackathonListPage");
+const CreateHackathonPage = lazyNamed(() => import("@/pages/organizer/CreateHackathonPage"), "CreateHackathonPage");
+const OrganizerHackathonManagePage = lazyNamed(() => import("@/pages/organizer/OrganizerHackathonManagePage"), "OrganizerHackathonManagePage");
+const ScreeningManagementPage = lazyNamed(() => import("@/pages/organizer/ScreeningManagementPage"), "ScreeningManagementPage");
 
-import { AdminDashboard } from "@/pages/admin/AdminDashboard";
-import { AdminUsersPage } from "@/pages/admin/AdminUsersPage";
-import { AdminAnalyticsPage } from "@/pages/admin/AdminAnalyticsPage";
-import { CheckoutPage } from "@/pages/shared/CheckoutPage";
+const JudgeDashboard = lazyNamed(() => import("@/pages/judge/JudgeDashboard"), "JudgeDashboard");
+const JudgeAssignedHackathonsPage = lazyNamed(() => import("@/pages/judge/JudgeAssignedHackathonsPage"), "JudgeAssignedHackathonsPage");
+const JudgeHackathonWorkspace = lazyNamed(() => import("@/pages/judge/JudgeHackathonWorkspace"), "JudgeHackathonWorkspace");
+const JudgeProjectScreeningPage = lazyNamed(() => import("@/pages/judge/JudgeProjectScreeningPage"), "JudgeProjectScreeningPage");
+
+const AdminDashboard = lazyNamed(() => import("@/pages/admin/AdminDashboard"), "AdminDashboard");
+const AdminUsersPage = lazyNamed(() => import("@/pages/admin/AdminUsersPage"), "AdminUsersPage");
+const AdminAnalyticsPage = lazyNamed(() => import("@/pages/admin/AdminAnalyticsPage"), "AdminAnalyticsPage");
+const CheckoutPage = lazyNamed(() => import("@/pages/shared/CheckoutPage"), "CheckoutPage");
+
+function RouteLoadingFallback() {
+  return (
+    <div className="flex min-h-screen items-center justify-center bg-[var(--hackhub-cream,#FFF8E7)] p-6">
+      <Spinner label="Loading page..." />
+    </div>
+  );
+}
 
 function App() {
   return (
-    <Routes>
+    <ErrorBoundary fallbackTitle="Navigation Error" fallbackMessage="Failed to load this page. Please refresh to try again.">
+      <Suspense fallback={<RouteLoadingFallback />}>
+        <Routes>
       {/* Public */}
       <Route element={<PublicLayout />}>
         <Route path="/" element={<LandingPage />} />
@@ -142,7 +163,9 @@ function App() {
 
       <Route path="/404" element={<NotFoundPage />} />
       <Route path="*" element={<Navigate to="/404" replace />} />
-    </Routes>
+        </Routes>
+      </Suspense>
+    </ErrorBoundary>
   );
 }
 

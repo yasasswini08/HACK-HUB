@@ -839,6 +839,7 @@ async function computeAuthoritativeApprovalSummary({
   roundNumber = 1,
   actorId = null,
   actorPermission = null,
+  prefetchedLatestRequest = undefined,
 }) {
   const numRound = Number(roundNumber || 1);
   const leaderId = Team.resolveLeaderId
@@ -870,22 +871,47 @@ async function computeAuthoritativeApprovalSummary({
     baseFilter.requestedBy = actorId;
   }
 
-  let latestReq = await SubmissionApprovalRequest.findOne(baseFilter)
-    .sort({ createdAt: -1 })
-    .populate("requestedBy", "name email")
-    .populate("reviewedBy", "name email")
-    .lean();
-
-  if (!latestReq && actorId && !isLeaderActor) {
-    latestReq = await SubmissionApprovalRequest.findOne({
-      hackathon: hackathonId,
-      team: team._id,
-      roundNumber: numRound,
-    })
+  const fetchScopedLatest = () =>
+    SubmissionApprovalRequest.findOne(baseFilter)
       .sort({ createdAt: -1 })
       .populate("requestedBy", "name email")
       .populate("reviewedBy", "name email")
       .lean();
+
+  let latestReq = null;
+  const hasPrefetched = prefetchedLatestRequest !== undefined;
+  if (hasPrefetched) {
+    if (!isDelegatedActor) {
+      latestReq = prefetchedLatestRequest;
+    } else if (prefetchedLatestRequest === null) {
+      latestReq = null;
+    } else {
+      const prefetchedRequesterId = idToString(
+        prefetchedLatestRequest?.requestedBy?._id || prefetchedLatestRequest?.requestedBy
+      );
+      if (actorId && prefetchedRequesterId === idToString(actorId)) {
+        latestReq = prefetchedLatestRequest;
+      } else {
+        latestReq = await fetchScopedLatest();
+        if (!latestReq && !isLeaderActor) {
+          latestReq = prefetchedLatestRequest;
+        }
+      }
+    }
+  } else {
+    latestReq = await fetchScopedLatest();
+
+    if (!latestReq && actorId && !isLeaderActor) {
+      latestReq = await SubmissionApprovalRequest.findOne({
+        hackathon: hackathonId,
+        team: team._id,
+        roundNumber: numRound,
+      })
+        .sort({ createdAt: -1 })
+        .populate("requestedBy", "name email")
+        .populate("reviewedBy", "name email")
+        .lean();
+    }
   }
 
   const requesterName =

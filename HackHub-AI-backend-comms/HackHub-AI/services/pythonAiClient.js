@@ -374,7 +374,7 @@ async function runRound1DocumentIntelligence({ submissionId, submission, submiss
     submission_id: submissionId || "",
     submission,
     submission_format: submissionFormat || null,
-  }, resolveTimeoutMs("PYTHON_AI_DOC_INTEL_TIMEOUT_MS", 75000));
+  }, resolveTimeoutMs("PYTHON_AI_DOC_INTEL_TIMEOUT_MS", 120000));
 }
 
 async function runRound1MultiAgentEvaluation({
@@ -382,6 +382,7 @@ async function runRound1MultiAgentEvaluation({
   roundId,
   teamId,
   submissionId,
+  targetCommitSha,
   domain,
   scoringScale,
   modelVersion,
@@ -390,6 +391,7 @@ async function runRound1MultiAgentEvaluation({
   submission,
   criteria,
   exceptionRules,
+  submissionRequirements,
 }) {
   return await callPythonAi("/api/v1/idea-eval/multi-agent-round1", {
     hackathon_id: String(hackathonId),
@@ -404,7 +406,8 @@ async function runRound1MultiAgentEvaluation({
     submission,
     criteria: criteria || null,
     exception_rules: exceptionRules || null,
-  }, resolveTimeoutMs("PYTHON_AI_MULTI_AGENT_TIMEOUT_MS", 105000));
+    submission_requirements: submissionRequirements || null,
+  }, resolveTimeoutMs("PYTHON_AI_MULTI_AGENT_TIMEOUT_MS", 180000));
 }
 
 async function runBlindBenchmark({

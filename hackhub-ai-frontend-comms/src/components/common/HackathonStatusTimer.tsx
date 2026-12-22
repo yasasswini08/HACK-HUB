@@ -28,6 +28,7 @@ import {
 export interface HackathonStatusTimerProps {
   hackathon?: Hackathon | any;
   activeRound?: ReviewRound | null;
+  reviewRounds?: ReviewRound[];
   deadline?: WorkspaceDeadline | null;
   role?: "student" | "organizer" | "judge";
   className?: string;
@@ -37,6 +38,7 @@ export interface HackathonStatusTimerProps {
 export function HackathonStatusTimer({
   hackathon,
   activeRound: passedRound,
+  reviewRounds: passedReviewRounds,
   deadline: passedDeadline,
   role = "organizer",
   className,
@@ -50,9 +52,11 @@ export function HackathonStatusTimer({
   const hackathonId = hackathon?._id || hackathon?.id;
   const effectiveTz = resolveHackathonTimezone(hackathon?.timezone);
 
-  // React Query deduplicated query — reuses existing cache with zero extra network requests
-  const { data: roundsData } = useReviewRounds(hackathonId);
-  const reviewRounds: ReviewRound[] = roundsData?.reviewRounds || [];
+  // Skip fetching /review-rounds when caller already supplies reconciled rounds (e.g. Student Workspace)
+  const { data: roundsData } = useReviewRounds(hackathonId, {
+    enabled: passedReviewRounds === undefined,
+  });
+  const reviewRounds: ReviewRound[] = passedReviewRounds ?? roundsData?.reviewRounds ?? [];
 
   // Anchor countdown clock to server-authoritative time whenever provided
   const serverTimeStr: string | null =

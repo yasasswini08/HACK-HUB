@@ -197,6 +197,15 @@ body {
   animation: float 4s ease-in-out infinite;
 }
 
+@keyframes role-star-drift {
+  0%, 100% { transform: translate3d(0px, 6px, 0); }
+  50%      { transform: translate3d(8px, -6px, 0); }
+}
+.animate-role-star {
+  animation: role-star-drift 10s ease-in-out infinite;
+  will-change: transform;
+}
+
 @keyframes wiggle {
   0%, 100% { transform: rotate(0deg); }
   25% { transform: rotate(-2deg); }
@@ -244,6 +253,7 @@ body {
   .animate-fade-in,
   .animate-shimmer,
   .animate-float,
+  .animate-role-star,
   .animate-pulse-ring {
     animation: none;
   }

@@ -34,6 +34,7 @@ const express = require("express");
 // different port like 3000) to communicate with
 // this backend (running on port 5000).
 const cors = require("cors");
+const httpCompression = require("./middleware/httpCompression");
 
 // Our custom database connection function
 // from config/db.js
@@ -219,10 +220,12 @@ const corsOptions = {
   methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
   allowedHeaders: ["Content-Type", "Authorization", "X-Requested-With", "Accept"],
   optionsSuccessStatus: 204,
+  maxAge: 86400,
 };
 
 app.use(cors(corsOptions));
 app.options("*", cors(corsOptions));
+app.use(httpCompression());
 
 // Allow larger JSON payloads strictly for internal execution worker completion webhooks
 // (screenshots + bounded logs) while keeping public API endpoints on Express's strict 100kb default.

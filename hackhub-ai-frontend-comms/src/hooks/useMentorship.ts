@@ -42,11 +42,16 @@ export function useRemoveMentorAssignment(hackathonId: string) {
   });
 }
 
-export function useMentorWorkspace(hackathonId: string | undefined, roundId?: string, roundNumber?: number) {
+export function useMentorWorkspace(
+  hackathonId: string | undefined,
+  roundId?: string,
+  roundNumber?: number,
+  options?: { enabled?: boolean }
+) {
   return useQuery({
     queryKey: ["mentorship", "mentor", hackathonId, roundId, roundNumber],
     queryFn: () => mentorshipApi.getMentorWorkspace(hackathonId as string, roundId, roundNumber),
-    enabled: !!hackathonId,
+    enabled: !!hackathonId && (options?.enabled ?? true),
   });
 }
 

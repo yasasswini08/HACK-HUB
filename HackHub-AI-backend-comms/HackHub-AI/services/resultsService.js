@@ -726,23 +726,25 @@ const getResultHistory = async (hackathonId, organizerId) => {
 // Returns null if:
 //   - No published results exist yet
 //   - Team has no entry in the leaderboard
-const getTeamResult = async (hackathonId, teamId, requestingUser = null) => {
+const getTeamResult = async (hackathonId, teamId, requestingUser = null, context = null) => {
   if (!requestingUser || !requestingUser._id) {
     const err = new Error("Authentication required to view team results.");
     err.statusCode = 401;
     throw err;
   }
 
-  const hackathon = await Hackathon.findById(hackathonId);
+  const hackathon = context?.hackathon ?? (await Hackathon.findById(hackathonId));
   if (!hackathon) {
     const err = new Error("Hackathon not found.");
     err.statusCode = 404;
     throw err;
   }
 
-  const team = await Team.findOne({ _id: teamId, hackathon: hackathonId })
-    .select("_id leader members")
-    .lean();
+  const team =
+    context?.team ??
+    (await Team.findOne({ _id: teamId, hackathon: hackathonId })
+      .select("_id leader members")
+      .lean());
   if (!team) {
     const err = new Error("Team not found in this hackathon.");
     err.statusCode = 404;
@@ -779,15 +781,20 @@ const getTeamResult = async (hackathonId, teamId, requestingUser = null) => {
     }
   } else if (role === "student") {
     const Registration = require("../models/Registration");
-    const reg = await Registration.findOne({
-      hackathon: hackathonId,
-      student: requestingUser._id,
-      status: { $in: ["registered", "approved"] },
-    })
-      .select("team")
-      .lean();
+    const preReg = context?.registration;
+    const reg =
+      preReg && ["registered", "approved"].includes(preReg.status)
+        ? preReg
+        : await Registration.findOne({
+            hackathon: hackathonId,
+            student: requestingUser._id,
+            status: { $in: ["registered", "approved"] },
+          })
+            .select("team")
+            .lean();
+    const leaderIdStr = String(team.leader?._id || team.leader || "");
     const isMember =
-      String(team.leader || "") === uid ||
+      leaderIdStr === uid ||
       (team.members || []).some((m) => String(m?.user?._id || m?.user || m?._id || m) === uid);
     if (!reg || (String(reg.team || "") !== String(teamId) && !isMember)) {
       const err = new Error("Forbidden: students may only view their own team's published results.");
@@ -800,16 +807,36 @@ const getTeamResult = async (hackathonId, teamId, requestingUser = null) => {
     throw err;
   }
 
-  const reviewRound = await verifyReviewRound(hackathon).catch(() => null);
+  let reviewRound = null;
+  if (Array.isArray(context?.reviewRounds)) {
+    if (hackathon.currentReviewRound) {
+      reviewRound =
+        context.reviewRounds.find(
+          (r) => String(r?._id) === String(hackathon.currentReviewRound)
+        ) || null;
+    }
+    if (!reviewRound) {
+      const completed = context.reviewRounds
+        .filter((r) => r?.status === "completed")
+        .sort((a, b) => new Date(b.completedAt || 0).getTime() - new Date(a.completedAt || 0).getTime());
+      reviewRound = completed[0] || null;
+    }
+  } else {
+    reviewRound = await verifyReviewRound(hackathon).catch(() => null);
+  }
   if (!reviewRound) return null;
 
   // Find the latest published result for this round
-  const result = await RoundResult.findOne({
-    hackathon: hackathonId,
-    reviewRound: reviewRound._id,
-    isLatest: true,
-    status: "published",
-  });
+  const result = Array.isArray(context?.publishedRoundResults)
+    ? context.publishedRoundResults.find(
+        (rr) => String(rr?.reviewRound?._id || rr?.reviewRound) === String(reviewRound._id)
+      ) || null
+    : await RoundResult.findOne({
+        hackathon: hackathonId,
+        reviewRound: reviewRound._id,
+        isLatest: true,
+        status: "published",
+      });
 
   if (!result) return null;
 
@@ -856,25 +883,36 @@ const getTeamResult = async (hackathonId, teamId, requestingUser = null) => {
 // If the student is not registered or has no team,
 // returns null (not an error — they may not have been
 // placed on a team yet).
-const getMyResult = async (hackathonId, studentId) => {
-  // Look up the student's registration in this hackathon.
-  // Registration is the authoritative source of:
-  //   - participant approval status
-  //   - which team the student belongs to (registration.team)
-  // Using registration.team avoids a second DB query into Team.members.
-  const Registration = require("../models/Registration");
-  const registration = await Registration.findOne({
-    hackathon: hackathonId,
-    student: studentId,
-    status: { $in: ["registered", "approved"] },
-  }).select("team");
+const getMyResult = async (hackathonId, studentId, context = null) => {
+  let registration = context?.registration ?? null;
+  if (registration) {
+    if (!["registered", "approved"].includes(registration.status)) {
+      const err = new Error(
+        "You are not an approved participant in this hackathon."
+      );
+      err.statusCode = 403;
+      throw err;
+    }
+  } else {
+    // Look up the student's registration in this hackathon.
+    // Registration is the authoritative source of:
+    //   - participant approval status
+    //   - which team the student belongs to (registration.team)
+    // Using registration.team avoids a second DB query into Team.members.
+    const Registration = require("../models/Registration");
+    registration = await Registration.findOne({
+      hackathon: hackathonId,
+      student: studentId,
+      status: { $in: ["registered", "approved"] },
+    }).select("team");
 
-  if (!registration) {
-    const err = new Error(
-      "You are not an approved participant in this hackathon."
-    );
-    err.statusCode = 403;
-    throw err;
+    if (!registration) {
+      const err = new Error(
+        "You are not an approved participant in this hackathon."
+      );
+      err.statusCode = 403;
+      throw err;
+    }
   }
 
   if (!registration.team) {
@@ -883,7 +921,12 @@ const getMyResult = async (hackathonId, studentId) => {
   }
 
   // Delegate to getTeamResult with verified student identity
-  return getTeamResult(hackathonId, registration.team, { _id: studentId, role: "student" });
+  return getTeamResult(
+    hackathonId,
+    registration.team,
+    { _id: studentId, role: "student" },
+    context
+  );
 };
 
 
@@ -1614,7 +1657,7 @@ const getStudentRoundResults = async (hackathonId, studentId) => {
       if (entry?.aiReport) {
         try {
           aiDetails = await AIReport.findById(entry.aiReport)
-            .select("criterionScores executiveSummary improvementSuggestions missingInformation overallConfidence domain totalScore evaluationCompleteness scoredMax unverifiedMax verifiedCoveragePct repositoryMetadata executionSummary claimedVsImplementedMatrix round2Report mentorFeedbackUsed sourceAttributionSummary")
+            .select("criterionScores executiveSummary improvementSuggestions missingInformation overallConfidence domain totalScore evaluationCompleteness scoredMax unverifiedMax verifiedCoveragePct problemAlignment problemUnderstanding submissionRequirementCoverage repositoryMetadata executionSummary claimedVsImplementedMatrix round2Report mentorFeedbackUsed sourceAttributionSummary")
             .lean();
         } catch (_) {}
       }
@@ -1735,7 +1778,19 @@ const getStudentRoundResults = async (hackathonId, studentId) => {
             })
           : null,
         executionSummary: roundNum >= 2 ? executionSummary : null,
-        problemAlignment: roundNum >= 2 ? (aiDetails?.round2Report?.["7_problemStatementAlignment"] || null) : null,
+        problemAlignment:
+          roundNum >= 2
+            ? (aiDetails?.round2Report?.["7_problemStatementAlignment"] || null)
+            : (aiDetails?.problemAlignment
+                ? {
+                    assignedProblemTitle: aiDetails.problemAlignment.assignedProblemTitle || "",
+                    overallRelevance: aiDetails.problemAlignment.overallRelevance || "",
+                    relevanceCategory: aiDetails.problemAlignment.relevanceCategory || "",
+                    addressedRequirements: aiDetails.problemAlignment.addressedRequirements || [],
+                    missedRequirements: aiDetails.problemAlignment.missedRequirements || [],
+                    summary: aiDetails.problemUnderstanding?.problemSummary || "",
+                  }
+                : null),
         claimedVsImplementedMatrix: roundNum >= 2 ? (aiDetails?.claimedVsImplementedMatrix || []) : [],
         mentorObservations: roundNum >= 2 ? mentorObservations : [],
         hasSubmitted: !!roundSub,

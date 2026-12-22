@@ -740,6 +740,81 @@ async function runTests() {
     }
   });
 
+  // 15. Bounded AbortController timeouts cover getObjectStream, headObject, deleteObject, deleteByPrefix, and checkStorageHealth
+  await test("Bounded AbortController timeouts enforce STORAGE_TIMEOUT across all S3 operations", async () => {
+    class SlowCmd {
+      constructor(input) { this.input = input; }
+    }
+    const slowSdk = {
+      S3Client: class {},
+      PutObjectCommand: class PutObjectCommand extends SlowCmd {},
+      GetObjectCommand: class GetObjectCommand extends SlowCmd {},
+      HeadObjectCommand: class HeadObjectCommand extends SlowCmd {},
+      HeadBucketCommand: class HeadBucketCommand extends SlowCmd {},
+      DeleteObjectCommand: class DeleteObjectCommand extends SlowCmd {},
+      DeleteObjectsCommand: class DeleteObjectsCommand extends SlowCmd {},
+      ListObjectsV2Command: class ListObjectsV2Command extends SlowCmd {},
+    };
+    const abortAwareClient = {
+      send(_cmd, opts = {}) {
+        return new Promise((_resolve, reject) => {
+          assert.ok(opts.abortSignal, "Expected abortSignal to be passed when TIGRIS_OBJECT_TIMEOUT_MS is set");
+          if (opts.abortSignal.aborted) {
+            const e = new Error("Aborted");
+            e.name = "AbortError";
+            return reject(e);
+          }
+          opts.abortSignal.addEventListener(
+            "abort",
+            () => {
+              const e = new Error("Timed out waiting for Tigris");
+              e.name = "AbortError";
+              reject(e);
+            },
+            { once: true }
+          );
+        });
+      },
+    };
+    const timedStorage = createObjectStorageService({
+      client: abortAwareClient,
+      sdk: slowSdk,
+      env: {
+        NODE_ENV: "production",
+        STORAGE_PROVIDER: "tigris",
+        TIGRIS_BUCKET: "hackhub-submissions",
+        TIGRIS_ENDPOINT: "https://t3.storage.dev",
+        TIGRIS_REGION: "auto",
+        TIGRIS_ACCESS_KEY_ID: "tid_fake",
+        TIGRIS_SECRET_ACCESS_KEY: "tsec_fake",
+        TIGRIS_OBJECT_TIMEOUT_MS: "35",
+      },
+    });
+
+    const validKey = "hackathons/64aa00000000000000000001/teams/64aa00000000000000000002/presentations/demo.pptx";
+    const validPrefix = "hackathons/64aa00000000000000000001/teams/64aa00000000000000000002/previews/file1_v1/";
+
+    await assert.rejects(
+      () => timedStorage.getObjectStream({ key: validKey }),
+      (e) => e.code === "STORAGE_TIMEOUT" && e.statusCode === 504
+    );
+    await assert.rejects(
+      () => timedStorage.headObject({ key: validKey }),
+      (e) => e.code === "STORAGE_TIMEOUT" && e.statusCode === 504
+    );
+    await assert.rejects(
+      () => timedStorage.deleteObject({ key: validKey }),
+      (e) => e.code === "STORAGE_TIMEOUT" && e.statusCode === 504
+    );
+    await assert.rejects(
+      () => timedStorage.deleteByPrefix({ prefix: validPrefix }),
+      (e) => e.code === "STORAGE_TIMEOUT" && e.statusCode === 504
+    );
+    const healthTimeout = await timedStorage.checkStorageHealth();
+    assert.strictEqual(healthTimeout.ok, false);
+    assert.strictEqual(healthTimeout.code, "STORAGE_TIMEOUT");
+  });
+
   console.log(`\nALL ${passed}/${passed} TIGRIS STORAGE TESTS PASSED`);
 }
 

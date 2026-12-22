@@ -186,13 +186,14 @@ export function HackathonBaseSection({ data }: HackathonBaseSectionProps) {
   const submitMut = useSubmitProject(hackathonId);
   const preCheckMut = useStudentPreCheck(hackathonId);
   const askAssistantMut = useAskAssistant(hackathonId);
+  const hasWorkspaceRounds = Boolean(data?.reviewRounds && data.reviewRounds.length > 0);
   const {
     data: fetchedRoundsData,
     isLoading: roundsLoading,
     isError: roundsError,
     error: roundsErr,
     refetch: refetchRounds,
-  } = useReviewRounds(hackathonId);
+  } = useReviewRounds(hackathonId, { enabled: !hasWorkspaceRounds });
 
   const reviewRounds: ReviewRound[] = useMemo(() => {
     // Prefer authoritative backend-reconciled workspace rounds when present
@@ -239,22 +240,29 @@ export function HackathonBaseSection({ data }: HackathonBaseSectionProps) {
   const roundDeadlineMs = roundDeadline ? new Date(roundDeadline).getTime() : null;
 
   useEffect(() => {
-    const id = setInterval(() => {
+    const candidates = [roundStartMs, roundDeadlineMs].filter(
+      (ms): ms is number => ms !== null && ms > liveNow
+    );
+    if (candidates.length === 0) return;
+
+    const nextBoundary = Math.min(...candidates);
+    const delay = Math.max(50, Math.min(nextBoundary - liveNow + 50, 60_000));
+    const id = setTimeout(() => {
       const tick = Date.now();
       setLiveNow((prev) => {
         if (roundStartMs !== null && prev < roundStartMs && tick >= roundStartMs) {
           if (hackathonId) invalidateWorkspace(hackathonId);
-          refetchRounds();
+          if (!hasWorkspaceRounds) refetchRounds();
         }
         if (roundDeadlineMs !== null && prev <= roundDeadlineMs && tick > roundDeadlineMs) {
           if (hackathonId) invalidateWorkspace(hackathonId);
-          refetchRounds();
+          if (!hasWorkspaceRounds) refetchRounds();
         }
         return tick;
       });
-    }, 1000);
-    return () => clearInterval(id);
-  }, [roundStartMs, roundDeadlineMs, hackathonId, invalidateWorkspace, refetchRounds]);
+    }, delay);
+    return () => clearTimeout(id);
+  }, [liveNow, roundStartMs, roundDeadlineMs, hackathonId, invalidateWorkspace, refetchRounds, hasWorkspaceRounds]);
 
   const isWindowNotOpenYet = Boolean(
     roundStartMs !== null &&

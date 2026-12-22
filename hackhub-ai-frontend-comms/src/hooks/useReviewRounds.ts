@@ -2,13 +2,17 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { reviewRoundsApi, type CreateReviewRoundPayload } from "@/api/reviewRounds";
 import { hackathonKeys } from "./useHackathons";
 
-export function useReviewRounds(hackathonId: string | undefined) {
+export function useReviewRounds(
+  hackathonId: string | undefined,
+  options?: { enabled?: boolean }
+) {
   return useQuery({
     queryKey: ["reviewRounds", hackathonId],
     queryFn: () => reviewRoundsApi.getAll(hackathonId as string),
-    enabled: !!hackathonId,
-    staleTime: 3_000,
-    refetchInterval: 10_000,
+    enabled: !!hackathonId && (options?.enabled ?? true),
+    staleTime: 10_000,
+    refetchInterval: 15_000,
+    refetchIntervalInBackground: false,
     refetchOnWindowFocus: true,
   });
 }
@@ -18,8 +22,9 @@ export function useCurrentReviewRound(hackathonId: string | undefined) {
     queryKey: ["reviewRounds", "current", hackathonId],
     queryFn: () => reviewRoundsApi.getCurrent(hackathonId as string),
     enabled: !!hackathonId,
-    staleTime: 3_000,
-    refetchInterval: 10_000,
+    staleTime: 10_000,
+    refetchInterval: 15_000,
+    refetchIntervalInBackground: false,
     refetchOnWindowFocus: true,
   });
 }
@@ -274,8 +279,9 @@ export function useLifecycleTimeline(hackathonId: string | undefined) {
     queryKey: ["lifecycleTimeline", hackathonId],
     queryFn: () => reviewRoundsApi.getTimeline(hackathonId as string),
     enabled: !!hackathonId,
-    staleTime: 3_000,
-    refetchInterval: 10_000,
+    staleTime: 10_000,
+    refetchInterval: 15_000,
+    refetchIntervalInBackground: false,
     refetchOnWindowFocus: true,
   });
 }

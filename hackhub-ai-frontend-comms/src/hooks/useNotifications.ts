@@ -8,7 +8,9 @@ export function useNotifications() {
   return useQuery({
     queryKey: ["notifications"],
     queryFn: () => notificationsApi.list(),
-    refetchInterval: 20_000,
+    staleTime: 15_000,
+    refetchInterval: 30_000,
+    refetchIntervalInBackground: false,
   });
 }
 

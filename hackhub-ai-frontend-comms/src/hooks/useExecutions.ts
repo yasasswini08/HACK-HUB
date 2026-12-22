@@ -38,6 +38,7 @@ export function useSubmissionExecutions(submissionId: string | undefined) {
       const hasActive = execs.some((e) => ACTIVE_STATUSES.includes(e.status));
       return hasActive ? 2500 : false;
     },
+    refetchIntervalInBackground: false,
   });
 }
 
@@ -50,6 +51,7 @@ export function useExecutionStatus(executionId: string | null | undefined) {
       const status = query.state?.data?.execution?.status;
       return status && ACTIVE_STATUSES.includes(status) ? 2000 : false;
     },
+    refetchIntervalInBackground: false,
   });
 }
 
@@ -63,6 +65,7 @@ export function useExecutionLogs(
     queryFn: () => getExecutionLogs(executionId as string, cursor),
     enabled: !!executionId,
     refetchInterval: isActive ? 1500 : false,
+    refetchIntervalInBackground: false,
   });
 }
 

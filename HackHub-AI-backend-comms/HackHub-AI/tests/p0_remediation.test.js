@@ -522,6 +522,158 @@ async function runAll() {
     }
   });
 
+  // ── P2-Fix2: qualificationEngine distinguishes Round 1 partial_extraction from Round 2 partial_unverified_execution ──
+  await test("P2-Fix2: qualificationEngine preserves weighted Round 1 partial_extraction score while keeping Round 2 normalization", async () => {
+    const saved = saveOriginals([
+      [Hackathon, "findById"],
+      [ReviewRound, "findOne"],
+      [ReviewRound, "findById"],
+      [QualificationRule, "findOne"],
+      [QualificationRule, "create"],
+      [Team, "find"],
+      [Submission, "find"],
+      [Registration, "find"],
+      [AIReport, "find"],
+      [EvaluationScore, "find"],
+      [EvaluationException, "find"],
+      [Disqualification, "find"],
+      [QualificationPreview, "findOne"],
+      [QualificationPreview, "create"],
+      [QualificationPreview, "findOneAndUpdate"],
+      [QualificationPreview, "updateMany"],
+      [User, "findById"],
+      [AuditLog, "create"],
+    ]);
+    try {
+      const hackId = oid();
+      const roundId = oid();
+      const orgId = oid();
+
+      const tPartialR1 = { _id: oid(), teamName: "PartialR1Team", teamNumber: 1 };
+      const tCompleteR1 = { _id: oid(), teamName: "CompletedR1Team", teamNumber: 2 };
+      const tInsuff = { _id: oid(), teamName: "InsufficientTeam", teamNumber: 3 };
+      const tPartialR2 = { _id: oid(), teamName: "PartialR2Team", teamNumber: 4, currentQualifiedRound: 2 };
+
+      Hackathon.findById = () => makeQuery({ _id: hackId, organizer: orgId });
+      ReviewRound.findOne = async () => ({
+        _id: roundId,
+        hackathon: hackId,
+        roundNumber: 1,
+        roundType: "preliminary",
+        title: "Round 1",
+        scoringScale: 10,
+        evaluationCriteria: [],
+      });
+      QualificationRule.findOne = () => makeQuery({
+        method: "top_n",
+        topN: 2,
+        tieBreakingPolicy: "higher_confidence",
+        eligibilityRules: { requireSubmission: true, requireSubmittedStatus: true },
+        pendingHandling: "keep_pending",
+      });
+      Team.find = () => makeQuery([tPartialR1, tCompleteR1, tInsuff]);
+      Submission.find = () => makeQuery([tPartialR1, tCompleteR1, tInsuff].map((t) => ({
+        _id: oid(),
+        team: t._id,
+        status: "submitted",
+        roundSubmissions: [{ roundNumber: 1, status: "submitted", title: t.teamName }],
+      })));
+      Registration.find = () => makeQuery([]);
+      AIReport.find = () => makeQuery([
+        {
+          _id: oid(),
+          team: tPartialR1._id,
+          status: "partial",
+          totalScore: 76,
+          overallConfidence: 0.65,
+          evaluationCompleteness: "partial_extraction",
+          // Deliberately unequal weighted vs /10 maxScore values: naive sum (8+6)/(10+10)=70 would drop below 72!
+          criterionScores: [
+            { key: "c1", score: 8, maxScore: 10, verified: true },
+            { key: "c2", score: 6, maxScore: 10, verified: true },
+          ],
+        },
+        {
+          _id: oid(),
+          team: tCompleteR1._id,
+          status: "completed",
+          totalScore: 72,
+          overallConfidence: 0.85,
+          evaluationCompleteness: "full",
+          criterionScores: [{ key: "c1", score: 72, maxScore: 100, verified: true }],
+        },
+        {
+          _id: oid(),
+          team: tInsuff._id,
+          status: "partial",
+          totalScore: null,
+          evaluationCompleteness: "insufficient_evidence",
+          criterionScores: [],
+        },
+      ]);
+      EvaluationScore.find = () => makeQuery([]);
+      EvaluationException.find = () => makeQuery([]);
+      Disqualification.find = () => makeQuery([]);
+      QualificationPreview.findOne = () => makeQuery(null);
+      QualificationPreview.create = async (doc) => doc;
+      QualificationPreview.findOneAndUpdate = async (_f, u) => u.$set || u;
+      QualificationPreview.updateMany = async () => ({});
+      AuditLog.create = async () => ({});
+
+      const r1Preview = await qualificationEngine.generateQualificationPreview(hackId, roundId, orgId);
+      const r1Map = new Map(r1Preview.entries.map((e) => [e.teamName, e]));
+
+      assert.strictEqual(r1Map.get("PartialR1Team").overallScore, 76, "Round 1 partial_extraction score must remain 76 (never renormalized to 70)");
+      assert.strictEqual(r1Map.get("PartialR1Team").rank, 1, "Team with preserved score 76 must rank #1 above completed score 72");
+      assert.strictEqual(r1Map.get("PartialR1Team").qualificationStatus, "qualified");
+      assert.strictEqual(r1Map.get("CompletedR1Team").overallScore, 72);
+      assert.strictEqual(r1Map.get("CompletedR1Team").rank, 2);
+      assert.strictEqual(r1Map.get("CompletedR1Team").qualificationStatus, "qualified");
+      assert.strictEqual(r1Map.get("InsufficientTeam").overallScore, null);
+      assert.strictEqual(r1Map.get("InsufficientTeam").qualificationStatus, "pending_evaluation");
+
+      // Now verify Round 2 partial_unverified_execution still re-normalizes across verified criteria
+      ReviewRound.findOne = async () => ({
+        _id: roundId,
+        hackathon: hackId,
+        roundNumber: 2,
+        roundType: "technical",
+        title: "Round 2",
+        scoringScale: 10,
+        evaluationCriteria: [],
+      });
+      Team.find = () => makeQuery([tPartialR2]);
+      Submission.find = () => makeQuery([
+        {
+          _id: oid(),
+          team: tPartialR2._id,
+          status: "submitted",
+          roundSubmissions: [{ roundNumber: 2, status: "submitted", title: tPartialR2.teamName }],
+        },
+      ]);
+      AIReport.find = () => makeQuery([
+        {
+          _id: oid(),
+          team: tPartialR2._id,
+          status: "partial",
+          totalScore: 52,
+          overallConfidence: 0.72,
+          evaluationCompleteness: "partial_unverified_execution",
+          criterionScores: [
+            { key: "code_quality", score: 52, maxScore: 65, verified: true },
+            { key: "runtime_tests", score: null, maxScore: 35, verified: false },
+          ],
+        },
+      ]);
+      const r2Preview = await qualificationEngine.generateQualificationPreview(hackId, roundId, orgId);
+      const r2Map = new Map(r2Preview.entries.map((e) => [e.teamName, e]));
+      assert.strictEqual(r2Map.get("PartialR2Team").overallScore, 80, "Round 2 partial_unverified_execution 52/65 must normalize to 80");
+      assert.strictEqual(r2Map.get("PartialR2Team").qualificationStatus, "qualified");
+    } finally {
+      restoreOriginals(saved);
+    }
+  });
+
   console.log(`\nRESULTS: ${passed} passed, ${failed} failed out of ${passed + failed}`);
   if (failed > 0) process.exit(1);
 }

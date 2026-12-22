@@ -227,10 +227,26 @@ const getAllHackathons = async (req, res, next) => {
     // .populate() replaces ObjectId references with actual data.
     // "organizer" → fetch name and email of the Organizer.
     // "assignedJudges" → fetch name and email of each Judge.
-    const hackathons = await Hackathon.find()
+    let query = Hackathon.find()
       .populate("organizer", "name email")
       .populate("assignedJudges", "name email")
       .sort({ createdAt: -1 }); // Newest first
+
+    const rawPage = req?.query?.page;
+    const rawLimit = req?.query?.limit;
+    if ((rawPage !== undefined || rawLimit !== undefined) && typeof query.limit === "function") {
+      const limitNum = Math.min(Math.max(parseInt(rawLimit, 10) || 50, 1), 100);
+      const pageNum = Math.max(parseInt(rawPage, 10) || 1, 1);
+      if (typeof query.skip === "function") {
+        query = query.skip((pageNum - 1) * limitNum);
+      }
+      query = query.limit(limitNum);
+    }
+    if (typeof query.lean === "function") {
+      query = query.lean();
+    }
+
+    const hackathons = await query;
 
     // Keep each hackathon's cached registrationStatus fresh
     // against the server clock before returning it (spec
@@ -850,39 +866,47 @@ const assignJudges = async (req, res, next) => {
 // This ensures Judges are scoped to their assignments.
 const getAssignedHackathons = async (req, res, next) => {
   try {
-    const hackathons = await Hackathon.find({
+    let query = Hackathon.find({
       assignedJudges: { $in: [req.user._id] },
     })
       .populate("organizer", "name email")
       .populate("assignedJudges", "name email")
       .sort({ createdAt: -1 });
+    if (typeof query.lean === "function") {
+      query = query.lean();
+    }
+    const hackathons = await query;
 
     const hackathonsWithStats = await Promise.all(
       hackathons.map(async (h) => {
-        const hObj = h.toObject();
+        const hObj = typeof h.toObject === "function" ? h.toObject() : { ...h };
         try {
-          // 1. Assigned teams count
-          const assignedJudgeCount = await JudgeAssignment.countDocuments({
-            hackathon: h._id,
-            judge: req.user._id,
-          });
-          const totalTeamsCount = await Team.countDocuments({
-            hackathon: h._id,
-            status: { $ne: "eliminated" },
-          });
+          const [
+            assignedJudgeCount,
+            totalTeamsCount,
+            completedEvaluationsCount,
+            draftEvaluationsCount,
+          ] = await Promise.all([
+            JudgeAssignment.countDocuments({
+              hackathon: h._id,
+              judge: req.user._id,
+            }),
+            Team.countDocuments({
+              hackathon: h._id,
+              status: { $ne: "eliminated" },
+            }),
+            Judgment.countDocuments({
+              hackathon: h._id,
+              decidedBy: req.user._id,
+              status: "finalized",
+            }),
+            Judgment.countDocuments({
+              hackathon: h._id,
+              decidedBy: req.user._id,
+              status: "draft",
+            }),
+          ]);
           const assignedTeamsCount = assignedJudgeCount > 0 ? assignedJudgeCount : totalTeamsCount;
-
-          // 2. Judgments by this judge
-          const completedEvaluationsCount = await Judgment.countDocuments({
-            hackathon: h._id,
-            decidedBy: req.user._id,
-            status: "finalized",
-          });
-          const draftEvaluationsCount = await Judgment.countDocuments({
-            hackathon: h._id,
-            decidedBy: req.user._id,
-            status: "draft",
-          });
 
           const pendingEvaluationsCount = Math.max(0, assignedTeamsCount - completedEvaluationsCount);
           const progressPercentage = assignedTeamsCount > 0

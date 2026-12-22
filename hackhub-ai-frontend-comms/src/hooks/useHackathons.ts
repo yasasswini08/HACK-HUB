@@ -9,7 +9,11 @@ export const hackathonKeys = {
 };
 
 export function useHackathons() {
-  return useQuery({ queryKey: hackathonKeys.all, queryFn: () => hackathonsApi.getAll() });
+  return useQuery({
+    queryKey: hackathonKeys.all,
+    queryFn: () => hackathonsApi.getAll(),
+    staleTime: 30_000,
+  });
 }
 
 export function useHackathon(id: string | undefined) {
@@ -17,14 +21,19 @@ export function useHackathon(id: string | undefined) {
     queryKey: hackathonKeys.detail(id ?? ""),
     queryFn: () => hackathonsApi.getById(id as string),
     enabled: !!id,
-    staleTime: 5_000,
-    refetchInterval: 15_000,
+    staleTime: 10_000,
+    refetchInterval: 20_000,
+    refetchIntervalInBackground: false,
     refetchOnWindowFocus: true,
   });
 }
 
 export function useAssignedHackathons() {
-  return useQuery({ queryKey: hackathonKeys.assigned, queryFn: () => hackathonsApi.getAssigned() });
+  return useQuery({
+    queryKey: hackathonKeys.assigned,
+    queryFn: () => hackathonsApi.getAssigned(),
+    staleTime: 30_000,
+  });
 }
 
 // ---------------------------------------------
@@ -38,7 +47,9 @@ export function useHackathonTimer(id: string | undefined) {
     queryKey: ["hackathons", id, "timer"],
     queryFn: () => hackathonsApi.getTimer(id as string),
     enabled: !!id,
+    staleTime: 15_000,
     refetchInterval: 30_000, // re-sync with the server every 30s to correct drift
+    refetchIntervalInBackground: false,
   });
 }
 

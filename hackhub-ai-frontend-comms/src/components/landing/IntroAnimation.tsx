@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { useMotion } from "@/components/motion/MotionConfig";
 
@@ -7,9 +7,9 @@ interface IntroAnimationProps {
   text?: string;
 }
 
-const MORPH_MS = 2600;
-const HOLD_MS = 500;
-const FADE_MS = 450;
+const MORPH_MS = 1400;
+const HOLD_MS = 200;
+const FADE_MS = 300;
 
 export function IntroAnimation({
   onComplete,
@@ -17,29 +17,48 @@ export function IntroAnimation({
 }: IntroAnimationProps) {
   const { reducedMotion } = useMotion();
   const [visible, setVisible] = useState(true);
+  const completedRef = useRef(false);
 
   const rawId = useId().replace(/:/g, "");
   const filterId = `goo-${rawId}`;
   const blurAnimId = `blur-${rawId}`;
 
+  const dismiss = useCallback(() => {
+    if (completedRef.current) return;
+    completedRef.current = true;
+    setVisible(false);
+    onComplete();
+  }, [onComplete]);
+
   useEffect(() => {
     if (reducedMotion) {
-      onComplete();
+      dismiss();
       return;
     }
 
+    let completeTimer: number | undefined;
     const exitTimer = window.setTimeout(() => {
       setVisible(false);
-
-      const completeTimer = window.setTimeout(() => {
-        onComplete();
+      completeTimer = window.setTimeout(() => {
+        dismiss();
       }, FADE_MS);
-
-      return () => window.clearTimeout(completeTimer);
     }, MORPH_MS + HOLD_MS);
 
-    return () => window.clearTimeout(exitTimer);
-  }, [onComplete, reducedMotion]);
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" || e.key === "Enter" || e.key === " ") {
+        dismiss();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+
+    return () => {
+      window.clearTimeout(exitTimer);
+      if (completeTimer !== undefined) {
+        window.clearTimeout(completeTimer);
+      }
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [dismiss, reducedMotion]);
 
   if (reducedMotion) return null;
 
@@ -49,7 +68,10 @@ export function IntroAnimation({
     <AnimatePresence>
       {visible && (
         <motion.div
-          className="fixed inset-0 z-[200] flex items-center justify-center overflow-hidden"
+          className="fixed inset-0 z-[200] flex items-center justify-center overflow-hidden cursor-pointer"
+          onClick={dismiss}
+          role="dialog"
+          aria-label="HackHub intro animation"
           initial={{ opacity: 1 }}
           exit={{
             opacity: 0,
@@ -63,6 +85,16 @@ export function IntroAnimation({
               "radial-gradient(circle at center, #fff8e7 0%, #ffe9c7 45%, #ffdca8 100%)",
           }}
         >
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              dismiss();
+            }}
+            className="absolute bottom-6 right-6 z-20 rounded-full border-2 border-[var(--hackhub-ink)] bg-white/90 px-4 py-1.5 text-xs font-bold text-[var(--hackhub-ink)] shadow-[0_3px_0_var(--hackhub-ink)] transition-transform hover:-translate-y-0.5 active:translate-y-0"
+          >
+            Skip intro
+          </button>
           {/* =========================================================
               BACKGROUND
           ========================================================== */}

@@ -100,19 +100,29 @@ const protect = async (req, res, next) => {
     //     (they may have been deleted after token was issued)
     //   - We have fresh data (name, role, etc.)
     //
-    // .select("-password") removes the password field
-    // so it is never attached to req.user accidentally
-    req.user = await User.findById(decoded.id).select("-password");
+    // .select(...) excludes sensitive fields; .lean() avoids Mongoose doc hydration on every protected API request.
+    const userQuery = User.findById(decoded.id).select(
+      "-password -activationToken -activationTokenExpires"
+    );
+    const rawUser =
+      typeof userQuery?.lean === "function" ? await userQuery.lean() : await userQuery;
+    const fetchedUser =
+      rawUser && typeof rawUser.toObject === "function" ? rawUser.toObject() : rawUser;
 
     // -------------------------------------------
     // STEP 5: Check if user still exists
     // -------------------------------------------
-    if (!req.user) {
+    if (!fetchedUser) {
       return res.status(401).json({
         success: false,
         message: "Not authorized. User no longer exists.",
       });
     }
+
+    req.user = {
+      ...fetchedUser,
+      id: String(fetchedUser._id || fetchedUser.id || decoded.id),
+    };
 
     // -------------------------------------------
     // STEP 5b: Check account status

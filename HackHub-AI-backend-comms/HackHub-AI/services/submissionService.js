@@ -3722,14 +3722,26 @@ const getSubmissionHistory = async (hackathonId, teamId) => {
   return sanitizeSubmissionHistoryForClient(history);
 };
 
+const SUBMISSION_LIST_PROJECTION =
+  "-presentationFile.extraction.extractedText -presentationFile.extraction.slides -roundSubmissions.presentationFile.extraction.extractedText -roundSubmissions.presentationFile.extraction.slides";
+
+const buildSubmissionListQuery = (hackathonId) => {
+  let query = Submission.find({ hackathon: hackathonId })
+    .select(SUBMISSION_LIST_PROJECTION)
+    .populate("team", "teamName teamNumber status currentQualifiedRound")
+    .populate("submittedBy", "name email");
+  if (typeof query.lean === "function") {
+    query = query.lean();
+  }
+  return query;
+};
+
 const getHackathonSubmissionsForUser = async (hackathonId, user) => {
   const role = user?.role || "student";
   const userIdStr = String(user?._id || "");
 
   if (role === "admin") {
-    const list = await Submission.find({ hackathon: hackathonId })
-      .populate("team", "teamName teamNumber status currentQualifiedRound")
-      .populate("submittedBy", "name email");
+    const list = await buildSubmissionListQuery(hackathonId);
     return list.map(sanitizeSubmissionForClient);
   }
 
@@ -3746,9 +3758,7 @@ const getHackathonSubmissionsForUser = async (hackathonId, user) => {
       err.statusCode = 403;
       throw err;
     }
-    const list = await Submission.find({ hackathon: hackathonId })
-      .populate("team", "teamName teamNumber status currentQualifiedRound")
-      .populate("submittedBy", "name email");
+    const list = await buildSubmissionListQuery(hackathonId);
     return list.map(sanitizeSubmissionForClient);
   }
 
@@ -3761,9 +3771,7 @@ const getHackathonSubmissionsForUser = async (hackathonId, user) => {
 
     if (role === "mentor" || activeAssignments.length > 0) {
       const assignedTeamIds = new Set(activeAssignments.map((a) => String(a.team)));
-      const list = await Submission.find({ hackathon: hackathonId })
-        .populate("team", "teamName teamNumber status currentQualifiedRound")
-        .populate("submittedBy", "name email");
+      const list = await buildSubmissionListQuery(hackathonId);
       return list
         .filter((s) => assignedTeamIds.has(String(s.team?._id || s.team)))
         .map(sanitizeSubmissionForClient);
@@ -3775,9 +3783,7 @@ const getHackathonSubmissionsForUser = async (hackathonId, user) => {
       err.statusCode = 403;
       throw err;
     }
-    const list = await Submission.find({ hackathon: hackathonId })
-      .populate("team", "teamName teamNumber status currentQualifiedRound")
-      .populate("submittedBy", "name email");
+    const list = await buildSubmissionListQuery(hackathonId);
     return list
       .filter((s) => Number(s.team?.currentQualifiedRound || 1) >= 2)
       .map(sanitizeSubmissionForClient);

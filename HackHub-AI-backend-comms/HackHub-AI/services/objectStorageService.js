@@ -157,6 +157,7 @@ function sanitizeStorageError(err, fallbackMsg = "Object storage operation faile
   if (
     rawCode === "TimeoutError" ||
     rawCode === "RequestTimeout" ||
+    rawCode === "AbortError" ||
     rawCode === "ETIMEDOUT" ||
     rawCode === "ECONNABORTED"
   ) {
@@ -288,6 +289,28 @@ function createObjectStorageService({ client: injectedClient = null, sdk = null,
     };
   }
 
+  function resolveAbortTimeoutMs() {
+    const raw = env.TIGRIS_OBJECT_TIMEOUT_MS;
+    if (injectedClient && raw == null) return null;
+    if (injectedClient) return Math.max(25, Number(raw));
+    return Math.max(5000, Number(raw || 60000));
+  }
+
+  async function sendWithTimeout(client, command) {
+    const timeoutMs = resolveAbortTimeoutMs();
+    const useSignal = timeoutMs !== null && typeof AbortController !== "undefined";
+    const ctrl = useSignal ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+
+    try {
+      return ctrl
+        ? await client.send(command, { abortSignal: ctrl.signal })
+        : await client.send(command);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
   async function putObject({ key, buffer, contentType = "application/octet-stream", metadata = {} }) {
     const safeKey = assertSafeObjectKey(key);
     const payload = Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer);
@@ -303,16 +326,15 @@ function createObjectStorageService({ client: injectedClient = null, sdk = null,
     }
 
     try {
-      const resp = await client.send(
-        new PutObjectCommand({
-          Bucket: bucket,
-          Key: safeKey,
-          Body: payload,
-          ContentType: contentType,
-          ContentLength: payload.length,
-          ...(Object.keys(safeMeta).length > 0 ? { Metadata: safeMeta } : {}),
-        })
-      );
+      const cmd = new PutObjectCommand({
+        Bucket: bucket,
+        Key: safeKey,
+        Body: payload,
+        ContentType: contentType,
+        ContentLength: payload.length,
+        ...(Object.keys(safeMeta).length > 0 ? { Metadata: safeMeta } : {}),
+      });
+      const resp = await sendWithTimeout(client, cmd);
       return {
         provider: "tigris",
         bucket,
@@ -332,12 +354,11 @@ function createObjectStorageService({ client: injectedClient = null, sdk = null,
     const { client, bucket } = getClientAndBucket(bucketOverride);
 
     try {
-      const resp = await client.send(
-        new GetObjectCommand({
-          Bucket: bucket,
-          Key: safeKey,
-        })
-      );
+      const cmd = new GetObjectCommand({
+        Bucket: bucket,
+        Key: safeKey,
+      });
+      const resp = await sendWithTimeout(client, cmd);
       return await readBodyToBuffer(resp.Body, maxBytes);
     } catch (err) {
       if (isNotFoundError(err)) return null;
@@ -351,7 +372,8 @@ function createObjectStorageService({ client: injectedClient = null, sdk = null,
     const { client, bucket } = getClientAndBucket(bucketOverride);
 
     try {
-      const resp = await client.send(
+      const resp = await sendWithTimeout(
+        client,
         new GetObjectCommand({
           Bucket: bucket,
           Key: safeKey,
@@ -379,7 +401,8 @@ function createObjectStorageService({ client: injectedClient = null, sdk = null,
     const { client, bucket } = getClientAndBucket(bucketOverride);
 
     try {
-      const resp = await client.send(
+      const resp = await sendWithTimeout(
+        client,
         new HeadObjectCommand({
           Bucket: bucket,
           Key: safeKey,
@@ -403,7 +426,8 @@ function createObjectStorageService({ client: injectedClient = null, sdk = null,
     const { client, bucket } = getClientAndBucket(bucketOverride);
 
     try {
-      await client.send(
+      await sendWithTimeout(
+        client,
         new DeleteObjectCommand({
           Bucket: bucket,
           Key: safeKey,
@@ -426,7 +450,8 @@ function createObjectStorageService({ client: injectedClient = null, sdk = null,
 
     try {
       do {
-        const listed = await client.send(
+        const listed = await sendWithTimeout(
+          client,
           new ListObjectsV2Command({
             Bucket: bucket,
             Prefix: safePrefix,
@@ -439,7 +464,8 @@ function createObjectStorageService({ client: injectedClient = null, sdk = null,
           // Delete in S3-safe chunks of 1000
           for (let i = 0; i < keys.length; i += 1000) {
             const batch = keys.slice(i, i + 1000).map((Key) => ({ Key }));
-            await client.send(
+            await sendWithTimeout(
+              client,
               new DeleteObjectsCommand({
                 Bucket: bucket,
                 Delete: { Objects: batch, Quiet: true },
@@ -468,7 +494,7 @@ function createObjectStorageService({ client: injectedClient = null, sdk = null,
     try {
       const { HeadBucketCommand } = loadSdk();
       const { client, bucket } = getClientAndBucket();
-      await client.send(new HeadBucketCommand({ Bucket: bucket }));
+      await sendWithTimeout(client, new HeadBucketCommand({ Bucket: bucket }));
       return { ok: true, provider: "tigris", configured: true };
     } catch (err) {
       const safeErr = sanitizeStorageError(err, "Object storage health check failed.");

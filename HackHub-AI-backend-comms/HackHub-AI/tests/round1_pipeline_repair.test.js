@@ -481,20 +481,29 @@ test("Frontend evaluation views eliminate misleading defaults", () => {
     __dirname,
     "../../../hackhub-ai-frontend-comms/src/components/organizer-workspace/EvaluationCenterSubpanels.tsx"
   );
+  const displayHelperFile = path.resolve(
+    __dirname,
+    "../../../hackhub-ai-frontend-comms/src/components/organizer-workspace/round1ExtractionDisplay.ts"
+  );
   const modalFile = path.resolve(
     __dirname,
     "../../../hackhub-ai-frontend-comms/src/components/organizer-workspace/Round1AIReportModal.tsx"
   );
 
   const judgeSrc = fs.readFileSync(judgeFile, "utf8");
-  const subpanelsSrc = fs.readFileSync(subpanelsFile, "utf8");
-  const modalSrc = fs.readFileSync(modalFile, "utf8");
+  const subpanelsRawSrc = fs.readFileSync(subpanelsFile, "utf8");
+  const displayHelperSrc = fs.readFileSync(displayHelperFile, "utf8");
+  const subpanelsSrc = `${subpanelsRawSrc}\n${displayHelperSrc}`;
+  const modalRawSrc = fs.readFileSync(modalFile, "utf8");
+  const modalSrc = `${modalRawSrc}\n${displayHelperSrc}`;
 
   assert.ok(!judgeSrc.includes("Project architecture confirmed"));
   assert.ok(judgeSrc.includes("7-AGENT IDEA PIPELINE"));
   assert.ok(judgeSrc.includes("NOT_EVALUATED"));
   assert.ok(judgeSrc.includes("NOT_CONFIGURED"));
   assert.ok(judgeSrc.includes("Not Evaluated"));
+  assert.ok(subpanelsRawSrc.includes("resolveRound1ExtractionDisplay"));
+  assert.ok(modalRawSrc.includes("resolveRound1ExtractionDisplay"));
   assert.ok(subpanelsSrc.includes("OCR unavailable"));
   assert.ok(subpanelsSrc.includes("Native extraction completed"));
   assert.ok(subpanelsSrc.includes("OCR completed"));
@@ -851,18 +860,72 @@ test("Archive exception enums, AIReport failureCode persistence & Organizer UI r
   });
   await reportDoc.validate();
 
-  const subpanelsSrc = fs.readFileSync(
+  const subpanelsRawSrc = fs.readFileSync(
     path.resolve(__dirname, "../../../hackhub-ai-frontend-comms/src/components/organizer-workspace/EvaluationCenterSubpanels.tsx"),
     "utf8"
   );
+  const displayHelperSrc = fs.readFileSync(
+    path.resolve(__dirname, "../../../hackhub-ai-frontend-comms/src/components/organizer-workspace/round1ExtractionDisplay.ts"),
+    "utf8"
+  );
+  const subpanelsSrc = `${subpanelsRawSrc}\n${displayHelperSrc}`;
   const modalSrc = fs.readFileSync(
     path.resolve(__dirname, "../../../hackhub-ai-frontend-comms/src/components/organizer-workspace/Round1AIReportModal.tsx"),
     "utf8"
   );
+  assert.ok(subpanelsRawSrc.includes("resolveRound1ExtractionDisplay"));
   assert.ok(subpanelsSrc.includes("Entry limit exceeded"));
   assert.ok(subpanelsSrc.includes("refetchReadiness();"));
   assert.ok(subpanelsSrc.includes('"Not Assessed"'));
   assert.ok(modalSrc.includes("Recoverable on Retry"));
   assert.ok(modalSrc.includes("Student Re-upload Required"));
   assert.ok(modalSrc.includes("Archive stats:"));
+});
+
+test("AIReport persists accuracy telemetry (recommendationReason, problemUnderstanding, evidenceBreakdown, deductionReasons) and UI renders them", async () => {
+  const reportDoc = new AIReport({
+    hackathon: "649900000000000000000001",
+    reviewRound: "649900000000000000000002",
+    team: "649900000000000000000003",
+    submission: "649900000000000000000004",
+    status: "completed",
+    totalScore: 12.5,
+    overallConfidence: 0.45,
+    recommendation: "eliminate",
+    recommendationReason: "Low problem alignment (broadly_related_no_solution): academic deck proposes no omnichannel solution.",
+    problemUnderstanding: { title: "Omnichannel Customer Support Inbox", structuredRequirements: [] },
+    evidenceBreakdown: {
+      demonstrated: [],
+      mentionedWithoutExplanation: ["Technology Stack"],
+      missing: ["Proposed Solution"],
+      unrelated: ["REQ-03: Academic theory only"],
+      unverified: [],
+    },
+    criterionScores: [
+      {
+        key: "technical_feasibility",
+        name: "Technical Feasibility",
+        score: 1.5,
+        maxScore: 25,
+        deductionReasons: ["No architecture addressing the assigned problem"],
+        relevanceClassification: "broadly_related_no_solution",
+      },
+    ],
+  });
+  await reportDoc.validate();
+  assert.strictEqual(reportDoc.recommendationReason.includes("academic deck"), true);
+  assert.deepStrictEqual(reportDoc.criterionScores[0].deductionReasons, ["No architecture addressing the assigned problem"]);
+
+  const modalSrc = fs.readFileSync(
+    path.resolve(__dirname, "../../../hackhub-ai-frontend-comms/src/components/organizer-workspace/Round1AIReportModal.tsx"),
+    "utf8"
+  );
+  assert.ok(modalSrc.includes("Topic Similarity"));
+  assert.ok(modalSrc.includes("Solution Relevance"));
+  assert.ok(modalSrc.includes("Requirement Satisfaction"));
+  assert.ok(modalSrc.includes("Problem Requirement Coverage Matrix"));
+  assert.ok(modalSrc.includes("Submission Compliance Summary Matrix"));
+  assert.ok(modalSrc.includes("Recommendation Rationale:"));
+  assert.ok(modalSrc.includes("Deductions:"));
+  assert.ok(modalSrc.includes("Evidence &amp; Missing Information Audit"));
 });

@@ -1,5 +1,7 @@
+from contextlib import asynccontextmanager
 import gc
 import json
+import logging
 from typing import Optional
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
@@ -183,10 +185,17 @@ class RequestBodyLimitMiddleware:
                     self.heavy_gate.release(heavy_est_mem)
 
 
+@asynccontextmanager
+async def _app_lifespan(_app: FastAPI):
+    settings.validate_ocr_runtime_config()
+    yield
+
+
 app = FastAPI(
     title=settings.PROJECT_NAME,
     version=settings.VERSION,
-    description="Python evaluation, criteria generation, code similarity, and ranking engine for HackHub AI."
+    description="Python evaluation, criteria generation, code similarity, and ranking engine for HackHub AI.",
+    lifespan=_app_lifespan,
 )
 
 # Register body limit inside CORS so 413 responses preserve CORS headers

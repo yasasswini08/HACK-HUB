@@ -102,9 +102,21 @@ export function OverviewSection({ hackathon: h, onNavigate }: OverviewSectionPro
 
   const [now, setNow] = useState<number>(Date.now());
   useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, []);
+    const candidates = [
+      h.registrationStartAt,
+      h.registrationDeadline,
+      h.hackathonStart,
+      h.hackathonEnd,
+    ]
+      .map((d) => (d ? new Date(d).getTime() : NaN))
+      .filter((ms) => Number.isFinite(ms) && ms > now);
+    if (candidates.length === 0) return;
+
+    const nextBoundary = Math.min(...candidates);
+    const delay = Math.max(100, Math.min(nextBoundary - now + 50, 60_000));
+    const timer = setTimeout(() => setNow(Date.now()), delay);
+    return () => clearTimeout(timer);
+  }, [now, h.registrationStartAt, h.registrationDeadline, h.hackathonStart, h.hackathonEnd]);
 
   const effectiveTz = resolveHackathonTimezone((h as any)?.timezone);
   const liveRegStatus = computeRegistrationStatus(h, now);

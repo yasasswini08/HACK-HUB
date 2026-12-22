@@ -161,6 +161,7 @@ export function useEvaluationReadiness(hackathonId: string | undefined, roundId?
     queryFn: () => evaluationCenterApi.getReadiness(hackathonId as string, roundId),
     enabled: !!hackathonId,
     refetchInterval: (query) => (query.state.data?.readiness?.isBatchRunning ? 3000 : false),
+    refetchIntervalInBackground: false,
   });
 }
 
@@ -173,6 +174,7 @@ export function useLatestEvaluationBatch(hackathonId: string | undefined, roundI
       const status = query.state.data?.batch?.status;
       return status === "queued" || status === "running" ? 3000 : false;
     },
+    refetchIntervalInBackground: false,
   });
 }
 

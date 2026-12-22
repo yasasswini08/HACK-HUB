@@ -547,16 +547,28 @@ def compute_deterministic_normalized_score(
             raw_map[k] = item
 
     computed_criteria: List[Dict[str, Any]] = []
-    overall_score = 0.0
+    raw_weighted_sum = 0.0
+    scored_weight = 0.0
+    unassessed_weight = 0.0
     total_confidence = 0.0
     mandatory_passed = True
 
     for crit in rubric_criteria:
         c_key = str(crit.get("key") or crit.get("name", "")).strip().lower().replace(" ", "_")
         c_name = crit.get("name") or crit.get("criterion") or c_key
-        weight = float(crit.get("weight", crit.get("maxScore", 0)) or 0)
+        raw_weight = crit.get("weight", crit.get("maxScore", 0))
+        weight = float(0 if raw_weight is None else raw_weight)
+        raw_max_score = float(crit.get("maxScore", scoring_scale) or scoring_scale)
         is_mandatory = bool(crit.get("mandatory", False))
         min_qual_score = float(crit.get("minimumQualifyingScore", crit.get("passingScore", 0)) or 0)
+        # Normalize legacy/template passingScore authored on [0, maxScore] onto [0, scoring_scale]
+        if (
+            "minimumQualifyingScore" not in crit
+            and scoring_scale > 0
+            and min_qual_score > scoring_scale
+            and raw_max_score > scoring_scale
+        ):
+            min_qual_score = round((min_qual_score / raw_max_score) * float(scoring_scale), 4)
 
         matched = (
             raw_map.get(c_key)
@@ -565,6 +577,7 @@ def compute_deterministic_normalized_score(
         )
         raw_entry = matched.get("score")
         if raw_entry is None and matched.get("status") == "not_assessed":
+            unassessed_weight += weight
             computed_criteria.append({
                 "key": c_key,
                 "name": c_name,
@@ -594,8 +607,9 @@ def compute_deterministic_normalized_score(
         if is_mandatory and clamped_score < min_qual_score:
             mandatory_passed = False
 
-        overall_score += weighted_score
-        total_confidence += crit_conf * (weight / 100.0)
+        scored_weight += weight
+        raw_weighted_sum += weighted_score
+        total_confidence += crit_conf * weight
 
         computed_criteria.append({
             "key": c_key,
@@ -616,12 +630,29 @@ def compute_deterministic_normalized_score(
         })
 
     any_scored = any(c.get("weightedScore") is not None for c in computed_criteria)
+    if any_scored:
+        if unassessed_weight > 0 and scored_weight > 0:
+            overall_score = round(min(100.0, max(0.0, (raw_weighted_sum / scored_weight) * 100.0)), 2)
+        else:
+            overall_score = round(min(100.0, max(0.0, raw_weighted_sum)), 2)
+        weighted_conf = round(total_confidence / scored_weight, 3) if scored_weight > 0 else round(
+            sum((c.get("confidence") or 0.0) for c in computed_criteria) / max(1, len(computed_criteria)), 3
+        )
+        verified_cov_pct = round((scored_weight / total_weight) * 100.0, 1) if total_weight > 0 else 100.0
+    else:
+        overall_score = None
+        weighted_conf = None
+        verified_cov_pct = 0.0
+
     return {
-        "overallScore": round(min(100.0, max(0.0, overall_score)), 2) if any_scored else None,
+        "overallScore": overall_score,
         "weightsValid": valid_weights,
         "totalWeight": total_weight,
+        "scoredMax": round(scored_weight, 2),
+        "unverifiedMax": round(unassessed_weight, 2),
+        "verifiedCoveragePct": verified_cov_pct,
         "weightValidationMessage": weight_msg,
         "mandatoryPassed": mandatory_passed if any_scored else None,
-        "weightedCriterionConfidence": round(total_confidence, 3) if any_scored else None,
+        "weightedCriterionConfidence": weighted_conf,
         "criteria": computed_criteria,
     }

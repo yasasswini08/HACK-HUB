@@ -86,17 +86,37 @@ export interface PresentationCompletenessSummary {
   }>;
 }
 
+export interface RequirementCoverageItem {
+  requirementId: string;
+  description: string;
+  category: string;
+  mandatory: boolean;
+  priority?: string;
+  expectedEvidence?: string;
+  status: string;
+  evidenceSlides: number[];
+  explanation: string;
+  missingEvidence?: string[];
+}
+
 export interface ProblemAlignmentSummary {
   hasAssignedProblem: boolean;
   assignedProblemTitle: string;
   assignedProblemCode?: string;
   assignedProblemDomain?: string;
   overallRelevance: string;
+  relevanceCategory?: string;
+  documentGenre?: string;
+  isProposingConcreteSolution?: boolean;
+  topicSimilarity?: number;
+  solutionRelevance?: number;
+  requirementSatisfaction?: number;
   relevanceScore: number;
   unrelatedProposalDetected: boolean;
   misunderstoodProblemDetected: boolean;
   addressedRequirements: string[];
   missedRequirements: string[];
+  requirementCoverage?: RequirementCoverageItem[];
   misalignedSections: string[];
   unrelatedSections: string[];
   alignmentStrengths: string[];
@@ -172,9 +192,13 @@ export interface EvaluationCenterRow {
   } | null;
   extractionWarnings?: string[];
   extractionErrors?: string[];
+  extractionAttemptId?: string;
+  extractionDurationMs?: number;
   extractionSlideCount?: number;
+  extractedPagesCount?: number;
   documentIntelligence?: {
     documentId?: string;
+    extractionAttemptId?: string;
     documentStatus?: string;
     extractionStatus?: string;
     nativeExtractionCompleted?: boolean;
@@ -185,6 +209,11 @@ export interface EvaluationCenterRow {
     pagesRequiringOcr?: number[];
     pagesProcessedWithOcr?: number[];
     pagesFailedOcr?: number[];
+    totalPages?: number;
+    extractedPages?: number[];
+    failedPages?: number[];
+    missingSections?: string[];
+    processingDurationMs?: number;
     ocrTokenUsage?: {
       promptTokens?: number;
       candidatesTokens?: number;
@@ -251,6 +280,7 @@ export interface EvaluationCenterRow {
   } | null;
   agentDisagreementScore: number | null;
   recommendation: string | null;
+  recommendationReason?: string;
   overallFeedback?: string;
   failureReason?: string | null;
   howToFix?: string | null;
@@ -267,18 +297,43 @@ export interface EvaluationCenterRow {
     evidenceSource?: string;
     feedback?: string;
     confidence?: number | null;
-    evidence?: Array<{ slideNumber?: number; excerpt?: string; verified?: boolean } | string>;
+    evidence?: Array<{ slideNumber?: number; excerpt?: string; verified?: boolean; relevanceClassification?: string } | string>;
     evidenceReferences?: string[];
     limitations?: string[];
     strengths?: string[];
     concerns?: string[];
     missingRequirements?: string[];
+    deductionReasons?: string[];
+    relevanceClassification?: string;
   }>;
   strengths: string[];
   weaknesses: string[];
   missingInformation: string[];
   technicalConcerns?: string[];
   improvementSuggestions: string[];
+  problemUnderstanding?: {
+    hasAssignedProblem?: boolean;
+    title?: string;
+    coreProblem?: string;
+    targetUsers?: string;
+    technicalConstraints?: string;
+    expectedDeliverables?: string;
+    structuredRequirements?: Array<{
+      requirementId: string;
+      description: string;
+      category: string;
+      priority: string;
+      mandatory: boolean;
+      expectedEvidence: string;
+    }>;
+  } | null;
+  evidenceBreakdown?: {
+    demonstrated?: string[];
+    mentionedWithoutExplanation?: string[];
+    missing?: string[];
+    unrelated?: string[];
+    unverified?: string[];
+  } | null;
   sevenRequirements?: Record<string, SevenRequirementItem> | null;
   presentationCompleteness?: PresentationCompletenessSummary | null;
   contentQualityReport?: {

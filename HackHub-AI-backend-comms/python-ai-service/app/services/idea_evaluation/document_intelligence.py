@@ -94,12 +94,18 @@ class DocumentIntelligenceResult:
     extractionQualityScore: float = 0.0
     ocrAttempted: bool = False
     ocrAvailable: bool = False
+    extractionAttemptId: str = ""
+    totalPages: int = 0
+    extractedPages: List[int] = field(default_factory=list)
+    failedPages: List[int] = field(default_factory=list)
+    ocrTelemetry: Dict[str, Any] = field(default_factory=dict)
     metadata: Dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> Dict[str, Any]:
         return {
             "submissionId": self.submissionId,
             "documentId": self.documentId,
+            "extractionAttemptId": self.extractionAttemptId,
             "documentStatus": self.documentStatus,
             "extractionStatus": self.extractionStatus,
             "failureCode": self.failureCode,
@@ -121,6 +127,10 @@ class DocumentIntelligenceResult:
             "pagesRequiringOcr": list(self.pagesRequiringOcr),
             "pagesProcessedWithOcr": list(self.pagesProcessedWithOcr),
             "pagesFailedOcr": list(self.pagesFailedOcr),
+            "totalPages": self.totalPages,
+            "extractedPages": list(self.extractedPages),
+            "failedPages": list(self.failedPages),
+            "ocrTelemetry": dict(self.ocrTelemetry),
             "ocrTokenUsage": dict(self.ocrTokenUsage),
             "totalPagesOrSlides": self.totalPagesOrSlides,
             "successfullyProcessedPagesOrSlides": self.successfullyProcessedPagesOrSlides,
@@ -271,6 +281,16 @@ class DocumentIntelligenceAgent:
         res.pagesProcessedWithOcr = list(ext.pages_processed_with_ocr or [])
         res.pagesFailedOcr = list(ext.pages_failed_ocr or [])
         res.ocrTokenUsage = dict(ext.ocr_tokens or {})
+        raw_attempts = list(getattr(ext, "ocr_attempts", []) or [])
+        attempt_id = str(getattr(ext, "ocr_attempt_id", "") or "") or f"ext_{res.documentId}"
+        res.extractionAttemptId = attempt_id
+        if raw_attempts or attempt_id:
+            res.ocrTelemetry = {
+                "ocrAttemptId": str(getattr(ext, "ocr_attempt_id", "") or ""),
+                "attemptCount": len(raw_attempts),
+                "outcomes": [a.get("outcome") for a in raw_attempts if isinstance(a, dict)],
+                "attempts": raw_attempts[:20],
+            }
         res.nativeExtractionCompleted = bool(
             ext.success and (
                 not ext.ocr_activated
@@ -284,11 +304,15 @@ class DocumentIntelligenceAgent:
             res.documentStatus = "failed"
             res.extractionQualityScore = 0.0
             res.textAvailable = False
+            res.totalPages = int(ext.slide_count or 0)
+            res.extractedPages = []
+            res.failedPages = list(res.pagesFailedOcr or res.pagesRequiringOcr or [])
             res.successfullyProcessedPagesOrSlides = 0
             res.processingDurationMs = int((time.monotonic() - t0) * 1000)
-            res.missingSections = []
+            res.missingSections = list(getattr(ext, "missing_sections", []) or [])
             res.metadata = {
                 "documentId": doc_id,
+                "extractionAttemptId": res.extractionAttemptId,
                 "slideCount": int(ext.slide_count or 0),
                 "charCount": 0,
                 "imageCount": res.imageCount,
@@ -304,10 +328,11 @@ class DocumentIntelligenceAgent:
                 "pagesProcessedWithOcr": res.pagesProcessedWithOcr,
                 "pagesFailedOcr": res.pagesFailedOcr,
                 "ocrTokenUsage": res.ocrTokenUsage,
+                "ocrTelemetry": res.ocrTelemetry,
                 "processingDurationMs": res.processingDurationMs,
                 "projectTitle": submission.get("title") or ext.project_title or "",
                 "contentHash": ext.content_hash,
-                "missingTopicCount": 0,
+                "missingTopicCount": len(res.missingSections),
                 "extractionStatus": res.extractionStatus,
             }
             return res
@@ -522,22 +547,11 @@ class DocumentIntelligenceAgent:
             }
             return res
 
-        # Semantically verify which of the 7 required presentation topics are genuinely missing/incomplete
-        from app.services.idea_evaluation.requirement_analyzer import requirement_semantic_analyzer
-
-        sem = requirement_semantic_analyzer.analyze(
-            slides=res.slides,
-            full_text=combined_text,
-            problem_statement=None,
-            document_status="processed",
-        )
-        for req_item in sem["presentationCompleteness"]["requirements"]:
-            if req_item["presenceStatus"] in ("Missing", "Partially Found") or req_item["completeness"] == "insufficient":
-                if req_item["presenceStatus"] == "Missing" or req_item["completeness"] == "insufficient":
-                    res.missingSections.append(req_item["label"])
-
+        # Compute document status, extracted/failed page sets, and quality BEFORE semantic requirement checks
         if len(combined_text) < 50 or ext.extraction_status == "partial" or bool(res.pagesFailedOcr) or res.ocrStatus in ("ocr_partial", "ocr_timeout", "ocr_rate_limited", "ocr_failed") or ext.extraction_warnings:
             res.documentStatus = "partial"
+            if ext.extraction_status == "completed" and (bool(res.pagesFailedOcr) or res.ocrStatus in ("ocr_partial", "ocr_timeout", "ocr_rate_limited", "ocr_failed")):
+                res.extractionStatus = "partial"
             res.extractionQualityScore = round(
                 sum(s.extractionConfidence for s in res.slides) / max(1, len(res.slides)),
                 3,
@@ -555,11 +569,38 @@ class DocumentIntelligenceAgent:
         ):
             reported_slide_count = ext.slide_count
         res.textAvailable = bool(combined_text.strip())
+        res.totalPages = reported_slide_count
+        res.extractedPages = sorted({s.slideNumber for s in res.slides if bool((s.text or "").strip())})
+        failed_page_set = set(res.pagesFailedOcr or [])
+        for s in res.slides:
+            if not (s.text or "").strip() and s.ocrStatus in ("timeout", "rate_limited", "failed", "ocr_failed", "ocr_timeout"):
+                failed_page_set.add(s.slideNumber)
+        res.failedPages = sorted(failed_page_set)
         res.totalPagesOrSlides = reported_slide_count
-        res.successfullyProcessedPagesOrSlides = sum(1 for s in res.slides if bool((s.text or "").strip()))
+        res.successfullyProcessedPagesOrSlides = len(res.extractedPages)
+
+        # Semantically verify which presentation topics are found, low-confidence, unverified due to partial OCR, or genuinely missing
+        from app.services.idea_evaluation.requirement_analyzer import requirement_semantic_analyzer
+
+        sem = requirement_semantic_analyzer.analyze(
+            slides=res.slides,
+            full_text=combined_text,
+            problem_statement=None,
+            document_status=res.documentStatus,
+            failed_pages=res.failedPages,
+            extracted_pages=res.extractedPages,
+        )
+        for req_item in sem["presentationCompleteness"]["requirements"]:
+            if req_item["presenceStatus"] == "Missing" or req_item["completeness"] == "insufficient":
+                res.missingSections.append(req_item["label"])
+
+        for ms in getattr(ext, "missing_sections", []) or []:
+            if ms and ms not in res.missingSections:
+                res.missingSections.append(ms)
         res.processingDurationMs = int((time.monotonic() - t0) * 1000)
         res.metadata = {
             "documentId": doc_id,
+            "extractionAttemptId": res.extractionAttemptId,
             "slideCount": reported_slide_count,
             "charCount": len(combined_text),
             "imageCount": res.imageCount,
@@ -574,7 +615,10 @@ class DocumentIntelligenceAgent:
             "pagesRequiringOcr": res.pagesRequiringOcr,
             "pagesProcessedWithOcr": res.pagesProcessedWithOcr,
             "pagesFailedOcr": res.pagesFailedOcr,
+            "extractedPages": res.extractedPages,
+            "failedPages": res.failedPages,
             "ocrTokenUsage": res.ocrTokenUsage,
+            "ocrTelemetry": res.ocrTelemetry,
             "processingDurationMs": res.processingDurationMs,
             "projectTitle": submission.get("title") or ext.project_title or "",
             "contentHash": ext.content_hash,

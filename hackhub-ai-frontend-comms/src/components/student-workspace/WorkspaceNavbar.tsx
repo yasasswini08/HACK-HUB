@@ -1,27 +1,20 @@
-import { useState, useEffect } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link } from "react-router-dom";
 import {
-  Clock,
-  AlertTriangle,
-  Trophy,
   ArrowLeft,
-  Bell,
   MessageSquare,
-  User,
   Menu,
 } from "lucide-react";
-import { useAuth } from "@/hooks/useAuth";
 import { NotificationBell } from "@/components/notifications/NotificationBell";
 import { ProfileDropdown } from "@/components/layout/ProfileDropdown";
-import { initials } from "@/lib/utils";
 import type { WorkspaceDeadline } from "@/api/studentWorkspace";
 import { HackathonStatusTimer } from "@/components/common/HackathonStatusTimer";
-import type { Hackathon } from "@/types";
+import type { Hackathon, ReviewRound } from "@/types";
 
 interface WorkspaceNavbarProps {
   hackathonId: string;
   hackathonTitle: string;
   hackathon?: Hackathon | any;
+  reviewRounds?: ReviewRound[];
   deadline?: WorkspaceDeadline;
   onOpenMobileMenu: () => void;
 }
@@ -30,94 +23,10 @@ export function WorkspaceNavbar({
   hackathonId,
   hackathonTitle,
   hackathon,
+  reviewRounds,
   deadline,
   onOpenMobileMenu,
 }: WorkspaceNavbarProps) {
-  const { user } = useAuth();
-  const navigate = useNavigate();
-
-  // Local tick for live countdown updates every second based on backend deadline
-  const [now, setNow] = useState(Date.now());
-
-  useEffect(() => {
-    const timer = setInterval(() => {
-      setNow(Date.now());
-    }, 1000);
-    return () => clearInterval(timer);
-  }, []);
-
-  // Compute live remaining string from backend deadline ISO
-  const computeLiveDeadline = () => {
-    if (!deadline || !deadline.deadline) {
-      if (deadline?.isResultsPublishingSoon) {
-        return {
-          text: "Results publishing soon",
-          icon: <Trophy className="h-4 w-4 text-[var(--hackhub-orange)]" />,
-          isUrgent: false,
-          isExpired: false,
-        };
-      }
-      return {
-        text: deadline?.message || "No active deadline",
-        icon: <Clock className="h-4 w-4 text-[--color-muted]" />,
-        isUrgent: false,
-        isExpired: false,
-      };
-    }
-
-    const target = new Date(deadline.deadline).getTime();
-    if (isNaN(target)) {
-      return {
-        text: deadline.message || "Active stage",
-        icon: <Clock className="h-4 w-4 text-[--color-muted]" />,
-        isUrgent: false,
-        isExpired: false,
-      };
-    }
-
-    const diff = target - now;
-
-    if (diff <= 0) {
-      return {
-        text: `${deadline.stageName || "Stage"} closed`,
-        icon: <Clock className="h-4 w-4 text-red-500" />,
-        isUrgent: false,
-        isExpired: true,
-      };
-    }
-
-    const days = Math.floor(diff / (1000 * 60 * 60 * 24));
-    const hours = Math.floor((diff % (1000 * 60 * 60 * 24)) / (1000 * 60 * 60));
-    const minutes = Math.floor((diff % (1000 * 60 * 60)) / (1000 * 60));
-    const seconds = Math.floor((diff % (1000 * 60)) / 1000);
-
-    const isUrgent = diff < 6 * 60 * 60 * 1000; // < 6 hours
-
-    let timeStr = "";
-    if (days > 0) {
-      timeStr = `${days}d ${hours}h ${minutes}m`;
-    } else if (hours > 0) {
-      timeStr = `${hours}h ${minutes}m ${seconds}s`;
-    } else {
-      timeStr = `${minutes}m ${seconds}s`;
-    }
-
-    const stageLabel = deadline.stageName || "Stage";
-
-    return {
-      text: `${stageLabel} closes in ${timeStr}`,
-      icon: isUrgent ? (
-        <AlertTriangle className="h-4 w-4 text-amber-500 animate-pulse" />
-      ) : (
-        <Clock className="h-4 w-4 text-[var(--hackhub-orange)]" />
-      ),
-      isUrgent,
-      isExpired: false,
-    };
-  };
-
-  const currentDeadlineInfo = computeLiveDeadline();
-
   return (
     <header className="sticky top-0 z-30 flex h-16 w-full items-center justify-between border-b-3 border-[var(--hackhub-ink)] bg-[var(--hackhub-white)] px-4 sm:px-6 shadow-[0_4px_0_rgba(0,0,0,0.04)]">
       {/* LEFT: Mobile Toggle + Logo + Hackathon Name */}
@@ -164,6 +73,7 @@ export function WorkspaceNavbar({
         {/* Global Navbar Status + Countdown System */}
         <HackathonStatusTimer
           hackathon={hackathon || { _id: hackathonId, title: hackathonTitle }}
+          reviewRounds={reviewRounds}
           deadline={deadline}
           role="student"
         />

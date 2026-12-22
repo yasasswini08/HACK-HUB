@@ -16,8 +16,12 @@ const Notification = require("../models/Notification");
 const list = async (req, res, next) => {
   try {
     const limit = Math.min(Number(req.query.limit) || 30, 100);
-    const notifications = await Notification.find({ recipient: req.user._id }).sort({ createdAt: -1 }).limit(limit);
-    const unreadCount = await Notification.countDocuments({ recipient: req.user._id, read: false });
+    const findQuery = Notification.find({ recipient: req.user._id }).sort({ createdAt: -1 }).limit(limit);
+    const listPromise = typeof findQuery.lean === "function" ? findQuery.lean() : findQuery;
+    const [notifications, unreadCount] = await Promise.all([
+      listPromise,
+      Notification.countDocuments({ recipient: req.user._id, read: false }),
+    ]);
     res.status(200).json({ success: true, count: notifications.length, unreadCount, notifications });
   } catch (error) {
     next(error);

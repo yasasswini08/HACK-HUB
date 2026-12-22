@@ -682,11 +682,29 @@ const getEvaluationCenterOverview = async (hackathonId, roundId, user, filters =
       ocrTokenUsage: docIntel?.ocrTokenUsage || null,
       extractionWarnings: effectiveWarnings,
       extractionErrors: effectiveErrors,
+      extractionAttemptId:
+        docIntel?.extractionAttemptId ||
+        rep?.extractionAttemptId ||
+        presFile?.extraction?.extractionAttemptId ||
+        "",
+      extractionDurationMs:
+        Number(
+          docIntel?.processingDurationMs ||
+            rep?.extractionDurationMs ||
+            presFile?.extraction?.extractionDurationMs ||
+            0
+        ) || 0,
       extractionSlideCount:
         presFile?.extraction?.pageCount ||
         presFile?.extraction?.slides?.length ||
         docIntel?.metadata?.slideCount ||
         (Array.isArray(docIntel?.slides) ? docIntel.slides.length : 0),
+      extractedPagesCount:
+        Number(docIntel?.successfullyProcessedPagesOrSlides || 0) ||
+        (Array.isArray(docIntel?.extractedPages) ? docIntel.extractedPages.length : 0) ||
+        (Array.isArray(presFile?.extraction?.slides)
+          ? presFile.extraction.slides.filter((s) => Boolean(String(s?.text || "").trim())).length
+          : 0),
       domain: domainVal,
       aiReportId: rep?._id ? String(rep._id) : null,
       evaluationStatus: evalStatus,
@@ -734,6 +752,7 @@ const getEvaluationCenterOverview = async (hackathonId, roundId, user, filters =
       confidenceBreakdown: rep?.confidenceBreakdown || null,
       agentDisagreementScore: rep?.agentDisagreementScore ?? null,
       recommendation: rep?.recommendation || null,
+      recommendationReason: rep?.recommendationReason || ideaEval?.recommendationReason || "",
       overallFeedback: rep?.overallFeedback || "",
       failureReason: rep?.failureReason || null,
       howToFix: rep?.howToFix || null,
@@ -751,6 +770,11 @@ const getEvaluationCenterOverview = async (hackathonId, roundId, user, filters =
       contentQualityReport:
         rep?.contentQualityReport || ideaEval?.contentQualityReport || null,
       problemAlignment: rep?.problemAlignment || ideaEval?.problemAlignment || null,
+      problemUnderstanding: rep?.problemUnderstanding || ideaEval?.problemUnderstanding || null,
+      evidenceBreakdown: rep?.evidenceBreakdown || ideaEval?.evidenceBreakdown || null,
+      submissionRequirementCoverage:
+        rep?.submissionRequirementCoverage || ideaEval?.submissionRequirementCoverage || [],
+      disagreementDetails: rep?.disagreementDetails || ideaEval?.disagreementDetails || null,
       crossRequirementConsistency:
         rep?.crossRequirementConsistency || ideaEval?.crossRequirementConsistency || null,
       technicalFeasibility:
@@ -802,6 +826,8 @@ const getEvaluationCenterOverview = async (hackathonId, roundId, user, filters =
   };
 };
 
+const activeTeamRetries = new Map();
+
 const retryTeamExtractionAndEvaluation = async (hackathonId, roundId, teamId, user, options = {}) => {
   await verifyOrganizerAccess(hackathonId, user);
   const round = await resolveRoundForHackathon(hackathonId, roundId, options.roundNumber);
@@ -811,12 +837,18 @@ const retryTeamExtractionAndEvaluation = async (hackathonId, roundId, teamId, us
     throw err;
   }
 
-  const submission = await Submission.findOne({ hackathon: hackathonId, team: teamId });
-  if (!submission) {
-    const err = new Error("No submission found for this team.");
-    err.statusCode = 404;
-    throw err;
+  const retryKey = `${String(hackathonId)}:${String(round._id)}:${String(teamId)}`;
+  if (activeTeamRetries.has(retryKey)) {
+    return await activeTeamRetries.get(retryKey);
   }
+
+  const workPromise = (async () => {
+    const submission = await Submission.findOne({ hackathon: hackathonId, team: teamId });
+    if (!submission) {
+      const err = new Error("No submission found for this team.");
+      err.statusCode = 404;
+      throw err;
+    }
 
   const isRound2Plus = Number(round.roundNumber || 1) >= 2;
   const roundSub = (submission.roundSubmissions || []).find(
@@ -960,6 +992,9 @@ const retryTeamExtractionAndEvaluation = async (hackathonId, roundId, teamId, us
             presFile.extraction.ocrSummary = docIntelResult.ocrTokenUsage
               ? `${docIntelResult.ocrProvider || "ocr"}/${docIntelResult.ocrModel || "model"} (${docIntelResult.ocrTokenUsage.totalTokens || 0} tokens)`
               : "";
+            presFile.extraction.extractionAttemptId = String(docIntelResult.extractionAttemptId || "");
+            presFile.extraction.extractionDurationMs = Number(docIntelResult.processingDurationMs || 0) || 0;
+            presFile.extraction.ocrTelemetry = docIntelResult.ocrTelemetry || null;
             presFile.extraction.retryCount = Number(presFile.extraction.retryCount || 0) + 1;
             presFile.extraction.failureCode = docIntelResult.failureCode || "";
             presFile.extraction.recoverable =
@@ -1065,10 +1100,20 @@ const retryTeamExtractionAndEvaluation = async (hackathonId, roundId, teamId, us
     }
   );
 
-  return {
-    documentIntelligence: docIntelResult,
-    report,
-  };
+    return {
+      documentIntelligence: docIntelResult,
+      report,
+    };
+  })();
+
+  activeTeamRetries.set(retryKey, workPromise);
+  try {
+    return await workPromise;
+  } finally {
+    if (activeTeamRetries.get(retryKey) === workPromise) {
+      activeTeamRetries.delete(retryKey);
+    }
+  }
 };
 
 const listExceptions = async (hackathonId, roundId, user, filters = {}) => {
@@ -1932,6 +1977,27 @@ const reapStaleBatches = async (hackathonId = null, reviewRoundId = null) => {
         await b.save().catch(() => {});
         reaped += 1;
       }
+    }
+    // Also recover stale EvaluationJob documents orphaned in queued/running state beyond 30 minutes
+    const canUpdateJobs =
+      typeof EvaluationJob.updateMany === "function" &&
+      (EvaluationJob.db?.readyState === 1 ||
+        mongoose.connection?.readyState === 1 ||
+        EvaluationJob.updateMany !== mongoose.Model.updateMany);
+    if (canUpdateJobs) {
+      const jobFilter = {
+        status: { $in: ["queued", "running"] },
+        updatedAt: { $lt: new Date(cutoffMs) },
+        ...(hackathonId ? { hackathon: hackathonId } : {}),
+        ...(reviewRoundId ? { reviewRound: reviewRoundId } : {}),
+      };
+      await EvaluationJob.updateMany(jobFilter, {
+        $set: {
+          status: "failed",
+          completedAt: new Date(),
+          errorMessage: "Evaluation job timed out after 30 minutes without heartbeat (recovered automatically).",
+        },
+      }).catch(() => {});
     }
     return reaped;
   } catch (_) {

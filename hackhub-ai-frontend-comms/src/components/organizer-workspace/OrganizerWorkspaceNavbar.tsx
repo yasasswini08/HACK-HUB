@@ -1,136 +1,28 @@
-import { useState, useEffect } from "react";
 import { Link } from "react-router-dom";
 import {
-  Clock,
   ArrowLeft,
   Menu,
   Shield,
-  Layers,
-  Sparkles,
-  Check,
-  Lock,
-  Unlock,
 } from "lucide-react";
-import { useAuth } from "@/hooks/useAuth";
 import { NotificationBell } from "@/components/notifications/NotificationBell";
 import { ProfileDropdown } from "@/components/layout/ProfileDropdown";
-import { initials } from "@/lib/utils";
 import { StatusBadge } from "@/components/common/StatusBadge";
 import { HackathonStatusTimer } from "@/components/common/HackathonStatusTimer";
-import { Button } from "@/components/ui/Button";
-import { Badge } from "@/components/ui/Badge";
 import type { Hackathon, ReviewRound } from "@/types";
 
 interface OrganizerWorkspaceNavbarProps {
   hackathon: Hackathon;
   activeRound?: ReviewRound | null;
+  reviewRounds?: ReviewRound[];
   onOpenMobileMenu: () => void;
 }
 
 export function OrganizerWorkspaceNavbar({
   hackathon,
   activeRound,
+  reviewRounds,
   onOpenMobileMenu,
 }: OrganizerWorkspaceNavbarProps) {
-  const { user } = useAuth();
-  const [now, setNow] = useState(Date.now());
-
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, []);
-
-  const computeDeadlineStatus = () => {
-    if (activeRound) {
-      if (activeRound.status === "completed") {
-        return {
-          text: `Round ${activeRound.roundNumber} Completed`,
-          icon: <Check className="h-4 w-4 text-emerald-500" />,
-          isUrgent: false,
-        };
-      }
-      const roundStartMs = activeRound.startAt ? new Date(activeRound.startAt).getTime() : null;
-      const roundEndMs = activeRound.deadline || activeRound.endAt ? new Date(activeRound.deadline || activeRound.endAt!).getTime() : null;
-      const isManuallyOpened = Boolean((activeRound as any).manualOpenOverride);
-      const isFutureOpening = roundStartMs !== null && now < roundStartMs && !isManuallyOpened;
-      const isPassedDeadline = roundEndMs !== null && now >= roundEndMs;
-
-      if (isFutureOpening) {
-        return {
-          text: `Round ${activeRound.roundNumber} Submissions Scheduled`,
-          icon: <Clock className="h-4 w-4 text-amber-500" />,
-          isUrgent: false,
-        };
-      }
-
-      if (isPassedDeadline || activeRound.submissionStatus === "closed") {
-        return {
-          text: `Round ${activeRound.roundNumber} Submissions Closed`,
-          icon: <Lock className="h-4 w-4 text-slate-500" />,
-          isUrgent: false,
-        };
-      }
-
-      if (activeRound.submissionStatus === "open") {
-        return {
-          text: `Round ${activeRound.roundNumber} Submissions Open`,
-          icon: <Unlock className="h-4 w-4 text-emerald-500" />,
-          isUrgent: false,
-        };
-      }
-    }
-
-    const deadlineStr =
-      activeRound?.endAt ||
-      activeRound?.deadline ||
-      hackathon.submissionDeadline ||
-      hackathon.registrationDeadline;
-      
-    if (!deadlineStr) {
-      return {
-        text: `Lifecycle: ${hackathon.lifecycleStage || hackathon.status}`,
-        icon: <Clock className="h-4 w-4 text-[--color-muted]" />,
-        isUrgent: false,
-      };
-    }
-
-    const target = new Date(deadlineStr).getTime();
-    if (isNaN(target)) {
-      return {
-        text: `Stage: ${hackathon.lifecycleStage || hackathon.status}`,
-        icon: <Clock className="h-4 w-4 text-[--color-muted]" />,
-        isUrgent: false,
-      };
-    }
-
-    const diff = target - now;
-    if (diff <= 0) {
-      return {
-        text: "Expired",
-        icon: <Clock className="h-4 w-4 text-rose-500" />,
-        isUrgent: false,
-      };
-    }
-
-    const days = Math.floor(diff / (1000 * 60 * 60 * 24));
-    const hours = Math.floor((diff % (1000 * 60 * 60 * 24)) / (1000 * 60 * 60));
-    const minutes = Math.floor((diff % (1000 * 60 * 60)) / (1000 * 60));
-    const seconds = Math.floor((diff % (1000 * 60)) / 1000);
-
-    const timeStr =
-      days > 0
-        ? `${days}d ${hours}h remaining`
-        : `${hours}h ${minutes}m ${seconds}s remaining`;
-
-    return {
-      text: timeStr,
-      icon: <Clock className="h-4 w-4 text-[#0284C7] animate-pulse" />,
-      isUrgent: days === 0 && hours < 6,
-    };
-  };
-
-  const deadlineInfo = computeDeadlineStatus();
-
   return (
     <header className="sticky top-0 z-40 flex h-16 w-full items-center justify-between border-b-3 border-[var(--hackhub-ink)] bg-white px-4 sm:px-6 shadow-[0_2px_0_var(--hackhub-ink)]">
       {/* Left: Mobile Menu + Back + Hackathon Info */}
@@ -187,6 +79,7 @@ export function OrganizerWorkspaceNavbar({
         <HackathonStatusTimer
           hackathon={hackathon}
           activeRound={activeRound}
+          reviewRounds={reviewRounds}
           role="organizer"
         />
 

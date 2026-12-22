@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, lazy, Suspense, type ComponentType, type LazyExoticComponent } from "react";
 import { useParams, useNavigate, useLocation, Link } from "react-router-dom";
 import { ArrowLeft, AlertCircle, ShieldAlert, Gavel } from "lucide-react";
 import { Spinner } from "@/components/ui/Spinner";
@@ -11,7 +11,6 @@ import { useJudgmentsForRound } from "@/hooks/useJudgments";
 import { useMyRoundEvaluationScores } from "@/hooks/useEvaluationScores";
 import { useMentorWorkspace } from "@/hooks/useMentorship";
 import { useHackathonTeams } from "@/hooks/useTeams";
-import { useLeaderboard } from "@/hooks/useAIReports";
 import { useOpenThread } from "@/hooks/useConversations";
 import { useToast } from "@/hooks/useToast";
 
@@ -21,13 +20,21 @@ import {
   type JudgeWorkspaceSection,
 } from "@/components/judge-workspace/JudgeWorkspaceSidebar";
 import { JudgeOverviewSection } from "@/components/judge-workspace/JudgeOverviewSection";
-import { JudgeMentorshipSection } from "@/components/judge-workspace/JudgeMentorshipSection";
-import { JudgeSubmissionsSection } from "@/components/judge-workspace/JudgeSubmissionsSection";
-import { JudgeScoringSection } from "@/components/judge-workspace/JudgeScoringSection";
-import { JudgeResultsSection } from "@/components/judge-workspace/JudgeResultsSection";
-import { JudgeProblemsSection } from "@/components/judge-workspace/JudgeProblemsSection";
-import { JudgeRoundsSection } from "@/components/judge-workspace/JudgeRoundsSection";
-import { ProjectScreeningCenterModal } from "@/components/judge/ProjectScreeningCenterModal";
+
+function lazyJudgeSection<T extends Record<K, ComponentType<any>>, K extends keyof T>(
+  loader: () => Promise<T>,
+  exportName: K
+): LazyExoticComponent<T[K]> {
+  return lazy(() => loader().then((m) => ({ default: m[exportName] })));
+}
+
+const JudgeMentorshipSection = lazyJudgeSection(() => import("@/components/judge-workspace/JudgeMentorshipSection"), "JudgeMentorshipSection");
+const JudgeSubmissionsSection = lazyJudgeSection(() => import("@/components/judge-workspace/JudgeSubmissionsSection"), "JudgeSubmissionsSection");
+const JudgeScoringSection = lazyJudgeSection(() => import("@/components/judge-workspace/JudgeScoringSection"), "JudgeScoringSection");
+const JudgeResultsSection = lazyJudgeSection(() => import("@/components/judge-workspace/JudgeResultsSection"), "JudgeResultsSection");
+const JudgeProblemsSection = lazyJudgeSection(() => import("@/components/judge-workspace/JudgeProblemsSection"), "JudgeProblemsSection");
+const JudgeRoundsSection = lazyJudgeSection(() => import("@/components/judge-workspace/JudgeRoundsSection"), "JudgeRoundsSection");
+const ProjectScreeningCenterModal = lazyJudgeSection(() => import("@/components/judge/ProjectScreeningCenterModal"), "ProjectScreeningCenterModal");
 
 export function JudgeHackathonWorkspace() {
   const { id, section } = useParams<{ id: string; section?: string }>();
@@ -68,6 +75,7 @@ export function JudgeHackathonWorkspace() {
   } | null>(null);
 
   const [selectedRoundNumber, setSelectedRoundNumber] = useState<number>(1);
+  const [hasSyncedActiveRound, setHasSyncedActiveRound] = useState<boolean>(false);
   const [scoringInitialTab, setScoringInitialTab] = useState<
     "submission" | "ai" | "rubric" | "feedback" | "history" | "execution"
   >("submission");
@@ -84,8 +92,6 @@ export function JudgeHackathonWorkspace() {
   const { data: roundsData } = useReviewRounds(id);
   const { data: roleContextData } = useMyRoleContext(id);
   const { data: teamsData } = useHackathonTeams(id);
-  const { data: leaderboardData } = useLeaderboard(id);
-  const { data: mentorWorkspaceData } = useMentorWorkspace(id);
   const { organizerJudge: messageOrgMut } = useOpenThread();
 
   // Find round objects
@@ -96,12 +102,7 @@ export function JudgeHackathonWorkspace() {
     reviewRounds[0] ||
     null;
 
-  // Sync initial selected round to active round if available
-  useEffect(() => {
-    if (activeRound?.roundNumber) {
-      setSelectedRoundNumber(activeRound.roundNumber);
-    }
-  }, [activeRound?.roundNumber]);
+  const isInitialRoundResolved = Boolean(roundsData) && (!activeRound || hasSyncedActiveRound);
 
   const selectedRound =
     reviewRounds.find((r) => r.roundNumber === selectedRoundNumber) || null;
@@ -124,6 +125,29 @@ export function JudgeHackathonWorkspace() {
     roundRole === "mentor" ||
     (Array.isArray(assignedTeamIds) && assignedTeamIds.length > 0);
 
+  const { data: mentorWorkspaceData } = useMentorWorkspace(id, undefined, undefined, {
+    enabled: Boolean(id) && isInitialRoundResolved && roundRole === "mentor",
+  });
+  // Query round-scoped independent scores + fallback judgments for currently selected round
+  const { data: myRoundScoresData, refetch: refetchMyRoundScores } = useMyRoundEvaluationScores(
+    id,
+    isInitialRoundResolved ? selectedRound?._id : undefined
+  );
+  const { data: judgmentsData, refetch: refetchJudgments } = useJudgmentsForRound(
+    id,
+    selectedRound?._id,
+    selectedRoundNumber,
+    { enabled: Boolean(id) && isInitialRoundResolved && Boolean(selectedRound?._id) }
+  );
+
+  // Sync initial selected round to active round if available
+  useEffect(() => {
+    if (activeRound?.roundNumber) {
+      setSelectedRoundNumber(activeRound.roundNumber);
+      setHasSyncedActiveRound(true);
+    }
+  }, [activeRound?.roundNumber]);
+
   // Guard mentors away from scoring/ai-evaluation/results into mentorship; non-mentors away from mentorship
   useEffect(() => {
     if (
@@ -140,17 +164,6 @@ export function JudgeHackathonWorkspace() {
       setActiveSection("overview");
     }
   }, [roundRole, activeSection]);
-
-  // Query round-scoped independent scores + fallback judgments for currently selected round
-  const { data: myRoundScoresData, refetch: refetchMyRoundScores } = useMyRoundEvaluationScores(
-    id,
-    selectedRound?._id
-  );
-  const { data: judgmentsData, refetch: refetchJudgments } = useJudgmentsForRound(
-    id,
-    selectedRound?._id,
-    selectedRoundNumber
-  );
 
   const handleSelectSection = (newSection: JudgeWorkspaceSection) => {
     setActiveSection(newSection);
@@ -266,7 +279,7 @@ export function JudgeHackathonWorkspace() {
       ? myRoundScores.filter((s) => s.status === "draft").length
       : (judgmentsData?.judgments || []).filter((j) => j.status === "draft").length;
   const pendingJudgments = Math.max(0, eligibleCount - finalizedJudgments);
-  const aiReportsCount = leaderboardData?.rankings?.length ?? 0;
+  const aiReportsCount = 0;
 
   const counts = {
     assignedTeams: eligibleCount,
@@ -294,6 +307,7 @@ export function JudgeHackathonWorkspace() {
       <JudgeWorkspaceNavbar
         hackathon={hackathon}
         activeRound={selectedRound || activeRound}
+        reviewRounds={reviewRounds}
         roundRole={roundRole}
         onOpenMobileMenu={() => setMobileMenuOpen(true)}
         onMessageOrganizer={handleMessageOrganizer}
@@ -362,117 +376,121 @@ export function JudgeHackathonWorkspace() {
               />
             )}
 
-            {(activeSection === "mentorship" ||
-              activeSection === "mentor-teams" ||
-              activeSection === "mentor-queries" ||
-              activeSection === "mentor-sessions" ||
-              activeSection === "mentor-feedback" ||
-              activeSection === "mentor-history") && (
-              <JudgeMentorshipSection
-                hackathonId={hackathon._id}
-                roundId={selectedRound?._id || r1Obj?._id}
-                roundNumber={selectedRoundNumber}
-                externalTab={
-                  activeSection === "mentor-queries"
-                    ? "queries"
-                    : activeSection === "mentor-sessions"
-                    ? "sessions"
-                    : activeSection === "mentor-feedback"
-                    ? "feedback"
-                    : activeSection === "mentor-history"
-                    ? "history"
-                    : "teams"
-                }
-              />
-            )}
+            <Suspense fallback={<div className="py-12 flex justify-center"><Spinner label="Loading workspace section..." /></div>}>
+              {(activeSection === "mentorship" ||
+                activeSection === "mentor-teams" ||
+                activeSection === "mentor-queries" ||
+                activeSection === "mentor-sessions" ||
+                activeSection === "mentor-feedback" ||
+                activeSection === "mentor-history") && (
+                <JudgeMentorshipSection
+                  hackathonId={hackathon._id}
+                  roundId={selectedRound?._id || r1Obj?._id}
+                  roundNumber={selectedRoundNumber}
+                  externalTab={
+                    activeSection === "mentor-queries"
+                      ? "queries"
+                      : activeSection === "mentor-sessions"
+                      ? "sessions"
+                      : activeSection === "mentor-feedback"
+                      ? "feedback"
+                      : activeSection === "mentor-history"
+                      ? "history"
+                      : "teams"
+                  }
+                />
+              )}
 
-            {activeSection === "submissions" && (
-              <JudgeSubmissionsSection
-                hackathonId={hackathon._id}
-                selectedRoundNumber={selectedRoundNumber}
-                selectedRound={selectedRound}
-                assignedTeamIds={assignedTeamIds}
-                conflictTeamIds={conflictTeamIds}
-                roundRole={roundRole}
-                isStrictAssigned={isStrictAssigned}
-                onSelectTeamForScoring={(team) => {
-                  setSelectedTeamId(team._id);
-                  setScoringInitialTab("submission");
-                  handleSelectSection("scoring");
-                }}
-                onSelectTeamForExecution={(team) => {
-                  setSelectedTeamId(team._id);
-                  setScoringInitialTab("execution");
-                  handleSelectSection("scoring");
-                }}
-                onSelectTeamForAI={(team) => {
-                  setSelectedTeamId(team._id);
-                  setScoringInitialTab("ai");
-                  handleSelectSection("scoring");
-                }}
-                onOpenScreeningModal={(team) => setScreeningTeam(team)}
-              />
-            )}
+              {activeSection === "submissions" && (
+                <JudgeSubmissionsSection
+                  hackathonId={hackathon._id}
+                  selectedRoundNumber={selectedRoundNumber}
+                  selectedRound={selectedRound}
+                  assignedTeamIds={assignedTeamIds}
+                  conflictTeamIds={conflictTeamIds}
+                  roundRole={roundRole}
+                  isStrictAssigned={isStrictAssigned}
+                  onSelectTeamForScoring={(team) => {
+                    setSelectedTeamId(team._id);
+                    setScoringInitialTab("submission");
+                    handleSelectSection("scoring");
+                  }}
+                  onSelectTeamForExecution={(team) => {
+                    setSelectedTeamId(team._id);
+                    setScoringInitialTab("execution");
+                    handleSelectSection("scoring");
+                  }}
+                  onSelectTeamForAI={(team) => {
+                    setSelectedTeamId(team._id);
+                    setScoringInitialTab("ai");
+                    handleSelectSection("scoring");
+                  }}
+                  onOpenScreeningModal={(team) => setScreeningTeam(team)}
+                />
+              )}
 
-            {activeSection === "scoring" && (
-              <JudgeScoringSection
-                hackathonId={hackathon._id}
-                selectedRoundNumber={selectedRoundNumber}
-                onSelectRoundNumber={(rNum) => setSelectedRoundNumber(rNum)}
-                selectedRound={selectedRound}
-                selectedTeamId={selectedTeamId}
-                onSelectTeam={(tId) => setSelectedTeamId(tId)}
-                initialTab={scoringInitialTab}
-                assignedTeamIds={assignedTeamIds}
-                conflictTeamIds={conflictTeamIds}
-                roundRole={roundRole}
-                isStrictAssigned={isStrictAssigned}
-              />
-            )}
+              {activeSection === "scoring" && (
+                <JudgeScoringSection
+                  hackathonId={hackathon._id}
+                  selectedRoundNumber={selectedRoundNumber}
+                  onSelectRoundNumber={(rNum) => setSelectedRoundNumber(rNum)}
+                  selectedRound={selectedRound}
+                  selectedTeamId={selectedTeamId}
+                  onSelectTeam={(tId) => setSelectedTeamId(tId)}
+                  initialTab={scoringInitialTab}
+                  assignedTeamIds={assignedTeamIds}
+                  conflictTeamIds={conflictTeamIds}
+                  roundRole={roundRole}
+                  isStrictAssigned={isStrictAssigned}
+                />
+              )}
 
-            {activeSection === "results" && roundRole !== "jury" && (
-              <JudgeResultsSection
-                hackathonId={hackathon._id}
-                onNavigateToScoring={(team) => {
-                  if (team?._id) setSelectedTeamId(team._id);
-                  handleSelectSection("scoring");
-                }}
-              />
-            )}
+              {activeSection === "results" && roundRole !== "jury" && (
+                <JudgeResultsSection
+                  hackathonId={hackathon._id}
+                  onNavigateToScoring={(team) => {
+                    if (team?._id) setSelectedTeamId(team._id);
+                    handleSelectSection("scoring");
+                  }}
+                />
+              )}
 
-            {activeSection === "problems" && (
-              <JudgeProblemsSection hackathonId={hackathon._id} />
-            )}
+              {activeSection === "problems" && (
+                <JudgeProblemsSection hackathonId={hackathon._id} />
+              )}
 
-            {activeSection === "rounds" && (
-              <JudgeRoundsSection
-                hackathonId={hackathon._id}
-                maxRounds={hackathon.numberOfRounds}
-                createdRounds={hackathon.reviewRoundsCreated}
-                readOnly={true}
-              />
-            )}
+              {activeSection === "rounds" && (
+                <JudgeRoundsSection
+                  hackathonId={hackathon._id}
+                  maxRounds={hackathon.numberOfRounds}
+                  createdRounds={hackathon.reviewRoundsCreated}
+                  readOnly={true}
+                />
+              )}
+            </Suspense>
           </div>
         </main>
       </div>
 
       {/* Project Screening Modal */}
       {screeningTeam && (
-        <ProjectScreeningCenterModal
-          hackathonId={hackathon._id}
-          teamId={screeningTeam._id}
-          teamName={screeningTeam.teamName}
-          teamNumber={screeningTeam.teamNumber}
-          members={screeningTeam.members}
-          open={!!screeningTeam}
-          onClose={() => setScreeningTeam(null)}
-          onSuccess={() => {
-            refetchJudgments();
-            if (selectedRound?._id) {
-              refetchMyRoundScores();
-            }
-          }}
-        />
+        <Suspense fallback={null}>
+          <ProjectScreeningCenterModal
+            hackathonId={hackathon._id}
+            teamId={screeningTeam._id}
+            teamName={screeningTeam.teamName}
+            teamNumber={screeningTeam.teamNumber}
+            members={screeningTeam.members}
+            open={!!screeningTeam}
+            onClose={() => setScreeningTeam(null)}
+            onSuccess={() => {
+              refetchJudgments();
+              if (selectedRound?._id) {
+                refetchMyRoundScores();
+              }
+            }}
+          />
+        </Suspense>
       )}
     </div>
   );

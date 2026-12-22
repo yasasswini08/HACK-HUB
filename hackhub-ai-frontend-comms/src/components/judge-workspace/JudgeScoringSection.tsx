@@ -104,11 +104,12 @@ export function JudgeScoringSection({
 
   // Queries
   const { data: teamsData, isLoading: teamsLoading } = useHackathonTeams(hackathonId);
-  const { data: roundsData } = useReviewRounds(hackathonId);
+  const { data: roundsData } = useReviewRounds(hackathonId, { enabled: !selectedRound });
   const { data: judgmentsData, refetch: refetchJudgments } = useJudgmentsForRound(
     hackathonId,
     selectedRound?._id,
-    selectedRoundNumber
+    selectedRoundNumber,
+    { enabled: Boolean(hackathonId) && Boolean(selectedRound?._id) }
   );
 
   const reviewRounds = roundsData?.reviewRounds || [];

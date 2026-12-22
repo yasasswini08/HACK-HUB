@@ -100,6 +100,9 @@ class ExtractionResult:
     pages_failed_ocr: List[int] = field(default_factory=list)
     ocr_page_results: Dict[int, Dict[str, Any]] = field(default_factory=dict)
     ocr_tokens: Dict[str, Any] = field(default_factory=dict)
+    ocr_attempt_id: str = ""
+    ocr_attempts: List[Dict[str, Any]] = field(default_factory=list)
+    missing_sections: List[str] = field(default_factory=list)
     extraction_method: str = ""
 
     def get_passages_by_type(self, source_type: str) -> List[ExtractedPassage]:
@@ -615,6 +618,15 @@ class SubmissionExtractor:
                             "tables": len(tables),
                             "diagrams": 2 if (sl.get("hasDiagrams") and "diagram layout" in vis_desc) else 0,
                         }
+                    if sl.get("ocrUsed") or sl.get("ocrConfidence") is not None or sl.get("ocrStatus") or sl.get("extractionMethod"):
+                        result.ocr_page_results[s_no] = {
+                            "extractionMethod": str(sl.get("extractionMethod") or "native_text"),
+                            "ocrConfidence": sl.get("ocrConfidence"),
+                            "status": str(sl.get("ocrStatus") or ("completed" if sl.get("ocrUsed") else "not_needed")),
+                            "diagramDescriptions": list(sl.get("diagramDescriptions") or []),
+                            "languageDetected": sl.get("languageDetected"),
+                            "warnings": list(sl.get("warnings") or []),
+                        }
                     if body_txt or notes_txt:
                         blk = f"[Slide {s_no}]\n{body_txt}"
                         if notes_txt:
@@ -622,10 +634,27 @@ class SubmissionExtractor:
                         slide_blocks.append(blk)
 
                 page_cnt = int(submission.get("presentationPageCount") or 0)
+                if len(valid_slides) > self.MAX_SLIDES:
+                    result.extraction_warnings.append(
+                        f"Presentation contains {max(page_cnt, len(valid_slides))} slides, exceeding the {self.MAX_SLIDES}-slide limit; only slides 1–{self.MAX_SLIDES} were processed."
+                    )
                 result.slide_count = max(page_cnt, max_slide_no, len(valid_slides))
                 result.full_text = (pre_extracted or "\n\n".join(slide_blocks))[:self.MAX_TEXT_LENGTH]
                 result.total_chars = len(result.full_text)
-                result.extraction_status = "completed"
+                if pre_status == "partial":
+                    result.extraction_status = "partial"
+                    result.ocr_required = bool(submission.get("presentationOcrRequired") or submission.get("presentationPagesFailedOcr"))
+                    result.ocr_status = str(submission.get("presentationOcrStatus") or "ocr_partial")
+                    result.pages_requiring_ocr = list(submission.get("presentationPagesRequiringOcr") or [])
+                    result.pages_processed_with_ocr = list(submission.get("presentationPagesProcessedWithOcr") or [])
+                    result.pages_failed_ocr = list(submission.get("presentationPagesFailedOcr") or [])
+                    result.missing_sections = list(submission.get("presentationMissingSections") or [])
+                    if result.pages_failed_ocr:
+                        result.extraction_warnings.append(
+                            f"Using preserved partial extraction ({len(valid_slides)} slide(s); incomplete OCR on slide(s): {', '.join(map(str, result.pages_failed_ocr))})."
+                        )
+                else:
+                    result.extraction_status = "completed"
                 self._add_supplementary_text(submission, result)
                 return result
 
@@ -657,7 +686,16 @@ class SubmissionExtractor:
                         source_type="slide_body",
                         location_label="Presentation Slides",
                     ))
-                result.extraction_status = "completed"
+                if pre_status == "partial":
+                    result.extraction_status = "partial"
+                    result.ocr_required = bool(submission.get("presentationOcrRequired") or submission.get("presentationPagesFailedOcr"))
+                    result.ocr_status = str(submission.get("presentationOcrStatus") or "ocr_partial")
+                    result.pages_requiring_ocr = list(submission.get("presentationPagesRequiringOcr") or [])
+                    result.pages_processed_with_ocr = list(submission.get("presentationPagesProcessedWithOcr") or [])
+                    result.pages_failed_ocr = list(submission.get("presentationPagesFailedOcr") or [])
+                    result.missing_sections = list(submission.get("presentationMissingSections") or [])
+                else:
+                    result.extraction_status = "completed"
                 self._add_supplementary_text(submission, result)
                 return result
             # No raw bytes & no uploaded PPTX failure flag — fall back to text pitch with warning
@@ -965,6 +1003,13 @@ class SubmissionExtractor:
                     "estimatedCostUsd": round(ocr_res.estimatedCostUsd, 6),
                     "processingDurationMs": ocr_res.processingDurationMs,
                 }
+                result.ocr_attempt_id = str(getattr(ocr_res, "ocrAttemptId", "") or "")
+                result.ocr_attempts = list(getattr(ocr_res, "attempts", []) or [])
+                if ocr_res.pagesFailedOcr:
+                    cat = ocr_res.errorCategory or ocr_res.status or "incomplete"
+                    result.missing_sections.extend(
+                        f"Slide {p} (OCR {cat})" for p in ocr_res.pagesFailedOcr
+                    )
                 result.extraction_warnings.extend(ocr_res.warnings)
 
                 if ocr_res.pagesProcessedWithOcr:
@@ -1523,15 +1568,46 @@ class SubmissionExtractor:
             if prior_fail is not None:
                 return prior_fail
             if pre_extracted:
+                pre_status_pdf = str(submission.get("presentationExtractionStatus") or "").lower().strip()
                 result.full_text = pre_extracted[:self.MAX_TEXT_LENGTH]
                 result.total_chars = len(result.full_text)
-                markers = re.findall(r"\[(?:Slide|Page)\s+\d+", result.full_text)
-                result.slide_count = len(markers) if markers else 1
-                result.passages.append(ExtractedPassage(
-                    text=result.full_text,
-                    source_type="slide_body",
-                    location_label="PDF Document",
-                ))
+                markers = re.findall(r"\[(?:Slide|Page)\s+(\d+)", result.full_text)
+                result.slide_count = max(
+                    int(submission.get("presentationPageCount") or 0),
+                    len(markers) if markers else 1,
+                )
+                page_chunks = re.split(r"(?=\[(?:Slide|Page)\s+\d+\])", result.full_text.strip())
+                parsed_pages = 0
+                for ch in page_chunks:
+                    ch_clean = ch.strip()
+                    if not ch_clean:
+                        continue
+                    m = re.match(r"^\[(?:Slide|Page)\s+(\d+)[^\]]*\]\s*", ch_clean)
+                    if m:
+                        pno = int(m.group(1))
+                        body = ch_clean[m.end():].strip()
+                        parsed_pages += 1
+                        if body:
+                            result.passages.append(ExtractedPassage(
+                                text=body,
+                                source_type="slide_body",
+                                slide_number=pno,
+                                location_label=f"Page {pno}",
+                            ))
+                if parsed_pages == 0:
+                    result.passages.append(ExtractedPassage(
+                        text=result.full_text,
+                        source_type="slide_body",
+                        location_label="PDF Document",
+                    ))
+                if pre_status_pdf == "partial":
+                    result.extraction_status = "partial"
+                    result.ocr_required = bool(submission.get("presentationOcrRequired") or submission.get("presentationPagesFailedOcr"))
+                    result.ocr_status = str(submission.get("presentationOcrStatus") or "ocr_partial")
+                    result.pages_requiring_ocr = list(submission.get("presentationPagesRequiringOcr") or [])
+                    result.pages_processed_with_ocr = list(submission.get("presentationPagesProcessedWithOcr") or [])
+                    result.pages_failed_ocr = list(submission.get("presentationPagesFailedOcr") or [])
+                    result.missing_sections = list(submission.get("presentationMissingSections") or [])
                 self._add_supplementary_text(submission, result)
                 return result
             result.extraction_warnings.append(
@@ -1593,6 +1669,10 @@ class SubmissionExtractor:
                     self._add_supplementary_text(submission, result)
                     return result
                 result.slide_count = len(reader.pages)
+                if result.slide_count > self.MAX_SLIDES:
+                    result.extraction_warnings.append(
+                        f"PDF contains {result.slide_count} pages, exceeding the {self.MAX_SLIDES}-page limit; only pages 1–{self.MAX_SLIDES} were processed."
+                    )
                 cumulative_page_bytes = 0
                 sum_page_images = 0
                 for idx, page in enumerate(reader.pages[:self.MAX_SLIDES], start=1):
@@ -1685,6 +1765,13 @@ class SubmissionExtractor:
                         "estimatedCostUsd": round(ocr_res.estimatedCostUsd, 6),
                         "processingDurationMs": ocr_res.processingDurationMs,
                     }
+                    result.ocr_attempt_id = str(getattr(ocr_res, "ocrAttemptId", "") or "")
+                    result.ocr_attempts = list(getattr(ocr_res, "attempts", []) or [])
+                    if ocr_res.pagesFailedOcr:
+                        cat = ocr_res.errorCategory or ocr_res.status or "incomplete"
+                        result.missing_sections.extend(
+                            f"Page {p} (OCR {cat})" for p in ocr_res.pagesFailedOcr
+                        )
                     result.extraction_warnings.extend(ocr_res.warnings)
 
                     if ocr_res.pagesProcessedWithOcr:

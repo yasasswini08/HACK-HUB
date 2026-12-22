@@ -19,6 +19,16 @@ import { MentorSection } from "@/components/landing/MentorSection";
 import { TeamSection } from "@/components/landing/TeamSection";
 
 /* ─── Lifecycle Steps ─── */
+const INTRO_SEEN_KEY = "hackhub_intro_seen_v1";
+
+function hasSeenIntro(): boolean {
+  try {
+    return typeof window !== "undefined" && sessionStorage.getItem(INTRO_SEEN_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
 const steps = [
   {
     number: "01",
@@ -55,20 +65,25 @@ const steps = [
 /* ─── Landing Page ─── */
 export function LandingPage() {
   const { reducedMotion } = useMotion();
-  const [introComplete, setIntroComplete] = useState(reducedMotion);
+  const [introComplete, setIntroComplete] = useState(() => reducedMotion || hasSeenIntro());
 
   const handleIntroComplete = useCallback(() => {
+    try {
+      sessionStorage.setItem(INTRO_SEEN_KEY, "1");
+    } catch {
+      // ignore storage availability issues
+    }
     setIntroComplete(true);
   }, []);
 
-  // Stagger animation helper
+  // Stagger animation helper — keep hero content visible immediately without waiting on intro overlay
   const fadeUp = (delay: number = 0) =>
     reducedMotion
       ? {}
       : {
-          initial: { opacity: 0, y: 20 },
-          animate: introComplete ? { opacity: 1, y: 0 } : { opacity: 0, y: 20 },
-          transition: { duration: 0.6, delay, ease: [0.16, 0.84, 0.24, 1] as const },
+          initial: { opacity: 0, y: 12 },
+          animate: { opacity: 1, y: 0 },
+          transition: { duration: 0.45, delay: introComplete ? delay : 0, ease: [0.16, 0.84, 0.24, 1] as const },
         };
 
   return (

@@ -8,7 +8,9 @@ export function useConversations() {
   return useQuery({
     queryKey: ["conversations"],
     queryFn: () => conversationsApi.list(),
-    refetchInterval: 15_000, // near-real-time without a websocket layer
+    staleTime: 10_000,
+    refetchInterval: 20_000, // near-real-time without a websocket layer
+    refetchIntervalInBackground: false,
   });
 }
 
@@ -18,6 +20,7 @@ export function useMessages(conversationId: string | undefined) {
     queryFn: () => conversationsApi.getMessages(conversationId as string),
     enabled: !!conversationId,
     refetchInterval: 5_000,
+    refetchIntervalInBackground: false,
   });
 }
 

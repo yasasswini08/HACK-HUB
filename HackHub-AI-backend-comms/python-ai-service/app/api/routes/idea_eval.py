@@ -140,6 +140,7 @@ class Round1MultiAgentRequest(BaseModel):
     submission: Dict[str, Any]
     criteria: Optional[List[Dict[str, Any]]] = None
     exception_rules: Optional[Dict[str, Any]] = None
+    submission_requirements: Optional[Dict[str, Any]] = None
 
 
 @router.post("/api/v1/idea-eval/multi-agent-round1")
@@ -157,6 +158,7 @@ async def evaluate_round1_multi_agent(
             domain=req.domain,
             scoring_scale=req.scoring_scale,
             exception_rules=req.exception_rules,
+            submission_requirements=req.submission_requirements,
             model_version=req.model_version,
             rubric_version=req.rubric_version,
             team_id=req.team_id,

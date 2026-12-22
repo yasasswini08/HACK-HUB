@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, lazy, Suspense, type ComponentType, type LazyExoticComponent } from "react";
 import { useParams, Link, useNavigate, useSearchParams } from "react-router-dom";
 import { ArrowLeft, ShieldAlert } from "lucide-react";
 import { Button } from "@/components/ui/Button";
@@ -8,10 +8,8 @@ import { useHackathon } from "@/hooks/useHackathons";
 import { useHackathonRegistrations } from "@/hooks/useRegistrations";
 import { usePendingPayments } from "@/hooks/useRegistrationWizard";
 import { useHackathonTeams } from "@/hooks/useTeams";
-import { useHackathonProblems } from "@/hooks/useProblemsAndAllocation";
 import { useReviewRounds } from "@/hooks/useReviewRounds";
 import { useJudgeAccounts } from "@/hooks/useJudgeAccounts";
-import { useLeaderboard } from "@/hooks/useAIReports";
 import { useOrganizerGithubChangeRequests } from "@/hooks/useGithubChangeRequests";
 import { useToast } from "@/hooks/useToast";
 import { extractId } from "@/lib/utils";
@@ -21,11 +19,34 @@ import {
   type OrganizerWorkspaceSection,
 } from "@/components/organizer-workspace/OrganizerWorkspaceSidebar";
 import { OverviewSection } from "@/components/organizer-workspace/OverviewSection";
-import { HackathonConfigurationSection } from "@/components/organizer-workspace/HackathonConfigurationSection";
-import { ParticipantsTeamsSection } from "@/components/organizer-workspace/ParticipantsTeamsSection";
-import { RoundsSubmissionsSection } from "@/components/organizer-workspace/RoundsSubmissionsSection";
-import { EvaluationSection } from "@/components/organizer-workspace/EvaluationSection";
-import { ResultsFinalistsSection } from "@/components/organizer-workspace/ResultsFinalistsSection";
+
+function lazyOrgSection<T extends Record<K, ComponentType<any>>, K extends keyof T>(
+  loader: () => Promise<T>,
+  exportName: K
+): LazyExoticComponent<T[K]> {
+  return lazy(() => loader().then((m) => ({ default: m[exportName] })));
+}
+
+const HackathonConfigurationSection = lazyOrgSection(
+  () => import("@/components/organizer-workspace/HackathonConfigurationSection"),
+  "HackathonConfigurationSection"
+);
+const ParticipantsTeamsSection = lazyOrgSection(
+  () => import("@/components/organizer-workspace/ParticipantsTeamsSection"),
+  "ParticipantsTeamsSection"
+);
+const RoundsSubmissionsSection = lazyOrgSection(
+  () => import("@/components/organizer-workspace/RoundsSubmissionsSection"),
+  "RoundsSubmissionsSection"
+);
+const EvaluationSection = lazyOrgSection(
+  () => import("@/components/organizer-workspace/EvaluationSection"),
+  "EvaluationSection"
+);
+const ResultsFinalistsSection = lazyOrgSection(
+  () => import("@/components/organizer-workspace/ResultsFinalistsSection"),
+  "ResultsFinalistsSection"
+);
 
 const PRIMARY_SECTIONS: OrganizerWorkspaceSection[] = [
   "overview",
@@ -105,10 +126,8 @@ export function OrganizerHackathonManagePage() {
   const { data: registrationsData } = useHackathonRegistrations(id);
   const { data: pendingPaymentsData } = usePendingPayments(id);
   const { data: teamsData } = useHackathonTeams(id);
-  const { data: problemsData } = useHackathonProblems(id);
   const { data: roundsData } = useReviewRounds(id);
   const { data: judgeAccountsData } = useJudgeAccounts(id);
-  const { data: leaderboardData } = useLeaderboard(id);
   const { data: githubRequestsData } = useOrganizerGithubChangeRequests({ status: "pending" });
 
   const handleNavigate = useCallback(
@@ -203,10 +222,10 @@ export function OrganizerHackathonManagePage() {
     pendingPayments: pendingPaymentsData?.payments?.length || 0,
     pendingGithubRequests: githubRequestsData?.counts?.pending || 0,
     totalTeams: teamsData?.teams?.length || 0,
-    totalProblems: problemsData?.problems?.length || 0,
+    totalProblems: 0,
     totalRounds: roundsData?.reviewRounds?.length || h.numberOfRounds || 0,
     assignedJudges: judgeAccountsData?.judges?.length || (h.assignedJudges || []).length || 0,
-    aiReportsCount: leaderboardData?.rankings?.length || 0,
+    aiReportsCount: 0,
   };
 
   return (
@@ -215,6 +234,7 @@ export function OrganizerHackathonManagePage() {
       <OrganizerWorkspaceNavbar
         hackathon={h}
         activeRound={activeRound}
+        reviewRounds={roundsData?.reviewRounds}
         onOpenMobileMenu={() => setMobileMenuOpen(true)}
       />
 
@@ -237,48 +257,50 @@ export function OrganizerHackathonManagePage() {
               <OverviewSection hackathon={h} onNavigate={handleNavigate} />
             )}
 
-            {activeSection === "configuration" && (
-              <HackathonConfigurationSection
-                hackathon={h}
-                initialTab={activeSubTab}
-                toast={toast}
-                onNavigate={handleNavigate}
-              />
-            )}
+            <Suspense fallback={<div className="py-12 flex justify-center"><Spinner label="Loading workspace section..." /></div>}>
+              {activeSection === "configuration" && (
+                <HackathonConfigurationSection
+                  hackathon={h}
+                  initialTab={activeSubTab}
+                  toast={toast}
+                  onNavigate={handleNavigate}
+                />
+              )}
 
-            {activeSection === "participants-teams" && (
-              <ParticipantsTeamsSection
-                hackathon={h}
-                initialTab={activeSubTab}
-                toast={toast}
-              />
-            )}
+              {activeSection === "participants-teams" && (
+                <ParticipantsTeamsSection
+                  hackathon={h}
+                  initialTab={activeSubTab}
+                  toast={toast}
+                />
+              )}
 
-            {activeSection === "rounds-submissions" && (
-              <RoundsSubmissionsSection
-                hackathon={h}
-                initialTab={activeSubTab}
-                toast={toast}
-                onNavigate={handleNavigate}
-              />
-            )}
+              {activeSection === "rounds-submissions" && (
+                <RoundsSubmissionsSection
+                  hackathon={h}
+                  initialTab={activeSubTab}
+                  toast={toast}
+                  onNavigate={handleNavigate}
+                />
+              )}
 
-            {activeSection === "evaluation" && (
-              <EvaluationSection
-                hackathon={h}
-                initialTab={activeSubTab}
-                toast={toast}
-                onNavigate={handleNavigate}
-              />
-            )}
+              {activeSection === "evaluation" && (
+                <EvaluationSection
+                  hackathon={h}
+                  initialTab={activeSubTab}
+                  toast={toast}
+                  onNavigate={handleNavigate}
+                />
+              )}
 
-            {activeSection === "results-finalists" && (
-              <ResultsFinalistsSection
-                hackathon={h}
-                initialTab={activeSubTab}
-                toast={toast}
-              />
-            )}
+              {activeSection === "results-finalists" && (
+                <ResultsFinalistsSection
+                  hackathon={h}
+                  initialTab={activeSubTab}
+                  toast={toast}
+                />
+              )}
+            </Suspense>
           </div>
         </main>
       </div>

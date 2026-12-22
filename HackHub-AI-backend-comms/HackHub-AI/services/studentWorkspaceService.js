@@ -211,7 +211,8 @@ const getWorkspaceData = async (hackathonId, studentId, options = {}) => {
     );
   };
 
-  let [team, reviewRounds, assignedJudgesUsers, announcementThread] = await Promise.all([
+  const RoundResult = require("../models/RoundResult");
+  let [team, reviewRounds, assignedJudgesUsers, announcementThread, publishedRoundResults] = await Promise.all([
     resolveStudentTeam(),
 
     ReviewRound.find({ hackathon: hackathonId })
@@ -223,6 +224,11 @@ const getWorkspaceData = async (hackathonId, studentId, options = {}) => {
       .lean(),
 
     Conversation.findOne({ hackathon: hackathonId, type: "announcement" }).lean(),
+
+    RoundResult.find({ hackathon: hackathonId, isLatest: true, status: "published" })
+      .select("reviewRound version publishedAt statistics leaderboard")
+      .lean()
+      .catch(() => []),
   ]);
 
   // Auto-provision solo team for registered students when team size allows solo
@@ -337,9 +343,14 @@ const getWorkspaceData = async (hackathonId, studentId, options = {}) => {
 
   if (team) {
     teamQueries.push(
-      Submission.findOne({ hackathon: hackathonId, team: team._id }).lean().then((sub) => {
-        submission = sub;
-      })
+      Submission.findOne({ hackathon: hackathonId, team: team._id })
+        .select(
+          "-presentationFile.extraction.extractedText -presentationFile.extraction.slides -roundSubmissions.presentationFile.extraction.extractedText -roundSubmissions.presentationFile.extraction.slides"
+        )
+        .lean()
+        .then((sub) => {
+          submission = sub;
+        })
     );
     teamQueries.push(
       SubmissionApprovalRequest.findOne({ hackathon: hackathonId, team: team._id, roundNumber: 1 })
@@ -367,7 +378,11 @@ const getWorkspaceData = async (hackathonId, studentId, options = {}) => {
         team: team._id,
         status: { $in: ["completed", "partial"] },
       })
+        .select(
+          "_id reviewRound status totalScore criterionScores scores overallFeedback summary strengths concerns recommendation createdAt"
+        )
         .sort({ createdAt: -1 })
+        .limit(Math.max(Array.isArray(reviewRounds) ? reviewRounds.length : 1, 1))
         .lean()
         .then((aiReps) => {
           aiReport = Array.isArray(aiReps) ? aiReps : [];
@@ -375,9 +390,18 @@ const getWorkspaceData = async (hackathonId, studentId, options = {}) => {
     );
 
     teamQueries.push(
-      resultsService.getMyResult(hackathonId, studentId).catch(() => null).then((res) => {
-        myResult = res;
-      })
+      resultsService
+        .getMyResult(hackathonId, studentId, {
+          hackathon,
+          registration,
+          team,
+          reviewRounds,
+          publishedRoundResults,
+        })
+        .catch(() => null)
+        .then((res) => {
+          myResult = res;
+        })
     );
 
     teamQueries.push(
@@ -441,6 +465,7 @@ const getWorkspaceData = async (hackathonId, studentId, options = {}) => {
       roundNumber: effectiveRoundNumber,
       actorId: studentId,
       actorPermission: submissionAuthorization,
+      prefetchedLatestRequest: effectiveRoundNumber === 1 ? latestApprovalRequest : undefined,
     });
     if (approvalSummary?.latestRequest) {
       latestApprovalRequest = approvalSummary.latestRequest;
@@ -515,11 +540,6 @@ const getWorkspaceData = async (hackathonId, studentId, options = {}) => {
     await reconcileRoundWindowState(r, hackathon, now, prevRoundForReconcile);
     prevRoundForReconcile = r;
   }
-  const RoundResult = require("../models/RoundResult");
-  const publishedRoundResults = await RoundResult.find({ hackathon: hackathonId, isLatest: true, status: "published" })
-    .select("reviewRound statistics leaderboard")
-    .lean()
-    .catch(() => []);
   const roundMetaMap = {};
   for (const rr of publishedRoundResults || []) {
     if (!rr.reviewRound) continue;

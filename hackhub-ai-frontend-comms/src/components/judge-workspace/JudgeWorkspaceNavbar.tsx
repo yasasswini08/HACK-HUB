@@ -14,6 +14,7 @@ import type { Hackathon, ReviewRound } from "@/types";
 interface JudgeWorkspaceNavbarProps {
   hackathon: Hackathon;
   activeRound?: ReviewRound | null;
+  reviewRounds?: ReviewRound[];
   roundRole?: "mentor" | "judge" | "jury";
   onOpenMobileMenu: () => void;
   onMessageOrganizer: () => void;
@@ -23,6 +24,7 @@ interface JudgeWorkspaceNavbarProps {
 export function JudgeWorkspaceNavbar({
   hackathon,
   activeRound,
+  reviewRounds,
   roundRole = "judge",
   onOpenMobileMenu,
   onMessageOrganizer,
@@ -91,6 +93,7 @@ export function JudgeWorkspaceNavbar({
         <HackathonStatusTimer
           hackathon={hackathon}
           activeRound={activeRound}
+          reviewRounds={reviewRounds}
           role="judge"
         />
 

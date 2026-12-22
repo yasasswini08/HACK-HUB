@@ -42,6 +42,7 @@ import { useTeamAIReport, useGenerateReport, useRegenerateReport, useGenerateAll
 import { useOriginalityReport } from "@/hooks/useOriginality";
 import { useToast } from "@/hooks/useToast";
 import type { Team, AIReport } from "@/types";
+import { normalizeIdeaEvaluationForProblemTab } from "./round1ProblemTabNormalizer";
 
 interface JudgeAIEvaluationSectionProps {
   hackathonId: string;
@@ -164,9 +165,16 @@ export function JudgeAIEvaluationSection({
   const commitSha = report?.evaluationTarget?.commitSha || (submission?.githubLink ? "HEAD" : null);
 
   // Tab definitions
+  const round1ProblemReqCount =
+    ma?.problemUnderstanding?.requirement_checklist?.length ||
+    ma?.ideaEvaluation?.requirement_mappings?.length ||
+    ma?.ideaEvaluation?.problemAlignment?.requirementCoverage?.length ||
+    (report as any)?.problemAlignment?.requirementCoverage?.length ||
+    report?.requirementsMatrix?.length;
+
   const tabs: { key: EvalTab; icon: React.ReactNode; label: string; count?: number }[] = [
     { key: "overview", icon: <BarChart3 className="h-3.5 w-3.5" />, label: "Overview" },
-    { key: "problem", icon: <Brain className="h-3.5 w-3.5" />, label: "Problem Understanding", count: ma?.problemUnderstanding?.requirement_checklist?.length },
+    { key: "problem", icon: <Brain className="h-3.5 w-3.5" />, label: "Problem Understanding", count: round1ProblemReqCount },
     { key: "code", icon: <Code2 className="h-3.5 w-3.5" />, label: "Code & Model", count: ma?.modelCode?.verified_features?.length || report?.requirementsMatrix?.length },
     { key: "ui", icon: <Monitor className="h-3.5 w-3.5" />, label: "UI & Prototype", count: ma?.uiPrototype?.ui_findings?.length },
     { key: "originality", icon: <Fingerprint className="h-3.5 w-3.5" />, label: "Originality" },
@@ -326,7 +334,7 @@ export function JudgeAIEvaluationSection({
                           ? "Evaluation Pending — No Score Issued Yet"
                           : (report as any).failedCriterion === "storage_retrieval"
                           ? "Object Storage Retrieval Failure — Proposal Not Evaluated"
-                          : "Extraction / Evaluation Failed — Proposal Not Evaluated"}
+                          : "Extraction / Evaluation Failed — Proposal Not Evaluated (Retry Required)"}
                       </p>
                       {(report as any).failureReason && (
                         <p className="text-amber-900">{(report as any).failureReason}</p>
@@ -336,6 +344,20 @@ export function JudgeAIEvaluationSection({
                       )}
                     </div>
                   )}
+
+                  {!isUnscoredReport &&
+                    (String(report.status) === "partial" ||
+                      (report as { evaluationCompleteness?: string }).evaluationCompleteness === "partial_extraction") && (
+                      <div className="rounded-xl border-2 border-amber-300 bg-amber-50/90 p-3 text-xs text-amber-900">
+                        <p className="font-extrabold flex items-center gap-1.5">
+                          <AlertTriangle className="h-4 w-4 text-amber-700 shrink-0" />
+                          Partial Extraction — Scored on Verified Extracted Slides Only
+                        </p>
+                        <p className="text-[11px] mt-0.5">
+                          One or more slides/pages required OCR or timed out. Downstream agents evaluated only verified extracted content without fabricating missing sections.
+                        </p>
+                      </div>
+                    )}
 
                   {/* Score Banner */}
                   <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
@@ -391,6 +413,7 @@ export function JudgeAIEvaluationSection({
                           }))
                       ).map((item: { label: string; status: string }) => {
                         const isFailed = item.status === "failed" || item.status === "blocked_by_extraction_failure";
+                        const isPartial = item.status === "partial";
                         const isSkipped = item.status.startsWith("skipped") || item.status === "not_executed";
                         return (
                           <span
@@ -399,6 +422,8 @@ export function JudgeAIEvaluationSection({
                             className={`text-[10px] font-bold px-2 py-0.5 rounded-full border flex items-center gap-1 ${
                               isFailed
                                 ? "bg-rose-50 text-rose-700 border-rose-200"
+                                : isPartial
+                                ? "bg-amber-50 text-amber-800 border-amber-200"
                                 : isSkipped
                                 ? "bg-slate-100 text-slate-600 border-slate-300"
                                 : "bg-white text-purple-700 border-purple-200"
@@ -407,6 +432,8 @@ export function JudgeAIEvaluationSection({
                             {item.label}
                             {isFailed ? (
                               <XCircle className="h-3 w-3 text-rose-500" />
+                            ) : isPartial ? (
+                              <AlertTriangle className="h-3 w-3 text-amber-600" />
                             ) : isSkipped ? (
                               <Clock className="h-3 w-3 text-slate-500" />
                             ) : (
@@ -607,6 +634,11 @@ function SummaryCard({ icon, title, items, color, fallback }: { icon: React.Reac
 
 function StatusPill({ status, label }: { status: string; label: string }) {
   const colors: Record<string, string> = {
+    FULLY_ADDRESSED: "bg-emerald-50 text-emerald-700 border-emerald-200",
+    PARTIALLY_ADDRESSED: "bg-amber-50 text-amber-700 border-amber-200",
+    GENERIC_THEORY_ONLY: "bg-rose-50 text-rose-700 border-rose-200",
+    UNSUPPORTED_CLAIM: "bg-rose-50 text-rose-700 border-rose-200",
+    NOT_ADDRESSED: "bg-rose-50 text-rose-700 border-rose-200",
     VERIFIED: "bg-emerald-50 text-emerald-700 border-emerald-200",
     PARTIALLY_VERIFIED: "bg-amber-50 text-amber-700 border-amber-200",
     UNVERIFIED: "bg-slate-50 text-slate-700 border-slate-200",
@@ -711,54 +743,102 @@ function OverviewTab({ report, ma }: { report: any; ma: any }) {
 
 // ── Problem Understanding Tab (Agent A) ────────
 
-function ProblemTab({ report, ma }: { report: any; ma: any }) {
+export function ProblemTab({ report, ma }: { report: any; ma: any }) {
   const pu = ma?.problemUnderstanding;
-  const idea = ma?.ideaEvaluation;
+  const ideaView = normalizeIdeaEvaluationForProblemTab(report, ma);
 
-  if (idea) {
+  if (ideaView) {
     return (
       <div className="space-y-4">
         {/* Solution Summary & Recommendation */}
         <div className="p-4 bg-gradient-to-r from-blue-50/80 to-purple-50/80 border border-blue-200 rounded-xl space-y-2">
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="font-bold text-blue-900 text-xs flex items-center gap-1.5">
               <Brain className="h-4 w-4 text-blue-700" /> Idea Submission Evaluation
             </span>
-            <Badge
-              tone={
-                idea.recommendation === "advance"
-                  ? "success"
-                  : idea.recommendation === "reject"
-                  ? "danger"
-                  : "warning"
-              }
-            >
-              {idea.recommendation?.toUpperCase() || "REVIEW"}
-            </Badge>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {ideaView.isPartialExtraction && (
+                <Badge tone="warning">Partial Extraction</Badge>
+              )}
+              <Badge
+                tone={
+                  ideaView.recommendation === "advance"
+                    ? "success"
+                    : ideaView.recommendation === "reject" || ideaView.recommendation === "eliminate"
+                    ? "danger"
+                    : "warning"
+                }
+              >
+                {ideaView.recommendation.replace(/_/g, " ").toUpperCase()}
+              </Badge>
+            </div>
           </div>
-          <p className="text-xs text-blue-950 font-medium">{idea.solution_summary || report.summary}</p>
-          <div className="flex items-center gap-4 text-[11px] text-slate-600 pt-1">
-            <span>Score: <strong className="font-mono text-purple-700">{idea.total_score} / {idea.max_score || 100}</strong> ({idea.percentage}%)</span>
-            <span>Confidence: <strong className="font-mono">{Math.round((idea.overall_confidence || 0) * 100)}%</strong></span>
+          {ideaView.solutionSummary && (
+            <p className="text-xs text-blue-950 font-medium">{ideaView.solutionSummary}</p>
+          )}
+          {ideaView.recommendationReason && ideaView.recommendationReason !== ideaView.solutionSummary && (
+            <p className="text-[11px] text-slate-700 bg-white/75 px-2.5 py-1.5 rounded-lg border border-blue-100">
+              <strong>Rationale:</strong> {ideaView.recommendationReason}
+            </p>
+          )}
+          <div className="flex flex-wrap items-center gap-4 text-[11px] text-slate-600 pt-1">
+            <span>
+              Score:{" "}
+              <strong className="font-mono text-purple-700">
+                {ideaView.totalScore !== null
+                  ? `${ideaView.totalScore} / ${ideaView.maxScore}${ideaView.isPartialExtraction ? " (partial)" : ""}`
+                  : "Not Assessed"}
+              </strong>
+              {ideaView.percentage !== null ? ` (${ideaView.percentage}%)` : ""}
+            </span>
+            <span>
+              Confidence:{" "}
+              <strong className="font-mono">
+                {ideaView.confidence !== null ? `${Math.round(ideaView.confidence * 100)}%` : "N/A"}
+              </strong>
+            </span>
+            {ideaView.problemAlignment?.overallRelevance && (
+              <span>
+                Alignment:{" "}
+                <strong className="capitalize">
+                  {String(ideaView.problemAlignment.relevanceCategory || ideaView.problemAlignment.overallRelevance).replace(/_/g, " ")}
+                </strong>
+                {typeof ideaView.problemAlignment.solutionRelevance === "number"
+                  ? ` (${Math.round(ideaView.problemAlignment.solutionRelevance * 100)}%)`
+                  : ""}
+              </span>
+            )}
+            {ideaView.technicalFeasibility?.verdict && (
+              <span>
+                Feasibility: <strong>{ideaView.technicalFeasibility.verdict}</strong>
+              </span>
+            )}
           </div>
         </div>
 
-        {/* 5-Criterion Rubric Breakdown */}
-        {idea.criterion_scores && idea.criterion_scores.length > 0 && (
+        {/* Rubric Breakdown */}
+        {ideaView.criterionScores.length > 0 && (
           <div className="border border-[var(--hackhub-ink)]/15 rounded-xl overflow-hidden bg-white">
             <div className="p-3 bg-slate-50 border-b border-slate-200">
-              <span className="text-xs font-bold text-[var(--hackhub-ink)]">5-Criterion Rubric Breakdown</span>
+              <span className="text-xs font-bold text-[var(--hackhub-ink)]">
+                Rubric Criteria Breakdown ({ideaView.criterionScores.length})
+              </span>
             </div>
             <div className="divide-y divide-slate-100">
-              {idea.criterion_scores.map((cs: any, i: number) => (
-                <div key={i} className="p-3 space-y-1">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-semibold text-[var(--hackhub-ink)]">{cs.name || cs.key}</span>
+              {ideaView.criterionScores.map((cs, i) => (
+                <div key={`${cs.key}-${i}`} className="p-3 space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-[var(--hackhub-ink)]">{cs.name}</span>
                     <span className="font-mono text-xs font-bold text-purple-700 bg-purple-50 px-2 py-0.5 rounded border border-purple-200">
-                      {cs.recommended_marks} / {cs.max_marks}
+                      {cs.score !== null ? `${cs.score} / ${cs.maxScore}` : "Not Assessed"}
                     </span>
                   </div>
                   {cs.explanation && <p className="text-[11px] text-slate-600">{cs.explanation}</p>}
+                  {cs.deductionReasons.length > 0 && (
+                    <p className="text-[10px] text-rose-700 font-semibold">
+                      Deductions: {cs.deductionReasons.join("; ")}
+                    </p>
+                  )}
                 </div>
               ))}
             </div>
@@ -766,25 +846,31 @@ function ProblemTab({ report, ma }: { report: any; ma: any }) {
         )}
 
         {/* Requirement Coverage Matrix */}
-        {idea.requirement_mappings && idea.requirement_mappings.length > 0 && (
+        {ideaView.requirementMappings.length > 0 && (
           <div className="border border-[var(--hackhub-ink)]/15 rounded-xl overflow-hidden bg-white">
             <div className="p-3 bg-slate-50 border-b border-slate-200 flex items-center gap-2">
               <ListChecks className="h-3.5 w-3.5 text-slate-600" />
               <span className="text-xs font-bold text-[var(--hackhub-ink)]">Requirement Coverage Matrix</span>
             </div>
             <div className="divide-y divide-slate-100">
-              {idea.requirement_mappings.map((rm: any, i: number) => (
-                <div key={i} className="p-3 space-y-1">
+              {ideaView.requirementMappings.map((rm, i) => (
+                <div key={`${rm.requirementId}-${i}`} className="p-3 space-y-1">
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-mono text-[10px] font-bold text-slate-500 bg-slate-100 px-1.5 py-0.5 rounded">
-                      {rm.requirement_id || `REQ-${i + 1}`}
+                      {rm.requirementId}
                     </span>
-                    <StatusPill status={rm.coverage_status?.toLowerCase()} label={rm.coverage_status} />
+                    <StatusPill status={rm.status} label={rm.status.replace(/_/g, " ")} />
                   </div>
-                  <p className="text-xs text-[var(--hackhub-ink)]">{rm.explanation}</p>
-                  {rm.evidence_passage && (
+                  {rm.description && <p className="text-xs font-semibold text-slate-800">{rm.description}</p>}
+                  {rm.explanation && <p className="text-xs text-[var(--hackhub-ink)]">{rm.explanation}</p>}
+                  {rm.evidenceSlides.length > 0 && (
+                    <p className="text-[10px] font-mono text-blue-700">
+                      Slides: {rm.evidenceSlides.join(", ")}
+                    </p>
+                  )}
+                  {rm.evidencePassage && (
                     <p className="text-[10px] text-slate-500 italic bg-slate-50 p-1.5 rounded">
-                      Evidence: {rm.evidence_passage}
+                      Evidence: {rm.evidencePassage}
                     </p>
                   )}
                 </div>
@@ -794,28 +880,30 @@ function ProblemTab({ report, ma }: { report: any; ma: any }) {
         )}
 
         {/* Strengths & Weaknesses */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          {idea.overall_strengths && idea.overall_strengths.length > 0 && (
-            <div className="p-3 bg-emerald-50/70 border border-emerald-200 rounded-xl space-y-1">
-              <span className="text-xs font-bold text-emerald-900 flex items-center gap-1">
-                <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" /> Strengths
-              </span>
-              <ul className="list-disc list-inside text-emerald-800 text-[11px] space-y-0.5">
-                {idea.overall_strengths.map((s: string, idx: number) => <li key={idx}>{s}</li>)}
-              </ul>
-            </div>
-          )}
-          {idea.overall_weaknesses && idea.overall_weaknesses.length > 0 && (
-            <div className="p-3 bg-amber-50/70 border border-amber-200 rounded-xl space-y-1">
-              <span className="text-xs font-bold text-amber-900 flex items-center gap-1">
-                <AlertTriangle className="h-3.5 w-3.5 text-amber-600" /> Weaknesses & Gaps
-              </span>
-              <ul className="list-disc list-inside text-amber-800 text-[11px] space-y-0.5">
-                {idea.overall_weaknesses.map((w: string, idx: number) => <li key={idx}>{w}</li>)}
-              </ul>
-            </div>
-          )}
-        </div>
+        {(ideaView.strengths.length > 0 || ideaView.weaknesses.length > 0) && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            {ideaView.strengths.length > 0 && (
+              <div className="p-3 bg-emerald-50/70 border border-emerald-200 rounded-xl space-y-1">
+                <span className="text-xs font-bold text-emerald-900 flex items-center gap-1">
+                  <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" /> Strengths
+                </span>
+                <ul className="list-disc list-inside text-emerald-800 text-[11px] space-y-0.5">
+                  {ideaView.strengths.map((s, idx) => <li key={idx}>{s}</li>)}
+                </ul>
+              </div>
+            )}
+            {ideaView.weaknesses.length > 0 && (
+              <div className="p-3 bg-amber-50/70 border border-amber-200 rounded-xl space-y-1">
+                <span className="text-xs font-bold text-amber-900 flex items-center gap-1">
+                  <AlertTriangle className="h-3.5 w-3.5 text-amber-600" /> Weaknesses &amp; Gaps
+                </span>
+                <ul className="list-disc list-inside text-amber-800 text-[11px] space-y-0.5">
+                  {ideaView.weaknesses.map((w, idx) => <li key={idx}>{w}</li>)}
+                </ul>
+              </div>
+            )}
+          </div>
+        )}
       </div>
     );
   }
