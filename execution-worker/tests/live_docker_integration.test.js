@@ -36,6 +36,7 @@ function dockerExec(args, timeout = 30000) {
 }
 
 function runHardened(workspaceDir, cmd, extraArgs = [], timeout = 30000) {
+  execFileSync("chmod", ["2770", workspaceDir]);
   const cname = `hh_live_probe_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
   const args = buildHardenedDockerArgs({
     image: "hackhub-sandbox:latest",
@@ -49,6 +50,31 @@ function runHardened(workspaceDir, cmd, extraArgs = [], timeout = 30000) {
     encoding: "utf-8",
     stdio: ["ignore", "pipe", "pipe"],
   }).trim();
+}
+
+async function cleanupDockerWorkspace(workspaceDir) {
+  const cleanupScript =
+    "find /cleanup -mindepth 1 -depth -exec chmod -R u+rwx {} + 2>/dev/null; " +
+    "find /cleanup -mindepth 1 -delete";
+
+  dockerExec([
+    "run", "--rm",
+    "--network=none",
+    "--read-only",
+    "--cap-drop=ALL",
+    "--cap-add=DAC_OVERRIDE",
+    "--cap-add=DAC_READ_SEARCH",
+    "--security-opt=no-new-privileges",
+    "--pids-limit=64",
+    "--memory=128m",
+    "--user=0:0",
+    "-v", `${workspaceDir}:/cleanup:rw`,
+    "--entrypoint", "sh",
+    "hackhub-sandbox:latest",
+    "-c", cleanupScript,
+  ]);
+
+  await fs.rm(workspaceDir, { recursive: true, force: true });
 }
 
 let passed = 0;
@@ -97,7 +123,7 @@ async function runLiveSuite() {
       "hackhub-sandbox:latest",
     ]);
     const [arch, osName, user, workdir, cmdJson] = inspectRaw.split("|");
-    assert.strictEqual(arch, "arm64");
+    assert.strictEqual(arch, "amd64");
     assert.strictEqual(osName, "linux");
     assert.strictEqual(user, "10001:10001");
     assert.strictEqual(workdir, "/workspace");
@@ -174,7 +200,7 @@ async function runLiveSuite() {
       assert.ok(out.includes("GRADLE=Gradle 8.10.2"));
       assert.ok(out.includes("HOST_SECRET_ABSENT=true"));
     } finally {
-      await fs.rm(tmpWs, { recursive: true, force: true });
+      await cleanupDockerWorkspace(tmpWs);
     }
   });
 
@@ -349,6 +375,9 @@ async function runLiveSuite() {
         "plugins { id 'java' }\ntasks.register('verifyOffline') { doLast { println 'GRADLE_OFFLINE_TASK_OK' } }\n"
       );
       await fs.writeFile(path.join(tmpJava, "gradle-app/settings.gradle"), "rootProject.name = 'offline-demo'\n");
+      // The sandbox runs as UID 10001 with supplementary worker GID 982.
+      // Allow group writes only inside the Gradle project workspace.
+      await fs.chmod(path.join(tmpJava, "gradle-app"), 0o2770);
       await fs.writeFile(
         path.join(tmpJava, "gradle-app/src/main/java/demo/Hello.java"),
         "package demo; public class Hello { public static String greet() { return \"hello-java17\"; } }\n"
@@ -369,7 +398,7 @@ async function runLiveSuite() {
             "javac -d /workspace/build/classes /workspace/src/main/java/Main.java && " +
             "jar cfm /workspace/target/app.jar /workspace/MANIFEST.MF -C /workspace/build/classes . && " +
             "mvn -B -v | head -n 1 && " +
-            "(cd /workspace/gradle-app && gradle --offline --no-daemon compileJava verifyOffline)) && " +
+            "(cd /workspace/gradle-app && gradle --offline --no-daemon --project-cache-dir /workspace/.gradle-cache/project-cache compileJava verifyOffline)) && " +
             "(PORT=4290 java -jar /workspace/target/app.jar & JPID=$!; sleep 2; " +
             "node -e \"require('http').get('http://127.0.0.1:4290/health', r => { let d=''; r.on('data',c=>d+=c); r.on('end',()=>{ console.log('JAVA_HTTP=' + r.statusCode + ':' + d); }); })\"; " +
             "kill $JPID 2>/dev/null || true)",
@@ -382,7 +411,7 @@ async function runLiveSuite() {
       const hasGradleCache = await fs.access(path.join(tmpJava, ".gradle-cache")).then(() => true).catch(() => false);
       assert.strictEqual(hasGradleCache, true, "Gradle cache must reside inside /workspace/.gradle-cache");
     } finally {
-      await fs.rm(tmpJava, { recursive: true, force: true });
+      await cleanupDockerWorkspace(tmpJava);
     }
   });
 
@@ -607,7 +636,7 @@ async function runLiveSuite() {
       ],
       _isolation: liveIso,
     });
-    assert.strictEqual(gradleReport.status, "COMPLETED");
+    assert.strictEqual(gradleReport.status, "COMPLETED", `Gradle report: ${JSON.stringify(gradleReport, null, 2)}`);
     assert.strictEqual(gradleReport.detectedRuntime.runtimeAdapter, "JavaAdapter");
     assert.strictEqual(gradleReport.buildResult.status, "passed");
     assert.strictEqual(gradleReport.runtimeResult.healthCheckStatus, "passed");
@@ -709,6 +738,7 @@ async function runLiveSuite() {
           ...process.env,
           PORT: String(port),
           NODE_ENV: "production",
+          EXECUTION_ISOLATION_MODE: "docker",
           EXECUTION_WORKER_SECRET: secret,
           DISABLE_RATE_LIMIT: "true",
           ...extraEnv,
@@ -802,7 +832,7 @@ async function runLiveSuite() {
         if (s.json?.report?.status === "FAILED") { zipRep = s.json.report; break; }
         await new Promise((r) => setTimeout(r, 100));
       }
-      assert.strictEqual(zipRep?.errorCode, "SECURITY_BLOCKED");
+      assert.strictEqual(zipRep?.errorCode, "SECURITY_BLOCKED", `Zip Slip response/report: ${JSON.stringify({ zipRep }, null, 2)}`);
       await assertNoLeakedTempJob(zipJobId);
 
       const ssrfJobId = `http_ssrf_${Date.now()}`;
@@ -987,6 +1017,7 @@ async function runLiveSuite() {
         ...process.env,
         PORT: String(workerPort),
         NODE_ENV: "production",
+        EXECUTION_ISOLATION_MODE: "docker",
         EXECUTION_WORKER_SECRET: secret,
         BACKEND_INTERNAL_URL: `http://127.0.0.1:${cbPort}/api/internal/executions`,
         DOCKER_EXECUTION_VERIFIED: "true",

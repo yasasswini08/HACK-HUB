@@ -68,11 +68,15 @@ class JavaAdapter extends BaseAdapter {
         wrapper: hasWrapper,
       };
     }
-    await fs.mkdir(path.join(projectDir, ".gradle-cache", "tmp"), { recursive: true }).catch(() => {});
+    const gradleCacheDir = path.join(projectDir, ".gradle-cache");
+    const gradleTmpDir = path.join(gradleCacheDir, "tmp");
+    await fs.mkdir(gradleTmpDir, { recursive: true });
+    await fs.chmod(gradleCacheDir, 0o2770);
+    await fs.chmod(gradleTmpDir, 0o2770);
     const hasWrapper = files.includes("gradlew");
     const probe = await runCommand("gradle", ["-version"], {
       cwd: projectDir,
-      timeoutMs: 5000,
+      timeoutMs: 15000,
       env: sandboxEnv,
       _spawn: options._spawn,
       _execFile: options._execFile,
@@ -83,6 +87,13 @@ class JavaAdapter extends BaseAdapter {
       available: probe.exitCode === 0,
       wrapper: hasWrapper,
     };
+  }
+
+  _gradleProjectCacheArgs(projectDir, sandboxEnv = {}) {
+    const cacheDir = sandboxEnv?.__DOCKER_CONFIG__?.enabled
+      ? "/workspace/.gradle-cache/project-cache"
+      : path.join(projectDir, ".gradle-cache", "project-cache");
+    return ["--project-cache-dir", cacheDir];
   }
 
   async install(projectDir, options = {}) {
@@ -127,7 +138,7 @@ class JavaAdapter extends BaseAdapter {
 
     const cmd = info.tool === "maven" ? "mvn" : "gradle";
     const mavenRepoArg = this._mavenRepoArg(projectDir, sandboxEnv);
-    const args = info.tool === "maven" ? ["-B", mavenRepoArg, "dependency:resolve"] : ["--no-daemon", "dependencies"];
+    const args = info.tool === "maven" ? ["-B", mavenRepoArg, "dependency:resolve"] : ["--no-daemon", ...this._gradleProjectCacheArgs(projectDir, sandboxEnv), "dependencies"];
     const res = await runCommand(cmd, args, {
       cwd: projectDir,
       timeoutMs: 120000,
@@ -185,7 +196,7 @@ class JavaAdapter extends BaseAdapter {
     }
     const cmd = info.tool === "maven" ? "mvn" : "gradle";
     const mavenRepoArg = this._mavenRepoArg(projectDir, sandboxEnv);
-    const args = info.tool === "maven" ? ["-B", mavenRepoArg, "-DskipTests", "package"] : ["--no-daemon", "assemble"];
+    const args = info.tool === "maven" ? ["-B", mavenRepoArg, "-DskipTests", "package"] : ["--no-daemon", ...this._gradleProjectCacheArgs(projectDir, sandboxEnv), "assemble"];
     const res = await runCommand(cmd, args, {
       cwd: projectDir,
       timeoutMs: 120000,
@@ -227,7 +238,7 @@ class JavaAdapter extends BaseAdapter {
 
     const cmd = info.tool === "maven" ? "mvn" : "gradle";
     const mavenRepoArg = this._mavenRepoArg(projectDir, sandboxEnv);
-    const args = info.tool === "maven" ? ["-B", mavenRepoArg, "test"] : ["--no-daemon", "test"];
+    const args = info.tool === "maven" ? ["-B", mavenRepoArg, "test"] : ["--no-daemon", ...this._gradleProjectCacheArgs(projectDir, sandboxEnv), "test"];
     const res = await runCommand(cmd, args, {
       cwd: projectDir,
       timeoutMs: 90000,

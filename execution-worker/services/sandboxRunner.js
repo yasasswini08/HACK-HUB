@@ -900,7 +900,7 @@ async function executeSandboxJob(jobData, onProgress = null) {
       }
     }
     for (const p of portsToRelease) releasePort(p);
-    await provider.teardownJob({ jobRoot, envFilePath });
+    await provider.teardownJob({ jobRoot, envFilePath, sandboxDir });
   }
 
   function finalizeReport(finalStatus, reason) {

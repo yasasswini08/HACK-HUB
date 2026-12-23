@@ -395,9 +395,13 @@ app.post("/execute", rateLimitExecute, verifyWorkerSecret, async (req, res) => {
           if (abortState.aborted) return;
           const cached = jobCache.get(jobId) || {};
           if (event.type === "stage") {
-            cached.status = event.stage;
-            cached.progressPercent = event.percent;
-            cacheJob(jobId, cached);
+            // The complete report is cached after executeSandboxJob resolves.
+            // Do not publish a terminal status with an incomplete report.
+            if (!WORKER_TERMINAL_STATUSES.has(String(event.stage || "").toUpperCase())) {
+              cached.status = event.stage;
+              cached.progressPercent = event.percent;
+              cacheJob(jobId, cached);
+            }
             flushBufferedLogs();
             enqueueProgressCallback(event);
           } else if (event.type === "log") {

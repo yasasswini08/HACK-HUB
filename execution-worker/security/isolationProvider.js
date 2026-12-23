@@ -7,7 +7,15 @@
 
 const fs = require("fs").promises;
 const path = require("path");
-const { getIsolationCapabilities, buildHardenedDockerArgs } = require("./isolationRuntime");
+const { execFile } = require("child_process");
+const { promisify } = require("util");
+const execFileAsync = promisify(execFile);
+const {
+  getIsolationCapabilities,
+  buildHardenedDockerArgs,
+  getDockerCommand,
+  getDockerCliEnv,
+} = require("./isolationRuntime");
 
 const DEFAULT_LIMITS = Object.freeze({
   cpus: "1.0",
@@ -91,8 +99,48 @@ class DockerContainerProvider extends BaseIsolationProvider {
     super("docker_container", capabilities);
   }
 
+  async teardownJob({ jobRoot, envFilePath = "", sandboxDir = "" }) {
+    if (sandboxDir) {
+      const image = process.env.SANDBOX_CONTAINER_IMAGE || "hackhub-sandbox:latest";
+
+      const cleanupScript =
+        "find /cleanup -mindepth 1 -depth -exec chmod -R u+rwx {} + 2>/dev/null; " +
+        "find /cleanup -mindepth 1 -delete";
+
+      await execFileAsync(
+        getDockerCommand(),
+        [
+          "run", "--rm",
+          "--network=none",
+          "--read-only",
+          "--cap-drop=ALL",
+          "--cap-add=DAC_OVERRIDE",
+          "--cap-add=DAC_READ_SEARCH",
+          "--security-opt=no-new-privileges",
+          "--pids-limit=64",
+          "--memory=128m",
+          "--user=0:0",
+          "-v", `${sandboxDir}:/cleanup:rw`,
+          "--entrypoint", "sh",
+          image,
+          "-c", cleanupScript,
+        ],
+        {
+          env: getDockerCliEnv(),
+          timeout: 30000,
+          maxBuffer: 1024 * 1024,
+        }
+      );
+    }
+
+    await super.teardownJob({ jobRoot, envFilePath });
+  }
+
   async prepareJob(ctx) {
     const prep = await super.prepareJob(ctx);
+    // Container UID 10001 accesses this per-job workspace through the
+    // worker's supplementary group. Keep it private to owner and group.
+    await fs.chmod(prep.sandboxDir, 0o2770);
     const envFilePath = path.join(ctx.jobRoot, "container.env");
     await fs.writeFile(
       envFilePath,
