@@ -5,6 +5,7 @@ const fs = require("fs").promises;
 const path = require("path");
 const BaseAdapter = require("./BaseAdapter");
 const { runCommand, spawnLongRunning } = require("../security/processManager");
+const { validatePythonConfigs } = require("../security/packageManifestValidator");
 
 class PythonAdapter extends BaseAdapter {
   constructor() {
@@ -41,6 +42,30 @@ class PythonAdapter extends BaseAdapter {
       return { exitCode: 0, durationMs: 0, output: "No Python dependency manifest found.", errors: [] };
     }
 
+    const pyConfigCheck = await validatePythonConfigs(projectDir);
+    if (!pyConfigCheck.valid) {
+      return {
+        exitCode: 1,
+        durationMs: 0,
+        packageManager: "pip",
+        output: "",
+        environmentLimitation: pyConfigCheck.error,
+        errors: [pyConfigCheck.error],
+      };
+    }
+
+    if (!hasReqs && sandboxEnv?.__DOCKER_CONFIG__?.installNetwork) {
+      const setupErr = "Refusing networked install for pyproject.toml/setup.py (arbitrary build hooks forbidden with network access).";
+      return {
+        exitCode: 1,
+        durationMs: 0,
+        packageManager: "pip",
+        output: "",
+        environmentLimitation: setupErr,
+        errors: [setupErr],
+      };
+    }
+
     // Create an isolated sandbox virtualenv so student deps never mutate host Python
     const venvDir = path.join(projectDir, ".venv_sandbox");
     const venvRes = await runCommand("python3", ["-m", "venv", venvDir], {
@@ -49,6 +74,8 @@ class PythonAdapter extends BaseAdapter {
       jobId,
       stage: "INSTALLING_DEPENDENCIES",
       env: sandboxEnv,
+      _spawn: options._spawn,
+      _execFile: options._execFile,
     });
 
     if (venvRes.exitCode !== 0) {
@@ -68,24 +95,11 @@ class PythonAdapter extends BaseAdapter {
     let installArgs = [];
     if (hasReqs) {
       const reqContent = await fs.readFile(path.join(projectDir, "requirements.txt"), "utf-8").catch(() => "");
-      const nonCommentLines = reqContent.split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#"));
-      if (nonCommentLines.length === 0) {
+      const logicalLines = reqContent.replace(/\\\r?\n/g, " ").split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#"));
+      if (logicalLines.length === 0) {
         return { exitCode: 0, durationMs: 0, output: "requirements.txt has no active packages.", errors: [] };
       }
-      const unsafeReqs = nonCommentLines.filter((l) =>
-        /(?:^(?:git|hg|svn|bzr)\+|@\s*(?:https?|ftp|ssh|file):|(?:^|\s)(?:https?|ftp|file):\/\/|^\s*-(?:c\b|-constraint\b|f\b|-find-links\b|-index-url\b|-extra-index-url\b|-trusted-host\b|r\b|-requirement\b|e\b|-editable\b))/i.test(l)
-      );
-      if (unsafeReqs.length > 0) {
-        return {
-          exitCode: 1,
-          durationMs: 0,
-          packageManager: "pip",
-          output: "",
-          environmentLimitation: "Blocked unsafe requirements.txt directive (VCS URL, file://, or custom index URL).",
-          errors: [`Unsafe requirements.txt entry rejected: ${unsafeReqs[0].slice(0, 80)}`],
-        };
-      }
-      installArgs = ["-m", "pip", "install", "-r", "requirements.txt", "--no-cache-dir", "--only-binary=:all:"];
+      installArgs = ["-m", "pip", "install", "-r", "requirements.txt", "--no-cache-dir", "--only-binary=:all:", "--index-url=https://pypi.org/simple"];
     } else if (process.env.ALLOW_SETUP_PY_INSTALL === "true") {
       installArgs = ["-m", "pip", "install", "-e", ".", "--no-cache-dir"];
     } else {
@@ -109,6 +123,8 @@ class PythonAdapter extends BaseAdapter {
       onLog,
       stage: "INSTALLING_DEPENDENCIES",
       env: sandboxEnv,
+      _spawn: options._spawn,
+      _execFile: options._execFile,
     });
 
     const combinedErr = `${res.stderr || ""}\n${res.stdout || ""}`;
@@ -145,6 +161,8 @@ class PythonAdapter extends BaseAdapter {
       onLog,
       stage: "BUILDING",
       env: sandboxEnv,
+      _spawn: options._spawn,
+      _execFile: options._execFile,
     });
 
     const isSuccess = res.exitCode === 0;
@@ -201,6 +219,8 @@ class PythonAdapter extends BaseAdapter {
       cwd: projectDir,
       timeoutMs: 5000,
       env: sandboxEnv,
+      _spawn: options._spawn,
+      _execFile: options._execFile,
     });
 
     const usePytest = pytestProbe.exitCode === 0;
@@ -215,6 +235,8 @@ class PythonAdapter extends BaseAdapter {
       onLog,
       stage: "RUNNING_TESTS",
       env: sandboxEnv,
+      _spawn: options._spawn,
+      _execFile: options._execFile,
     });
 
     const output = `${res.stdout}\n${res.stderr}`;

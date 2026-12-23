@@ -7,6 +7,7 @@
 const fs = require("fs").promises;
 const path = require("path");
 const { runCommand } = require("../security/processManager");
+const { validateNodeManifestAndConfigs } = require("../security/packageManifestValidator");
 
 async function detectNodePackageManager(projectDir) {
   try {
@@ -24,10 +25,16 @@ async function detectNodePackageManager(projectDir) {
   return { manager: "npm", lockfile: "" };
 }
 
-async function resolveAvailableNodeCommand(projectDir, sandboxEnv = {}) {
+async function resolveAvailableNodeCommand(projectDir, sandboxEnv = {}, options = {}) {
   const { manager, lockfile } = await detectNodePackageManager(projectDir);
   if (manager === "pnpm") {
-    const probe = await runCommand("pnpm", ["--version"], { cwd: projectDir, timeoutMs: 5000, env: sandboxEnv });
+    const probe = await runCommand("pnpm", ["--version"], {
+      cwd: projectDir,
+      timeoutMs: 5000,
+      env: sandboxEnv,
+      _spawn: options._spawn,
+      _execFile: options._execFile,
+    });
     if (probe.exitCode === 0) {
       return { cmd: "pnpm", manager, lockfile, available: true };
     }
@@ -40,7 +47,13 @@ async function resolveAvailableNodeCommand(projectDir, sandboxEnv = {}) {
     };
   }
   if (manager === "yarn") {
-    const probe = await runCommand("yarn", ["--version"], { cwd: projectDir, timeoutMs: 5000, env: sandboxEnv });
+    const probe = await runCommand("yarn", ["--version"], {
+      cwd: projectDir,
+      timeoutMs: 5000,
+      env: sandboxEnv,
+      _spawn: options._spawn,
+      _execFile: options._execFile,
+    });
     if (probe.exitCode === 0) {
       return { cmd: "yarn", manager, lockfile, available: true };
     }
@@ -57,6 +70,23 @@ async function resolveAvailableNodeCommand(projectDir, sandboxEnv = {}) {
 
 async function runNodeInstall(projectDir, options = {}) {
   const { onLog, jobId, sandboxEnv = {} } = options;
+  const manifestValidation = await validateNodeManifestAndConfigs(projectDir, {
+    workspaceRoot: sandboxEnv?.__DOCKER_CONFIG__?.workspaceDir || "",
+  });
+  if (!manifestValidation.valid) {
+    if (onLog) {
+      onLog({ level: "warn", stage: "INSTALLING_DEPENDENCIES", message: manifestValidation.error });
+    }
+    return {
+      exitCode: 1,
+      durationMs: 0,
+      packageManager: "npm",
+      output: "",
+      environmentLimitation: manifestValidation.error,
+      errors: [manifestValidation.error],
+    };
+  }
+
   const pkgPath = path.join(projectDir, "package.json");
   let pkg = {};
   try {
@@ -70,7 +100,24 @@ async function runNodeInstall(projectDir, options = {}) {
     return { exitCode: 0, durationMs: 0, output: "Zero dependencies declared; install skipped.", errors: [] };
   }
 
-  const resolved = await resolveAvailableNodeCommand(projectDir, sandboxEnv);
+  const detectedPm = await detectNodePackageManager(projectDir);
+  const isInstallNetwork = Boolean(sandboxEnv?.__DOCKER_CONFIG__?.installNetwork);
+  if (isInstallNetwork && (detectedPm.manager === "pnpm" || detectedPm.manager === "yarn")) {
+    const unsupportedPmMsg = `SSRF-filtered network installation currently enforces registry and userconfig isolation only for npm (failing closed for '${detectedPm.manager}' under EXECUTION_ALLOW_INSTALL_NETWORK=true). Vendor dependencies offline or use package-lock.json / npm.`;
+    if (onLog) {
+      onLog({ level: "warn", stage: "INSTALLING_DEPENDENCIES", message: unsupportedPmMsg });
+    }
+    return {
+      exitCode: 1,
+      durationMs: 0,
+      packageManager: detectedPm.manager,
+      output: "",
+      environmentLimitation: unsupportedPmMsg,
+      errors: [unsupportedPmMsg],
+    };
+  }
+
+  const resolved = await resolveAvailableNodeCommand(projectDir, sandboxEnv, options);
   if (!resolved.available) {
     if (onLog) {
       onLog({ level: "warn", stage: "INSTALLING_DEPENDENCIES", message: resolved.environmentLimitation });
@@ -86,16 +133,18 @@ async function runNodeInstall(projectDir, options = {}) {
   }
 
   const { cmd, manager, lockfile } = resolved;
-  const isOfflineNetwork = Boolean(sandboxEnv?.__DOCKER_CONFIG__?.enabled && !sandboxEnv?.__DOCKER_CONFIG__?.installNetwork);
+  const isOfflineNetwork = Boolean(sandboxEnv?.__DOCKER_CONFIG__?.enabled && !isInstallNetwork);
   const netFlags = isOfflineNetwork ? ["--fetch-retries=0", "--fetch-timeout=4000"] : [];
+  const pnpmNetFlags = isOfflineNetwork ? ["--config.fetch-retries=0", "--config.fetch-timeout=4000"] : [];
+  const npmRegistryFlags = ["--registry=https://registry.npmjs.org", "--userconfig=/dev/null"];
   const args =
     manager === "pnpm"
-      ? ["install", "--frozen-lockfile", "--ignore-scripts"]
+      ? ["install", "--frozen-lockfile", "--ignore-scripts", ...pnpmNetFlags]
       : manager === "yarn"
         ? ["install", "--frozen-lockfile", "--ignore-scripts", "--non-interactive"]
         : lockfile === "package-lock.json"
-          ? ["ci", "--ignore-scripts", "--no-audit", "--no-fund", ...netFlags]
-          : ["install", "--ignore-scripts", "--no-audit", "--no-fund", ...netFlags];
+          ? ["ci", "--ignore-scripts", "--no-audit", "--no-fund", ...npmRegistryFlags, ...netFlags]
+          : ["install", "--ignore-scripts", "--no-audit", "--no-fund", ...npmRegistryFlags, ...netFlags];
 
   if (onLog) {
     onLog({ level: "info", stage: "INSTALLING_DEPENDENCIES", message: `Running: ${cmd} ${args.join(" ")}` });
@@ -108,6 +157,8 @@ async function runNodeInstall(projectDir, options = {}) {
     onLog,
     stage: "INSTALLING_DEPENDENCIES",
     env: sandboxEnv,
+    _spawn: options._spawn,
+    _execFile: options._execFile,
   });
 
   const combinedErr = `${res.stderr || ""}\n${res.stdout || ""}`;

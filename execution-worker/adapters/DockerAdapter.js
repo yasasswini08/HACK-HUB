@@ -32,6 +32,11 @@ class DockerAdapter extends BaseAdapter {
         }
       }
 
+      if (process.env.ALLOW_STUDENT_DOCKER_BUILD !== "true") {
+        this._dockerAvailable = false;
+        return true;
+      }
+
       const probe = await runCommand("docker", ["info"], { cwd: projectDir, timeoutMs: 3000 });
       this._dockerAvailable = probe.exitCode === 0;
       if (!this._dockerAvailable && typeof this.innerAdapterResolver === "function") {
@@ -49,6 +54,17 @@ class DockerAdapter extends BaseAdapter {
   }
 
   async install(projectDir, options = {}) {
+    const inContainer = Boolean(options?.sandboxEnv?.__DOCKER_CONFIG__?.enabled);
+    if (inContainer || process.env.ALLOW_STUDENT_DOCKER_BUILD !== "true") {
+      return {
+        exitCode: 1,
+        durationMs: 0,
+        output: "",
+        environmentLimitation:
+          "Nested Dockerfile builds are disabled inside the hardened sandbox container (Docker socket is never mounted inside student containers).",
+        errors: ["Nested Docker build disabled inside sandbox container"],
+      };
+    }
     if (!this._dockerAvailable) {
       return {
         exitCode: 1,
@@ -63,6 +79,18 @@ class DockerAdapter extends BaseAdapter {
 
   async build(projectDir, options = {}) {
     const { onLog, jobId, sandboxEnv = {} } = options;
+    const inContainer = Boolean(sandboxEnv?.__DOCKER_CONFIG__?.enabled);
+    if (inContainer || process.env.ALLOW_STUDENT_DOCKER_BUILD !== "true") {
+      return {
+        status: "skipped",
+        command: "docker build",
+        durationMs: 0,
+        exitCode: null,
+        outputSummary: "Nested student Docker builds are disabled in this hardened execution worker.",
+        errors: [],
+        warnings: ["Nested Docker build disabled inside execution worker"],
+      };
+    }
     if (!this._dockerAvailable) {
       return {
         status: "skipped",
@@ -132,7 +160,7 @@ class DockerAdapter extends BaseAdapter {
 
   async start(projectDir, port, options = {}) {
     const { onLog, jobId } = options;
-    if (!this._dockerAvailable || !this._imageTag) return null;
+    if (process.env.ALLOW_STUDENT_DOCKER_BUILD !== "true" || !this._dockerAvailable || !this._imageTag) return null;
     const containerName = `hh_dind_${(jobId || Date.now()).toString().replace(/[^a-zA-Z0-9_.-]/g, "").slice(0, 24)}`;
     const args = buildHardenedDockerArgs({
       image: this._imageTag,

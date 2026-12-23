@@ -9,14 +9,17 @@ const assert = require("assert");
 const fs = require("fs").promises;
 const path = require("path");
 const os = require("os");
-const { execFileSync } = require("child_process");
+const http = require("http");
+const { execFileSync, spawn } = require("child_process");
 
 const {
   getIsolationCapabilities,
   buildHardenedDockerArgs,
+  buildInstallContainerArgs,
   getDockerCommand,
   getDockerCliEnv,
 } = require("../security/isolationRuntime");
+const { startInstallProxySession } = require("../security/installProxy");
 const { executeSandboxJob } = require("../services/sandboxRunner");
 const { cancelJobProcesses } = require("../security/processManager");
 
@@ -436,6 +439,685 @@ async function runLiveSuite() {
     if (cancelReport.isolation?.containerName) {
       const leftover = dockerExec(["ps", "-a", "-q", "--filter", `name=${cancelReport.isolation.containerName}`]);
       assert.strictEqual(leftover, "", "Cancelled container must be force-removed");
+    }
+  });
+
+  async function assertNoLeakedTempJob(jobId) {
+    const tempBase = path.join(os.tmpdir(), "hackhub-sandboxes");
+    const entries = await fs.readdir(tempBase).catch(() => []);
+    const safePrefix = `job_${String(jobId).replace(/[^a-zA-Z0-9_-]/g, "")}_`;
+    const leaked = entries.filter((e) => e.startsWith(safePrefix));
+    assert.deepStrictEqual(leaked, [], `Leaked temp sandbox dir(s) for ${jobId}: ${leaked.join(", ")}`);
+  }
+
+  // 9. Node.js index.js + scripts.start E2E
+  await test("9. Live E2E (NodeJsExpressAdapter): package.json scripts.start + index.js without express", async () => {
+    const jobId = `live_node_idx_${Date.now()}`;
+    const report = await executeSandboxJob({
+      jobId,
+      sourceType: "files",
+      files: [
+        { path: "package.json", content: JSON.stringify({ name: "node-idx", scripts: { start: "node index.js" } }) },
+        {
+          path: "index.js",
+          content:
+            "const http=require('http');http.createServer((q,s)=>{s.writeHead(200,{'Content-Type':'application/json'});s.end(JSON.stringify({node:'ok'}));}).listen(Number(process.env.PORT)||4200,'127.0.0.1');",
+        },
+      ],
+      _isolation: liveIso,
+    });
+    assert.strictEqual(report.status, "COMPLETED");
+    assert.strictEqual(report.detectedRuntime.runtimeAdapter, "NodeJsExpressAdapter");
+    assert.strictEqual(report.runtimeResult.healthCheckStatus, "passed");
+    assert.strictEqual(dockerExec(["ps", "-a", "-q", "--filter", `name=${report.isolation.containerName}`]), "");
+    await assertNoLeakedTempJob(jobId);
+  });
+
+  // 10. React/Vite: offline fail-closed + isolated install/build/preview E2E
+  await test("10. Live E2E (NodeJsViteAdapter): offline UNSUPPORTED and full Vite build + preview with EXECUTION_ALLOW_INSTALL_NETWORK=true", async () => {
+    const offlineJobId = `live_vite_off_${Date.now()}`;
+    const offReport = await executeSandboxJob({
+      jobId: offlineJobId,
+      sourceType: "files",
+      files: [
+        { path: "package.json", content: JSON.stringify({ name: "vite-off", scripts: { build: "vite build" }, devDependencies: { vite: "^5.4.11" } }) },
+        { path: "index.html", content: "<!doctype html><html><body><h1>Offline</h1></body></html>" },
+      ],
+      _isolation: liveIso,
+    });
+    assert.strictEqual(offReport.status, "UNSUPPORTED");
+    assert.strictEqual(offReport.installResult.status, "environment_limitation");
+    await assertNoLeakedTempJob(offlineJobId);
+
+    const prevAllowNet = process.env.EXECUTION_ALLOW_INSTALL_NETWORK;
+    process.env.EXECUTION_ALLOW_INSTALL_NETWORK = "true";
+    const jobId = `live_vite_e2e_${Date.now()}`;
+    try {
+      const report = await executeSandboxJob({
+        jobId,
+        sourceType: "files",
+        files: [
+          {
+            path: "package.json",
+            content: JSON.stringify({
+              name: "vite-react-e2e",
+              private: true,
+              type: "module",
+              scripts: { build: "vite build" },
+              dependencies: { react: "^18.3.1", "react-dom": "^18.3.1" },
+              devDependencies: { vite: "^5.4.11", "@vitejs/plugin-react": "^4.3.4" },
+            }),
+          },
+          {
+            path: "vite.config.js",
+            content: "import { defineConfig } from 'vite';\nimport react from '@vitejs/plugin-react';\nexport default defineConfig({ plugins: [react()] });\n",
+          },
+          {
+            path: "index.html",
+            content: "<!doctype html><html><body><div id='root'></div><script type='module' src='/src/main.jsx'></script></body></html>",
+          },
+          {
+            path: "src/main.jsx",
+            content: "import React from 'react';\nimport { createRoot } from 'react-dom/client';\ncreateRoot(document.getElementById('root')).render(<h1>React Vite E2E</h1>);\n",
+          },
+        ],
+        _isolation: liveIso,
+      });
+      assert.strictEqual(report.status, "COMPLETED");
+      assert.strictEqual(report.detectedRuntime.runtimeAdapter, "NodeJsViteAdapter");
+      assert.strictEqual(report.installResult.status, "passed");
+      assert.strictEqual(report.buildResult.status, "passed");
+      assert.strictEqual(report.runtimeResult.healthCheckStatus, "passed");
+      assert.strictEqual(dockerExec(["ps", "-a", "-q", "--filter", `name=${report.isolation.containerName}`]), "");
+      await assertNoLeakedTempJob(jobId);
+    } finally {
+      if (prevAllowNet !== undefined) process.env.EXECUTION_ALLOW_INSTALL_NETWORK = prevAllowNet;
+      else delete process.env.EXECUTION_ALLOW_INSTALL_NETWORK;
+    }
+  });
+
+  // 11. Python Flask with requirements.txt (isolated install + compile + serve)
+  await test("11. Live E2E (PythonAdapter + pip): Flask requirements.txt isolated venv install + runtime probe", async () => {
+    const prevAllowNet = process.env.EXECUTION_ALLOW_INSTALL_NETWORK;
+    process.env.EXECUTION_ALLOW_INSTALL_NETWORK = "true";
+    const jobId = `live_py_flask_${Date.now()}`;
+    try {
+      const report = await executeSandboxJob({
+        jobId,
+        sourceType: "files",
+        files: [
+          { path: "requirements.txt", content: "flask==3.0.3\n" },
+          {
+            path: "app.py",
+            content: [
+              "import os",
+              "from flask import Flask, jsonify",
+              "app = Flask(__name__)",
+              "@app.get('/health')",
+              "def health(): return jsonify({'flask': True})",
+              "if __name__ == '__main__':",
+              "    app.run(host='127.0.0.1', port=int(os.environ.get('PORT', '4200')))",
+            ].join("\n"),
+          },
+        ],
+        _isolation: liveIso,
+      });
+      assert.strictEqual(report.status, "COMPLETED");
+      assert.strictEqual(report.detectedRuntime.runtimeAdapter, "PythonAdapter");
+      assert.strictEqual(report.installResult.status, "passed");
+      assert.strictEqual(report.runtimeResult.healthCheckStatus, "passed");
+      assert.strictEqual(dockerExec(["ps", "-a", "-q", "--filter", `name=${report.isolation.containerName}`]), "");
+      await assertNoLeakedTempJob(jobId);
+    } finally {
+      if (prevAllowNet !== undefined) process.env.EXECUTION_ALLOW_INSTALL_NETWORK = prevAllowNet;
+      else delete process.env.EXECUTION_ALLOW_INSTALL_NETWORK;
+    }
+  });
+
+  // 12. JavaAdapter E2E: Gradle zero-dep COMPLETED + Maven offline UNSUPPORTED
+  await test("12. Live E2E (JavaAdapter): Gradle full pipeline COMPLETED + Maven offline environment_limitation", async () => {
+    const gradleJobId = `live_gradle_${Date.now()}`;
+    const gradleReport = await executeSandboxJob({
+      jobId: gradleJobId,
+      sourceType: "files",
+      files: [
+        { path: "settings.gradle", content: "rootProject.name = 'demo'\n" },
+        { path: "build.gradle", content: "plugins { id 'java' }\njar { manifest { attributes 'Main-Class': 'Main' } }\n" },
+        {
+          path: "src/main/java/Main.java",
+          content: [
+            "import com.sun.net.httpserver.HttpServer;",
+            "import java.net.InetSocketAddress;",
+            "import java.io.OutputStream;",
+            "public class Main {",
+            "  public static void main(String[] args) throws Exception {",
+            "    int port = Integer.parseInt(System.getenv().getOrDefault(\"PORT\", \"4200\"));",
+            "    HttpServer s = HttpServer.create(new InetSocketAddress(\"127.0.0.1\", port), 0);",
+            "    s.createContext(\"/health\", ex -> {",
+            "      byte[] b = \"{\\\"gradle\\\":true}\".getBytes();",
+            "      ex.sendResponseHeaders(200, b.length);",
+            "      try (OutputStream os = ex.getResponseBody()) { os.write(b); }",
+            "    });",
+            "    s.start();",
+            "    Thread.sleep(30000);",
+            "  }",
+            "}",
+          ].join("\n"),
+        },
+      ],
+      _isolation: liveIso,
+    });
+    assert.strictEqual(gradleReport.status, "COMPLETED");
+    assert.strictEqual(gradleReport.detectedRuntime.runtimeAdapter, "JavaAdapter");
+    assert.strictEqual(gradleReport.buildResult.status, "passed");
+    assert.strictEqual(gradleReport.runtimeResult.healthCheckStatus, "passed");
+    assert.strictEqual(dockerExec(["ps", "-a", "-q", "--filter", `name=${gradleReport.isolation.containerName}`]), "");
+    await assertNoLeakedTempJob(gradleJobId);
+
+    const mvnJobId = `live_mvn_off_${Date.now()}`;
+    const mvnReport = await executeSandboxJob({
+      jobId: mvnJobId,
+      sourceType: "files",
+      files: [
+        { path: "pom.xml", content: "<project><modelVersion>4.0.0</modelVersion><groupId>io.hh</groupId><artifactId>d</artifactId><version>1.0</version></project>" },
+        { path: "src/main/java/Main.java", content: "public class Main { public static void main(String[] a) {} }" },
+      ],
+      _isolation: liveIso,
+    });
+    assert.strictEqual(mvnReport.status, "UNSUPPORTED");
+    assert.strictEqual(mvnReport.installResult.status, "environment_limitation");
+    assert.ok(!String(mvnReport.installResult.errors?.[0] || "").includes("\u001b["));
+    await assertNoLeakedTempJob(mvnJobId);
+  });
+
+  // 13. MultiServiceAdapter E2E (monorepo backend + frontend)
+  await test("13. Live E2E (MultiServiceAdapter): monorepo backend + frontend inside shared container", async () => {
+    const jobId = `live_mono_${Date.now()}`;
+    const report = await executeSandboxJob({
+      jobId,
+      sourceType: "files",
+      files: [
+        { path: "backend/package.json", content: JSON.stringify({ name: "be", scripts: { start: "node server.js" } }) },
+        {
+          path: "backend/server.js",
+          content: "require('http').createServer((q,s)=>{s.writeHead(200,{'Content-Type':'application/json'});s.end('{\"ok\":true}');}).listen(Number(process.env.PORT)||4200,'127.0.0.1');",
+        },
+        { path: "frontend/index.html", content: "<h1>Mono FE</h1>" },
+      ],
+      _isolation: liveIso,
+    });
+    assert.strictEqual(report.status, "COMPLETED");
+    assert.strictEqual(report.detectedRuntime.runtimeAdapter, "MultiServiceAdapter");
+    assert.strictEqual(report.runtimeResult.healthCheckStatus, "passed");
+    assert.strictEqual(dockerExec(["ps", "-a", "-q", "--filter", `name=${report.isolation.containerName}`]), "");
+    await assertNoLeakedTempJob(jobId);
+  });
+
+  // 14. Startup crash fast-abort + Resource & Security limits check
+  await test("14. Live Startup Crash & Container Hardening Limits: fast exitCode capture, cgroup pids/mem, no caps/docker.sock", async () => {
+    const crashJobId = `live_crash_${Date.now()}`;
+    const t0 = Date.now();
+    const crashReport = await executeSandboxJob({
+      jobId: crashJobId,
+      sourceType: "files",
+      files: [
+        { path: "package.json", content: JSON.stringify({ name: "crash", scripts: { start: "node server.js" } }) },
+        { path: "server.js", content: "console.error('LIVE_BOOM_ERR'); process.exit(2);" },
+      ],
+      _isolation: liveIso,
+    });
+    const elapsed = Date.now() - t0;
+    assert.strictEqual(crashReport.status, "PARTIAL_SUCCESS");
+    assert.strictEqual(crashReport.errorCode, "RUNTIME_UNHEALTHY");
+    assert.strictEqual(crashReport.runtimeResult.exitCode, 2);
+    assert.ok(crashReport.runtimeResult.errors.some((e) => e.includes("LIVE_BOOM_ERR")));
+    assert.ok(elapsed < 5000, `Expected fast startup failure abort (<5s), took ${elapsed}ms`);
+    assert.strictEqual(dockerExec(["ps", "-a", "-q", "--filter", `name=${crashReport.isolation.containerName}`]), "");
+    await assertNoLeakedTempJob(crashJobId);
+
+    const tmpWs = await fs.mkdtemp(path.join(os.tmpdir(), "hh-live-limits-"));
+    try {
+      const out = runHardened(tmpWs, [
+        "sh",
+        "-c",
+        [
+          "echo SOCK=$(test -e /var/run/docker.sock && echo YES || echo NO)",
+          "echo CAPS=$(grep CapEff /proc/self/status | awk '{print $2}')",
+          "echo NNP=$(grep NoNewPrivs /proc/self/status | awk '{print $2}')",
+          "echo PIDS_MAX=$(cat /sys/fs/cgroup/pids.max 2>/dev/null || echo unknown)",
+          "echo MEM_MAX=$(cat /sys/fs/cgroup/memory.max 2>/dev/null || echo unknown)",
+        ].join(" && "),
+      ]);
+      assert.ok(out.includes("SOCK=NO"));
+      assert.ok(out.includes("CAPS=0000000000000000"));
+      assert.ok(out.includes("NNP=1"));
+      assert.ok(out.includes("PIDS_MAX=128"));
+      assert.ok(out.includes("MEM_MAX=1073741824"));
+    } finally {
+      await fs.rm(tmpWs, { recursive: true, force: true });
+    }
+  });
+
+  // 15. Full Worker HTTP Server Pipeline (/health, /execute, /preview, /cancel, malicious archive/SSRF, cleanup)
+  await test("15. Live Worker HTTP Pipeline: fail-closed 503, auth 401, preview proxy, Zip Slip/SSRF block, cancel immediate cleanup", async () => {
+    const secret = "live-http-test-secret-xyz";
+    const startServer = async (extraEnv) => {
+      const port = 5700 + Math.floor(Math.random() * 200);
+      const child = spawn("node", ["server.js"], {
+        cwd: path.resolve(__dirname, ".."),
+        env: {
+          ...process.env,
+          PORT: String(port),
+          NODE_ENV: "production",
+          EXECUTION_WORKER_SECRET: secret,
+          DISABLE_RATE_LIMIT: "true",
+          ...extraEnv,
+        },
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      for (let i = 0; i < 40; i++) {
+        try {
+          const r = await fetch(`http://127.0.0.1:${port}/health`);
+          if (r.ok) return { port, child, health: await r.json() };
+        } catch {}
+        await new Promise((r) => setTimeout(r, 150));
+      }
+      child.kill("SIGKILL");
+      throw new Error("Timed out waiting for worker server startup");
+    };
+
+    const req = async (port, method, p, body = null, hdrs = {}) => {
+      const r = await fetch(`http://127.0.0.1:${port}${p}`, {
+        method,
+        headers: { ...(body ? { "Content-Type": "application/json" } : {}), ...hdrs },
+        ...(body ? { body: JSON.stringify(body) } : {}),
+      });
+      return { status: r.status, json: await r.json().catch(() => null) };
+    };
+
+    // 15a. Fail-closed when DOCKER_EXECUTION_VERIFIED=false
+    const wUnverified = await startServer({ DOCKER_EXECUTION_VERIFIED: "false" });
+    try {
+      assert.strictEqual(wUnverified.health.isolation.mode, "docker_detected_not_verified");
+      assert.strictEqual(wUnverified.health.isolation.canExecuteUntrustedCode, false);
+      const blocked = await req(wUnverified.port, "POST", "/execute", { jobId: "fc_1", sourceType: "files", files: [{ path: "index.html", content: "hi" }] }, { "X-Execution-Secret": secret });
+      assert.strictEqual(blocked.status, 503);
+      assert.strictEqual(blocked.json.code, "ENVIRONMENT_UNAVAILABLE");
+    } finally {
+      wUnverified.child.kill("SIGTERM");
+      await new Promise((r) => setTimeout(r, 300));
+    }
+
+    // 15b. Verified Docker execution in isolated test child process
+    const wLive = await startServer({ DOCKER_EXECUTION_VERIFIED: "true" });
+    try {
+      assert.strictEqual(wLive.health.status, "healthy");
+      assert.strictEqual(wLive.health.isolation.mode, "docker_container");
+      assert.strictEqual(wLive.health.isolation.isolated, true);
+
+      const unauth = await req(wLive.port, "POST", "/execute", { jobId: "unauth_1" });
+      assert.strictEqual(unauth.status, 401);
+
+      // Static HTML + live preview proxy + stop
+      const prevJobId = `http_live_prev_${Date.now()}`;
+      const d1 = await req(
+        wLive.port,
+        "POST",
+        "/execute",
+        {
+          jobId: prevJobId,
+          sourceType: "files",
+          keepPreviewAliveMs: 30000,
+          files: [{ path: "index.html", content: "<!doctype html><html><body><h1>Live HTTP Preview</h1></body></html>" }],
+        },
+        { "X-Execution-Secret": secret }
+      );
+      assert.strictEqual(d1.status, 202);
+      let rep1 = null;
+      for (let i = 0; i < 60; i++) {
+        const s = await req(wLive.port, "GET", `/status/${prevJobId}`, null, { "X-Execution-Secret": secret });
+        if (s.json?.report?.status === "COMPLETED") { rep1 = s.json.report; break; }
+        await new Promise((r) => setTimeout(r, 200));
+      }
+      assert.ok(rep1, "Expected COMPLETED preview job");
+      assert.ok(rep1.isolation?.containerName, "report.isolation.containerName must be preserved");
+      assert.strictEqual(rep1.runtimeResult.previewAvailable, true);
+
+      const pStatus = await req(wLive.port, "GET", `/preview/${prevJobId}/status`, null, { "X-Execution-Secret": secret });
+      assert.strictEqual(pStatus.json.active, true);
+      const pBody = await req(wLive.port, "POST", `/preview/${prevJobId}/request`, { method: "GET", forwardPath: "/" }, { "X-Execution-Secret": secret });
+      assert.strictEqual(pBody.json.statusCode, 200);
+      assert.ok(Buffer.from(pBody.json.bodyBase64, "base64").toString("utf8").includes("Live HTTP Preview"));
+      const pStop = await req(wLive.port, "POST", `/preview/${prevJobId}/stop`, {}, { "X-Execution-Secret": secret });
+      assert.strictEqual(pStop.json.stopped, true);
+      assert.strictEqual(dockerExec(["ps", "-a", "-q", "--filter", `name=${rep1.isolation.containerName}`]), "");
+      await assertNoLeakedTempJob(prevJobId);
+
+      // Malicious Zip Slip + SSRF URL
+      const zipJobId = `http_zip_${Date.now()}`;
+      await req(wLive.port, "POST", "/execute", { jobId: zipJobId, sourceType: "files", files: [{ path: "../../evil.js", content: "x" }] }, { "X-Execution-Secret": secret });
+      let zipRep = null;
+      for (let i = 0; i < 30; i++) {
+        const s = await req(wLive.port, "GET", `/status/${zipJobId}`, null, { "X-Execution-Secret": secret });
+        if (s.json?.report?.status === "FAILED") { zipRep = s.json.report; break; }
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      assert.strictEqual(zipRep?.errorCode, "SECURITY_BLOCKED");
+      await assertNoLeakedTempJob(zipJobId);
+
+      const ssrfJobId = `http_ssrf_${Date.now()}`;
+      await req(wLive.port, "POST", "/execute", { jobId: ssrfJobId, sourceType: "github", sourceUrl: "http://169.254.169.254/latest/meta-data" }, { "X-Execution-Secret": secret });
+      let ssrfRep = null;
+      for (let i = 0; i < 30; i++) {
+        const s = await req(wLive.port, "GET", `/status/${ssrfJobId}`, null, { "X-Execution-Secret": secret });
+        if (s.json?.report?.status === "FAILED") { ssrfRep = s.json.report; break; }
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      assert.strictEqual(ssrfRep?.errorCode, "SECURITY_BLOCKED");
+      await assertNoLeakedTempJob(ssrfJobId);
+
+      // Cancel active job and verify immediate container & temp dir cleanup
+      const cancelId = `http_cancel_${Date.now()}`;
+      await req(
+        wLive.port,
+        "POST",
+        "/execute",
+        {
+          jobId: cancelId,
+          sourceType: "files",
+          files: [
+            { path: "package.json", content: JSON.stringify({ name: "c", scripts: { start: "node server.js" } }) },
+            { path: "server.js", content: "setInterval(() => {}, 1000);" },
+          ],
+        },
+        { "X-Execution-Secret": secret }
+      );
+      await new Promise((r) => setTimeout(r, 1200));
+      const cancelRes = await req(wLive.port, "POST", `/cancel/${cancelId}`, {}, { "X-Execution-Secret": secret });
+      assert.strictEqual(cancelRes.status, 200);
+      const cancelSt = await req(wLive.port, "GET", `/status/${cancelId}`, null, { "X-Execution-Secret": secret });
+      assert.strictEqual(cancelSt.json?.report?.status, "CANCELLED");
+      assert.strictEqual(dockerExec(["ps", "-a", "-q", "--filter", `name=hh_job_${cancelId.slice(0, 20)}`]), "");
+      await assertNoLeakedTempJob(cancelId);
+    } finally {
+      wLive.child.kill("SIGTERM");
+      await new Promise((r) => setTimeout(r, 500));
+    }
+  });
+
+  // 16. Live Docker Static HTML with index.html + index.js + package.json uses StaticHtmlAdapter (not Express)
+  await test("16. Live Docker: static HTML project with index.html + client index.js + package.json serves via StaticHtmlAdapter", async () => {
+    const jobId = `live_static_js_${Date.now()}`;
+    const report = await executeSandboxJob({
+      jobId,
+      sourceType: "files",
+      files: [
+        { path: "package.json", content: JSON.stringify({ name: "client-static-site", version: "1.0.0", main: "index.js" }) },
+        { path: "index.html", content: "<!doctype html><html><body><h1>Static Bundle</h1><script src='index.js'></script></body></html>" },
+        { path: "index.js", content: "window.__STATIC_OK = true;" },
+      ],
+      _isolation: { mode: "docker_container", isolated: true, canExecuteUntrustedCode: true, sandboxImage: "hackhub-sandbox:latest" },
+    });
+    assert.strictEqual(report.status, "COMPLETED");
+    assert.strictEqual(report.detectedRuntime.runtimeAdapter, "StaticHtmlAdapter");
+    assert.strictEqual(report.runtimeResult.healthCheckStatus, "passed");
+    await assertNoLeakedTempJob(jobId);
+  });
+
+  // 17. Live Docker SSRF-filtered install proxy (--internal network + CONNECT proxy sidecar)
+  await test("17. Live Docker: install proxy blocks metadata/private/non-allowlisted/raw-IP CONNECT while allowing allowlisted PyPI install and cleaning up network/container", async () => {
+    const wsDir = await fs.mkdtemp(path.join(os.tmpdir(), "hh-live-px-"));
+    const px = await startInstallProxySession({ jobId: "livepx", image: "hackhub-sandbox:latest" });
+    try {
+      const probeScript = [
+        "const net = require('net');",
+        `const px = new URL('${px.proxyUrl}');`,
+        "function tcpFail(host, port) {",
+        "  return new Promise((r) => {",
+        "    const s = net.connect({ host, port, timeout: 1500 });",
+        "    s.on('connect', () => { s.destroy(); r('CONNECTED'); });",
+        "    s.on('error', (e) => r(e.code || e.message));",
+        "    s.on('timeout', () => { s.destroy(); r('TIMEOUT'); });",
+        "  });",
+        "}",
+        "function proxyReq(target) {",
+        "  return new Promise((r) => {",
+        "    const s = net.connect({ host: px.hostname, port: Number(px.port), timeout: 3000 }, () => {",
+        "      s.write('CONNECT ' + target + ' HTTP/1.1\\r\\nHost: ' + target + '\\r\\n\\r\\n');",
+        "    });",
+        "    s.once('data', (d) => { const line = d.toString().split('\\r\\n')[0]; s.destroy(); r(line); });",
+        "    s.on('error', (e) => r('ERR:' + e.message));",
+        "  });",
+        "}",
+        "(async () => {",
+        "  console.log('DIRECT_1_1_1_1=' + await tcpFail('1.1.1.1', 80));",
+        "  console.log('DIRECT_META=' + await tcpFail('169.254.169.254', 80));",
+        "  console.log('PX_META=' + await proxyReq('169.254.169.254:443'));",
+        "  console.log('PX_PRIV=' + await proxyReq('10.0.0.1:443'));",
+        "  console.log('PX_LOOP=' + await proxyReq('127.0.0.1:443'));",
+        "  console.log('PX_HOST=' + await proxyReq('host.docker.internal:443'));",
+        "  console.log('PX_EVIL=' + await proxyReq('example.com:443'));",
+        "  console.log('PX_PORT80=' + await proxyReq('registry.npmjs.org:80'));",
+        "})();",
+      ].join(" ");
+      const probeArgs = buildInstallContainerArgs({
+        image: "hackhub-sandbox:latest",
+        workspaceDir: wsDir,
+        internalNetwork: px.networkName,
+        proxyUrl: px.proxyUrl,
+        cmd: ["node", "-e", probeScript],
+      });
+      const out = dockerExec(probeArgs, 30000);
+      assert.ok(/DIRECT_1_1_1_1=ENETUNREACH|DIRECT_1_1_1_1=TIMEOUT/.test(out), `Expected internal network block, got ${out}`);
+      assert.ok(/DIRECT_META=ENETUNREACH|DIRECT_META=TIMEOUT/.test(out), `Expected metadata block, got ${out}`);
+      assert.ok(out.includes("PX_META=HTTP/1.1 403 Forbidden"));
+      assert.ok(out.includes("PX_PRIV=HTTP/1.1 403 Forbidden"));
+      assert.ok(out.includes("PX_LOOP=HTTP/1.1 403 Forbidden"));
+      assert.ok(out.includes("PX_HOST=HTTP/1.1 403 Forbidden"));
+      assert.ok(out.includes("PX_EVIL=HTTP/1.1 403 Forbidden"));
+      assert.ok(out.includes("PX_PORT80=HTTP/1.1 403 Forbidden"));
+    } finally {
+      await px.stop();
+      await fs.rm(wsDir, { recursive: true, force: true });
+    }
+    assert.strictEqual(dockerExec(["ps", "-a", "-q", "--filter", `name=${px.proxyContainerName}`]), "");
+    assert.strictEqual(dockerExec(["network", "ls", "-q", "--filter", `name=${px.networkName}`]), "");
+
+    // End-to-end sandboxRunner test with malicious pip directive blocked before proxy & valid PyPI wheel installed over proxy
+    const prevAllowNet = process.env.EXECUTION_ALLOW_INSTALL_NETWORK;
+    process.env.EXECUTION_ALLOW_INSTALL_NETWORK = "true";
+    try {
+      const blockedReqId = `live_bad_pip_${Date.now()}`;
+      const badPipReport = await executeSandboxJob({
+        jobId: blockedReqId,
+        sourceType: "files",
+        files: [
+          { path: "requirements.txt", content: "itsdangerous==2.2.0 \\\n  -i http://169.254.169.254/simple" },
+          { path: "app.py", content: "print('hi')" },
+        ],
+        _isolation: { mode: "docker_container", isolated: true, canExecuteUntrustedCode: true, sandboxImage: "hackhub-sandbox:latest" },
+      });
+      assert.strictEqual(badPipReport.status, "UNSUPPORTED");
+      assert.ok(/requirements\.txt|index|option/i.test(badPipReport.failureReason || ""));
+      await assertNoLeakedTempJob(blockedReqId);
+
+      const goodPyId = `live_proxy_pypi_${Date.now()}`;
+      const goodPyReport = await executeSandboxJob({
+        jobId: goodPyId,
+        sourceType: "files",
+        files: [
+          { path: "requirements.txt", content: "itsdangerous==2.2.0\n" },
+          {
+            path: "app.py",
+            content:
+              "import os, itsdangerous\nfrom http.server import HTTPServer, BaseHTTPRequestHandler\nclass H(BaseHTTPRequestHandler):\n  def do_GET(self):\n    self.send_response(200); self.end_headers(); self.wfile.write(itsdangerous.__version__.encode())\n  def log_message(self, *a): pass\nHTTPServer(('0.0.0.0', int(os.environ.get('PORT', 5000))), H).serve_forever()\n",
+          },
+        ],
+        _isolation: { mode: "docker_container", isolated: true, canExecuteUntrustedCode: true, sandboxImage: "hackhub-sandbox:latest" },
+      });
+      assert.strictEqual(goodPyReport.status, "COMPLETED", `Expected PyPI proxy install + --network=none run COMPLETED, got ${goodPyReport.status}: ${goodPyReport.failureReason}`);
+      assert.strictEqual(goodPyReport.installResult.status, "passed");
+      assert.strictEqual(goodPyReport.runtimeResult.healthCheckStatus, "passed");
+      await assertNoLeakedTempJob(goodPyId);
+    } finally {
+      if (prevAllowNet !== undefined) process.env.EXECUTION_ALLOW_INSTALL_NETWORK = prevAllowNet; else delete process.env.EXECUTION_ALLOW_INSTALL_NETWORK;
+    }
+  });
+
+  // 18. Live callbackUrl delivery (with X-Execution-Secret) & SIGTERM gracefulShutdown cleanup with active preview container
+  await test("18. Live Worker HTTP: delivers authenticated callbacks and cleans up active preview container + temp dir on SIGTERM", async () => {
+    const secret = "live-cb-sigterm-secret";
+    const received = [];
+    const cbServer = http.createServer((q, r) => {
+      let body = "";
+      q.on("data", (d) => { body += d.toString(); });
+      q.on("end", () => {
+        received.push({ url: q.url, secret: q.headers["x-execution-secret"], body: JSON.parse(body || "{}") });
+        r.writeHead(200, { "Content-Type": "application/json" });
+        r.end(JSON.stringify({ ok: true }));
+      });
+    });
+    await new Promise((res) => cbServer.listen(0, "127.0.0.1", res));
+    const cbPort = cbServer.address().port;
+
+    const workerPort = 5700 + Math.floor(Math.random() * 200);
+    const child = spawn("node", ["server.js"], {
+      cwd: path.resolve(__dirname, ".."),
+      env: {
+        ...process.env,
+        PORT: String(workerPort),
+        NODE_ENV: "production",
+        EXECUTION_WORKER_SECRET: secret,
+        BACKEND_INTERNAL_URL: `http://127.0.0.1:${cbPort}/api/internal/executions`,
+        DOCKER_EXECUTION_VERIFIED: "true",
+        DISABLE_RATE_LIMIT: "true",
+      },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+
+    let activeContainer = "";
+    const jobId = `live_sigterm_${Date.now()}`;
+    try {
+      let ready = false;
+      for (let i = 0; i < 40; i++) {
+        try {
+          const r = await fetch(`http://127.0.0.1:${workerPort}/health`);
+          if (r.ok) { ready = true; break; }
+        } catch {}
+        await new Promise((r) => setTimeout(r, 150));
+      }
+      assert.ok(ready, "Expected worker ready");
+
+      const d = await fetch(`http://127.0.0.1:${workerPort}/execute`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Execution-Secret": secret },
+        body: JSON.stringify({
+          jobId,
+          sourceType: "files",
+          keepPreviewAliveMs: 45000,
+          callbackUrl: `http://127.0.0.1:${cbPort}/api/internal/executions/run1`,
+          files: [{ path: "index.html", content: "<h1>Graceful SIGTERM Target</h1>" }],
+        }),
+      });
+      assert.strictEqual(d.status, 202);
+
+      let rep = null;
+      for (let i = 0; i < 60; i++) {
+        const s = await fetch(`http://127.0.0.1:${workerPort}/status/${jobId}`, { headers: { "X-Execution-Secret": secret } });
+        const j = await s.json();
+        if (j?.report?.status === "COMPLETED") { rep = j.report; break; }
+        await new Promise((r) => setTimeout(r, 200));
+      }
+      assert.ok(rep && rep.isolation?.containerName);
+      activeContainer = rep.isolation.containerName;
+
+      // Wait briefly for /complete webhook delivery
+      for (let i = 0; i < 20; i++) {
+        if (received.some((x) => x.url.endsWith("/complete"))) break;
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      const completeCb = received.find((x) => x.url.endsWith("/complete"));
+      assert.ok(completeCb, "Expected /complete callback delivery");
+      assert.strictEqual(completeCb.secret, secret);
+      assert.strictEqual(completeCb.body.report.status, "COMPLETED");
+
+      // Send SIGTERM while preview container is alive; expect clean exit 0 & full container/workspace cleanup
+      const exitPromise = new Promise((res) => child.once("close", (code) => res(code)));
+      child.kill("SIGTERM");
+      const exitCode = await exitPromise;
+      assert.strictEqual(exitCode, 0);
+      assert.strictEqual(dockerExec(["ps", "-a", "-q", "--filter", `name=${activeContainer}`]), "");
+      await assertNoLeakedTempJob(jobId);
+    } finally {
+      try { child.kill("SIGKILL"); } catch {}
+      await new Promise((res) => cbServer.close(res));
+    }
+    assert.strictEqual(dockerExec(["ps", "-a", "-q", "--filter", "name=hh_"]), "");
+    assert.strictEqual(dockerExec(["network", "ls", "-q", "--filter", "name=hh_int_"]), "");
+  });
+
+  // 19. Live Docker: pnpm and yarn fail closed under EXECUTION_ALLOW_INSTALL_NETWORK=true without launching proxy containers
+  await test("19. Live Docker: pnpm and yarn fail closed under EXECUTION_ALLOW_INSTALL_NETWORK=true without leaking proxy/network", async () => {
+    const prevAllowNet = process.env.EXECUTION_ALLOW_INSTALL_NETWORK;
+    process.env.EXECUTION_ALLOW_INSTALL_NETWORK = "true";
+    const pnpmLock =
+      "lockfileVersion: '9.0'\n\nimporters:\n  .:\n    dependencies:\n      ms:\n        specifier: 2.1.3\n        version: 2.1.3\n\npackages:\n  ms@2.1.3:\n    resolution: {integrity: sha512-6FlzubTLZG3J2a/NVCAleEhjzq5oxgHyaCU9yYXvcLsvoVaHJq/s5xXI6/XXP6tz7R9xAOtHnE/tXtF3gk1A==}\n\nsnapshots:\n  ms@2.1.3: {}\n";
+    const yarnLock =
+      "# yarn lockfile v1\n\nms@2.1.3:\n  version \"2.1.3\"\n  resolved \"https://registry.yarnpkg.com/ms/-/ms-2.1.3.tgz#deadbeef\"\n  integrity sha512-6FlzubTLZG3J2a/NVCAleEhjzq5oxgHyaCU9yYXvcLsvoVaHJq/s5xXI6/XXP6tz7R9xAOtHnE/tXtF3gk1A==\n";
+    try {
+      for (const [pmName, lockFile, lockContent] of [
+        ["pnpm", "pnpm-lock.yaml", pnpmLock],
+        ["yarn", "yarn.lock", yarnLock],
+      ]) {
+        const jobId = `live_${pmName}_fc_${Date.now()}`;
+        const report = await executeSandboxJob({
+          jobId,
+          sourceType: "files",
+          files: [
+            { path: "package.json", content: JSON.stringify({ name: `${pmName}-test`, dependencies: { ms: "2.1.3" }, scripts: { start: "node index.js" } }) },
+            { path: lockFile, content: lockContent },
+            { path: "index.js", content: "console.log('unused');" },
+          ],
+          _isolation: { mode: "docker_container", isolated: true, canExecuteUntrustedCode: true, sandboxImage: "hackhub-sandbox:latest" },
+        });
+        assert.strictEqual(report.status, "UNSUPPORTED", `Expected ${pmName} under EXECUTION_ALLOW_INSTALL_NETWORK=true to fail closed as UNSUPPORTED, got ${report.status}: ${report.failureReason}`);
+        assert.ok(/pnpm|yarn|npm.*only|failing closed/i.test(report.failureReason || ""), `Unexpected failureReason for ${pmName}: ${report.failureReason}`);
+        await assertNoLeakedTempJob(jobId);
+      }
+      assert.strictEqual(dockerExec(["ps", "-a", "-q", "--filter", "name=hh_px_"]), "");
+      assert.strictEqual(dockerExec(["network", "ls", "-q", "--filter", "name=hh_int_"]), "");
+    } finally {
+      if (prevAllowNet !== undefined) process.env.EXECUTION_ALLOW_INSTALL_NETWORK = prevAllowNet; else delete process.env.EXECUTION_ALLOW_INSTALL_NETWORK;
+    }
+  });
+
+  // 20. Live Docker: student container crossing workspace quota during startup cannot return COMPLETED and is cleaned up
+  await test("20. Live Docker: student startup exceeding workspace disk quota fails with DISK_QUOTA_EXCEEDED and removes container/dir", async () => {
+    const prevQuota = process.env.SANDBOX_DISK_QUOTA_MB;
+    process.env.SANDBOX_DISK_QUOTA_MB = "0.01"; // ~10 KB workspace limit
+    const jobId = `live_quota_start_${Date.now()}`;
+    try {
+      const report = await executeSandboxJob({
+        jobId,
+        sourceType: "files",
+        files: [
+          { path: "package.json", content: JSON.stringify({ name: "quota-live", scripts: { start: "node server.js" } }) },
+          {
+            path: "server.js",
+            content:
+              "const fs = require('fs'), http = require('http');\n" +
+              "fs.writeFileSync('/workspace/bloat.bin', Buffer.alloc(65536));\n" +
+              "http.createServer((q,r) => { r.writeHead(200); r.end('ok'); }).listen(Number(process.env.PORT || 4200), '127.0.0.1');\n",
+          },
+        ],
+        _isolation: { mode: "docker_container", isolated: true, canExecuteUntrustedCode: true, sandboxImage: "hackhub-sandbox:latest" },
+      });
+      assert.strictEqual(report.status, "FAILED", `Expected FAILED on disk quota breach, got ${report.status}`);
+      assert.strictEqual(report.errorCode, "DISK_QUOTA_EXCEEDED");
+      assert.strictEqual(dockerExec(["ps", "-a", "-q", "--filter", "name=hh_"]), "");
+      await assertNoLeakedTempJob(jobId);
+    } finally {
+      if (prevQuota !== undefined) process.env.SANDBOX_DISK_QUOTA_MB = prevQuota; else delete process.env.SANDBOX_DISK_QUOTA_MB;
     }
   });
 

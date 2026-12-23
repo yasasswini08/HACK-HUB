@@ -333,8 +333,13 @@ async function acquireSource(params, options = {}) {
 
   // Files Array Submission
   if (Array.isArray(files) && files.length > 0) {
+    for (const file of files) {
+      if (!file || typeof file !== "object" || typeof file.path !== "string" || (file.content !== undefined && typeof file.content !== "string")) {
+        return { success: false, revision: "", error: "Invalid submitted file entry: path and string content are required." };
+      }
+    }
     const archiveCheck = validateArchiveStats(
-      files.map((f) => ({ path: f.path || "", size: Buffer.byteLength(f.content || "", "utf-8") }))
+      files.map((f) => ({ path: f.path, size: Buffer.byteLength(f.content || "", "utf-8") }))
     );
     if (!archiveCheck.valid) {
       return { success: false, revision: "", error: archiveCheck.error };
@@ -342,14 +347,18 @@ async function acquireSource(params, options = {}) {
 
     if (onLog) onLog({ level: "info", stage: "PREPARING", message: `Writing ${files.length} submitted files to workspace...` });
 
-    for (const file of files) {
-      const entryValidation = validateEntryPath(file.path, targetDir);
-      if (!entryValidation.safe) {
-        return { success: false, revision: "", error: entryValidation.error };
-      }
+    try {
+      for (const file of files) {
+        const entryValidation = validateEntryPath(file.path, targetDir);
+        if (!entryValidation.safe) {
+          return { success: false, revision: "", error: entryValidation.error };
+        }
 
-      await fs.mkdir(path.dirname(entryValidation.resolvedPath), { recursive: true });
-      await fs.writeFile(entryValidation.resolvedPath, file.content || "", "utf-8");
+        await fs.mkdir(path.dirname(entryValidation.resolvedPath), { recursive: true });
+        await fs.writeFile(entryValidation.resolvedPath, file.content || "", "utf-8");
+      }
+    } catch (writeErr) {
+      return { success: false, revision: "", error: `Failed to materialize submitted files: ${writeErr.message}` };
     }
 
     return {

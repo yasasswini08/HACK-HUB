@@ -11,7 +11,8 @@ const https = require("https");
 const express = require("express");
 const cors = require("cors");
 const { executeSandboxJob } = require("./services/sandboxRunner");
-const { cancelJobProcesses } = require("./security/processManager");
+const { cancelJobProcessesAsync } = require("./security/processManager");
+const { redactSecretValues } = require("./security/envSanitizer");
 const {
   getPreviewSessionStatus,
   stopPreviewSession,
@@ -28,7 +29,21 @@ const MAX_CACHED_JOBS = 200;
 const MAX_CONCURRENT_JOBS = Math.max(1, Number(process.env.MAX_CONCURRENT_JOBS) || 2);
 
 const activeAbortFlags = new Map();
+const activeJobPromises = new Map();
+const reservedJobTokens = new Map();
+const cancelledReservedTokens = new Set();
+const inFlightWebhookDeliveries = new Map();
 let runningJobCount = 0;
+let isShuttingDown = false;
+let shutdownPromise = null;
+let httpServer = null;
+
+function redactWorkerError(message, extraSecrets = []) {
+  const configuredSecret = process.env.EXECUTION_WORKER_SECRET || WORKER_SECRET;
+  const secrets = [...(extraSecrets || [])];
+  if (configuredSecret) secrets.push(configuredSecret);
+  return redactSecretValues(String(message || ""), secrets);
+}
 
 function timingSafeEqualStr(a, b) {
   const bufA = Buffer.from(String(a || ""), "utf8");
@@ -205,12 +220,20 @@ app.get("/health", (req, res) => {
   });
 });
 
-// Start an isolated execution job (idempotent per active jobId)
+// Start an isolated execution job (atomic per-job reservation before any async await)
 app.post("/execute", rateLimitExecute, verifyWorkerSecret, async (req, res) => {
-  const { jobId, callbackUrl } = req.body;
+  const { jobId, callbackUrl } = req.body || {};
 
   if (!jobId) {
     return res.status(400).json({ success: false, error: "jobId is required." });
+  }
+
+  if (isShuttingDown) {
+    return res.status(503).json({
+      success: false,
+      code: "WORKER_SHUTTING_DOWN",
+      error: "Execution worker is shutting down and cannot accept new jobs.",
+    });
   }
 
   const isolation = getIsolationCapabilities();
@@ -224,32 +247,226 @@ app.post("/execute", rateLimitExecute, verifyWorkerSecret, async (req, res) => {
     });
   }
 
-  if (callbackUrl) {
-    const cbCheck = await validateCallbackUrl(callbackUrl);
-    if (!cbCheck.valid) {
-      return res.status(400).json({ success: false, error: `Invalid callbackUrl: ${cbCheck.error}` });
-    }
-  }
-
+  const effectiveMaxConcurrentJobs = isolation.mode === "container_self" ? 1 : MAX_CONCURRENT_JOBS;
   const existing = jobCache.get(jobId);
-  if (existing && !["COMPLETED", "PARTIAL_SUCCESS", "FAILED", "TIMED_OUT", "CANCELLED", "UNSUPPORTED", "ENVIRONMENT_UNAVAILABLE", "SANDBOX_INITIALIZATION_FAILED", "SECURITY_BLOCKED"].includes(existing.status)) {
-    return res.status(409).json({ success: false, error: `Job ${jobId} is already executing.`, status: existing.status });
+  if (
+    reservedJobTokens.has(jobId) ||
+    activeJobPromises.has(jobId) ||
+    (existing && !WORKER_TERMINAL_STATUSES.has(existing.status))
+  ) {
+    return res.status(409).json({
+      success: false,
+      error: `Job ${jobId} is already executing.`,
+      status: existing?.status || "PREPARING",
+    });
   }
 
-  if (runningJobCount >= MAX_CONCURRENT_JOBS) {
+  if (runningJobCount >= effectiveMaxConcurrentJobs) {
     return res.status(429).json({
       success: false,
       code: "WORKER_AT_CAPACITY",
-      error: `Execution worker is at capacity (${runningJobCount}/${MAX_CONCURRENT_JOBS} jobs active). Retry shortly.`,
+      error: `Execution worker is at capacity (${runningJobCount}/${effectiveMaxConcurrentJobs} jobs active). Retry shortly.`,
+    });
+  }
+
+  // Reserve jobId and concurrency slot atomically BEFORE any async await (eliminates TOCTOU race)
+  const jobToken = crypto.randomBytes(8).toString("hex");
+  reservedJobTokens.set(jobId, jobToken);
+  runningJobCount += 1;
+
+  const releaseReservation = () => {
+    if (reservedJobTokens.get(jobId) === jobToken) {
+      reservedJobTokens.delete(jobId);
+      runningJobCount = Math.max(0, runningJobCount - 1);
+    }
+    cancelledReservedTokens.delete(jobToken);
+  };
+
+  if (callbackUrl) {
+    try {
+      const cbCheck = await validateCallbackUrl(callbackUrl);
+      if (!cbCheck.valid) {
+        releaseReservation();
+        return res.status(400).json({ success: false, error: `Invalid callbackUrl: ${cbCheck.error}` });
+      }
+    } catch (cbErr) {
+      releaseReservation();
+      return res.status(400).json({
+        success: false,
+        error: `Invalid callbackUrl: ${redactWorkerError(cbErr?.message || "validation failed")}`,
+      });
+    }
+  }
+
+  if (cancelledReservedTokens.has(jobToken) || isShuttingDown) {
+    releaseReservation();
+    const abortReport = {
+      jobId,
+      status: "CANCELLED",
+      failureReason: isShuttingDown ? "Execution worker shutting down." : "Job cancelled before execution started.",
+      isolation,
+      logs: [],
+      evidence: { screenshots: [], artifacts: [], limitations: [] },
+    };
+    cacheJob(jobId, abortReport);
+    return res.status(isShuttingDown ? 503 : 409).json({
+      success: false,
+      error: abortReport.failureReason,
+      status: "CANCELLED",
     });
   }
 
   const abortState = { aborted: false };
   activeAbortFlags.set(jobId, abortState);
-  runningJobCount++;
+  reservedJobTokens.delete(jobId);
 
   // Initial cached entry
   cacheJob(jobId, { status: "PREPARING", progressPercent: 10, logs: [], isolation });
+
+  const secret = process.env.EXECUTION_WORKER_SECRET || WORKER_SECRET;
+  const sanitizedBody = { ...(req.body || {}) };
+  delete sanitizedBody._abortState;
+  delete sanitizedBody._isolation;
+  delete sanitizedBody._dockerSpawn;
+  delete sanitizedBody._dockerExecFile;
+  delete sanitizedBody._executionTimeoutMs;
+
+  const extraSecrets = sanitizedBody.ephemeralAuthToken ? [sanitizedBody.ephemeralAuthToken] : [];
+  const cleanCallbackBase = callbackUrl ? String(callbackUrl).replace(/\/+$/, "") : "";
+
+  const entry = {
+    token: jobToken,
+    abortState,
+    cleanedUp: false,
+    sandboxPromise: null,
+    callbackPromise: null,
+  };
+  activeJobPromises.set(jobId, entry);
+
+  // Throttled / coalesced single-log progress emitter (preserves backend's { type: "log", log } contract)
+  let pendingLogItems = [];
+  let flushTimer = null;
+  let progressChain = Promise.resolve();
+  const enqueueProgressCallback = (eventPayload) => {
+    if (!cleanCallbackBase) return;
+    progressChain = progressChain
+      .then(() =>
+        postCallbackWithRetry(`${cleanCallbackBase}/progress`, { jobId, event: eventPayload }, secret, 1)
+      )
+      .catch(() => {});
+  };
+  const flushBufferedLogs = () => {
+    if (flushTimer) {
+      clearTimeout(flushTimer);
+      flushTimer = null;
+    }
+    if (pendingLogItems.length === 0) return;
+    const batch = pendingLogItems;
+    pendingLogItems = [];
+    if (abortState.aborted || !cleanCallbackBase) return;
+    const last = batch[batch.length - 1];
+    const hasError = batch.some((item) => item.level === "error");
+    const hasWarn = batch.some((item) => item.level === "warn");
+    const combinedMessage = batch.map((item) => item.message).filter(Boolean).join("\n").slice(0, 3500);
+    enqueueProgressCallback({
+      type: "log",
+      log: {
+        timestamp: last.timestamp || new Date(),
+        stage: last.stage || "GENERAL",
+        level: hasError ? "error" : hasWarn ? "warn" : last.level || "info",
+        message: combinedMessage,
+      },
+    });
+  };
+  const clearFlushTimer = () => {
+    if (flushTimer) {
+      clearTimeout(flushTimer);
+      flushTimer = null;
+    }
+    pendingLogItems = [];
+  };
+
+  // Run sandbox lifecycle separately from final webhook retry delivery
+  const sandboxPromise = (async () => {
+    try {
+      const report = await executeSandboxJob(
+        { ...sanitizedBody, _abortState: abortState, _isolation: isolation },
+        (event) => {
+          if (abortState.aborted) return;
+          const cached = jobCache.get(jobId) || {};
+          if (event.type === "stage") {
+            cached.status = event.stage;
+            cached.progressPercent = event.percent;
+            cacheJob(jobId, cached);
+            flushBufferedLogs();
+            enqueueProgressCallback(event);
+          } else if (event.type === "log") {
+            if (!cached.logs) cached.logs = [];
+            if (cached.logs.length < 500) cached.logs.push(event.log);
+            cacheJob(jobId, cached);
+            if (cleanCallbackBase) {
+              pendingLogItems.push(event.log);
+              if (pendingLogItems.length >= 25) {
+                flushBufferedLogs();
+              } else if (!flushTimer) {
+                flushTimer = setTimeout(flushBufferedLogs, 250);
+                if (typeof flushTimer.unref === "function") flushTimer.unref();
+              }
+            }
+          }
+        }
+      );
+
+      flushBufferedLogs();
+      if (abortState.aborted) {
+        report.status = "CANCELLED";
+        report.failureReason = "Job cancelled while executing.";
+      }
+      report.isolation = { ...isolation, ...(report.isolation || {}) };
+      cacheJob(jobId, report);
+      return report;
+    } catch (err) {
+      const safeErrMsg = redactWorkerError(err?.message || "Unknown execution error", extraSecrets);
+      console.error(`[ExecutionWorker] Unhandled error executing job ${jobId}:`, safeErrMsg);
+      const errReport = {
+        jobId,
+        status: abortState.aborted ? "CANCELLED" : "FAILED",
+        failureReason: `Execution worker error: ${safeErrMsg}`,
+        isolation,
+        logs: [],
+        evidence: { screenshots: [], artifacts: [], limitations: [safeErrMsg] },
+      };
+      cacheJob(jobId, errReport);
+      return errReport;
+    } finally {
+      clearFlushTimer();
+      entry.cleanedUp = true;
+      if (activeJobPromises.get(jobId)?.token === jobToken) {
+        activeJobPromises.delete(jobId);
+      }
+      if (activeAbortFlags.get(jobId) === abortState) {
+        activeAbortFlags.delete(jobId);
+      }
+      runningJobCount = Math.max(0, runningJobCount - 1);
+    }
+  })();
+
+  entry.sandboxPromise = sandboxPromise;
+
+  if (cleanCallbackBase) {
+    const callbackPromise = sandboxPromise
+      .then(async (finalReport) => {
+        if (!finalReport) return;
+        await progressChain.catch(() => {});
+        await postCallbackWithRetry(`${cleanCallbackBase}/complete`, { jobId, report: finalReport }, secret, 3);
+      })
+      .catch(() => {})
+      .finally(() => {
+        inFlightWebhookDeliveries.delete(jobToken);
+      });
+    entry.callbackPromise = callbackPromise;
+    inFlightWebhookDeliveries.set(jobToken, callbackPromise);
+  }
 
   // Return 202 Accepted immediately to release the HTTP connection
   res.status(202).json({
@@ -259,67 +476,6 @@ app.post("/execute", rateLimitExecute, verifyWorkerSecret, async (req, res) => {
     status: "PREPARING",
     isolation,
   });
-
-  const secret = process.env.EXECUTION_WORKER_SECRET || WORKER_SECRET;
-
-  // Run asynchronously in the background
-  (async () => {
-    try {
-      const sanitizedBody = { ...(req.body || {}) };
-      delete sanitizedBody._abortState;
-      delete sanitizedBody._isolation;
-      delete sanitizedBody._dockerSpawn;
-      delete sanitizedBody._dockerExecFile;
-      delete sanitizedBody._executionTimeoutMs;
-      const report = await executeSandboxJob(
-        { ...sanitizedBody, _abortState: abortState, _isolation: isolation },
-        async (event) => {
-          if (abortState.aborted) return;
-          const cached = jobCache.get(jobId) || {};
-          if (event.type === "stage") {
-            cached.status = event.stage;
-            cached.progressPercent = event.percent;
-          } else if (event.type === "log") {
-            if (!cached.logs) cached.logs = [];
-            if (cached.logs.length < 500) cached.logs.push(event.log);
-          }
-          cacheJob(jobId, cached);
-
-          if (callbackUrl) {
-            await postCallbackWithRetry(`${callbackUrl.replace(/\/+$/, "")}/progress`, { jobId, event }, secret, 1);
-          }
-        }
-      );
-
-      if (abortState.aborted) {
-        report.status = "CANCELLED";
-        report.failureReason = "Job cancelled while executing.";
-      }
-      report.isolation = isolation;
-      cacheJob(jobId, report);
-
-      if (callbackUrl) {
-        await postCallbackWithRetry(`${callbackUrl.replace(/\/+$/, "")}/complete`, { jobId, report }, secret, 3);
-      }
-    } catch (err) {
-      console.error(`[ExecutionWorker] Unhandled error executing job ${jobId}:`, err.message);
-      const errReport = {
-        jobId,
-        status: abortState.aborted ? "CANCELLED" : "FAILED",
-        failureReason: `Execution worker error: ${err.message}`,
-        isolation,
-        logs: [],
-        evidence: { screenshots: [], artifacts: [], limitations: [err.message] },
-      };
-      cacheJob(jobId, errReport);
-      if (callbackUrl) {
-        await postCallbackWithRetry(`${callbackUrl.replace(/\/+$/, "")}/complete`, { jobId, report: errReport }, secret, 3);
-      }
-    } finally {
-      activeAbortFlags.delete(jobId);
-      runningJobCount = Math.max(0, runningJobCount - 1);
-    }
-  })();
 });
 
 // Check status of an execution job
@@ -361,14 +517,47 @@ app.post("/cancel/:jobId", verifyWorkerSecret, async (req, res) => {
       status: existing.status,
     });
   }
-  const abortState = activeAbortFlags.get(jobId);
+  const reservedTok = reservedJobTokens.get(jobId);
+  if (reservedTok) {
+    cancelledReservedTokens.add(reservedTok);
+  }
+  const activeEntry = activeJobPromises.get(jobId);
+  const abortState = activeAbortFlags.get(jobId) || activeEntry?.abortState;
   if (abortState) abortState.aborted = true;
-  const cancelled = cancelJobProcesses(jobId);
-  const data = existing || {};
-  data.status = "CANCELLED";
-  cacheJob(jobId, data);
 
-  res.json({ success: true, message: cancelled ? "Job processes terminated." : "Job cancellation recorded." });
+  const cancelled = await cancelJobProcessesAsync(jobId);
+  const cancelWaitMs = Math.max(50, Number(process.env.CANCEL_CLEANUP_TIMEOUT_MS) || 8000);
+  if (activeEntry?.sandboxPromise) {
+    await Promise.race([
+      activeEntry.sandboxPromise.catch(() => {}),
+      new Promise((r) => setTimeout(r, cancelWaitMs)),
+    ]);
+  }
+
+  // Only mark job terminal CANCELLED once sandbox resources and cleanup have actually completed
+  const stillRunningSameEntry = Boolean(activeEntry && (!activeEntry.cleanedUp || activeJobPromises.get(jobId)?.token === activeEntry.token));
+  const latest = jobCache.get(jobId);
+  if (stillRunningSameEntry) {
+    if (!latest || !WORKER_TERMINAL_STATUSES.has(latest.status)) {
+      const data = latest || { jobId };
+      data.status = "CANCELLING";
+      cacheJob(jobId, data);
+    }
+    return res.status(202).json({
+      success: true,
+      pendingCleanup: true,
+      status: "CANCELLING",
+      message: "Job cancellation initiated; resource cleanup still in progress.",
+    });
+  }
+
+  if (!latest || !WORKER_TERMINAL_STATUSES.has(latest.status)) {
+    const data = latest || { jobId };
+    data.status = "CANCELLED";
+    cacheJob(jobId, data);
+  }
+
+  res.json({ success: true, status: jobCache.get(jobId)?.status || "CANCELLED", message: cancelled ? "Job processes terminated." : "Job cancellation recorded." });
 });
 
 // Live preview session endpoints (strictly authenticated via X-Execution-Secret)
@@ -407,32 +596,74 @@ app.use((err, req, res, next) => {
       error: "CORS origin not allowed.",
     });
   }
+  const safeErrMsg = redactWorkerError(err?.message || "Internal execution worker error.");
   return res.status(statusCode).json({
     success: false,
-    error: statusCode >= 500 && isHardened ? "Internal execution worker error." : (err?.message || "Internal execution worker error."),
+    error: statusCode >= 500 && isHardened ? "Internal execution worker error." : safeErrMsg,
   });
 });
 
-function gracefulShutdown(signal) {
-  console.log(`[ExecutionWorker] Received ${signal}; cancelling ${activeAbortFlags.size} active job(s)...`);
-  const hadActive = activeAbortFlags.size > 0;
-  for (const [jid, st] of activeAbortFlags.entries()) {
-    st.aborted = true;
-    cancelJobProcesses(jid);
-  }
-  stopAllPreviewSessions().catch(() => {});
-  if (hadActive) {
-    const t = setTimeout(() => process.exit(0), 1600);
-    if (typeof t.unref === "function") t.unref();
-    return;
-  }
-  process.exit(0);
+function gracefulShutdown(signal, { exitProcess = true, timeoutMs = 8000 } = {}) {
+  if (shutdownPromise) return shutdownPromise;
+  isShuttingDown = true;
+  shutdownPromise = (async () => {
+    console.log(`[ExecutionWorker] Received ${signal}; cancelling ${activeAbortFlags.size} active job(s)...`);
+    for (const tok of reservedJobTokens.values()) {
+      cancelledReservedTokens.add(tok);
+    }
+    const activeIds = new Set([...activeAbortFlags.keys(), ...activeJobPromises.keys()]);
+    for (const jid of activeIds) {
+      const st = activeAbortFlags.get(jid);
+      if (st) st.aborted = true;
+    }
+    const pendingCleanups = [
+      ...Array.from(activeIds).map((jid) => cancelJobProcessesAsync(jid).catch(() => {})),
+      ...Array.from(activeJobPromises.values()).map((entry) => entry?.sandboxPromise?.catch(() => {})).filter(Boolean),
+      stopAllPreviewSessions().catch(() => {}),
+    ];
+    if (httpServer && typeof httpServer.close === "function") {
+      try {
+        httpServer.close();
+      } catch (_) {}
+    }
+    if (pendingCleanups.length > 0) {
+      await Promise.race([
+        Promise.allSettled(pendingCleanups),
+        new Promise((r) => setTimeout(r, timeoutMs)),
+      ]);
+    }
+    if (exitProcess) {
+      process.exit(0);
+    }
+  })();
+  return shutdownPromise;
 }
+
+app.gracefulShutdown = gracefulShutdown;
+app.getWorkerRuntimeState = () => ({
+  runningJobCount,
+  activeJobs: activeJobPromises.size,
+  reservedJobs: reservedJobTokens.size,
+  activeAbortFlags: activeAbortFlags.size,
+  inFlightWebhooks: inFlightWebhookDeliveries.size,
+  isShuttingDown,
+});
+app._resetWorkerStateForTests = () => {
+  activeAbortFlags.clear();
+  activeJobPromises.clear();
+  reservedJobTokens.clear();
+  cancelledReservedTokens.clear();
+  inFlightWebhookDeliveries.clear();
+  jobCache.clear();
+  runningJobCount = 0;
+  isShuttingDown = false;
+  shutdownPromise = null;
+};
 
 if (require.main === module) {
   process.on("SIGTERM", () => gracefulShutdown("SIGTERM"));
   process.on("SIGINT", () => gracefulShutdown("SIGINT"));
-  app.listen(PORT, "0.0.0.0", () => {
+  httpServer = app.listen(PORT, "0.0.0.0", () => {
     const iso = getIsolationCapabilities();
     console.log(`HackHub Execution Worker listening on port ${PORT} (isolation=${iso.mode}, isolated=${iso.isolated})`);
   });

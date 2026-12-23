@@ -27,10 +27,12 @@ function validateEntryPath(entryPath, targetDir) {
     return { safe: false, error: "Null byte detected in archive entry path." };
   }
 
-  // Reject paths containing backslash tricks or relative parent references
-  const normalized = path.normalize(entryPath).replace(/^(\.\.[\/\\])+/, "");
+  // Reject paths containing backslash tricks, relative parent references, or .git internals
   if (entryPath.includes("../") || entryPath.includes("..\\")) {
     return { safe: false, error: `Directory traversal (Zip Slip) attempt detected: '${entryPath}'.` };
+  }
+  if (/(?:^|[\\/])\.git(?:[\\/]|$)/.test(entryPath)) {
+    return { safe: false, error: `Unsafe '.git' archive entry rejected: '${entryPath}'.` };
   }
 
   const resolved = path.resolve(targetDir, entryPath);

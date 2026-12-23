@@ -1,6 +1,11 @@
-# Hardened non-root multi-runtime image for HackHub Round 2 Execution Worker
-# NOTE: Deploy this image inside an isolated container/VM runtime (e.g., Fly.io Machines,
-# AWS ECS Fargate / Firecracker, or GCE with gVisor/rootless Docker) with restricted egress.
+# Hardened non-root image for HackHub Round 2 Execution Worker
+# SECURITY WARNING: Do NOT use shared-UID `container_self` mode for ordinary or concurrent
+# student execution. Sanitizing child `process.env` does NOT prevent same-UID processes from
+# reading worker secrets in `/proc/<worker_pid>/environ` or process memory.
+# Production deployments MUST use dedicated per-job Docker isolation (`docker_container` with
+# `hackhub-sandbox:latest`, DOCKER_EXECUTION_VERIFIED=true). Disposable single-job microVMs
+# (`CONTAINER_SELF_ISOLATION_SCOPE=disposable_per_job_microvm`, `MAX_CONCURRENT_JOBS=1`) still
+# require per-job ephemeral callback credentials or an external secret boundary outside the VM.
 FROM node:20-bookworm-slim
 
 RUN apt-get update && apt-get install -y --no-install-recommends \

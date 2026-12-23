@@ -236,9 +236,15 @@ class MultiServiceAdapter extends BaseAdapter {
       const handle = await svc.adapter.start(svc.dir, port, { ...options, sandboxEnv: childSandboxEnv });
       if (handle) {
         startedHandles.push(handle);
+        const svcExitState = { exited: false };
+        if (handle.childProcess && typeof handle.childProcess.on === "function") {
+          handle.childProcess.on("close", () => { svcExitState.exited = true; });
+        }
         const containerName = handle.containerName || childSandboxEnv.__DOCKER_CONFIG__?.containerName || "";
         const probeOpts = containerName ? { containerName, _execFile: options._execFile || childSandboxEnv.__DOCKER_CONFIG__?._execFile } : null;
-        const health = await probeHealth(port, 6000, ["/health", "/api/health", "/"], probeOpts);
+        const health = await probeHealth(port, 6000, ["/health", "/api/health", "/"], probeOpts, {
+          shouldAbort: (failedOnce) => Boolean((options.shouldAbort && options.shouldAbort()) || (failedOnce && svcExitState.exited)),
+        });
         serviceHealth.push({ name: svc.name, role: svc.role, port, ...health });
         if (options.onLog) {
           options.onLog({

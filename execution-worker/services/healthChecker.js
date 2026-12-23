@@ -68,12 +68,13 @@ function probeContainerHttpGet(containerName, port, reqPath, timeoutMs = 1500, _
             // Fall through to error handling
           }
         }
+        const errText = [String(stderr || "").trim(), err && (err.message || err.code)].filter(Boolean).join(" — ");
         resolve({
           ok: false,
           statusCode: null,
           durationMs,
           bodyPreview: "",
-          error: (err && (err.code || err.message)) || String(stderr || "").trim() || "in_container_probe_failed",
+          error: errText || "in_container_probe_failed",
         });
       }
     );
@@ -144,15 +145,31 @@ function singleHttpGet(port, reqPath, timeoutMs = 1500, containerOptions = null)
  * Polls application URL until it responds with non-5xx HTTP (<500; <400 for root or /health) or until timeout.
  * Never fabricates EPERM or 5xx responses as healthy.
  */
-async function probeHealth(port, timeoutMs = 12000, healthPaths = ["/health", "/api/health", "/"], containerOptions = null) {
+async function probeHealth(port, timeoutMs = 12000, healthPaths = ["/health", "/api/health", "/"], containerOptions = null, controlOpts = null) {
   const startTime = Date.now();
   const pollIntervalMs = 350;
   let lastError = null;
   let lastStatusCode = null;
   const probedInsideContainer = Boolean(containerOptions && containerOptions.containerName);
+  let failedOnce = false;
+  const checkAbort = () =>
+    Boolean(controlOpts && typeof controlOpts.shouldAbort === "function" && controlOpts.shouldAbort(failedOnce));
 
   while (Date.now() - startTime < timeoutMs) {
+    if (checkAbort()) {
+      return {
+        healthy: false,
+        aborted: true,
+        probedInsideContainer,
+        durationMs: Date.now() - startTime,
+        statusCode: lastStatusCode,
+        checkedPath: healthPaths[0] || "/",
+        error: lastError || "Health check aborted because execution stopped or application exited.",
+      };
+    }
+
     for (const p of healthPaths) {
+      if (checkAbort()) break;
       const res = await singleHttpGet(port, p, 1200, containerOptions);
       if (res.ok) {
         lastStatusCode = res.statusCode;
@@ -189,7 +206,31 @@ async function probeHealth(port, timeoutMs = 12000, healthPaths = ["/health", "/
         };
       } else {
         lastError = res.error;
+        if (probedInsideContainer && /No such container|is not running|cannot exec in a stopped state/i.test(String(res.error || ""))) {
+          return {
+            healthy: false,
+            aborted: true,
+            probedInsideContainer,
+            durationMs: Date.now() - startTime,
+            statusCode: lastStatusCode,
+            checkedPath: p,
+            error: res.error,
+          };
+        }
       }
+    }
+
+    failedOnce = true;
+    if (checkAbort()) {
+      return {
+        healthy: false,
+        aborted: true,
+        probedInsideContainer,
+        durationMs: Date.now() - startTime,
+        statusCode: lastStatusCode,
+        checkedPath: healthPaths[0] || "/",
+        error: lastError || "Health check aborted because execution stopped or application exited.",
+      };
     }
 
     await new Promise((r) => setTimeout(r, pollIntervalMs));

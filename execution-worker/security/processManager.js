@@ -15,9 +15,11 @@ const {
   getDockerCliEnv,
 } = require("./isolationRuntime");
 
-// Active jobs and their associated process group PIDs / Docker container names
+// Active jobs and their associated process group PIDs / Docker container names / networks / cleanup promises
 const activeProcessesByJob = new Map();
 const activeContainersByJob = new Map();
+const activeNetworksByJob = new Map();
+const jobRemovalPromises = new Map();
 
 function mapWorkspacePath(value, workspaceDir) {
   if (!value || !workspaceDir || typeof value !== "string") return value;
@@ -74,9 +76,23 @@ function buildDockerCommandInvocation({ command, args = [], cwd = "", dockerConf
     envFilePath: dockerConfig.envFilePath || "",
     containerName,
     detached,
+    internalNetwork: dockerConfig.internalNetwork || "",
+    proxyUrl: dockerConfig.proxyUrl || "",
     cmd: [mappedCmd, ...mappedArgs],
   });
   return { command: getDockerCommand(), args: dockerArgs, containerName, isExec: false };
+}
+
+function trackJobRemoval(jobId, promise) {
+  if (!jobId || !promise) return promise;
+  if (!jobRemovalPromises.has(jobId)) jobRemovalPromises.set(jobId, new Set());
+  const set = jobRemovalPromises.get(jobId);
+  set.add(promise);
+  promise.finally(() => {
+    set.delete(promise);
+    if (set.size === 0) jobRemovalPromises.delete(jobId);
+  });
+  return promise;
 }
 
 function registerContainerName(jobId, containerName) {
@@ -85,7 +101,38 @@ function registerContainerName(jobId, containerName) {
   activeContainersByJob.get(jobId).add(containerName);
 }
 
+function registerNetworkName(jobId, networkName) {
+  if (!jobId || !networkName) return;
+  if (!activeNetworksByJob.has(jobId)) activeNetworksByJob.set(jobId, new Set());
+  activeNetworksByJob.get(jobId).add(networkName);
+}
+
 const inFlightContainerRemovals = new Map();
+const inFlightNetworkRemovals = new Map();
+
+function removeDockerNetwork(networkName, execFn = execFile) {
+  if (!networkName) return Promise.resolve();
+  if (inFlightNetworkRemovals.has(networkName)) {
+    return inFlightNetworkRemovals.get(networkName);
+  }
+  const dockerCmd = getDockerCommand();
+  const dockerCliEnv = getDockerCliEnv();
+  const isRealDocker = execFn === execFile;
+  const p = new Promise((resolve) => {
+    try {
+      execFn(dockerCmd, ["network", "rm", networkName], { timeout: 5000, env: dockerCliEnv }, () => {
+        resolve();
+      });
+      if (!isRealDocker) return;
+    } catch (_) {
+      resolve();
+    }
+  }).finally(() => {
+    inFlightNetworkRemovals.delete(networkName);
+  });
+  inFlightNetworkRemovals.set(networkName, p);
+  return p;
+}
 
 function removeDockerContainer(containerName, execFn = execFile) {
   if (!containerName) return Promise.resolve();
@@ -131,13 +178,16 @@ function removeDockerContainer(containerName, execFn = execFile) {
 function assertExecutionEnvironmentSafe(dockerConfig, command) {
   if (dockerConfig && dockerConfig.enabled) return;
   if (command === "git" || command === "docker") return;
-  if (process.env.NODE_ENV === "production") {
+  const nodeEnv = String(process.env.NODE_ENV || "").trim().toLowerCase();
+  if (nodeEnv === "production" || nodeEnv === "staging") {
     const isContainerSelf =
       String(process.env.EXECUTION_ISOLATION_MODE || "").trim().toLowerCase() === "container_self" &&
-      process.env.CONTAINER_ISOLATION_VERIFIED === "true";
+      process.env.CONTAINER_ISOLATION_VERIFIED === "true" &&
+      process.env.CONTAINER_SELF_ISOLATION_SCOPE === "disposable_per_job_microvm" &&
+      Number(process.env.MAX_CONCURRENT_JOBS || 1) === 1;
     if (!isContainerSelf) {
       throw new Error(
-        "ENVIRONMENT_UNAVAILABLE: Refusing to execute student command directly on host without verified Docker or container_self isolation."
+        "ENVIRONMENT_UNAVAILABLE: Refusing to execute student command directly on host without verified Docker or disposable single-job container_self microVM isolation."
       );
     }
   }
@@ -153,6 +203,7 @@ async function startContainerSession({
   workspaceDir,
   envFilePath = "",
   jobId = "job",
+  initTimeoutMs = 20000,
   _spawn = spawn,
   _execFile = execFile,
 } = {}) {
@@ -172,19 +223,33 @@ async function startContainerSession({
   const initRes = await new Promise((resolve) => {
     let stdout = "";
     let stderr = "";
+    let done = false;
     const child = _spawn(getDockerCommand(), args, {
       env: getDockerCliEnv(),
       stdio: ["ignore", "pipe", "pipe"],
-      detached: false,
+      detached: process.platform !== "win32",
     });
+    registerJobProcess(jobId, child);
+    const finish = (res) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      resolve(res);
+    };
+    const timer = setTimeout(() => {
+      if (child && child.pid) killProcessTree(child.pid);
+      finish({ exitCode: 1, stdout: "", stderr: `Timed out starting Docker container session after ${Math.round(initTimeoutMs / 1000)}s.` });
+    }, initTimeoutMs);
+    if (typeof timer.unref === "function") timer.unref();
+
     if (child.stdout) child.stdout.on("data", (c) => { stdout += c.toString(); });
     if (child.stderr) child.stderr.on("data", (c) => { stderr += c.toString(); });
-    child.on("close", (code) => resolve({ exitCode: code ?? 1, stdout: stdout.trim(), stderr: stderr.trim() }));
-    child.on("error", (err) => resolve({ exitCode: 1, stdout: "", stderr: err.message }));
+    child.on("close", (code) => finish({ exitCode: code ?? 1, stdout: stdout.trim(), stderr: stderr.trim() }));
+    child.on("error", (err) => finish({ exitCode: 1, stdout: "", stderr: err.message }));
   });
 
   if (initRes.exitCode !== 0) {
-    await removeDockerContainer(containerName, _execFile);
+    await trackJobRemoval(jobId, removeDockerContainer(containerName, _execFile));
     if (jobId && activeContainersByJob.has(jobId)) {
       activeContainersByJob.get(jobId).delete(containerName);
     }
@@ -209,13 +274,15 @@ function registerJobProcess(jobId, child) {
     activeProcessesByJob.set(jobId, new Set());
   }
   activeProcessesByJob.get(jobId).add(child.pid);
-  child.once("close", () => {
-    const set = activeProcessesByJob.get(jobId);
-    if (set) {
-      set.delete(child.pid);
-      if (set.size === 0) activeProcessesByJob.delete(jobId);
-    }
-  });
+  if (typeof child.once === "function") {
+    child.once("close", () => {
+      const set = activeProcessesByJob.get(jobId);
+      if (set) {
+        set.delete(child.pid);
+        if (set.size === 0) activeProcessesByJob.delete(jobId);
+      }
+    });
+  }
 }
 
 function attachStreamLogging(child, { jobId, stage = "STARTING_APPLICATION", onLog = null, maxBytes = 64 * 1024, secretValues = [] } = {}) {
@@ -320,7 +387,7 @@ function runCommand(command, args = [], options = {}) {
         });
       }
       if (containerName && !isExec && removeContainerOnTimeout) {
-        removeDockerContainer(containerName, effectiveExecFile);
+        trackJobRemoval(jobId, removeDockerContainer(containerName, effectiveExecFile));
       }
       killProcessTree(child.pid);
     }, timeoutMs);
@@ -357,6 +424,9 @@ function runCommand(command, args = [], options = {}) {
       clearTimeout(timer);
 
       if (containerName && !isExec && jobId && activeContainersByJob.has(jobId)) {
+        if (timedOut) {
+          trackJobRemoval(jobId, removeDockerContainer(containerName, effectiveExecFile));
+        }
         activeContainersByJob.get(jobId).delete(containerName);
         if (activeContainersByJob.get(jobId).size === 0) activeContainersByJob.delete(jobId);
       }
@@ -531,15 +601,16 @@ function spawnLongRunning(command, args = [], options = {}) {
 }
 
 /**
- * Cancels all active processes and removes all containers registered for a specific jobId.
- * @param {string} jobId
+ * Cancels all active processes, containers, and networks registered for a specific jobId.
+ * Returns `{ cancelled, promises }` so callers can await complete Docker teardown.
  */
-function cancelJobProcesses(jobId, _execFile = execFile) {
+function triggerJobCancellation(jobId, _execFile = execFile) {
+  const removalPromises = [];
   const containers = activeContainersByJob.get(jobId);
   let cancelled = false;
   if (containers && containers.size > 0) {
     for (const cname of containers) {
-      removeDockerContainer(cname, _execFile);
+      removalPromises.push(trackJobRemoval(jobId, removeDockerContainer(cname, _execFile)));
     }
     activeContainersByJob.delete(jobId);
     cancelled = true;
@@ -553,7 +624,44 @@ function cancelJobProcesses(jobId, _execFile = execFile) {
     activeProcessesByJob.delete(jobId);
     cancelled = true;
   }
+
+  const networks = activeNetworksByJob.get(jobId);
+  if (networks && networks.size > 0) {
+    const netNames = Array.from(networks);
+    activeNetworksByJob.delete(jobId);
+    cancelled = true;
+    // Wait for container removals before removing the Docker networks they were attached to
+    const netPromise = Promise.allSettled(removalPromises).then(() =>
+      Promise.allSettled(netNames.map((netName) => removeDockerNetwork(netName, _execFile)))
+    );
+    removalPromises.push(trackJobRemoval(jobId, netPromise));
+  }
+
+  const inFlight = jobRemovalPromises.get(jobId);
+  if (inFlight && inFlight.size > 0) {
+    for (const p of inFlight) removalPromises.push(p);
+  }
+
+  return { cancelled, promises: removalPromises };
+}
+
+function cancelJobProcesses(jobId, _execFile = execFile) {
+  return triggerJobCancellation(jobId, _execFile).cancelled;
+}
+
+async function cancelJobProcessesAsync(jobId, _execFile = execFile) {
+  const { cancelled, promises } = triggerJobCancellation(jobId, _execFile);
+  if (promises.length > 0) {
+    await Promise.allSettled(promises);
+  }
   return cancelled;
+}
+
+async function awaitJobCleanups(jobId) {
+  const inFlight = jobRemovalPromises.get(jobId);
+  if (inFlight && inFlight.size > 0) {
+    await Promise.allSettled(Array.from(inFlight));
+  }
 }
 
 module.exports = {
@@ -562,11 +670,17 @@ module.exports = {
   startContainerSession,
   stopContainerSession,
   removeDockerContainer,
+  removeDockerNetwork,
   registerJobProcess,
+  registerContainerName,
+  registerNetworkName,
   attachStreamLogging,
   killProcessTree,
   cancelJobProcesses,
+  cancelJobProcessesAsync,
+  awaitJobCleanups,
   activeProcessesByJob,
   activeContainersByJob,
+  activeNetworksByJob,
   buildDockerCommandInvocation,
 };

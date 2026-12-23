@@ -34,49 +34,101 @@ function isTrustedGitHostname(hostname) {
   );
 }
 
+function isPrivateIpv4Tuple(parts) {
+  if (!Array.isArray(parts) || parts.length !== 4) return true;
+  const [a, b, c] = parts;
+  if (a === 0) return true; // Current network 0.0.0.0/8
+  if (a === 10) return true; // Private Class A 10.0.0.0/8
+  if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT 100.64.0.0/10
+  if (a === 127) return true; // Loopback 127.0.0.0/8
+  if (a === 169 && b === 254) return true; // Link-local / Cloud metadata 169.254.0.0/16
+  if (a === 172 && b >= 16 && b <= 31) return true; // Private Class B 172.16.0.0/12
+  if (a === 192 && b === 168) return true; // Private Class C 192.168.0.0/16
+  if (a === 192 && b === 0 && c === 0) return true; // IETF protocol 192.0.0.0/24
+  if (a === 192 && b === 0 && c === 2) return true; // TEST-NET-1 192.0.2.0/24
+  if (a === 198 && (b === 18 || b === 19)) return true; // Benchmark 198.18.0.0/15
+  if (a === 198 && b === 51 && c === 100) return true; // TEST-NET-2 198.51.100.0/24
+  if (a === 203 && b === 0 && c === 113) return true; // TEST-NET-3 203.0.113.0/24
+  if (a >= 224) return true; // Multicast & reserved 224.0.0.0+
+  return false;
+}
+
+function parseIpv6Hextets(addr) {
+  let s = String(addr || "").trim().replace(/^\[|\]$/g, "");
+  if (!s || s.includes("%")) return null;
+  if (!net.isIPv6(s)) return null;
+
+  if (s.includes(".")) {
+    const lastColon = s.lastIndexOf(":");
+    if (lastColon < 0) return null;
+    const v4Tail = s.slice(lastColon + 1);
+    if (!net.isIPv4(v4Tail)) return null;
+    const p = v4Tail.split(".").map(Number);
+    const hHi = ((p[0] << 8) | p[1]).toString(16);
+    const hLo = ((p[2] << 8) | p[3]).toString(16);
+    s = `${s.slice(0, lastColon + 1)}${hHi}:${hLo}`;
+  }
+
+  const halves = s.split("::");
+  if (halves.length > 2) return null;
+  let groups = [];
+  if (halves.length === 2) {
+    const left = halves[0] ? halves[0].split(":") : [];
+    const right = halves[1] ? halves[1].split(":") : [];
+    const missing = 8 - left.length - right.length;
+    if (missing < 1) return null;
+    groups = [...left, ...Array(missing).fill("0"), ...right];
+  } else {
+    groups = s.split(":");
+    if (groups.length !== 8) return null;
+  }
+
+  const out = [];
+  for (const g of groups) {
+    if (!/^[0-9a-f]{1,4}$/i.test(g)) return null;
+    out.push(parseInt(g, 16));
+  }
+  return out;
+}
+
 function isPrivateIp(ip) {
   if (!ip) return false;
-  let candidate = String(ip).trim();
+  const candidate = String(ip).trim().replace(/^\[|\]$/g, "");
+  if (candidate.includes("%")) return true;
+  const ver = net.isIP(candidate);
+  if (!ver) return false;
 
-  // Handle IPv4-mapped IPv6 addresses (e.g., ::ffff:127.0.0.1 or ::ffff:7f00:1)
-  if (candidate.toLowerCase().startsWith("::ffff:")) {
-    const v4Part = candidate.slice(7);
-    if (net.isIPv4(v4Part)) {
-      candidate = v4Part;
-    } else if (/^[0-9a-f]{1,4}:[0-9a-f]{1,4}$/i.test(v4Part)) {
-      const [hi, lo] = v4Part.split(":").map((h) => parseInt(h, 16));
-      candidate = `${(hi >> 8) & 255}.${hi & 255}.${(lo >> 8) & 255}.${lo & 255}`;
-    }
+  if (ver === 4) {
+    return isPrivateIpv4Tuple(candidate.split(".").map(Number));
   }
 
-  if (!net.isIP(candidate)) return false;
+  const h = parseIpv6Hextets(candidate);
+  if (!h) return true;
 
-  // IPv4 Private, Loopback, Link-Local & CGNAT Ranges
-  if (net.isIPv4(candidate)) {
-    const parts = candidate.split(".").map(Number);
-    if (parts[0] === 127) return true; // Loopback 127.0.0.0/8
-    if (parts[0] === 10) return true; // Private Class A 10.0.0.0/8
-    if (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) return true; // Private Class B 172.16.0.0/12
-    if (parts[0] === 192 && parts[1] === 168) return true; // Private Class C 192.168.0.0/16
-    if (parts[0] === 169 && parts[1] === 254) return true; // Link-local / Cloud metadata 169.254.0.0/16
-    if (parts[0] === 100 && parts[1] >= 64 && parts[1] <= 127) return true; // CGNAT 100.64.0.0/10
-    if (parts[0] === 0) return true; // Current network 0.0.0.0/8
-    if (parts[0] >= 224) return true; // Multicast / reserved
-    return false;
-  }
-
-  // IPv6 Private, Link-Local & Loopback
-  const lower = candidate.toLowerCase();
-  if (
-    lower === "::1" ||
-    lower === "::" ||
-    lower.startsWith("fe80:") ||
-    lower.startsWith("fc") ||
-    lower.startsWith("fd") ||
-    lower.startsWith("ff")
-  ) {
+  // ::/96 — Unspecified (::), Loopback (::1), and deprecated IPv4-compatible IPv6 (::w.x.y.z)
+  if (h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0 && h[5] === 0) return true;
+  // ::ffff:0:0/96 — IPv4-mapped IPv6 in compressed or expanded notation
+  if (h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0 && h[5] === 0xffff) return true;
+  // ::ffff:0:0:0/96 — IPv4-translated (SIIT)
+  if (h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0xffff && h[5] === 0) return true;
+  // 64:ff9b::/96 & 64:ff9b:1::/48 — NAT64 (well-known & local-use, including embedded private IPv4)
+  if (h[0] === 0x0064 && h[1] === 0xff9b && ((h[2] === 0 && h[3] === 0 && h[4] === 0 && h[5] === 0) || h[2] === 0x0001)) {
     return true;
   }
+  // 100::/64 — Discard-Only
+  if (h[0] === 0x0100 && h[1] === 0 && h[2] === 0 && h[3] === 0) return true;
+  // 2001:db8::/32 (Documentation) and 2001::/32 (Teredo)
+  if (h[0] === 0x2001 && (h[1] === 0x0db8 || h[1] === 0x0000)) return true;
+  // 2002::/16 — 6to4 encoding private/reserved IPv4
+  if (h[0] === 0x2002 && isPrivateIpv4Tuple([h[1] >> 8, h[1] & 255, h[2] >> 8, h[2] & 255])) return true;
+  // fc00::/7 — Unique Local Addresses (fc00::/8 & fd00::/8)
+  if ((h[0] & 0xfe00) === 0xfc00) return true;
+  // fe80::/10 — Entire link-local range (fe80..febf)
+  if ((h[0] & 0xffc0) === 0xfe80) return true;
+  // fec0::/10 — Deprecated site-local range (fec0..feff)
+  if ((h[0] & 0xffc0) === 0xfec0) return true;
+  // ff00::/8 — Multicast
+  if ((h[0] & 0xff00) === 0xff00) return true;
   return false;
 }
 
@@ -364,6 +416,7 @@ module.exports = {
   validateCallbackUrl,
   createPinnedLookup,
   createDnsPinnedProxy,
+  parseIpv6Hextets,
   isPrivateIp,
   isTrustedGitHostname,
   BLOCKED_HOSTNAMES,

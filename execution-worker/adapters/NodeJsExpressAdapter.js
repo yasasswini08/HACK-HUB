@@ -27,9 +27,44 @@ class NodeJsExpressAdapter extends BaseAdapter {
         return true;
       }
 
-      // Check if entry point is server.js or app.js and not Vite
+      if (allDeps.vite || allDeps.next) {
+        return false;
+      }
+
+      if (pkg.scripts && typeof pkg.scripts.start === "string" && pkg.scripts.start.trim()) {
+        return true;
+      }
+
+      // Check standard server entrypoints and declared pkg.main (without breaking empty package.json UNSUPPORTED detection
+      // or misclassifying static HTML projects that contain index.html + client-side index.js).
       const files = await fs.readdir(projectDir);
-      return (files.includes("server.js") || files.includes("app.js")) && !allDeps.vite && !allDeps.next;
+      if (files.includes("server.js") || files.includes("app.js")) {
+        return true;
+      }
+      const hasRootIndexHtml = files.includes("index.html");
+      const candidatePaths = hasRootIndexHtml
+        ? ["src/server.js", "src/app.js", "dist/server.js"]
+        : ["index.js", "src/server.js", "src/app.js", "src/index.js", "dist/server.js", "dist/index.js"];
+      if (pkg.main && typeof pkg.main === "string") {
+        const normMain = pkg.main.replace(/^\.\//, "");
+        if (!hasRootIndexHtml || (normMain !== "index.js" && normMain !== "index.html")) {
+          candidatePaths.push(pkg.main);
+        }
+      }
+      for (const rel of candidatePaths) {
+        if (!rel || typeof rel !== "string") continue;
+        const resolved = path.resolve(projectDir, rel);
+        if (!resolved.startsWith(path.resolve(projectDir) + path.sep)) continue;
+        const exists = await fs.access(resolved).then(() => true).catch(() => false);
+        if (exists) return true;
+      }
+      if (hasRootIndexHtml && files.includes("index.js")) {
+        const indexJsContent = await fs.readFile(path.join(projectDir, "index.js"), "utf-8").catch(() => "");
+        if (/\b(?:http|https|net)\.createServer\s*\(|app\.listen\s*\(|server\.listen\s*\(/i.test(indexJsContent)) {
+          return true;
+        }
+      }
+      return false;
     } catch (e) {
       return false;
     }

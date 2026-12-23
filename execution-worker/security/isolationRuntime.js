@@ -85,6 +85,13 @@ function getDockerCliEnv(baseEnv = process.env) {
   return cliEnv;
 }
 
+const PROBE_CACHE_TTL_MS = 10000;
+let cachedProbeSnapshot = null;
+
+function clearCapabilityCache() {
+  cachedProbeSnapshot = null;
+}
+
 function probeBinary(bin, args = ["--version"], env = null) {
   try {
     const opts = {
@@ -100,15 +107,25 @@ function probeBinary(bin, args = ["--version"], env = null) {
   }
 }
 
-/**
- * Inspects host/runtime isolation capabilities honestly.
- * Never claims an unisolated Node process is a secure sandbox.
- */
-function getIsolationCapabilities() {
-  const configuredMode = String(process.env.EXECUTION_ISOLATION_MODE || "").trim().toLowerCase();
-  const sandboxImage = String(process.env.SANDBOX_CONTAINER_IMAGE || "hackhub-sandbox:latest").trim();
-  const dockerCmd = getDockerCommand();
-  const dockerCliEnv = getDockerCliEnv();
+function getRuntimeProbes(dockerCmd, sandboxImage, dockerCliEnv, forceRefresh = false) {
+  const cacheKey = [
+    dockerCmd,
+    sandboxImage,
+    dockerCliEnv.PATH || "",
+    dockerCliEnv.DOCKER_HOST || "",
+    dockerCliEnv.DOCKER_CONTEXT || "",
+    dockerCliEnv.DOCKER_CONFIG || "",
+  ].join("|");
+  const now = Date.now();
+  if (
+    !forceRefresh &&
+    cachedProbeSnapshot &&
+    cachedProbeSnapshot.key === cacheKey &&
+    now - cachedProbeSnapshot.ts < PROBE_CACHE_TTL_MS
+  ) {
+    return cachedProbeSnapshot.data;
+  }
+
   const dockerCheck = probeBinary(dockerCmd, ["info", "--format", "{{.ServerVersion}}"], dockerCliEnv);
   const sandboxImageCheck = dockerCheck.available
     ? probeBinary(dockerCmd, ["image", "inspect", "--format", "{{.Id}}", sandboxImage], dockerCliEnv)
@@ -119,9 +136,53 @@ function getIsolationCapabilities() {
   const gradleCheck = probeBinary("gradle", ["-v"]);
   const gitCheck = probeBinary("git", ["--version"]);
 
-  // Explicit container_self mode is ONLY valid when operator attests worker itself
-  // runs inside a disposable/isolated microVM or container boundary.
-  const isContainerSelf = configuredMode === "container_self" && process.env.CONTAINER_ISOLATION_VERIFIED === "true";
+  const data = {
+    dockerCheck,
+    sandboxImageCheck,
+    pythonCheck,
+    javaCheck,
+    mvnCheck,
+    gradleCheck,
+    gitCheck,
+  };
+  cachedProbeSnapshot = { key: cacheKey, ts: now, data };
+  return data;
+}
+
+/**
+ * Inspects host/runtime isolation capabilities honestly.
+ * Never claims an unisolated Node process or shared-UID multi-tenant container_self is a secure sandbox.
+ */
+function getIsolationCapabilities({ forceRefresh = false } = {}) {
+  const configuredMode = String(process.env.EXECUTION_ISOLATION_MODE || "").trim().toLowerCase();
+  const sandboxImage = String(process.env.SANDBOX_CONTAINER_IMAGE || "hackhub-sandbox:latest").trim();
+  const nodeEnv = String(process.env.NODE_ENV || "").trim().toLowerCase();
+  const isHardenedEnv = nodeEnv === "production" || nodeEnv === "staging";
+  const configuredMaxConcurrent =
+    process.env.MAX_CONCURRENT_JOBS !== undefined && String(process.env.MAX_CONCURRENT_JOBS).trim() !== ""
+      ? Number(process.env.MAX_CONCURRENT_JOBS)
+      : null;
+
+  const dockerCmd = getDockerCommand();
+  const dockerCliEnv = getDockerCliEnv();
+  const {
+    dockerCheck,
+    sandboxImageCheck,
+    pythonCheck,
+    javaCheck,
+    mvnCheck,
+    gradleCheck,
+    gitCheck,
+  } = getRuntimeProbes(dockerCmd, sandboxImage, dockerCliEnv, forceRefresh);
+
+  // Explicit container_self mode is ONLY valid when operator attests genuine disposable per-job microVM
+  // isolation (shared-UID multi-tenant container_self exposes worker /proc/<pid>/environ and temp state).
+  const isContainerSelfRequested = configuredMode === "container_self" && process.env.CONTAINER_ISOLATION_VERIFIED === "true";
+  const isSingleJobMicroVm = process.env.CONTAINER_SELF_ISOLATION_SCOPE === "disposable_per_job_microvm";
+  const isMultiConcurrent = configuredMaxConcurrent !== null && configuredMaxConcurrent > 1;
+  const isContainerSelfUnsafeShared = isContainerSelfRequested && (isMultiConcurrent || (isHardenedEnv && !isSingleJobMicroVm));
+  const isContainerSelf = isContainerSelfRequested && !isContainerSelfUnsafeShared;
+
   const isDockerMode = configuredMode === "docker" || (!configuredMode && dockerCheck.available);
   const isDockerExecutorVerified =
     process.env.DOCKER_EXECUTION_VERIFIED === "true" && sandboxImageCheck.available;
@@ -139,13 +200,18 @@ function getIsolationCapabilities() {
     reason = sandboxImageCheck.available
       ? "Docker daemon and sandbox image detected, but DOCKER_EXECUTION_VERIFIED=true is not enabled. Failing closed."
       : `Docker daemon detected, but verified sandbox image '${sandboxImage}' is missing. Failing closed to prevent host execution.`;
+  } else if (isContainerSelfUnsafeShared) {
+    mode = "container_self_shared_uid_rejected";
+    isolated = false;
+    reason =
+      "Shared-UID container_self mode cannot protect worker secrets (/proc/<pid>/environ) or concurrent jobs from same-UID student processes. Deploy with per-job Docker isolation (EXECUTION_ISOLATION_MODE=docker) or a single-job disposable microVM (CONTAINER_SELF_ISOLATION_SCOPE=disposable_per_job_microvm with MAX_CONCURRENT_JOBS=1).";
   } else if (isContainerSelf) {
     mode = "container_self";
     isolated = true;
-  } else if (process.env.ALLOW_UNISOLATED_LOCAL_EXECUTION === "true" && process.env.NODE_ENV !== "production") {
+  } else if (process.env.ALLOW_UNISOLATED_LOCAL_EXECUTION === "true" && !isHardenedEnv) {
     mode = "local_dev_unisolated";
     isolated = false;
-    reason = "Running in explicit local development mode without container/VM isolation (forbidden in production).";
+    reason = "Running in explicit local development mode without container/VM isolation (forbidden in production/staging).";
   } else {
     mode = "unavailable";
     isolated = false;
@@ -245,9 +311,9 @@ function buildHardenedDockerArgs({
 
 /**
  * Generates hardened `docker run` arguments strictly for package-manager dependency
- * download (`--ignore-scripts` / `--only-binary=:all:`), used ONLY when
- * EXECUTION_ALLOW_INSTALL_NETWORK=true before the `--network=none` runtime container starts.
- * All rootfs, capability, user, CPU/memory/PIDs, and noexec limits remain enforced.
+ * download (`--ignore-scripts` / `--only-binary=:all:`), attached ONLY to an isolated
+ * Docker `--internal` network (`internalNetwork`) routing exclusively through the SSRF-filtered
+ * sidecar proxy (`proxyUrl`). Never uses unrestricted `--network=bridge` or `--network=host`.
  */
 function buildInstallContainerArgs({
   image,
@@ -256,9 +322,16 @@ function buildInstallContainerArgs({
   cmd = [],
   containerName = "",
   detached = false,
+  internalNetwork = "",
+  proxyUrl = "",
 }) {
   if (!image || !workspaceDir) {
     throw new Error("Container image and workspaceDir are required.");
+  }
+  const cleanNet = String(internalNetwork || "").trim();
+  const cleanProxy = String(proxyUrl || "").trim();
+  if (!cleanNet || cleanNet === "bridge" || cleanNet === "host" || cleanNet.startsWith("container:") || !/^https?:\/\/[^/\s]+:\d+$/i.test(cleanProxy)) {
+    throw new Error("Isolated --internal Docker network and SSRF proxyUrl are required for install containers (failing closed; bridge/host networks forbidden).");
   }
   const args = ["run"];
   if (detached) args.push("-d");
@@ -266,7 +339,7 @@ function buildInstallContainerArgs({
     "--rm",
     "--init",
     "--read-only",
-    "--network=bridge",
+    `--network=${cleanNet}`,
     "--cap-drop=ALL",
     "--security-opt=no-new-privileges",
     "--user=10001:10001",
@@ -281,9 +354,25 @@ function buildInstallContainerArgs({
     "-e", "HOME=/home/hackhub",
     "-e", "TMPDIR=/tmp",
     "-e", "CI=true",
+    "-e", `HTTP_PROXY=${cleanProxy}`,
+    "-e", `HTTPS_PROXY=${cleanProxy}`,
+    "-e", `http_proxy=${cleanProxy}`,
+    "-e", `https_proxy=${cleanProxy}`,
+    "-e", `NPM_CONFIG_PROXY=${cleanProxy}`,
+    "-e", `NPM_CONFIG_HTTPS_PROXY=${cleanProxy}`,
+    "-e", "NPM_CONFIG_REGISTRY=https://registry.npmjs.org",
+    "-e", "NPM_CONFIG_USERCONFIG=/dev/null",
     "-e", "NPM_CONFIG_IGNORE_SCRIPTS=true",
     "-e", "NPM_CONFIG_AUDIT=false",
     "-e", "NPM_CONFIG_FUND=false",
+    "-e", "PNPM_CONFIG_IGNORE_SCRIPTS=true",
+    "-e", "YARN_ENABLE_SCRIPTS=false",
+    "-e", "YARN_NPM_REGISTRY_SERVER=https://registry.npmjs.org",
+    "-e", `YARN_HTTP_PROXY=${cleanProxy}`,
+    "-e", `YARN_HTTPS_PROXY=${cleanProxy}`,
+    "-e", `PIP_PROXY=${cleanProxy}`,
+    "-e", "PIP_CONFIG_FILE=/dev/null",
+    "-e", "PIP_INDEX_URL=https://pypi.org/simple",
     "-e", "PIP_NO_INPUT=1"
   );
   if (containerName) args.push("--name", containerName);
@@ -320,6 +409,7 @@ function buildDockerExecArgs({
 
 module.exports = {
   getIsolationCapabilities,
+  clearCapabilityCache,
   buildHardenedDockerArgs,
   buildInstallContainerArgs,
   buildDockerExecArgs,

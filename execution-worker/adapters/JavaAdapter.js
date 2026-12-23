@@ -5,10 +5,36 @@ const fs = require("fs").promises;
 const path = require("path");
 const BaseAdapter = require("./BaseAdapter");
 const { runCommand, spawnLongRunning } = require("../security/processManager");
+const { validateJavaManifests } = require("../security/packageManifestValidator");
+
+function stripAnsi(text) {
+  return String(text || "").replace(/\u001b\[[0-9;]*m/g, "");
+}
+
+function cleanCommandError(res, fallback) {
+  const errText = stripAnsi(res?.stderr).trim();
+  if (errText) return errText;
+  const outText = stripAnsi(res?.stdout).trim();
+  return outText || fallback;
+}
+
+function isOfflineJavaError(res) {
+  const combined = stripAnsi(`${res?.stderr || ""}\n${res?.stdout || ""}`);
+  return /Could not transfer|Unknown host|Temporary failure in name resolution|No plugin found for prefix|Could not resolve|Cannot access .* in offline mode|ENETUNREACH|EAI_AGAIN|ENOTFOUND|Network is unreachable/i.test(
+    combined
+  );
+}
 
 class JavaAdapter extends BaseAdapter {
   constructor() {
     super("JavaAdapter", "Java", "Maven/Gradle");
+  }
+
+  _mavenRepoArg(projectDir, sandboxEnv) {
+    const repoDir = sandboxEnv?.__DOCKER_CONFIG__?.enabled
+      ? "/workspace/.m2/repository"
+      : path.join(projectDir, ".m2", "repository");
+    return `-Dmaven.repo.local=${repoDir}`;
   }
 
   async detect(projectDir) {
@@ -24,11 +50,17 @@ class JavaAdapter extends BaseAdapter {
     }
   }
 
-  async _resolveBuildTool(projectDir, sandboxEnv) {
+  async _resolveBuildTool(projectDir, sandboxEnv, options = {}) {
     const files = await fs.readdir(projectDir);
     if (files.includes("pom.xml")) {
       const hasWrapper = files.includes("mvnw");
-      const probe = await runCommand("mvn", ["-version"], { cwd: projectDir, timeoutMs: 5000, env: sandboxEnv });
+      const probe = await runCommand("mvn", ["-version"], {
+        cwd: projectDir,
+        timeoutMs: 5000,
+        env: sandboxEnv,
+        _spawn: options._spawn,
+        _execFile: options._execFile,
+      });
       return {
         tool: "maven",
         cmd: probe.exitCode === 0 ? "mvn" : (hasWrapper ? "./mvnw" : "mvn"),
@@ -38,7 +70,13 @@ class JavaAdapter extends BaseAdapter {
     }
     await fs.mkdir(path.join(projectDir, ".gradle-cache", "tmp"), { recursive: true }).catch(() => {});
     const hasWrapper = files.includes("gradlew");
-    const probe = await runCommand("gradle", ["-version"], { cwd: projectDir, timeoutMs: 5000, env: sandboxEnv });
+    const probe = await runCommand("gradle", ["-version"], {
+      cwd: projectDir,
+      timeoutMs: 5000,
+      env: sandboxEnv,
+      _spawn: options._spawn,
+      _execFile: options._execFile,
+    });
     return {
       tool: "gradle",
       cmd: probe.exitCode === 0 ? "gradle" : (hasWrapper ? "./gradlew" : "gradle"),
@@ -49,7 +87,27 @@ class JavaAdapter extends BaseAdapter {
 
   async install(projectDir, options = {}) {
     const { onLog, jobId, sandboxEnv = {} } = options;
-    const info = await this._resolveBuildTool(projectDir, sandboxEnv);
+    const manifestCheck = await validateJavaManifests(projectDir);
+    if (!manifestCheck.valid) {
+      return {
+        exitCode: 1,
+        durationMs: 0,
+        output: "",
+        environmentLimitation: manifestCheck.error,
+        errors: [manifestCheck.error],
+      };
+    }
+    if (sandboxEnv?.__DOCKER_CONFIG__?.installNetwork) {
+      const msg = "Isolated HTTP install proxy is not enabled for Maven/Gradle arbitrary plugin resolution (failing closed). Vendor dependencies or use an offline repository cache.";
+      return {
+        exitCode: 1,
+        durationMs: 0,
+        output: "",
+        environmentLimitation: msg,
+        errors: [msg],
+      };
+    }
+    const info = await this._resolveBuildTool(projectDir, sandboxEnv, options);
     if (!info.available) {
       if (onLog) {
         onLog({
@@ -68,7 +126,8 @@ class JavaAdapter extends BaseAdapter {
     }
 
     const cmd = info.tool === "maven" ? "mvn" : "gradle";
-    const args = info.tool === "maven" ? ["-B", "dependency:resolve"] : ["--no-daemon", "dependencies"];
+    const mavenRepoArg = this._mavenRepoArg(projectDir, sandboxEnv);
+    const args = info.tool === "maven" ? ["-B", mavenRepoArg, "dependency:resolve"] : ["--no-daemon", "dependencies"];
     const res = await runCommand(cmd, args, {
       cwd: projectDir,
       timeoutMs: 120000,
@@ -76,19 +135,43 @@ class JavaAdapter extends BaseAdapter {
       onLog,
       stage: "INSTALLING_DEPENDENCIES",
       env: sandboxEnv,
+      _spawn: options._spawn,
+      _execFile: options._execFile,
     });
+    const offlineErr =
+      res.exitCode !== 0 &&
+      isOfflineJavaError(res) &&
+      Boolean(sandboxEnv?.__DOCKER_CONFIG__?.enabled && !sandboxEnv?.__DOCKER_CONFIG__?.installNetwork);
+    const cleanOut = stripAnsi(res.stdout || res.stderr);
     return {
       exitCode: res.exitCode,
       durationMs: res.durationMs,
       packageManager: info.tool,
-      output: res.stdout || res.stderr,
-      errors: res.exitCode !== 0 ? [res.stderr || `${cmd} dependency resolution failed`] : [],
+      output: cleanOut,
+      ...(offlineErr
+        ? {
+            environmentLimitation: `Java ${info.tool} dependency/plugin resolution was blocked under strict --network=none sandbox isolation. Vendor dependencies cleanly or enable EXECUTION_ALLOW_INSTALL_NETWORK=true for isolated install.`,
+          }
+        : {}),
+      errors: res.exitCode !== 0 ? [cleanCommandError(res, `${cmd} dependency resolution failed`)] : [],
     };
   }
 
   async build(projectDir, options = {}) {
     const { onLog, jobId, sandboxEnv = {} } = options;
-    const info = await this._resolveBuildTool(projectDir, sandboxEnv);
+    const manifestCheck = await validateJavaManifests(projectDir);
+    if (!manifestCheck.valid) {
+      return {
+        status: "failed",
+        command: "manifest validation",
+        durationMs: 0,
+        exitCode: 1,
+        outputSummary: manifestCheck.error,
+        errors: [manifestCheck.error],
+        warnings: [],
+      };
+    }
+    const info = await this._resolveBuildTool(projectDir, sandboxEnv, options);
     if (!info.available) {
       return {
         status: "skipped",
@@ -101,7 +184,8 @@ class JavaAdapter extends BaseAdapter {
       };
     }
     const cmd = info.tool === "maven" ? "mvn" : "gradle";
-    const args = info.tool === "maven" ? ["-B", "-DskipTests", "package"] : ["--no-daemon", "assemble"];
+    const mavenRepoArg = this._mavenRepoArg(projectDir, sandboxEnv);
+    const args = info.tool === "maven" ? ["-B", mavenRepoArg, "-DskipTests", "package"] : ["--no-daemon", "assemble"];
     const res = await runCommand(cmd, args, {
       cwd: projectDir,
       timeoutMs: 120000,
@@ -109,6 +193,8 @@ class JavaAdapter extends BaseAdapter {
       onLog,
       stage: "BUILDING",
       env: sandboxEnv,
+      _spawn: options._spawn,
+      _execFile: options._execFile,
     });
     return {
       status: res.exitCode === 0 ? "passed" : "failed",
@@ -116,14 +202,14 @@ class JavaAdapter extends BaseAdapter {
       durationMs: res.durationMs,
       exitCode: res.exitCode,
       outputSummary: res.exitCode === 0 ? "Java build succeeded." : "Java build failed.",
-      errors: res.exitCode === 0 ? [] : [res.stderr || res.stdout || "Java compilation failed"],
+      errors: res.exitCode === 0 ? [] : [cleanCommandError(res, "Java compilation failed")],
       warnings: [],
     };
   }
 
   async test(projectDir, options = {}) {
     const { onLog, jobId, sandboxEnv = {} } = options;
-    const info = await this._resolveBuildTool(projectDir, sandboxEnv);
+    const info = await this._resolveBuildTool(projectDir, sandboxEnv, options);
     if (!info.available) {
       return {
         status: "unsupported",
@@ -140,7 +226,8 @@ class JavaAdapter extends BaseAdapter {
     }
 
     const cmd = info.tool === "maven" ? "mvn" : "gradle";
-    const args = info.tool === "maven" ? ["-B", "test"] : ["--no-daemon", "test"];
+    const mavenRepoArg = this._mavenRepoArg(projectDir, sandboxEnv);
+    const args = info.tool === "maven" ? ["-B", mavenRepoArg, "test"] : ["--no-daemon", "test"];
     const res = await runCommand(cmd, args, {
       cwd: projectDir,
       timeoutMs: 90000,
@@ -148,6 +235,8 @@ class JavaAdapter extends BaseAdapter {
       onLog,
       stage: "RUNNING_TESTS",
       env: sandboxEnv,
+      _spawn: options._spawn,
+      _execFile: options._execFile,
     });
 
     const out = `${res.stdout}\n${res.stderr}`;
@@ -195,7 +284,7 @@ class JavaAdapter extends BaseAdapter {
       skippedTests: skipped,
       durationMs: res.durationMs,
       exitCode: res.exitCode,
-      failures: failed > 0 ? [{ name: "JUnit Suite", message: out.slice(-800), location: "src/test" }] : [],
+      failures: failed > 0 ? [{ name: "JUnit Suite", message: stripAnsi(out).slice(-800), location: "src/test" }] : [],
     };
   }
 

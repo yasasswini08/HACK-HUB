@@ -126,6 +126,18 @@ function resolveIsolationProvider(explicitCapabilities = null) {
     return new UnavailableProvider(cap || { mode: "unavailable", reason: "Isolation capabilities missing." });
   }
   if (cap.mode === "container_self") {
+    const nodeEnv = String(process.env.NODE_ENV || "").trim().toLowerCase();
+    const isHardenedEnv = nodeEnv === "production" || nodeEnv === "staging";
+    const configuredMax = process.env.MAX_CONCURRENT_JOBS !== undefined ? Number(process.env.MAX_CONCURRENT_JOBS) : null;
+    if ((configuredMax !== null && configuredMax > 1) || (isHardenedEnv && process.env.CONTAINER_SELF_ISOLATION_SCOPE !== "disposable_per_job_microvm")) {
+      return new UnavailableProvider({
+        ...cap,
+        mode: "container_self_shared_uid_rejected",
+        isolated: false,
+        canExecuteUntrustedCode: false,
+        reason: "Shared-UID container_self mode rejected (fail-closed).",
+      });
+    }
     return new ContainerSelfProvider(cap);
   }
   if (cap.mode === "docker_container") {

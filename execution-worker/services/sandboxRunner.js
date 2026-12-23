@@ -5,18 +5,21 @@ const fs = require("fs").promises;
 const path = require("path");
 const os = require("os");
 const crypto = require("crypto");
-const { acquireSource } = require("./sourceAcquisition");
+const { acquireSource, computeDirectorySize } = require("./sourceAcquisition");
 const { inspectRepositoryWorkspace } = require("./repoIntelligence");
 const { detectAdapter } = require("../adapters");
+const { detectNodePackageManager } = require("../adapters/nodePackageHelper");
 const { getAvailablePort, releasePort } = require("./portManager");
 const { probeHealth, probeApiEndpoints, runSafeSmokeTests } = require("./healthChecker");
 const { captureBrowserEvidence } = require("./browserVerifier");
 const {
   killProcessTree,
   cancelJobProcesses,
+  cancelJobProcessesAsync,
   startContainerSession,
   stopContainerSession,
 } = require("../security/processManager");
+const { startInstallProxySession } = require("../security/installProxy");
 const { redactSecretValues } = require("../security/envSanitizer");
 const { resolveIsolationProvider } = require("../security/isolationProvider");
 const { registerPreviewSession, stopPreviewSession } = require("./previewSessionManager");
@@ -50,9 +53,10 @@ async function executeSandboxJob(jobData, onProgress = null) {
   const isAborted = () => Boolean(_abortState && _abortState.aborted);
 
   const startTime = Date.now();
+  const MAX_REPORT_LOGS = Math.max(50, Number(process.env.MAX_REPORT_LOGS) || 500);
   const logs = [];
   const limitations = [];
-  const secretList = ephemeralAuthToken ? [ephemeralAuthToken] : [];
+  const secretList = [ephemeralAuthToken, process.env.EXECUTION_WORKER_SECRET].filter(Boolean);
 
   const addLog = (entry) => {
     const logItem = {
@@ -61,9 +65,22 @@ async function executeSandboxJob(jobData, onProgress = null) {
       level: entry.level || "info",
       message: redactSecretValues(entry.message || "", secretList),
     };
-    logs.push(logItem);
-    if (onProgress) {
-      onProgress({ type: "log", log: logItem });
+    if (logs.length < MAX_REPORT_LOGS) {
+      logs.push(logItem);
+      if (onProgress) {
+        onProgress({ type: "log", log: logItem });
+      }
+    } else if (logs.length === MAX_REPORT_LOGS && logs[MAX_REPORT_LOGS - 1]?.stage !== "TRUNCATED") {
+      const truncItem = {
+        timestamp: new Date(),
+        stage: "TRUNCATED",
+        level: "warn",
+        message: `Log buffer reached limit (${MAX_REPORT_LOGS} entries); further verbose log entries suppressed.`,
+      };
+      logs[MAX_REPORT_LOGS - 1] = truncItem;
+      if (onProgress) {
+        onProgress({ type: "log", log: truncItem });
+      }
     }
   };
 
@@ -91,8 +108,11 @@ async function executeSandboxJob(jobData, onProgress = null) {
   let appHandle = null;
   let allocatedPort = null;
   let dockerSession = null;
+  let activeInstallProxy = null;
   let deadlineTimer = null;
+  let diskQuotaTimer = null;
   let timedOut = false;
+  let diskQuotaExceeded = false;
   let status = "COMPLETED";
   let errorCode = "";
   let failureReason = "";
@@ -259,6 +279,55 @@ async function executeSandboxJob(jobData, onProgress = null) {
     deadlineTimer = setTimeout(triggerTimeout, effectiveTimeoutMs);
     if (typeof deadlineTimer.unref === "function") deadlineTimer.unref();
 
+    const defaultQuotaMb = Number(prepared.limits?.diskQuotaMb) || 250;
+    const requestedQuotaMb = Number(process.env.SANDBOX_DISK_QUOTA_MB);
+    const effectiveQuotaMb =
+      requestedQuotaMb > 0 ? Math.min(requestedQuotaMb, defaultQuotaMb) : defaultQuotaMb;
+    const maxWorkspaceBytes = Math.max(1024, Math.floor(effectiveQuotaMb * 1024 * 1024));
+
+    const stopInstallProxy = async () => {
+      if (!activeInstallProxy) return;
+      const px = activeInstallProxy;
+      activeInstallProxy = null;
+      await px.stop().catch(() => {});
+    };
+
+    const enforceDiskQuota = async () => {
+      if (diskQuotaExceeded || !sandboxDir) return true;
+      const usedBytes = await computeDirectorySize(sandboxDir, maxWorkspaceBytes);
+      if (usedBytes > maxWorkspaceBytes) {
+        diskQuotaExceeded = true;
+        status = "FAILED";
+        errorCode = "DISK_QUOTA_EXCEEDED";
+        failureReason = `Workspace disk quota exceeded (${effectiveQuotaMb} MB limit); terminating execution sandbox.`;
+        addLog({ stage: "GENERAL", level: "error", message: failureReason });
+        limitations.push(failureReason);
+        if (appHandle) {
+          try {
+            if (Array.isArray(appHandle.allHandles)) {
+              for (const h of appHandle.allHandles) {
+                if (h.childProcess && typeof h.childProcess.kill === "function") h.childProcess.kill();
+              }
+            } else if (appHandle.childProcess && typeof appHandle.childProcess.kill === "function") {
+              appHandle.childProcess.kill();
+            }
+          } catch (_) {}
+        }
+        cancelJobProcesses(jobId, _dockerExecFile);
+        stopInstallProxy().catch(() => {});
+        if (dockerSession?.containerName) {
+          stopContainerSession({ containerName: dockerSession.containerName, jobId, _execFile: _dockerExecFile }).catch(() => {});
+        }
+        return false;
+      }
+      return true;
+    };
+
+    diskQuotaTimer = setInterval(() => {
+      enforceDiskQuota().catch(() => {});
+    }, 500);
+    if (typeof diskQuotaTimer.unref === "function") diskQuotaTimer.unref();
+
     // ----------------------------------------------------
     // STAGE 1: PREPARING & CLONING SOURCE (PINNED COMMIT)
     // ----------------------------------------------------
@@ -281,7 +350,7 @@ async function executeSandboxJob(jobData, onProgress = null) {
       status = "FAILED";
       errorCode = /commit|sha/i.test(acq.error || "")
         ? "COMMIT_VERIFICATION_FAILED"
-        : /security|blocked|ssrf|symlink|traversal/i.test(acq.error || "")
+        : /security|blocked|ssrf|symlink|traversal|forbidden|private\/reserved|internal host|credentials are not allowed|unsupported protocol|unsafe/i.test(acq.error || "")
         ? "SECURITY_BLOCKED"
         : "REPOSITORY_ACCESS_FAILED";
       failureReason = redactSecretValues(`Source acquisition failed: ${acq.error}`, secretList);
@@ -378,27 +447,83 @@ async function executeSandboxJob(jobData, onProgress = null) {
     let installRes = await adapter.install(sandboxDir, adapterOpts);
     // Optional opt-in isolated registry install retry ONLY when --network=none blocked dependency fetch
     // and operator explicitly enabled EXECUTION_ALLOW_INSTALL_NETWORK=true.
+    // Always routes through an ephemeral Docker `--internal` network + SSRF-filtered CONNECT proxy sidecar.
     if (
       prepared.provider === "docker_container" &&
       process.env.EXECUTION_ALLOW_INSTALL_NETWORK === "true" &&
       installRes?.exitCode !== 0 &&
-      /network|--network=none|ENETUNREACH|EAI_AGAIN|ENOTFOUND|Temporary failure/i.test(
+      !diskQuotaExceeded &&
+      !timedOut &&
+      !isAborted() &&
+      /network|--network=none|ENETUNREACH|EAI_AGAIN|ENOTFOUND|Temporary failure|Could not transfer|Unknown host|No plugin found for prefix|Could not resolve/i.test(
         `${installRes.environmentLimitation || ""} ${installRes.output || ""} ${(installRes.errors || []).join(" ")}`
       )
     ) {
-      addLog({
-        stage: "INSTALLING_DEPENDENCIES",
-        message: "Retrying dependency install inside isolated ephemeral install container before returning to --network=none runtime.",
-      });
-      const installEnv = {
-        ...sandboxEnv,
-        __DOCKER_CONFIG__: {
-          ...sandboxEnv.__DOCKER_CONFIG__,
-          containerName: "",
-          installNetwork: true,
-        },
-      };
-      installRes = await adapter.install(sandboxDir, { ...adapterOpts, sandboxEnv: installEnv });
+      const hasRequirementsTxt =
+        adapter.name === "PythonAdapter" &&
+        (await fs.access(path.join(sandboxDir, "requirements.txt")).then(() => true).catch(() => false));
+      const isNodeSingleAdapter =
+        adapter.name === "NodeJsViteAdapter" ||
+        adapter.name === "NextJsAdapter" ||
+        adapter.name === "NodeJsExpressAdapter";
+      let nodeManager = "npm";
+      if (isNodeSingleAdapter) {
+        nodeManager = (await detectNodePackageManager(sandboxDir)).manager;
+      }
+      const isProxySupportedAdapter =
+        (isNodeSingleAdapter && nodeManager === "npm") ||
+        adapter.name === "MultiServiceAdapter" ||
+        (adapter.name === "PythonAdapter" && hasRequirementsTxt && process.env.ALLOW_SETUP_PY_INSTALL !== "true");
+
+      if (!isProxySupportedAdapter) {
+        const reasonDetail = isNodeSingleAdapter && nodeManager !== "npm" ? `${adapter.name}/${nodeManager}` : adapter.name;
+        const unsupportedProxyMsg = `SSRF-filtered install proxy currently supports npm and Python requirements.txt (--only-binary=:all:) only; failing closed for '${reasonDetail}'. Vendor dependencies offline or configure offline cache.`;
+        installRes = {
+          ...installRes,
+          exitCode: 1,
+          environmentLimitation: unsupportedProxyMsg,
+          errors: [unsupportedProxyMsg],
+        };
+      } else {
+        addLog({
+          stage: "INSTALLING_DEPENDENCIES",
+          message: "Retrying dependency install inside ephemeral --internal container routed through SSRF-filtered registry proxy before returning to --network=none runtime.",
+        });
+        try {
+          activeInstallProxy = await startInstallProxySession({
+            jobId,
+            image: sandboxEnv.__DOCKER_CONFIG__.image,
+            shouldAbort: () => timedOut || diskQuotaExceeded || isAborted(),
+            _execFile: _dockerExecFile,
+          });
+          const installEnv = {
+            ...sandboxEnv,
+            __DOCKER_CONFIG__: {
+              ...sandboxEnv.__DOCKER_CONFIG__,
+              containerName: "",
+              installNetwork: true,
+              internalNetwork: activeInstallProxy.networkName,
+              proxyUrl: activeInstallProxy.proxyUrl,
+            },
+          };
+          installRes = await adapter.install(sandboxDir, { ...adapterOpts, sandboxEnv: installEnv });
+        } catch (proxyErr) {
+          const proxyFailMsg = redactSecretValues(
+            proxyErr?.message || "SSRF-filtered install proxy unavailable; failing closed.",
+            secretList
+          );
+          installRes = {
+            exitCode: 1,
+            durationMs: installRes?.durationMs || 0,
+            packageManager: installRes?.packageManager || adapter.name,
+            output: "",
+            environmentLimitation: proxyFailMsg,
+            errors: [proxyFailMsg],
+          };
+        } finally {
+          await stopInstallProxy();
+        }
+      }
     }
     report.installResult = {
       status: installRes.environmentLimitation
@@ -418,7 +543,9 @@ async function executeSandboxJob(jobData, onProgress = null) {
       report.detectedRuntime.packageManager = installRes.packageManager;
     }
 
+    if (diskQuotaExceeded || !(await enforceDiskQuota())) return finalizeReport("FAILED", failureReason);
     if (timedOut) return finalizeReport("TIMED_OUT", failureReason);
+    if (isAborted()) return finalizeReport("CANCELLED", "Job cancelled during dependency installation.");
 
     if (installRes.exitCode !== 0) {
       status = installRes.environmentLimitation ? "UNSUPPORTED" : "PARTIAL_SUCCESS";
@@ -451,7 +578,9 @@ async function executeSandboxJob(jobData, onProgress = null) {
       errors: Array.isArray(buildRes.errors) ? buildRes.errors.map((e) => redactSecretValues(String(e), secretList)) : [],
     };
 
+    if (diskQuotaExceeded || !(await enforceDiskQuota())) return finalizeReport("FAILED", failureReason);
     if (timedOut) return finalizeReport("TIMED_OUT", failureReason);
+    if (isAborted()) return finalizeReport("CANCELLED", "Job cancelled during build.");
 
     if (buildRes.status === "failed") {
       status = "PARTIAL_SUCCESS";
@@ -472,7 +601,9 @@ async function executeSandboxJob(jobData, onProgress = null) {
       report.detectedRuntime.testFramework = testRes.framework;
     }
 
+    if (diskQuotaExceeded || !(await enforceDiskQuota())) return finalizeReport("FAILED", failureReason);
     if (timedOut) return finalizeReport("TIMED_OUT", failureReason);
+    if (isAborted()) return finalizeReport("CANCELLED", "Job cancelled during tests.");
 
     if (testRes.status === "failed") {
       if (status === "COMPLETED") status = "PARTIAL_SUCCESS";
@@ -499,7 +630,11 @@ async function executeSandboxJob(jobData, onProgress = null) {
       requestedPreviewMs > 0
         ? Math.max(effectiveTimeoutMs, requestedPreviewMs + 90000)
         : effectiveTimeoutMs;
-    const runtimeStartOpts = { ...adapterOpts, timeoutMs: runtimeTimeoutMs };
+    const runtimeStartOpts = {
+      ...adapterOpts,
+      timeoutMs: runtimeTimeoutMs,
+      shouldAbort: () => timedOut || diskQuotaExceeded || isAborted(),
+    };
 
     if (buildRes.status === "failed" && adapter.name !== "StaticHtmlAdapter") {
       report.runtimeResult.status = "skipped_build_failed";
@@ -509,9 +644,24 @@ async function executeSandboxJob(jobData, onProgress = null) {
     } else {
       try {
         appHandle = await adapter.start(sandboxDir, port, runtimeStartOpts);
+        if (diskQuotaExceeded || !(await enforceDiskQuota())) return finalizeReport("FAILED", failureReason);
         if (appHandle && !appHandle.noMainHandle) {
           report.runtimeResult.reachabilityUrl = appHandle.reachabilityUrl;
           report.detectedRuntime.entryPoint = appHandle.entryPoint;
+
+          const appExitState = { exited: false, exitCode: null, stderrTail: "" };
+          if (appHandle.childProcess && typeof appHandle.childProcess.on === "function") {
+            if (appHandle.childProcess.stderr && typeof appHandle.childProcess.stderr.on === "function") {
+              appHandle.childProcess.stderr.on("data", (chunk) => {
+                const text = redactSecretValues(chunk.toString(), secretList);
+                appExitState.stderrTail = (appExitState.stderrTail + text).slice(-1200);
+              });
+            }
+            appHandle.childProcess.on("close", (code) => {
+              appExitState.exited = true;
+              appExitState.exitCode = code ?? 1;
+            });
+          }
 
           const activeContainerName = appHandle.containerName || dockerSession?.containerName || "";
           const isContainerIsolated = Boolean(appHandle.networkIsolatedInContainer || prepared.provider === "docker_container");
@@ -523,8 +673,12 @@ async function executeSandboxJob(jobData, onProgress = null) {
               ? `Probing HTTP health inside isolated container ${activeContainerName} on 127.0.0.1:${port}...`
               : `Probing HTTP health on http://127.0.0.1:${port}...`,
           });
-          const health = await probeHealth(port, 12000, ["/health", "/api/health", "/"], probeOpts);
+          const health = await probeHealth(port, 12000, ["/health", "/api/health", "/"], probeOpts, {
+            shouldAbort: (failedOnce) => timedOut || diskQuotaExceeded || isAborted() || (failedOnce && appExitState.exited),
+          });
+          if (diskQuotaExceeded || !(await enforceDiskQuota())) return finalizeReport("FAILED", failureReason);
           if (timedOut) return finalizeReport("TIMED_OUT", failureReason);
+          if (isAborted()) return finalizeReport("CANCELLED", "Job cancelled while verifying application health.");
           const multiSvcUnhealthy = Array.isArray(appHandle.serviceHealth)
             ? appHandle.serviceHealth.filter((s) => !s.healthy)
             : [];
@@ -603,11 +757,22 @@ async function executeSandboxJob(jobData, onProgress = null) {
           } else {
             report.runtimeResult.status = health.sandboxBlocked ? "sandbox_restricted" : "failed";
             report.runtimeResult.healthCheckStatus = health.sandboxBlocked ? "unverified_sandbox" : "failed";
-            report.runtimeResult.errors.push(health.error);
+            if (appExitState.exited) {
+              report.runtimeResult.exitCode = appExitState.exitCode;
+              const cleanStderr = appExitState.stderrTail.trim();
+              const exitMsg = `Application process exited prematurely (code ${appExitState.exitCode})${cleanStderr ? `: ${cleanStderr.slice(0, 400)}` : ""}`;
+              report.runtimeResult.errors.push(exitMsg);
+              if (!failureReason) failureReason = exitMsg;
+              addLog({ stage: "STARTING_APPLICATION", level: "warn", message: exitMsg });
+              limitations.push(exitMsg);
+            } else {
+              report.runtimeResult.errors.push(health.error);
+              if (!failureReason && health.error) failureReason = health.error;
+              addLog({ stage: "STARTING_APPLICATION", level: "warn", message: health.error });
+              limitations.push(health.error);
+            }
             if (status === "COMPLETED") status = "PARTIAL_SUCCESS";
             errorCode = errorCode || "RUNTIME_UNHEALTHY";
-            addLog({ stage: "STARTING_APPLICATION", level: "warn", message: health.error });
-            limitations.push(health.error);
           }
         } else {
           report.runtimeResult.status = "not_applicable";
@@ -615,7 +780,9 @@ async function executeSandboxJob(jobData, onProgress = null) {
           addLog({ stage: "STARTING_APPLICATION", message: "Application does not expose an HTTP web server. Startup skipped." });
         }
       } catch (startErr) {
+        if (diskQuotaExceeded) return finalizeReport("FAILED", failureReason);
         if (timedOut) return finalizeReport("TIMED_OUT", failureReason);
+        if (isAborted()) return finalizeReport("CANCELLED", "Job cancelled during application startup.");
         const cleanStartErr = redactSecretValues(startErr.message || "Startup error", secretList);
         report.runtimeResult.status = "failed";
         report.runtimeResult.healthCheckStatus = "failed";
@@ -627,6 +794,7 @@ async function executeSandboxJob(jobData, onProgress = null) {
       }
     }
 
+    if (diskQuotaExceeded || !(await enforceDiskQuota())) return finalizeReport("FAILED", failureReason);
     if (timedOut) return finalizeReport("TIMED_OUT", failureReason);
     if (isAborted()) return finalizeReport("CANCELLED", "Job cancelled before completion.");
 
@@ -660,8 +828,14 @@ async function executeSandboxJob(jobData, onProgress = null) {
     updateStage("CAPTURING_EVIDENCE", 98);
     return finalizeReport(status, failureReason);
   } catch (uncaught) {
+    if (diskQuotaExceeded) {
+      return finalizeReport("FAILED", failureReason);
+    }
     if (timedOut) {
       return finalizeReport("TIMED_OUT", failureReason);
+    }
+    if (isAborted()) {
+      return finalizeReport("CANCELLED", "Job cancelled while executing.");
     }
     status = "FAILED";
     failureReason = redactSecretValues(`Execution worker error: ${uncaught.message}`, secretList);
@@ -669,7 +843,8 @@ async function executeSandboxJob(jobData, onProgress = null) {
     return finalizeReport(status, failureReason);
   } finally {
     if (deadlineTimer) clearTimeout(deadlineTimer);
-    if (previewLeaseRegistered && !timedOut && !isAborted() && report.status !== "FAILED") {
+    if (diskQuotaTimer) clearInterval(diskQuotaTimer);
+    if (previewLeaseRegistered && !timedOut && !diskQuotaExceeded && !isAborted() && report.status !== "FAILED") {
       // Container & workspace cleanup transferred to previewSessionManager TTL/stop/shutdown lifecycle
     } else {
       await stopPreviewSession(jobId).catch(() => {});
@@ -698,7 +873,12 @@ async function executeSandboxJob(jobData, onProgress = null) {
         }
       } catch (e) {}
     }
-    cancelJobProcesses(jobId, _dockerExecFile);
+    if (activeInstallProxy) {
+      const px = activeInstallProxy;
+      activeInstallProxy = null;
+      await px.stop().catch(() => {});
+    }
+    await cancelJobProcessesAsync(jobId, _dockerExecFile);
     await stopContainerSession({ containerName: dockerSession?.containerName, jobId, _execFile: _dockerExecFile });
 
     // Give child processes sufficient grace window for killProcessTree SIGKILL fallback when running host process
@@ -725,13 +905,16 @@ async function executeSandboxJob(jobData, onProgress = null) {
 
   function finalizeReport(finalStatus, reason) {
     const durationMs = Date.now() - startTime;
-    report.status = finalStatus;
-    report.errorCode = errorCode || (finalStatus === "TIMED_OUT" ? "EXECUTION_TIMEOUT" : "");
-    report.failureReason = reason;
+    const enforcedStatus = diskQuotaExceeded ? "FAILED" : finalStatus;
+    report.status = enforcedStatus;
+    report.errorCode = diskQuotaExceeded
+      ? "DISK_QUOTA_EXCEEDED"
+      : errorCode || (enforcedStatus === "TIMED_OUT" ? "EXECUTION_TIMEOUT" : "");
+    report.failureReason = diskQuotaExceeded ? (failureReason || reason) : reason;
     report.durationMs = durationMs;
     report.evidence.limitations = Array.from(new Set(limitations));
     report.evidence.integrity.verifiedAt = new Date();
-    updateStage(finalStatus, 100);
+    updateStage(enforcedStatus, 100);
     return report;
   }
 }

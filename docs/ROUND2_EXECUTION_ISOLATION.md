@@ -10,7 +10,7 @@ The `execution-worker` inspects its runtime isolation capabilities at startup vi
 | --- | --- | --- |
 | `docker_container` | Docker daemon reachable, verified sandbox image (`SANDBOX_CONTAINER_IMAGE`, default `hackhub-sandbox:latest`) present, AND `DOCKER_EXECUTION_VERIFIED=true` | Yes (per-job `--network=none`, `--read-only`, `--cap-drop=ALL`, `--security-opt=no-new-privileges`, UID `10001:10001` container session via `sandboxRunner.js` + `processManager.js`) |
 | `docker_detected_not_verified` | Docker daemon reachable, but sandbox image missing or `DOCKER_EXECUTION_VERIFIED` is not `"true"` | **No — fails closed (`HTTP 503 ENVIRONMENT_UNAVAILABLE`)** |
-| `container_self` | Dedicated ephemeral container/microVM host with `EXECUTION_ISOLATION_MODE=container_self` AND `CONTAINER_ISOLATION_VERIFIED=true` | Yes (verified externally at host/microVM boundary) |
+| `container_self` | Single-job disposable microVM **only** (`EXECUTION_ISOLATION_MODE=container_self`, `CONTAINER_ISOLATION_VERIFIED=true`, `CONTAINER_SELF_ISOLATION_SCOPE=disposable_per_job_microvm`, `MAX_CONCURRENT_JOBS=1`). Ordinary / shared-UID multi-job `container_self` is rejected (`container_self_shared_uid_rejected`). | **Restricted:** Same-UID processes inside a microVM can still read worker `/proc/<pid>/environ`, so `docker_container` is required for production or per-job ephemeral credentials outside the microVM must be used. |
 | `local_dev_unisolated` | Non-production ONLY with explicit `ALLOW_UNISOLATED_LOCAL_EXECUTION=true` | Dev/test only |
 | `unavailable` | Default when neither Docker executor nor verified container isolation exists (including Render free-tier `runtime: node`) | **No — returns HTTP `503 ENVIRONMENT_UNAVAILABLE`** |
 
@@ -36,7 +36,7 @@ HackHub separates the **Execution Worker HTTP service image** ([`execution-worke
 | `execution-worker/package-lock.json` | **Missing** | N/A | Worker `Dockerfile` falls back to `npm install --omit=dev --ignore-scripts`; commit `package-lock.json` for deterministic worker builds. |
 
 > [!IMPORTANT]
-> **Strict Offline `--network=none` Policy:** Every per-job `hackhub-sandbox:latest` container executes strictly with `--network=none` after host-side SSRF-safe `git clone`. HackHub **never** enables unrestricted outbound networking to let `pip install`, `npm install`, `mvn`, or `gradle` download arbitrary packages during untrusted execution; repositories requiring uncached remote dependencies fail during installation under strict offline isolation.
+> **Strict Offline `--network=none` & SSRF-Filtered Install Proxy Policy:** Every per-job `hackhub-sandbox:latest` container executes strictly with `--network=none` after host-side SSRF-safe `git clone`. By default `EXECUTION_ALLOW_INSTALL_NETWORK=false` (fail closed on uncached registry downloads). When an operator explicitly sets `EXECUTION_ALLOW_INSTALL_NETWORK=true`, dependency installation never uses unrestricted `--network=bridge`: the worker validates manifests/configs (including ancestor directories and declared `package.json` `workspaces`), fails closed on `pnpm`, `yarn`, `setup.py`/`pyproject.toml`, and `JavaAdapter` (`Maven`/`Gradle`), and supports only `npm` (`package.json` / `package-lock.json`) and Python `requirements.txt` (`--only-binary=:all:`) over an ephemeral `--driver bridge --internal` Docker network + hardened, mountless, secret-free `hackhub-sandbox:latest` HTTPS `CONNECT` proxy sidecar (`registry.npmjs.org`, `pypi.org`, `files.pythonhosted.org`). Polling host-side workspace disk checks (`SANDBOX_DISK_QUOTA_MB` / `250 MB`) supplement container `tmpfs` caps as a soft safeguard rather than a hard kernel filesystem quota. If the proxy cannot start cleanly, installation fails closed with an explicit `environmentLimitation`.
 
 > [!NOTE]
 > **Docker CLI Discovery & Fail-Closed Production Gate:** Host `docker` CLI commands resolve `DOCKER_BIN` (if configured), standard `PATH`, and macOS `/Applications/Docker.app/Contents/Resources/bin` cleanly while isolating student container `env` (`--env-file`) from host credentials. Keeping `DOCKER_EXECUTION_VERIFIED=false` remains mandatory unless deploying onto a verified production isolation host.
@@ -52,13 +52,23 @@ Therefore, `render.yaml` explicitly sets `EXECUTION_ISOLATION_MODE=unavailable` 
 
 ## Provisioning a Truly Isolated Execution Host
 
-Build and deploy [`execution-worker/Dockerfile`](file:///Users/yasasswini_idimukkala/Desktop/hhpp/execution-worker/Dockerfile) onto an isolated container/microVM platform such as:
+> [!CAUTION]
+> **Do NOT use shared-UID `container_self` for multi-tenant student execution:** Sanitizing child `process.env` (`envSanitizer.js`) is **not** a security boundary against arbitrary code running as the same OS UID (`10001`). Same-UID student processes in a single worker container can read worker secrets, open sockets/files, or inspect concurrent jobs via `/proc` or filesystem paths. Always deploy either **dedicated Docker-per-job isolation** or a **genuinely disposable single-job microVM**.
 
-- **Fly.io Machines** (Firecracker microVMs per job / worker)
-- **AWS ECS Fargate** (non-root task, restrictive egress security group, read-only rootfs)
-- **Google Cloud Run / GCE COS** with **gVisor (`runsc`)**
+### Recommended Production Architecture — Dedicated Docker-Per-Job Execution Host (`docker_container`)
 
-Example container build & local hardened verification (on a host with Docker installed):
+Run `execution-worker` on an isolated Linux VM or bare-metal Docker host where each student job spawns its own ephemeral `--network=none`, `--read-only`, `--cap-drop=ALL`, UID `10001:10001` `hackhub-sandbox:latest` container (never mount the Docker socket inside student containers; keep `DOCKER_EXECUTION_VERIFIED=false` in checked-in config and enable `DOCKER_EXECUTION_VERIFIED=true` only after verifying host firewalling and image provenance):
+
+- Student code runs in a separate PID and mount namespace from the worker process, so `EXECUTION_WORKER_SECRET` in the worker's `/proc/<pid>/environ` and memory is inaccessible to student processes.
+- Pre-build `hackhub-sandbox:latest` from [`execution-worker/Dockerfile.sandbox`](file:///Users/yasasswini_idimukkala/Desktop/hhpp/execution-worker/Dockerfile.sandbox) using an empty build context.
+- Block worker-host access to cloud instance metadata (`169.254.169.254`), private VPC endpoints, and backend internal services via host firewall / `DOCKER-USER` iptables rules (mandatory if `EXECUTION_ALLOW_INSTALL_NETWORK=true` is enabled for the sidecar install proxy).
+- Run `EXECUTION_ISOLATION_MODE=docker`, `DOCKER_EXECUTION_VERIFIED=true`, `SANDBOX_CONTAINER_IMAGE=hackhub-sandbox:latest`, `EXECUTION_ALLOW_INSTALL_NETWORK=false` (or `true` only with host firewall egress rules).
+
+### Restricted Alternative — Disposable Single-Job MicroVM (`container_self`)
+
+Shared-UID `container_self` is rejected in production (`container_self_shared_uid_rejected`). Even inside a single-job Firecracker/microVM configured with `MAX_CONCURRENT_JOBS=1`, `EXECUTION_ISOLATION_MODE=container_self`, `CONTAINER_ISOLATION_VERIFIED=true`, and `CONTAINER_SELF_ISOLATION_SCOPE=disposable_per_job_microvm`, student processes run under the worker UID (`10001`) and can read `/proc/<worker_pid>/environ` and worker memory inside that microVM. Consequently, disposable microVM mode **must only** be used with short-lived per-job callback credentials or a separate secret-handling proxy outside the microVM — never a shared long-lived `EXECUTION_WORKER_SECRET`.
+
+Example disposable single-job microVM launch (destroyed immediately after job completion):
 
 ```bash
 docker build -t hackhub-execution-worker ./execution-worker
@@ -76,8 +86,10 @@ docker run --rm \
   -e EXECUTION_WORKER_SECRET="<strong-random-secret>" \
   -e ALLOWED_ORIGINS="https://your-backend-origin" \
   -e BACKEND_INTERNAL_URL="https://your-backend-origin/api/internal/executions" \
+  -e MAX_CONCURRENT_JOBS=1 \
   -e EXECUTION_ISOLATION_MODE=container_self \
   -e CONTAINER_ISOLATION_VERIFIED=true \
+  -e CONTAINER_SELF_ISOLATION_SCOPE=disposable_per_job_microvm \
   hackhub-execution-worker
 ```
 
@@ -102,4 +114,4 @@ docker run --rm \
 - `ALLOWED_ORIGINS` — comma-separated list of authorized backend origins.
 - `BACKEND_INTERNAL_URL` — callback URL allowlist entry.
 - `MAX_CONCURRENT_JOBS` — optional cap (default `2`, returns HTTP `429` when saturated).
-- `EXECUTION_ISOLATION_MODE` / `CONTAINER_ISOLATION_VERIFIED` — see table above.
+- `EXECUTION_ISOLATION_MODE` / `CONTAINER_ISOLATION_VERIFIED` / `CONTAINER_SELF_ISOLATION_SCOPE` / `DOCKER_EXECUTION_VERIFIED` / `EXECUTION_ALLOW_INSTALL_NETWORK` — see table above.
