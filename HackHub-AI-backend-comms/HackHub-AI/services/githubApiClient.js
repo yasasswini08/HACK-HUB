@@ -1,0 +1,727 @@
+// =============================================
+//   HackHub AI — Centralized GitHub REST API Client
+// =============================================
+// Provides:
+//   - Configurable GitHub REST API base URL & API version headers
+//   - Explicit auth context isolation (user_oauth / server_privileged / server_public / anonymous)
+//   - Bounded response caching with ETag / If-None-Match (304 Not Modified)
+//   - In-flight request deduplication (coalescing concurrent identical calls)
+//   - Primary rate-limit cooldown detection (X-RateLimit-Remaining === 0 + Reset)
+//   - Secondary rate-limit retries with Retry-After + bounded exponential backoff & jitter
+//   - Distinct error classification (401 expired, 403 permission vs rate limit, 404, 422, 5xx)
+//   - Strict secret redaction in logs and error messages
+// =============================================
+
+const crypto = require("crypto");
+
+const DEFAULT_GITHUB_API_BASE = "https://api.github.com";
+const GITHUB_API_VERSION = "2022-11-28";
+const DEFAULT_TIMEOUT_MS = 10000;
+const MAX_HTTP_CACHE_ENTRIES = 500;
+const DEFAULT_MUTABLE_FRESH_TTL_MS = 60 * 1000; // 60s fresh window before ETag revalidation
+const DEFAULT_STALE_ETAG_TTL_MS = 15 * 60 * 1000; // 15m ETag revalidation window
+const DEFAULT_IMMUTABLE_TTL_MS = 15 * 60 * 1000; // 15m for immutable SHA endpoints
+const MAX_COOLDOWN_MS = 60 * 60 * 1000; // Cap bad/far Reset headers at 1h
+const DEFAULT_MAX_RETRIES = 2;
+const DEFAULT_BASE_RETRY_DELAY_MS = 400;
+const DEFAULT_MAX_RETRY_WAIT_MS = 5000;
+
+const httpCache = new Map();
+const inFlightHttpRequests = new Map();
+const rateLimitCooldowns = new Map();
+
+function getGithubApiBaseUrl() {
+  const raw = String(process.env.GITHUB_API_BASE_URL || DEFAULT_GITHUB_API_BASE).trim();
+  const candidate = (raw || DEFAULT_GITHUB_API_BASE).replace(/\/+$/, "");
+  let parsed;
+  try {
+    parsed = new URL(candidate);
+  } catch {
+    const err = new Error("Invalid GITHUB_API_BASE_URL configuration.");
+    err.statusCode = 500;
+    err.errorCode = "GITHUB_CONFIG_ERROR";
+    throw err;
+  }
+  const isLocalTestHost =
+    (process.env.NODE_ENV === "test" || process.env.ALLOW_LOCAL_GITHUB_MOCK === "true") &&
+    (parsed.hostname === "127.0.0.1" || parsed.hostname === "localhost");
+  if (parsed.protocol !== "https:" && !isLocalTestHost) {
+    const err = new Error("GITHUB_API_BASE_URL must use HTTPS.");
+    err.statusCode = 500;
+    err.errorCode = "GITHUB_CONFIG_ERROR";
+    throw err;
+  }
+  if (parsed.username || parsed.password) {
+    const err = new Error("GITHUB_API_BASE_URL must not contain embedded credentials.");
+    err.statusCode = 500;
+    err.errorCode = "GITHUB_CONFIG_ERROR";
+    throw err;
+  }
+  return parsed.toString().replace(/\/+$/, "");
+}
+
+function hashTokenScope(token) {
+  return crypto.createHash("sha256").update(String(token)).digest("hex").slice(0, 16);
+}
+
+function resolveAuthContext({
+  authToken = "",
+  allowServerFallback = true,
+  allowPublicServerToken = false,
+} = {}) {
+  const callerToken = typeof authToken === "string" ? authToken.trim() : "";
+  if (callerToken) {
+    return {
+      effectiveToken: callerToken,
+      authMode: "user_oauth",
+      authScopeKey: `usr:${hashTokenScope(callerToken)}`,
+      hasUserToken: true,
+    };
+  }
+  const serverToken = String(process.env.GITHUB_TOKEN || "").trim();
+  if (allowServerFallback && serverToken) {
+    return {
+      effectiveToken: serverToken,
+      authMode: "server_privileged",
+      authScopeKey: `srv:${hashTokenScope(serverToken)}`,
+      hasUserToken: false,
+    };
+  }
+  const publicToken = String(process.env.GITHUB_PUBLIC_TOKEN || "").trim();
+  if (allowPublicServerToken && publicToken) {
+    return {
+      effectiveToken: publicToken,
+      authMode: "server_public",
+      authScopeKey: `pub:${hashTokenScope(publicToken)}`,
+      hasUserToken: false,
+    };
+  }
+  return {
+    effectiveToken: "",
+    authMode: "anonymous",
+    authScopeKey: "anon",
+    hasUserToken: false,
+  };
+}
+
+function redactTokenStrings(text, extraTokens = []) {
+  let out = String(text || "");
+  const secrets = [
+    ...(Array.isArray(extraTokens) ? extraTokens : []),
+    process.env.GITHUB_TOKEN,
+    process.env.GITHUB_PUBLIC_TOKEN,
+    process.env.GITHUB_CLIENT_SECRET,
+  ]
+    .map((s) => String(s || "").trim())
+    .filter(Boolean);
+  for (const s of secrets) {
+    out = out.split(s).join("[REDACTED]");
+  }
+  out = out.replace(/\b(?:gh[pousr]_[A-Za-z0-9_]{8,}|github_pat_[A-Za-z0-9_]{8,})\b/g, "[REDACTED_TOKEN]");
+  out = out.replace(/Bearer\s+[A-Za-z0-9._-]{8,}/gi, "Bearer [REDACTED]");
+  return out;
+}
+
+function safeHeaderGet(headers, name) {
+  if (!headers) return "";
+  if (typeof headers.get === "function") {
+    return String(headers.get(name) ?? headers.get(name.toLowerCase()) ?? "").trim();
+  }
+  const lower = name.toLowerCase();
+  for (const [k, v] of Object.entries(headers)) {
+    if (String(k).toLowerCase() === lower) return String(v ?? "").trim();
+  }
+  return "";
+}
+
+function parseRetryAfterSeconds(rawRetryAfter, nowMs = Date.now()) {
+  const raw = String(rawRetryAfter || "").trim();
+  if (!raw) return null;
+  if (/^\d+$/.test(raw)) {
+    return Math.max(1, Number(raw));
+  }
+  const parsedDate = Date.parse(raw);
+  if (Number.isFinite(parsedDate)) {
+    return Math.max(1, Math.ceil((parsedDate - nowMs) / 1000));
+  }
+  return null;
+}
+
+function parseRateLimitHeaders(headers, nowMs = Date.now()) {
+  const limitRaw = safeHeaderGet(headers, "x-ratelimit-limit");
+  const remainingRaw = safeHeaderGet(headers, "x-ratelimit-remaining");
+  const resetRaw = safeHeaderGet(headers, "x-ratelimit-reset");
+  const retryAfterRaw = safeHeaderGet(headers, "retry-after");
+
+  const limit = /^\d+$/.test(limitRaw) ? Number(limitRaw) : null;
+  const remaining = /^\d+$/.test(remainingRaw) ? Number(remainingRaw) : null;
+  const resetEpochSec = /^\d+$/.test(resetRaw) ? Number(resetRaw) : null;
+  const resetAtMs = resetEpochSec ? resetEpochSec * 1000 : null;
+  const retryFromHeader = parseRetryAfterSeconds(retryAfterRaw, nowMs);
+  const retryFromReset =
+    resetAtMs && resetAtMs > nowMs ? Math.max(1, Math.ceil((resetAtMs - nowMs) / 1000)) : null;
+  const retryAfterSeconds = retryFromHeader || retryFromReset || null;
+  const resetAt =
+    resetAtMs && Number.isFinite(resetAtMs)
+      ? new Date(resetAtMs).toISOString()
+      : retryAfterSeconds
+        ? new Date(nowMs + retryAfterSeconds * 1000).toISOString()
+        : null;
+
+  return {
+    limit,
+    remaining,
+    resetEpochSec,
+    resetAtMs,
+    resetAt,
+    retryAfterSeconds,
+    hasRetryAfterHeader: Boolean(retryAfterRaw),
+  };
+}
+
+async function safeReadErrorMessage(response) {
+  try {
+    if (typeof response.json === "function") {
+      const parsed = await response.json();
+      if (parsed && typeof parsed.message === "string") return parsed.message;
+      return "";
+    }
+  } catch (_) {}
+  try {
+    if (typeof response.text === "function") {
+      return await response.text();
+    }
+  } catch (_) {}
+  return "";
+}
+
+function isSecondaryRateLimitResponse(status, rateInfo, bodyMessage = "") {
+  if (rateInfo.remaining === 0) return false;
+  if (status === 429) return true;
+  if (status === 403) {
+    if (rateInfo.hasRetryAfterHeader) return true;
+    if (/secondary rate limit|abuse detection|too many requests|rate limit/i.test(bodyMessage)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function formatRetryHint(retryAfterSeconds, resetAt) {
+  if (retryAfterSeconds && retryAfterSeconds > 0) {
+    if (retryAfterSeconds < 60) return `Retry in ${retryAfterSeconds}s.`;
+    const mins = Math.ceil(retryAfterSeconds / 60);
+    return `Retry in ~${mins} min${resetAt ? ` (resets at ${resetAt})` : ""}.`;
+  }
+  if (resetAt) return `Quota resets at ${resetAt}.`;
+  return "Please try again shortly.";
+}
+
+function buildRateLimitError({
+  rateLimitType = "primary",
+  authMode = "anonymous",
+  rateInfo = {},
+}) {
+  const retryAfterSeconds = rateInfo.retryAfterSeconds || (rateLimitType === "secondary" ? 60 : 60);
+  const resetAt = rateInfo.resetAt || new Date(Date.now() + retryAfterSeconds * 1000).toISOString();
+  const isUnauthenticated = authMode === "anonymous" || authMode === "server_public";
+  const hint = formatRetryHint(retryAfterSeconds, resetAt);
+  const baseMsg =
+    rateLimitType === "secondary"
+      ? `GitHub temporarily rate-limited verification requests. ${hint}`
+      : `GitHub API rate limit exceeded. ${hint}`;
+  const oauthSuffix = isUnauthenticated ? " Connect GitHub OAuth to use your personal 5,000 req/hr quota." : "";
+
+  const err = new Error(`${baseMsg}${oauthSuffix}`);
+  err.statusCode = 429;
+  err.errorCode = "GITHUB_RATE_LIMIT";
+  err.rateLimitType = rateLimitType;
+  err.retryAfterSeconds = retryAfterSeconds;
+  err.resetAt = resetAt;
+  err.requiresOAuth = isUnauthenticated;
+  err.rateLimit = {
+    limit: rateInfo.limit,
+    remaining: rateInfo.remaining ?? 0,
+    resetAt,
+    retryAfterSeconds,
+  };
+  return err;
+}
+
+function isImmutableEndpoint(url) {
+  if (/\/git\/trees\/[a-f0-9]{40}(?:\?|$)/i.test(url)) return true;
+  if (/\/commits\/[a-f0-9]{40}(?:\?|$)/i.test(url)) return true;
+  if (/[?&]ref=[a-f0-9]{40}(?:&|$)/i.test(url)) return true;
+  return false;
+}
+
+function setHttpCacheEntry(key, entry) {
+  if (httpCache.has(key)) httpCache.delete(key);
+  httpCache.set(key, entry);
+  if (httpCache.size > MAX_HTTP_CACHE_ENTRIES) {
+    const oldestKey = httpCache.keys().next().value;
+    if (oldestKey !== undefined) httpCache.delete(oldestKey);
+  }
+}
+
+function logGithubApiEvent(payload) {
+  if (process.env.GITHUB_API_LOGGING === "false") return;
+  if (process.env.NODE_ENV === "test" && process.env.GITHUB_API_LOGGING !== "true") return;
+  try {
+    console.info("[GitHubAPI]", JSON.stringify(payload));
+  } catch (_) {}
+}
+
+function computeBackoffDelayMs(attempt, { rateInfo = {}, baseDelayMs = DEFAULT_BASE_RETRY_DELAY_MS, maxRetryWaitMs = DEFAULT_MAX_RETRY_WAIT_MS } = {}) {
+  if (rateInfo.retryAfterSeconds && rateInfo.retryAfterSeconds > 0) {
+    return rateInfo.retryAfterSeconds * 1000;
+  }
+  const exp = baseDelayMs * (2 ** attempt);
+  const jitter = Math.floor(Math.random() * Math.max(25, Math.floor(baseDelayMs / 2)));
+  return Math.min(maxRetryWaitMs, exp + jitter);
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function resolveEndpointUrl(pathOrUrl, baseUrl = getGithubApiBaseUrl()) {
+  const s = String(pathOrUrl || "").trim();
+  if (/^https?:\/\//i.test(s)) {
+    const target = new URL(s);
+    const expectedBase = new URL(baseUrl);
+    if (target.origin !== expectedBase.origin) {
+      const err = new Error("Refusing GitHub API request outside configured GitHub API base origin.");
+      err.statusCode = 400;
+      err.errorCode = "INVALID_GITHUB_API_TARGET";
+      throw err;
+    }
+    return target.toString();
+  }
+  const cleanPath = s.startsWith("/") ? s : `/${s}`;
+  return `${baseUrl}${cleanPath}`;
+}
+
+async function fetchWithTimeout(url, options, timeoutMs) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await global.fetch(url, { ...options, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function request(pathOrUrl, options = {}) {
+  const {
+    authToken = "",
+    allowServerFallback = true,
+    allowPublicServerToken = false,
+    bypassCache = false,
+    timeoutMs = Math.max(500, Number(process.env.GITHUB_API_TIMEOUT_MS) || DEFAULT_TIMEOUT_MS),
+    maxRetries = DEFAULT_MAX_RETRIES,
+    baseRetryDelayMs = DEFAULT_BASE_RETRY_DELAY_MS,
+    maxRetryWaitMs = DEFAULT_MAX_RETRY_WAIT_MS,
+  } = options;
+
+  const baseUrl = getGithubApiBaseUrl();
+  const url = resolveEndpointUrl(pathOrUrl, baseUrl);
+  const authCtx = resolveAuthContext({ authToken, allowServerFallback, allowPublicServerToken });
+  const { effectiveToken, authMode, authScopeKey, hasUserToken } = authCtx;
+  const cacheKey = `${baseUrl}|${authScopeKey}|${url}`;
+  const immutable = isImmutableEndpoint(url);
+  const freshTtlMs = immutable ? DEFAULT_IMMUTABLE_TTL_MS : DEFAULT_MUTABLE_FRESH_TTL_MS;
+  const now = Date.now();
+
+  // Check active rate-limit cooldown BEFORE calling GitHub again
+  const activeCooldown = rateLimitCooldowns.get(authScopeKey);
+  if (activeCooldown && now < activeCooldown.resetAtMs) {
+    const remainingSec = Math.max(1, Math.ceil((activeCooldown.resetAtMs - now) / 1000));
+    logGithubApiEvent({
+      endpoint: new URL(url).pathname,
+      authMode,
+      status: 429,
+      cache: "cooldown_short_circuit",
+      rateLimitRemaining: 0,
+      resetAt: new Date(activeCooldown.resetAtMs).toISOString(),
+    });
+    throw buildRateLimitError({
+      rateLimitType: activeCooldown.rateLimitType || "primary",
+      authMode,
+      rateInfo: {
+        limit: activeCooldown.limit,
+        remaining: 0,
+        resetAt: new Date(activeCooldown.resetAtMs).toISOString(),
+        retryAfterSeconds: remainingSec,
+      },
+    });
+  } else if (activeCooldown && now >= activeCooldown.resetAtMs) {
+    rateLimitCooldowns.delete(authScopeKey);
+  }
+
+  // Fresh cache hit (0 external GitHub requests)
+  const cached = !bypassCache ? httpCache.get(cacheKey) : null;
+  if (cached && now < cached.freshUntil) {
+    logGithubApiEvent({
+      endpoint: new URL(url).pathname,
+      authMode,
+      status: 200,
+      cache: "hit_fresh",
+      rateLimitRemaining: cached.rateLimit?.remaining ?? null,
+    });
+    return {
+      data: cached.data,
+      fromCache: true,
+      revalidated: false,
+      authMode,
+      hasUserToken,
+      rateLimit: cached.rateLimit || null,
+    };
+  }
+
+  // In-flight deduplication across concurrent callers sharing exact URL & auth scope
+  if (inFlightHttpRequests.has(cacheKey)) {
+    return inFlightHttpRequests.get(cacheKey);
+  }
+
+  const execPromise = (async () => {
+    const startMs = Date.now();
+    const canUseEtag = Boolean(cached && cached.etag && now < cached.staleUntil && !bypassCache);
+
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      const headers = {
+        Accept: "application/vnd.github+json",
+        "X-GitHub-Api-Version": GITHUB_API_VERSION,
+        "User-Agent": "HackHub-AI",
+      };
+      if (effectiveToken) {
+        headers.Authorization = `Bearer ${effectiveToken}`;
+      }
+      if (canUseEtag) {
+        headers["If-None-Match"] = cached.etag;
+      }
+
+      let response;
+      try {
+        response = await fetchWithTimeout(url, { headers }, timeoutMs);
+      } catch (netErr) {
+        const isTimeout = netErr?.name === "AbortError" || /abort|timed out/i.test(String(netErr?.message || ""));
+        if (attempt < Math.min(1, maxRetries)) {
+          await sleep(computeBackoffDelayMs(attempt, { baseDelayMs: baseRetryDelayMs, maxRetryWaitMs }));
+          continue;
+        }
+        const safeMsg = redactTokenStrings(netErr?.message || "Network error", [effectiveToken]);
+        logGithubApiEvent({
+          endpoint: new URL(url).pathname,
+          authMode,
+          status: isTimeout ? 504 : 502,
+          cache: "error",
+          retryCount: attempt,
+          durationMs: Date.now() - startMs,
+        });
+        const err = new Error(
+          isTimeout
+            ? "GitHub API request timed out. Please try again shortly."
+            : `Unable to reach GitHub API: ${safeMsg}`
+        );
+        err.statusCode = isTimeout ? 504 : 502;
+        err.errorCode = isTimeout ? "GITHUB_UNAVAILABLE" : "REPO_UNREACHABLE";
+        throw err;
+      }
+
+      const reqNow = Date.now();
+      const rateInfo = parseRateLimitHeaders(response.headers, reqNow);
+
+      // 304 Not Modified: ETag revalidation succeeded without primary quota deduction
+      if (response.status === 304 && cached) {
+        const updatedEntry = {
+          ...cached,
+          freshUntil: reqNow + freshTtlMs,
+          staleUntil: reqNow + DEFAULT_STALE_ETAG_TTL_MS,
+          rateLimit: rateInfo.limit !== null ? rateInfo : cached.rateLimit,
+        };
+        setHttpCacheEntry(cacheKey, updatedEntry);
+        logGithubApiEvent({
+          endpoint: new URL(url).pathname,
+          authMode,
+          status: 304,
+          cache: "revalidated_304",
+          rateLimitRemaining: rateInfo.remaining,
+          resetAt: rateInfo.resetAt,
+          durationMs: reqNow - startMs,
+        });
+        return {
+          data: cached.data,
+          fromCache: true,
+          revalidated: true,
+          authMode,
+          hasUserToken,
+          rateLimit: updatedEntry.rateLimit || null,
+        };
+      }
+
+      // 401 Unauthorized: Expired or revoked OAuth token
+      if (response.status === 401) {
+        httpCache.delete(cacheKey);
+        await safeReadErrorMessage(response);
+        logGithubApiEvent({
+          endpoint: new URL(url).pathname,
+          authMode,
+          status: 401,
+          cache: "auth_expired",
+          durationMs: reqNow - startMs,
+        });
+        const err = new Error(
+          hasUserToken
+            ? "Your connected GitHub OAuth token has expired or was revoked. Please reconnect GitHub OAuth."
+            : "GitHub API authentication failed. Please reconnect GitHub OAuth."
+        );
+        err.statusCode = 401;
+        err.errorCode = "GITHUB_AUTH_EXPIRED";
+        err.authExpired = true;
+        err.requiresOAuth = true;
+        throw err;
+      }
+
+      // Primary or Secondary Rate Limits (403 with remaining=0, 429, or secondary rate limit message/Retry-After)
+      if (response.status === 403 || response.status === 429) {
+        const bodyMsg = await safeReadErrorMessage(response);
+        const isExplicitPrimaryRateLimit =
+          rateInfo.remaining === 0 ||
+          (response.status === 403 && /API rate limit exceeded/i.test(bodyMsg) && !/secondary/i.test(bodyMsg));
+
+        if (isExplicitPrimaryRateLimit) {
+          const cooldownMs = Math.min(
+            MAX_COOLDOWN_MS,
+            Math.max(1000, (rateInfo.retryAfterSeconds || 60) * 1000)
+          );
+          rateLimitCooldowns.set(authScopeKey, {
+            resetAtMs: reqNow + cooldownMs,
+            limit: rateInfo.limit,
+            rateLimitType: "primary",
+          });
+          logGithubApiEvent({
+            endpoint: new URL(url).pathname,
+            authMode,
+            status: response.status,
+            cache: "rate_limit_primary",
+            rateLimitRemaining: 0,
+            resetAt: rateInfo.resetAt,
+            durationMs: reqNow - startMs,
+          });
+          throw buildRateLimitError({ rateLimitType: "primary", authMode, rateInfo });
+        }
+
+        if (isSecondaryRateLimitResponse(response.status, rateInfo, bodyMsg)) {
+          const waitMs = computeBackoffDelayMs(attempt, {
+            rateInfo,
+            baseDelayMs: baseRetryDelayMs,
+            maxRetryWaitMs,
+          });
+          if (attempt < maxRetries && waitMs <= maxRetryWaitMs) {
+            await sleep(waitMs);
+            continue;
+          }
+          const cooldownSec = rateInfo.retryAfterSeconds || Math.ceil(waitMs / 1000) || 60;
+          const cooldownMs = Math.min(MAX_COOLDOWN_MS, Math.max(1000, cooldownSec * 1000));
+          rateLimitCooldowns.set(authScopeKey, {
+            resetAtMs: reqNow + cooldownMs,
+            limit: rateInfo.limit,
+            rateLimitType: "secondary",
+          });
+          logGithubApiEvent({
+            endpoint: new URL(url).pathname,
+            authMode,
+            status: response.status,
+            cache: "rate_limit_secondary",
+            rateLimitRemaining: rateInfo.remaining,
+            retryCount: attempt,
+            resetAt: rateInfo.resetAt,
+            durationMs: reqNow - startMs,
+          });
+          throw buildRateLimitError({
+            rateLimitType: "secondary",
+            authMode,
+            rateInfo: {
+              ...rateInfo,
+              retryAfterSeconds: rateInfo.retryAfterSeconds || cooldownSec,
+            },
+          });
+        }
+
+        // Genuine HTTP 403 Permission Error (NOT rate limit)
+        httpCache.delete(cacheKey);
+        logGithubApiEvent({
+          endpoint: new URL(url).pathname,
+          authMode,
+          status: 403,
+          cache: "permission_denied",
+          rateLimitRemaining: rateInfo.remaining,
+          durationMs: reqNow - startMs,
+        });
+        if (hasUserToken) {
+          const err = new Error(
+            "Your connected GitHub account lacks permission to access this repository (verify repository permissions, OAuth 'repo' scope, or organization SAML SSO)."
+          );
+          err.statusCode = 403;
+          err.errorCode = "REPO_PERMISSION_DENIED";
+          err.requiresOAuth = true;
+          throw err;
+        }
+        const err = new Error(
+          "GitHub access denied for this repository. Connect GitHub OAuth with repository scope."
+        );
+        err.statusCode = 403;
+        err.errorCode = "REPO_PRIVATE_OAUTH_REQUIRED";
+        err.requiresOAuth = true;
+        throw err;
+      }
+
+      if (response.status === 404) {
+        httpCache.delete(cacheKey);
+        await safeReadErrorMessage(response);
+        logGithubApiEvent({
+          endpoint: new URL(url).pathname,
+          authMode,
+          status: 404,
+          cache: "not_found",
+          rateLimitRemaining: rateInfo.remaining,
+          durationMs: reqNow - startMs,
+        });
+        const err = new Error(
+          hasUserToken || authMode === "server_privileged"
+            ? "Repository, branch, or commit not found, or your connected GitHub account lacks access to this repository."
+            : "Repository not found or is private. Check the URL, or connect GitHub OAuth if this is a private repository."
+        );
+        err.statusCode = 404;
+        err.errorCode = hasUserToken || authMode === "server_privileged" ? "REPO_NOT_FOUND" : "REPO_NOT_FOUND_OR_PRIVATE";
+        err.requiresOAuth = !hasUserToken;
+        throw err;
+      }
+
+      if (response.status === 409) {
+        const bodyMsg = await safeReadErrorMessage(response);
+        const err = new Error(
+          /empty/i.test(bodyMsg)
+            ? "This GitHub repository is empty (has no commits yet). Push at least one commit and verify again."
+            : `GitHub repository conflict: ${redactTokenStrings(bodyMsg || response.statusText, [effectiveToken])}`
+        );
+        err.statusCode = 400;
+        err.errorCode = /empty/i.test(bodyMsg) ? "EMPTY_REPOSITORY" : "GITHUB_CONFLICT";
+        throw err;
+      }
+
+      if (response.status === 422) {
+        const bodyMsg = await safeReadErrorMessage(response);
+        const err = new Error(
+          redactTokenStrings(bodyMsg || "Unprocessable GitHub reference or query.", [effectiveToken])
+        );
+        err.statusCode = 422;
+        err.errorCode = "GITHUB_UNPROCESSABLE_ENTITY";
+        throw err;
+      }
+
+      if (response.status >= 500) {
+        if (attempt < Math.min(1, maxRetries)) {
+          await sleep(computeBackoffDelayMs(attempt, { baseDelayMs: baseRetryDelayMs, maxRetryWaitMs }));
+          continue;
+        }
+        logGithubApiEvent({
+          endpoint: new URL(url).pathname,
+          authMode,
+          status: response.status,
+          cache: "upstream_5xx",
+          retryCount: attempt,
+          durationMs: reqNow - startMs,
+        });
+        const err = new Error("GitHub API is temporarily unavailable. Please try again shortly.");
+        err.statusCode = 503;
+        err.errorCode = "GITHUB_UNAVAILABLE";
+        throw err;
+      }
+
+      if (!response.ok) {
+        const bodyMsg = await safeReadErrorMessage(response);
+        const err = new Error(
+          `GitHub API error (${response.status}): ${redactTokenStrings(bodyMsg || response.statusText, [effectiveToken])}`
+        );
+        err.statusCode = 502;
+        err.errorCode = "GITHUB_API_ERROR";
+        throw err;
+      }
+
+      const data = await response.json();
+      const etag = safeHeaderGet(response.headers, "etag");
+      if (!bypassCache) {
+        setHttpCacheEntry(cacheKey, {
+          etag,
+          data,
+          freshUntil: reqNow + freshTtlMs,
+          staleUntil: reqNow + DEFAULT_STALE_ETAG_TTL_MS,
+          rateLimit: rateInfo,
+        });
+      }
+      logGithubApiEvent({
+        endpoint: new URL(url).pathname,
+        authMode,
+        status: response.status,
+        cache: "miss_stored",
+        rateLimitRemaining: rateInfo.remaining,
+        durationMs: reqNow - startMs,
+      });
+
+      return {
+        data,
+        fromCache: false,
+        revalidated: false,
+        authMode,
+        hasUserToken,
+        rateLimit: rateInfo,
+      };
+    }
+
+    const fallbackErr = new Error("GitHub API request exceeded retry attempts.");
+    fallbackErr.statusCode = 429;
+    fallbackErr.errorCode = "GITHUB_RATE_LIMIT";
+    throw fallbackErr;
+  })().finally(() => {
+    inFlightHttpRequests.delete(cacheKey);
+  });
+
+  inFlightHttpRequests.set(cacheKey, execPromise);
+  return execPromise;
+}
+
+function invalidateUrlPrefix(urlPrefix) {
+  const cleanPrefix = String(urlPrefix || "").trim();
+  if (!cleanPrefix) return;
+  for (const key of httpCache.keys()) {
+    if (key.includes(cleanPrefix)) {
+      httpCache.delete(key);
+    }
+  }
+}
+
+function clearCaches() {
+  httpCache.clear();
+  inFlightHttpRequests.clear();
+  rateLimitCooldowns.clear();
+}
+
+module.exports = {
+  DEFAULT_GITHUB_API_BASE,
+  GITHUB_API_VERSION,
+  getGithubApiBaseUrl,
+  resolveAuthContext,
+  redactTokenStrings,
+  parseRateLimitHeaders,
+  request,
+  invalidateUrlPrefix,
+  clearCaches,
+  // Exposed for unit tests inspecting cache/cooldown state safely (without secrets)
+  _internal: {
+    httpCache,
+    inFlightHttpRequests,
+    rateLimitCooldowns,
+  },
+};

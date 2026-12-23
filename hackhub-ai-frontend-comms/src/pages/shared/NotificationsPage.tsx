@@ -7,17 +7,29 @@ import { formatDistanceToNow } from "date-fns";
 
 const typeIcons: Record<string, string> = {
   registration_confirmed: "✓",
+  registration_confirmation: "✓",
   payment_verified: "💳",
+  payment_verification: "💳",
   team_formed: "👥",
   problem_allocated: "🧩",
+  problem_allocation: "🧩",
   round_started: "🏁",
+  round_closed: "🔒",
+  round_unlocked: "🔓",
+  schedule_updated: "🗓️",
   evaluation_assigned: "📋",
+  evaluation_started: "⚙️",
+  evaluation_completed: "✅",
   ai_evaluation_completed: "🤖",
   judgment_needed: "⚖️",
   results_published: "🏆",
+  results_corrected: "📝",
   announcement: "📢",
   deadline_reminder: "⏰",
+  round_deadline_reminder: "⏰",
   message_received: "💬",
+  team_disqualified: "⛔",
+  system: "🔔",
 };
 
 export function NotificationsPage() {

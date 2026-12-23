@@ -30,6 +30,11 @@ import {
   type RepoValidationResult,
   type RepoAccessStatus,
 } from "@/api/githubRepo";
+import {
+  classifyRepoVerificationError,
+  type RepoVerificationErrorView,
+  type RepoVerificationUiStatus,
+} from "./round2RepoVerificationState";
 import { useToast } from "@/hooks/useToast";
 import { cn } from "@/lib/utils";
 import type { ReviewRound } from "@/types";
@@ -95,9 +100,12 @@ export function Round2RepoSubmissionForm({
   const [oauthDisconnecting, setOauthDisconnecting] = useState(false);
 
   const [validating, setValidating] = useState(false);
+  const [verificationStatus, setVerificationStatus] = useState<RepoVerificationUiStatus>("idle");
   const [validationResult, setValidationResult] = useState<RepoValidationResult | null>(null);
-  const [validationError, setValidationError] = useState<string>("");
+  const [verificationErrorView, setVerificationErrorView] = useState<RepoVerificationErrorView | null>(null);
   const oauthHandledRef = useRef(false);
+  const inFlightValidateRef = useRef(false);
+  const lastAutoPinnedShaRef = useRef("");
 
   const currentQualifiedRound = Number(team?.currentQualifiedRound || 1);
   const teamStatus = String(team?.status || "").toLowerCase();
@@ -148,7 +156,13 @@ export function Round2RepoSubmissionForm({
         params.get("error_description") ||
         params.get("error") ||
         "GitHub OAuth connection failed.";
-      setValidationError(errMsg);
+      setVerificationStatus("auth_expired");
+      setVerificationErrorView({
+        status: "auth_expired",
+        title: "GitHub OAuth Connection Issue",
+        message: errMsg,
+        showReconnectOAuth: true,
+      });
       toast(errMsg, "error");
       params.delete("githubOAuth");
       params.delete("message");
@@ -162,17 +176,29 @@ export function Round2RepoSubmissionForm({
   // Reset inline validation preview when switching rounds
   useEffect(() => {
     setValidationResult(null);
-    setValidationError("");
+    setVerificationErrorView(null);
+    setVerificationStatus("idle");
+    lastAutoPinnedShaRef.current = "";
   }, [roundNumber]);
 
   const handleValidateRepo = async () => {
-    const url = form.githubLink.trim();
-    if (!url) {
-      setValidationError("Please enter a GitHub repository URL first.");
+    if (inFlightValidateRef.current || validating) {
       return;
     }
+    const url = form.githubLink.trim();
+    if (!url) {
+      setVerificationStatus("invalid_repository");
+      setVerificationErrorView({
+        status: "invalid_repository",
+        title: "Repository URL Required",
+        message: "Please enter a GitHub repository URL first.",
+      });
+      return;
+    }
+    inFlightValidateRef.current = true;
     setValidating(true);
-    setValidationError("");
+    setVerificationStatus("verifying");
+    setVerificationErrorView(null);
     try {
       const res = await githubRepoApi.validateRepo({
         githubUrl: url,
@@ -181,11 +207,14 @@ export function Round2RepoSubmissionForm({
         hackathonId,
       });
       if (res.validation) {
+        const pinnedSha = res.validation.commitSha || form.commitSha;
+        lastAutoPinnedShaRef.current = res.validation.commitSha || "";
         setValidationResult(res.validation);
+        setVerificationStatus("verified");
         onChangeForm({
           githubLink: res.validation.canonicalUrl || url,
           branch: res.validation.resolvedBranch || res.validation.defaultBranch || form.branch,
-          commitSha: res.validation.commitSha || form.commitSha,
+          commitSha: pinnedSha,
         });
         toast(
           `Verified ${res.validation.fullName} @ ${(res.validation.commitSha || "").slice(0, 7) || "HEAD"}`,
@@ -193,14 +222,13 @@ export function Round2RepoSubmissionForm({
         );
       }
     } catch (err: any) {
-      const msg =
-        err?.response?.data?.message ||
-        err?.message ||
-        "Repository validation failed. Verify the URL and access permissions.";
+      const classified = classifyRepoVerificationError(err);
       setValidationResult(null);
-      setValidationError(msg);
-      toast(msg, "error");
+      setVerificationStatus(classified.status);
+      setVerificationErrorView(classified);
+      toast(classified.message, "error");
     } finally {
+      inFlightValidateRef.current = false;
       setValidating(false);
     }
   };
@@ -438,9 +466,9 @@ export function Round2RepoSubmissionForm({
             ) : repoAccess?.githubVerified && repoAccess?.githubUsername ? (
               <p className="text-[11px] text-sky-800 font-medium">
                 Linked GitHub identity: <strong>@{repoAccess.githubUsername}</strong>
-                {repoAccess.githubId ? ` (ID #${repoAccess.githubId})` : ""} — ready to verify{" "}
-                <strong>public</strong> repositories. Connect GitHub OAuth only if submitting a{" "}
-                <strong>private</strong> repository.
+                {repoAccess.githubId ? ` (ID #${repoAccess.githubId})` : ""} — ready for{" "}
+                <strong>public</strong> repositories. Connect GitHub OAuth for{" "}
+                <strong>private</strong> repositories or to use your personal 5,000 req/hr quota.
               </p>
             ) : (
               <p className="text-[11px] text-slate-600">
@@ -525,9 +553,19 @@ export function Round2RepoSubmissionForm({
               value={form.githubLink}
               disabled={disableFields}
               onChange={(e) => {
-                onChangeForm({ githubLink: e.target.value });
+                const nextUrl = e.target.value;
+                const clearAutoPin =
+                  Boolean(lastAutoPinnedShaRef.current) && form.commitSha === lastAutoPinnedShaRef.current;
+                if (clearAutoPin) {
+                  lastAutoPinnedShaRef.current = "";
+                }
+                onChangeForm({
+                  githubLink: nextUrl,
+                  ...(clearAutoPin ? { commitSha: "" } : {}),
+                });
                 if (validationResult) setValidationResult(null);
-                if (validationError) setValidationError("");
+                if (verificationErrorView) setVerificationErrorView(null);
+                if (verificationStatus !== "idle") setVerificationStatus("idle");
               }}
               className="border-2 border-[var(--hackhub-ink)]/20 rounded-xl text-xs font-mono flex-1"
             />
@@ -543,7 +581,7 @@ export function Round2RepoSubmissionForm({
               ) : (
                 <ShieldCheck className="h-3.5 w-3.5 text-emerald-700" />
               )}
-              Verify Repository
+              {validating ? "Verifying..." : "Verify Repository"}
             </Button>
           </div>
         </div>
@@ -563,9 +601,19 @@ export function Round2RepoSubmissionForm({
               value={form.branch}
               disabled={disableFields}
               onChange={(e) => {
-                onChangeForm({ branch: e.target.value });
+                const nextBranch = e.target.value;
+                const clearAutoPin =
+                  Boolean(lastAutoPinnedShaRef.current) && form.commitSha === lastAutoPinnedShaRef.current;
+                if (clearAutoPin) {
+                  lastAutoPinnedShaRef.current = "";
+                }
+                onChangeForm({
+                  branch: nextBranch,
+                  ...(clearAutoPin ? { commitSha: "" } : {}),
+                });
                 if (validationResult) setValidationResult(null);
-                if (validationError) setValidationError("");
+                if (verificationErrorView) setVerificationErrorView(null);
+                if (verificationStatus !== "idle") setVerificationStatus("idle");
               }}
               className="mt-1 border-2 border-[var(--hackhub-ink)]/15 rounded-xl text-xs font-mono"
             />
@@ -583,25 +631,82 @@ export function Round2RepoSubmissionForm({
               value={form.commitSha}
               disabled={disableFields}
               onChange={(e) => {
+                lastAutoPinnedShaRef.current = "";
                 onChangeForm({ commitSha: e.target.value });
                 if (validationResult) setValidationResult(null);
-                if (validationError) setValidationError("");
+                if (verificationErrorView) setVerificationErrorView(null);
+                if (verificationStatus !== "idle") setVerificationStatus("idle");
               }}
               className="mt-1 border-2 border-[var(--hackhub-ink)]/15 rounded-xl text-xs font-mono"
             />
           </div>
         </div>
 
-        {/* Inline Validation Error */}
-        {validationError && (
-          <div className="rounded-lg border border-rose-300 bg-rose-50 px-3 py-2 text-xs text-rose-800 flex items-start gap-2">
-            <AlertTriangle className="h-4 w-4 text-rose-600 shrink-0 mt-0.5" />
-            <span>{validationError}</span>
+        {/* Inline Verification State Feedback (9 explicit states) */}
+        {verificationStatus === "verifying" && (
+          <div className="rounded-lg border border-amber-300 bg-amber-50/80 px-3 py-2 text-xs text-amber-900 flex items-center gap-2">
+            <Loader2 className="h-4 w-4 animate-spin text-amber-700 shrink-0" />
+            <span>Verifying GitHub repository, branch, and commit SHA...</span>
+          </div>
+        )}
+
+        {verificationErrorView && verificationStatus !== "verifying" && (
+          <div
+            data-verification-status={verificationErrorView.status}
+            className={cn(
+              "rounded-lg border px-3 py-2.5 text-xs flex flex-col sm:flex-row sm:items-start justify-between gap-2.5",
+              verificationErrorView.status === "rate_limited" ||
+                verificationErrorView.status === "temporarily_unavailable"
+                ? "border-amber-300 bg-amber-50 text-amber-950"
+                : "border-rose-300 bg-rose-50 text-rose-900"
+            )}
+          >
+            <div className="flex items-start gap-2 min-w-0">
+              <AlertTriangle
+                className={cn(
+                  "h-4 w-4 shrink-0 mt-0.5",
+                  verificationErrorView.status === "rate_limited" ||
+                    verificationErrorView.status === "temporarily_unavailable"
+                    ? "text-amber-600"
+                    : "text-rose-600"
+                )}
+              />
+              <div className="space-y-0.5 min-w-0">
+                <p className="font-bold">{verificationErrorView.title}</p>
+                <p className="leading-relaxed">{verificationErrorView.message}</p>
+                {verificationErrorView.retryHint && (
+                  <p className="text-[11px] font-semibold opacity-90">
+                    {verificationErrorView.retryHint}
+                  </p>
+                )}
+              </div>
+            </div>
+            {isLeader &&
+              (verificationErrorView.showReconnectOAuth ||
+                verificationErrorView.showConnectOAuth) && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={oauthConnecting || disableFields}
+                  onClick={handleConnectGithubOAuth}
+                  className="border-2 border-[var(--hackhub-ink)] bg-white text-[var(--hackhub-ink)] hover:bg-slate-100 rounded-full text-[11px] font-bold shrink-0 flex items-center gap-1.5"
+                >
+                  {oauthConnecting ? (
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                  ) : (
+                    <Link2 className="h-3 w-3" />
+                  )}
+                  {verificationErrorView.showReconnectOAuth
+                    ? "Reconnect GitHub OAuth"
+                    : "Connect GitHub OAuth"}
+                </Button>
+              )}
           </div>
         )}
 
         {/* Inline Validation Success Card */}
-        {validationResult && (
+        {verificationStatus === "verified" && validationResult && (
           <div className="rounded-xl border-2 border-emerald-300 bg-emerald-50/70 p-3.5 text-xs space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
@@ -622,6 +727,18 @@ export function Round2RepoSubmissionForm({
             </div>
 
             <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-emerald-900">
+              <span>
+                <strong>Default Branch:</strong> {validationResult.defaultBranch}
+              </span>
+              {validationResult.verifiedAt && (
+                <span>
+                  <strong>Verified:</strong>{" "}
+                  {new Date(validationResult.verifiedAt).toLocaleTimeString([], {
+                    hour: "numeric",
+                    minute: "2-digit",
+                  })}
+                </span>
+              )}
               <span>
                 <strong>Language:</strong> {validationResult.language || "Mixed"}
               </span>
@@ -705,7 +822,7 @@ export function Round2RepoSubmissionForm({
                   value={form.commitSha}
                   onChange={(e) => {
                     onChangeForm({ commitSha: e.target.value });
-                    if (validationError) setValidationError("");
+                    if (verificationErrorView) setVerificationErrorView(null);
                   }}
                   className="mt-1 w-full rounded-lg border border-emerald-300 bg-white px-2.5 py-1.5 text-[11px] font-mono text-slate-800"
                 >

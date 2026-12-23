@@ -70,6 +70,11 @@ services:
         value: "104857600"
       - key: GITHUB_CALLBACK_URL
         value: https://hack-hub-0ort.onrender.com/api/auth/github/callback
+      - key: GITHUB_API_BASE_URL
+        value: https://api.github.com
+      # Optional fine-grained PAT (Public Repositories read-only ONLY) configured in Render dashboard
+      - key: GITHUB_PUBLIC_TOKEN
+        sync: false
       # Service-to-service discovery: bare hostname normalized to https:// by utils/serviceUrl.js
       - key: EXECUTION_WORKER_URL
         fromService:

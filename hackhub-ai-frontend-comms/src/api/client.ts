@@ -51,26 +51,30 @@ export function registerUnauthorizedHandler(fn: () => void) {
 apiClient.interceptors.response.use(
   (response) => response,
   (error: AxiosError<{ message?: string }>) => {
+    const responseData: any = error.response?.data;
     if (error.response?.status === 401) {
-      const backendMessage = String(error.response?.data?.message || "");
+      const backendMessage = String(responseData?.message || "");
       const url = String(error.config?.url || "");
+      const errorCode = String(responseData?.errorCode || "");
 
-      // Only treat this as an expired user session if the 401 is an authentic user auth failure
+      // Only treat this as an expired HackHub user session if the 401 is an authentic user session failure
       const isUserSessionExpired =
         url.includes("/auth/") ||
         backendMessage.includes("Not authorized") ||
-        backendMessage.includes("token") ||
-        backendMessage.includes("Token");
+        backendMessage.includes("Token failed") ||
+        backendMessage.includes("jwt");
 
-      // Payment gateway errors or external service errors must NEVER wipe user session!
-      const isPaymentOrGatewayError =
+      // Payment gateway errors or external GitHub OAuth token errors must NEVER wipe user session!
+      const isExternalServiceError =
         url.includes("/payments/") ||
         url.includes("/create-order") ||
         url.includes("/verify") ||
+        url.includes("/github/") ||
+        errorCode === "GITHUB_AUTH_EXPIRED" ||
         backendMessage.toLowerCase().includes("gateway") ||
         backendMessage.toLowerCase().includes("razorpay");
 
-      if (isUserSessionExpired && !isPaymentOrGatewayError) {
+      if (isUserSessionExpired && !isExternalServiceError) {
         localStorage.removeItem(TOKEN_KEY);
         localStorage.removeItem(USER_KEY);
         onUnauthorized?.();
@@ -83,6 +87,13 @@ apiClient.interceptors.response.use(
         response: error.response,
         status: error.response?.status,
         code: data?.code ?? error.code,
+        errorCode: data?.errorCode,
+        requiresOAuth: data?.requiresOAuth,
+        authExpired: data?.authExpired,
+        rateLimitType: data?.rateLimitType,
+        retryAfterSeconds: data?.retryAfterSeconds,
+        resetAt: data?.resetAt,
+        rateLimit: data?.rateLimit,
         requiresConfirmation: data?.requiresConfirmation,
         invalidTeams: data?.invalidTeams,
         details: data?.details,

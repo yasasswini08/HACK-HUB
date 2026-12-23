@@ -35,6 +35,12 @@ export interface RepoValidationResult {
   defaultBranch: string;
   resolvedBranch: string;
   commitSha: string;
+  verifiedAt?: string;
+  permissions?: {
+    admin?: boolean;
+    push?: boolean;
+    pull?: boolean;
+  } | null;
   detectedProjectFiles: string[];
   inspectionPlan?: RepoInspectionPlan;
   requiredFilesPresent: boolean;
@@ -55,6 +61,8 @@ export interface RepoAccessStatus {
   scope: string;
   updatedAt: string | null;
 }
+
+let inFlightAccessStatusRequest: Promise<RepoAccessStatus> | null = null;
 
 export const githubRepoApi = {
   validateRepo: (payload: {
@@ -83,8 +91,18 @@ export const githubRepoApi = {
       })
       .then((r) => r.data),
 
-  getRepoAccessStatus: () =>
-    apiClient.get<RepoAccessStatus>("/github/oauth/repo-access-status").then((r) => r.data),
+  getRepoAccessStatus: () => {
+    if (inFlightAccessStatusRequest) {
+      return inFlightAccessStatusRequest;
+    }
+    inFlightAccessStatusRequest = apiClient
+      .get<RepoAccessStatus>("/github/oauth/repo-access-status")
+      .then((r) => r.data)
+      .finally(() => {
+        inFlightAccessStatusRequest = null;
+      });
+    return inFlightAccessStatusRequest;
+  },
 
   revokeRepoAccess: () =>
     apiClient.delete<{ success: boolean; message: string }>("/github/oauth/repo-access").then((r) => r.data),

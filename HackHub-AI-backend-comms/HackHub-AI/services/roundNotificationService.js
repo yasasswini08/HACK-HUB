@@ -74,8 +74,7 @@ async function dispatchRoundStartNotifications(roundId) {
     const [teams, registrations] = await Promise.all([
       Team.find({ hackathon: hackathon._id, status: { $in: ["active", "finalized"] } }).populate("members", "name email role"),
       Registration.find({ hackathon: hackathon._id, status: { $in: ["registered", "confirmed"] } })
-        .populate("student", "name email role")
-        .populate("user", "name email role"),
+        .populate("student", "name email role"),
     ]);
 
     teams.forEach((team) => {
@@ -210,7 +209,6 @@ async function collectParticipantAndStaffRecipients(hackathon, roundNumber = 1) 
     Number(roundNumber) === 1
       ? Registration.find({ hackathon: hackathon._id, status: { $in: ["registered", "confirmed"] } })
           .populate("student", "name email role")
-          .populate("user", "name email role")
       : Promise.resolve([]),
   ]);
 

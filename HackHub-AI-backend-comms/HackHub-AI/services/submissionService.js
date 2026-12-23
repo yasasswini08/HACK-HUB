@@ -185,23 +185,75 @@ async function verifyRound2GithubPayload({ hackathonId, team, studentId, githubL
       })
     : [await githubOAuthService.resolveTeamGithubToken({ actorUserId: studentId, team: hydratedTeam })].filter(Boolean);
 
-  const candidateTokens = Array.from(
-    new Set(
-      (rawTokens || [])
-        .map((entry) => (typeof entry === "string" ? entry.trim() : typeof entry?.token === "string" ? entry.token.trim() : ""))
-        .filter(Boolean)
-    )
-  );
-  const authToken = candidateTokens[0] || "";
+  const actorIdStr = studentId ? String(studentId) : "";
+  const tokenEntries = [];
+  const seenTokens = new Set();
+  for (const entry of rawTokens || []) {
+    const tok = typeof entry === "string" ? entry.trim() : typeof entry?.token === "string" ? entry.token.trim() : "";
+    if (!tok || seenTokens.has(tok)) continue;
+    seenTokens.add(tok);
+    const isActor = Boolean(actorIdStr && entry?.userId && String(entry.userId) === actorIdStr);
+    tokenEntries.push({ token: tok, isActor });
+  }
+  const tokensToTry = tokenEntries.length > 0 ? tokenEntries : [{ token: "", isActor: false }];
+  const uniqueMemberIds = Array.from(new Set(teamMemberGithubIds));
+  const uniqueUsernames = Array.from(new Set(teamGithubUsernames));
 
   try {
-    const analysis = await githubService.analyzeRepository(parsed.canonicalUrl, {
-      authToken,
-      branch: branch || parsed.branchFromUrl || "",
-      commitSha: commitSha || parsed.commitFromUrl || "",
-      teamMemberGithubIds: Array.from(new Set(teamMemberGithubIds)),
-      teamGithubUsernames: Array.from(new Set(teamGithubUsernames)),
-    });
+    let analysis = null;
+    let lastRepoErr = null;
+    let actorTokenExpired = false;
+    for (const entry of tokensToTry) {
+      try {
+        analysis = await githubService.analyzeRepository(parsed.canonicalUrl, {
+          authToken: entry.token,
+          branch: branch || parsed.branchFromUrl || "",
+          commitSha: commitSha || parsed.commitFromUrl || "",
+          teamMemberGithubIds: uniqueMemberIds,
+          teamGithubUsernames: uniqueUsernames,
+          allowServerFallback: false,
+          allowPublicServerToken: true,
+          mode: "verify",
+        });
+        break;
+      } catch (innerErr) {
+        lastRepoErr = innerErr;
+        if (innerErr?.errorCode === "GITHUB_AUTH_EXPIRED" && entry.isActor) {
+          actorTokenExpired = true;
+        }
+        if (
+          ![
+            "REPO_NOT_FOUND_OR_PRIVATE",
+            "REPO_NOT_FOUND",
+            "REPO_PRIVATE_OAUTH_REQUIRED",
+            "REPO_PERMISSION_DENIED",
+            "GITHUB_AUTH_EXPIRED",
+            "GITHUB_RATE_LIMIT",
+          ].includes(innerErr?.errorCode)
+        ) {
+          throw innerErr;
+        }
+      }
+    }
+    if (!analysis && tokenEntries.length > 0 && !actorTokenExpired && !tokenEntries.some((e) => e.isActor)) {
+      try {
+        analysis = await githubService.analyzeRepository(parsed.canonicalUrl, {
+          authToken: "",
+          branch: branch || parsed.branchFromUrl || "",
+          commitSha: commitSha || parsed.commitFromUrl || "",
+          teamMemberGithubIds: uniqueMemberIds,
+          teamGithubUsernames: uniqueUsernames,
+          allowServerFallback: false,
+          allowPublicServerToken: true,
+          mode: "verify",
+        });
+      } catch (publicErr) {
+        lastRepoErr = lastRepoErr || publicErr;
+      }
+    }
+    if (!analysis) {
+      throw lastRepoErr || new Error("Repository verification failed.");
+    }
 
     if (!analysis?.ownershipVerified) {
       const ownerErr = new Error(

@@ -210,13 +210,14 @@ async function executeDeadlineReminder(round, deadline) {
   // Also check individual solo registrations if any aren't on a team
   const soloRegistrations = await Registration.find({
     hackathon: round.hackathon,
-    status: "confirmed",
+    status: { $in: ["registered", "confirmed"] },
     team: null,
-  }).populate("user", "_id name email");
+  }).populate("student", "_id name email");
 
   for (const reg of soloRegistrations) {
-    if (!reg.user) continue;
-    const recipientId = reg.user._id || reg.user;
+    const regUser = reg.student || reg.user;
+    if (!regUser) continue;
+    const recipientId = regUser._id || regUser;
 
     // Check if solo user submitted
     const userSubmission = await Submission.findOne({

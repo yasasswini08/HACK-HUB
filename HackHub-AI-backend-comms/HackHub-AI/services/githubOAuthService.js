@@ -303,15 +303,25 @@ async function handleOAuthCallback({ code, state, redirectUri = "" }) {
       throw err;
     }
 
-    // 3. Fetch authenticated user profile using token
+    // 3. Fetch authenticated user profile using token (bounded timeout + standard GitHub API headers)
     try {
-      const userResponse = await fetch("https://api.github.com/user", {
-        headers: {
-          Accept: "application/vnd.github.v3+json",
-          Authorization: `Bearer ${accessToken}`,
-          "User-Agent": "HackHub-AI",
-        },
-      });
+      const apiBase = String(process.env.GITHUB_API_BASE_URL || "https://api.github.com").trim().replace(/\/+$/, "");
+      const abortCtrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+      const timer = abortCtrl ? setTimeout(() => abortCtrl.abort(), 10000) : null;
+      let userResponse;
+      try {
+        userResponse = await fetch(`${apiBase}/user`, {
+          headers: {
+            Accept: "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+            Authorization: `Bearer ${accessToken}`,
+            "User-Agent": "HackHub-AI",
+          },
+          ...(abortCtrl ? { signal: abortCtrl.signal } : {}),
+        });
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
 
       if (!userResponse.ok) {
         const err = new Error(`Failed to fetch user profile from GitHub: HTTP ${userResponse.status}`);
@@ -325,13 +335,22 @@ async function handleOAuthCallback({ code, state, redirectUri = "" }) {
       // If email is private on GitHub profile, query the verified emails endpoint
       if (!primaryEmail) {
         try {
-          const emailsResponse = await fetch("https://api.github.com/user/emails", {
-            headers: {
-              Accept: "application/vnd.github.v3+json",
-              Authorization: `Bearer ${accessToken}`,
-              "User-Agent": "HackHub-AI",
-            },
-          });
+          const emailCtrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+          const emailTimer = emailCtrl ? setTimeout(() => emailCtrl.abort(), 10000) : null;
+          let emailsResponse;
+          try {
+            emailsResponse = await fetch(`${apiBase}/user/emails`, {
+              headers: {
+                Accept: "application/vnd.github+json",
+                "X-GitHub-Api-Version": "2022-11-28",
+                Authorization: `Bearer ${accessToken}`,
+                "User-Agent": "HackHub-AI",
+              },
+              ...(emailCtrl ? { signal: emailCtrl.signal } : {}),
+            });
+          } finally {
+            if (emailTimer) clearTimeout(emailTimer);
+          }
           if (emailsResponse.ok) {
             const emails = await emailsResponse.json();
             if (Array.isArray(emails)) {
@@ -522,13 +541,20 @@ async function resolveTeamGithubTokens({ actorUserId = null, team = null } = {})
   const users = await User.find({
     _id: { $in: uniqueIds },
     githubAccessTokenEncrypted: { $exists: true, $ne: "" },
-  }).select("+githubAccessTokenEncrypted").lean();
+  }).select("+githubAccessTokenEncrypted githubId githubUserId githubVerified").lean();
   const tokens = [];
   for (const uid of uniqueIds) {
     const match = users.find((u) => String(u._id) === uid);
+    if (match?.githubVerified === false) continue;
     if (match?.githubAccessTokenEncrypted) {
       const dec = decryptGithubToken(match.githubAccessTokenEncrypted);
-      if (dec) tokens.push({ userId: uid, token: dec });
+      if (dec) {
+        tokens.push({
+          userId: uid,
+          githubId: String(match.githubId || match.githubUserId || "").trim() || undefined,
+          token: dec,
+        });
+      }
     }
   }
   return tokens;
