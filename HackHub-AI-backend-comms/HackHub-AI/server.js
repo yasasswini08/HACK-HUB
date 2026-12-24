@@ -195,41 +195,72 @@ const rawAllowed = [
 
 const allowedOrigins = [...new Set(rawAllowed)];
 
-const corsOptions = {
-  origin: function (origin, callback) {
-    // Allow non-browser requests (like curl, postman, server-to-server) where origin is undefined
-    if (!origin) return callback(null, true);
+const PREVIEW_ROUTE_RE = /^\/api\/(?:judge|submissions)\/executions\/[^/]+\/preview(?:\/|$)/;
 
-    // Exact match
-    if (allowedOrigins.includes(origin)) {
-      return callback(null, true);
-    }
+const corsDelegate = function (req, callback) {
+  const origin = req.headers?.origin;
+  const reqPath = String(req.path || req.originalUrl || "").split("?")[0];
 
-    // Allow only project-scoped Vercel preview deployments (never arbitrary third-party *.vercel.app origins)
-    if (/^https:\/\/hack-hub(-[a-z0-9-]+)?\.vercel\.app$/.test(origin)) {
-      return callback(null, true);
-    }
+  // Sandboxed preview iframes (<iframe sandbox="allow-scripts allow-forms allow-modals">)
+  // run under an opaque "null" origin and send Origin: null on <script type="module" crossorigin>.
+  // Permit Origin: null strictly (without credentials) on the authenticated preview proxy routes only.
+  if (origin === "null" && PREVIEW_ROUTE_RE.test(reqPath)) {
+    return callback(null, {
+      origin: "null",
+      credentials: false,
+      methods: ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+      allowedHeaders: ["Content-Type", "Authorization", "X-Requested-With", "Accept"],
+      optionsSuccessStatus: 204,
+      maxAge: 86400,
+    });
+  }
 
-    // Origin not allowed
-    const err = new Error(`CORS blocked request from origin: ${origin}`);
-    err.statusCode = 403;
-    err.code = "CORS_ORIGIN_FORBIDDEN";
-    return callback(err);
-  },
-  credentials: true,
-  methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-  allowedHeaders: ["Content-Type", "Authorization", "X-Requested-With", "Accept"],
-  optionsSuccessStatus: 204,
-  maxAge: 86400,
+  // Non-browser requests (curl, server-to-server) where Origin is absent
+  if (!origin) {
+    return callback(null, {
+      origin: true,
+      credentials: true,
+      methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+      allowedHeaders: ["Content-Type", "Authorization", "X-Requested-With", "Accept"],
+      optionsSuccessStatus: 204,
+      maxAge: 86400,
+    });
+  }
+
+  const isAllowed =
+    allowedOrigins.includes(origin) ||
+    /^https:\/\/hack-hub(-[a-z0-9-]+)?\.vercel\.app$/.test(origin);
+
+  if (isAllowed) {
+    return callback(null, {
+      origin: true,
+      credentials: true,
+      methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+      allowedHeaders: ["Content-Type", "Authorization", "X-Requested-With", "Accept"],
+      optionsSuccessStatus: 204,
+      maxAge: 86400,
+    });
+  }
+
+  const err = new Error(`CORS blocked request from origin: ${origin}`);
+  err.statusCode = 403;
+  err.code = "CORS_ORIGIN_FORBIDDEN";
+  return callback(err);
 };
 
-app.use(cors(corsOptions));
-app.options("*", cors(corsOptions));
+app.use(cors(corsDelegate));
+app.options("*", cors(corsDelegate));
 app.use(httpCompression());
 
 // Allow larger JSON payloads strictly for internal execution worker completion webhooks
 // (screenshots + bounded logs) while keeping public API endpoints on Express's strict 100kb default.
 app.use("/api/internal/executions/complete", express.json({ limit: "25mb" }));
+
+// Support raw/text/form payloads cleanly inside authenticated sandbox preview proxy routes
+app.use(
+  PREVIEW_ROUTE_RE,
+  express.text({ limit: "2mb", type: ["text/plain", "application/*+json"] })
+);
 
 // express.json() reads the request body and
 // converts it from raw JSON text to a JavaScript

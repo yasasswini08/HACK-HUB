@@ -60,7 +60,7 @@ const executionJobSchema = new mongoose.Schema(
     },
     triggerSource: {
       type: String,
-      enum: ["judge", "organizer_batch", "organizer_retry", "system"],
+      enum: ["judge", "organizer_batch", "organizer_retry", "student", "student_retry", "system"],
       default: "judge",
     },
     evaluationBatch: {
@@ -248,6 +248,7 @@ const executionJobSchema = new mongoose.Schema(
         default: "pending",
       },
       port: { type: Number, default: null },
+      backendPort: { type: Number, default: null },
       startupDurationMs: { type: Number, default: 0 },
       healthCheckStatus: {
         type: String,

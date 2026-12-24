@@ -241,6 +241,117 @@ async function runTest(name, fn) {
     }
   });
 
+  await runTest("5. previewSessionManager routes /, /api/*, /__api/*, and fallback POST requests between frontend and backend ports + hardcoded port discovery", async () => {
+    const { registerPreviewSession } = require("../services/previewSessionManager");
+    const { probeHealth } = require("../services/healthChecker");
+
+    const fePort = 4173;
+    const bePort = 5000;
+    const routedCalls = [];
+    const mockBridgeSpawn = () => {
+      const ev = new EventEmitter();
+      ev.stdout = new EventEmitter();
+      ev.stderr = new EventEmitter();
+      ev.kill = () => true;
+      let inputBuf = "";
+      ev.stdin = {
+        write: (chunk) => { inputBuf += String(chunk || ""); },
+        end: () => {
+          setImmediate(() => {
+            const reqPayload = JSON.parse(inputBuf || "{}");
+            routedCalls.push({ port: reqPayload.port, method: reqPayload.method, path: reqPayload.path, headers: reqPayload.headers || {} });
+            let statusCode = 404;
+            let headers = { "content-type": "text/plain" };
+            let body = "Not Found";
+            if (reqPayload.port === fePort && reqPayload.path === "/") {
+              statusCode = 200;
+              headers = { "content-type": "text/html" };
+              body = "<html><body>FE_APP</body></html>";
+            } else if (reqPayload.port === bePort && (reqPayload.path === "/api/health" || reqPayload.path === "/health")) {
+              statusCode = 200;
+              headers = { "content-type": "application/json" };
+              body = JSON.stringify({ healthy: true });
+            } else if (reqPayload.port === bePort && reqPayload.path === "/todos" && reqPayload.method === "POST") {
+              const parsedBody = JSON.parse(Buffer.from(reqPayload.bodyBase64 || "", "base64").toString("utf8") || "{}");
+              statusCode = 201;
+              headers = { "content-type": "application/json" };
+              body = JSON.stringify({ created: parsedBody });
+            }
+            ev.stdout.emit("data", Buffer.from(JSON.stringify({
+              ok: true,
+              statusCode,
+              headers,
+              bodyBase64: Buffer.from(body).toString("base64"),
+            })));
+            ev.emit("close", 0);
+          });
+        },
+      };
+      return ev;
+    };
+    const jobId = `dual_proxy_${Date.now()}`;
+
+    try {
+      await registerPreviewSession({
+        jobId,
+        port: fePort,
+        backendPort: bePort,
+        containerName: "hh_dual_test",
+        provider: "docker_container",
+        _spawn: mockBridgeSpawn,
+        cleanup: async () => {},
+        ttlMs: 30000,
+      });
+      const status = getPreviewSessionStatus(jobId);
+      assert.strictEqual(status.frontendPort, fePort);
+      assert.strictEqual(status.backendPort, bePort);
+
+      const feRes = await forwardHttpToPreviewSession(jobId, {
+        method: "GET",
+        forwardPath: "/",
+        headers: { "accept-encoding": "gzip, deflate, br" },
+      });
+      assert.strictEqual(feRes.statusCode, 200);
+      assert.strictEqual(routedCalls[routedCalls.length - 1].headers["accept-encoding"], "identity");
+      assert.ok(Buffer.from(feRes.bodyBase64, "base64").toString("utf8").includes("FE_APP"));
+
+      const apiRes = await forwardHttpToPreviewSession(jobId, { method: "GET", forwardPath: "/api/health" });
+      assert.strictEqual(apiRes.statusCode, 200);
+      assert.strictEqual(JSON.parse(Buffer.from(apiRes.bodyBase64, "base64").toString("utf8")).healthy, true);
+
+      const strippedRes = await forwardHttpToPreviewSession(jobId, { method: "GET", forwardPath: "/__api/health" });
+      assert.strictEqual(strippedRes.statusCode, 200);
+      assert.strictEqual(routedCalls[routedCalls.length - 1].path, "/health");
+
+      const fallbackPost = await forwardHttpToPreviewSession(jobId, {
+        method: "POST",
+        forwardPath: "/todos",
+        headers: { "content-type": "application/json" },
+        bodyBase64: Buffer.from(JSON.stringify({ text: "verify dual proxy" })).toString("base64"),
+      });
+      assert.strictEqual(fallbackPost.statusCode, 201);
+      assert.strictEqual(JSON.parse(Buffer.from(fallbackPost.bodyBase64, "base64").toString("utf8")).created.text, "verify dual proxy");
+
+      // Hardcoded alternate listening port discovery inside container
+      const hexAlt = bePort.toString(16).toUpperCase().padStart(4, "0");
+      const mockExec = (_cmd, args, _opts, cb) => {
+        const joined = (args || []).join(" ");
+        if (joined.includes("/proc/net/tcp")) {
+          return cb(null, JSON.stringify([bePort]), "");
+        }
+        if (args.includes(String(bePort))) {
+          return cb(null, JSON.stringify({ ok: true, statusCode: 200, bodyPreview: "ok", error: null }), "");
+        }
+        return cb(null, JSON.stringify({ ok: false, statusCode: null, bodyPreview: "", error: "ECONNREFUSED" }), "");
+      };
+      const discovered = await probeHealth(9999, 2500, ["/health"], { containerName: "hh_alt_port", _execFile: mockExec });
+      assert.strictEqual(discovered.healthy, true);
+      assert.strictEqual(discovered.actualPort, bePort, `Expected actualPort=${bePort}, got ${discovered.actualPort} (hex ${hexAlt})`);
+    } finally {
+      await stopPreviewSession(jobId);
+    }
+  });
+
   console.log(`\nRESULTS: ${passed} passed, ${failed} failed out of ${passed + failed}`);
   if (failed > 0) process.exit(1);
 })();

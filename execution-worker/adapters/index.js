@@ -4,6 +4,7 @@
 const NodeJsViteAdapter = require("./NodeJsViteAdapter");
 const NodeJsExpressAdapter = require("./NodeJsExpressAdapter");
 const NextJsAdapter = require("./NextJsAdapter");
+const FrontendSpaAdapter = require("./FrontendSpaAdapter");
 const PythonAdapter = require("./PythonAdapter");
 const JavaAdapter = require("./JavaAdapter");
 const DockerAdapter = require("./DockerAdapter");
@@ -13,6 +14,7 @@ const StaticHtmlAdapter = require("./StaticHtmlAdapter");
 const singleAdapters = [
   new NextJsAdapter(),
   new NodeJsViteAdapter(),
+  new FrontendSpaAdapter(),
   new NodeJsExpressAdapter(),
   new PythonAdapter(),
   new JavaAdapter(),

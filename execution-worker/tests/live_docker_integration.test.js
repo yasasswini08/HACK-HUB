@@ -123,7 +123,7 @@ async function runLiveSuite() {
       "hackhub-sandbox:latest",
     ]);
     const [arch, osName, user, workdir, cmdJson] = inspectRaw.split("|");
-    assert.strictEqual(arch, "amd64");
+    assert.ok(["arm64", "amd64"].includes(arch), `Expected linux arm64 or amd64 sandbox image, got: ${arch}`);
     assert.strictEqual(osName, "linux");
     assert.strictEqual(user, "10001:10001");
     assert.strictEqual(workdir, "/workspace");
@@ -1148,7 +1148,216 @@ async function runLiveSuite() {
       assert.strictEqual(dockerExec(["ps", "-a", "-q", "--filter", "name=hh_"]), "");
       await assertNoLeakedTempJob(jobId);
     } finally {
+      if (prevQuota !== undefined) process.env.EXECUTION_DISK_QUOTA_MB = prevQuota;
       if (prevQuota !== undefined) process.env.SANDBOX_DISK_QUOTA_MB = prevQuota; else delete process.env.SANDBOX_DISK_QUOTA_MB;
+    }
+  });
+
+  // 21. Live Docker Monorepo (backend Express + frontend React/Vite): npm ci in nested subdirs + build + health + live preview
+  await test("21. Live Docker E2E (MultiServiceAdapter): Express backend + React/Vite frontend monorepo npm install, build, preview, cleanup", async () => {
+    const prevAllowNet = process.env.EXECUTION_ALLOW_INSTALL_NETWORK;
+    process.env.EXECUTION_ALLOW_INSTALL_NETWORK = "true";
+    const jobId = `live_mono_fullstack_${Date.now()}`;
+    const { forwardHttpToPreviewSession, stopPreviewSession, getPreviewSessionStatus } = require("../services/previewSessionManager");
+    try {
+      const report = await executeSandboxJob({
+        jobId,
+        sourceType: "files",
+        keepPreviewAliveMs: 45000,
+        files: [
+          {
+            path: "backend/package.json",
+            content: JSON.stringify({
+              name: "mono-backend",
+              dependencies: { ms: "2.1.3" },
+              scripts: { start: "node server.js" },
+            }),
+          },
+          {
+            path: "backend/server.js",
+            content: [
+              "const http = require('http');",
+              "const ms = require('ms');",
+              "const port = Number(process.env.PORT) || 4200;",
+              "const items = [{ id: 1, label: 'Bootstrapped' }];",
+              "http.createServer((req, res) => {",
+              "  if (req.url === '/api/items' && req.method === 'POST') {",
+              "    let raw = '';",
+              "    req.on('data', (c) => { raw += c; });",
+              "    req.on('end', () => {",
+              "      const parsed = JSON.parse(raw || '{}');",
+              "      const next = { id: items.length + 1, label: String(parsed.label || 'Task') };",
+              "      items.push(next);",
+              "      res.writeHead(201, { 'Content-Type': 'application/json' });",
+              "      res.end(JSON.stringify({ item: next, items }));",
+              "    });",
+              "    return;",
+              "  }",
+              "  if (req.url === '/api/items') {",
+              "    res.writeHead(200, { 'Content-Type': 'application/json' });",
+              "    return res.end(JSON.stringify({ items }));",
+              "  }",
+              "  res.writeHead(200, { 'Content-Type': 'application/json' });",
+              "  res.end(JSON.stringify({ ok: true, ttl: ms('1m'), api: 'backend' }));",
+              "}).listen(port, '127.0.0.1');",
+            ].join("\n"),
+          },
+          {
+            path: "frontend/package.json",
+            content: JSON.stringify({
+              name: "mono-frontend",
+              private: true,
+              type: "module",
+              scripts: { build: "vite build" },
+              dependencies: { react: "^18.3.1", "react-dom": "^18.3.1" },
+              devDependencies: { vite: "^5.4.11", "@vitejs/plugin-react": "^4.3.4" },
+            }),
+          },
+          {
+            path: "frontend/vite.config.js",
+            content: "import { defineConfig } from 'vite';\nimport react from '@vitejs/plugin-react';\nexport default defineConfig({ plugins: [react()] });\n",
+          },
+          {
+            path: "frontend/index.html",
+            content: "<!doctype html><html><body><div id='root'></div><script type='module' src='/src/main.jsx'></script></body></html>",
+          },
+          {
+            path: "frontend/src/main.jsx",
+            content: "import React from 'react';\nimport { createRoot } from 'react-dom/client';\ncreateRoot(document.getElementById('root')).render(<h1>Mono Vite Running</h1>);\n",
+          },
+        ],
+        _isolation: { mode: "docker_container", isolated: true, canExecuteUntrustedCode: true, sandboxImage: "hackhub-sandbox:latest" },
+      });
+
+      assert.strictEqual(report.status, "COMPLETED", `Monorepo report failed: ${JSON.stringify(report, null, 2)}`);
+      assert.strictEqual(report.detectedRuntime.runtimeAdapter, "MultiServiceAdapter");
+      assert.strictEqual(report.installResult.status, "passed");
+      assert.strictEqual(report.buildResult.status, "passed");
+      assert.ok(report.buildResult.outputSummary.includes("backend: not_applicable"));
+      assert.ok(report.buildResult.outputSummary.includes("frontend: passed"));
+      assert.strictEqual(report.runtimeResult.healthCheckStatus, "passed");
+      assert.strictEqual(report.runtimeResult.previewAvailable, true);
+      assert.ok(report.runtimeResult.port && report.runtimeResult.backendPort && report.runtimeResult.port !== report.runtimeResult.backendPort, "Monorepo must track distinct frontend & backend ports");
+      assert.ok(getPreviewSessionStatus(jobId).active);
+
+      const previewRes = await forwardHttpToPreviewSession(jobId, { method: "GET", forwardPath: "/" });
+      assert.strictEqual(previewRes.statusCode, 200);
+      const html = Buffer.from(previewRes.bodyBase64, "base64").toString("utf8");
+      assert.ok(html.includes("<div id='root'></div>") || html.includes('id="root"'), `Expected Vite built HTML, got: ${html.slice(0, 200)}`);
+
+      // Verify frontend->backend API routing cleanly reaches container backend
+      const postItemRes = await forwardHttpToPreviewSession(jobId, {
+        method: "POST",
+        forwardPath: "/api/items",
+        headers: { "content-type": "application/json" },
+        bodyBase64: Buffer.from(JSON.stringify({ label: "Docker Live Item" })).toString("base64"),
+      });
+      assert.strictEqual(postItemRes.statusCode, 201);
+      const postPayload = JSON.parse(Buffer.from(postItemRes.bodyBase64, "base64").toString("utf8"));
+      assert.strictEqual(postPayload.items.length, 2);
+      assert.strictEqual(postPayload.items[1].label, "Docker Live Item");
+
+      await stopPreviewSession(jobId);
+      assert.strictEqual(getPreviewSessionStatus(jobId).active, false);
+      assert.strictEqual(dockerExec(["ps", "-a", "-q", "--filter", `name=${report.isolation.containerName}`]), "");
+      await assertNoLeakedTempJob(jobId);
+    } finally {
+      await stopPreviewSession(jobId).catch(() => {});
+      if (prevAllowNet !== undefined) process.env.EXECUTION_ALLOW_INSTALL_NETWORK = prevAllowNet; else delete process.env.EXECUTION_ALLOW_INSTALL_NETWORK;
+    }
+  });
+
+  // 22. Live Docker Failure Modes: Malformed package.json + Missing package E404 + Build failure + Concurrent multi-job isolation
+  await test("22. Live Docker: Malformed package.json, missing dependency E404, build failure, and concurrent container isolation", async () => {
+    const prevAllowNet = process.env.EXECUTION_ALLOW_INSTALL_NETWORK;
+    process.env.EXECUTION_ALLOW_INSTALL_NETWORK = "true";
+    const jobBad = `live_badjson_${Date.now()}`;
+    const job404 = `live_e404_${Date.now()}`;
+    const jobBuildFail = `live_bfail_${Date.now()}`;
+    const jobConcA = `live_conca_${Date.now()}`;
+    const jobConcB = `live_concb_${Date.now()}`;
+    try {
+      const rBad = await executeSandboxJob({
+        jobId: jobBad,
+        sourceType: "files",
+        files: [
+          { path: "frontend/vite.config.js", content: "export default {};" },
+          { path: "frontend/package.json", content: "{ broken json" },
+        ],
+        _isolation: { mode: "docker_container", isolated: true, canExecuteUntrustedCode: true, sandboxImage: "hackhub-sandbox:latest" },
+      });
+      assert.strictEqual(rBad.status, "FAILED");
+      assert.strictEqual(rBad.errorCode, "INSTALLATION_FAILED");
+      assert.strictEqual(rBad.buildResult.status, "skipped_install_failed");
+
+      const r404 = await executeSandboxJob({
+        jobId: job404,
+        sourceType: "files",
+        files: [
+          {
+            path: "package.json",
+            content: JSON.stringify({
+              name: "missing-pkg-live",
+              dependencies: { "hackhub-definitely-does-not-exist-pkg-999": "^1.0.0" },
+              devDependencies: { vite: "^5.0.0" },
+              scripts: { build: "vite build" },
+            }),
+          },
+        ],
+        _isolation: { mode: "docker_container", isolated: true, canExecuteUntrustedCode: true, sandboxImage: "hackhub-sandbox:latest" },
+      });
+      assert.strictEqual(r404.status, "FAILED");
+      assert.strictEqual(r404.errorCode, "INSTALLATION_FAILED");
+      assert.strictEqual(r404.buildResult.status, "skipped_install_failed");
+
+      const rBuildFail = await executeSandboxJob({
+        jobId: jobBuildFail,
+        sourceType: "files",
+        files: [
+          {
+            path: "package.json",
+            content: JSON.stringify({ name: "bfail", scripts: { build: "node -e 'process.exit(2)'", start: "node server.js" } }),
+          },
+          { path: "server.js", content: "console.log('unused');" },
+        ],
+        _isolation: { mode: "docker_container", isolated: true, canExecuteUntrustedCode: true, sandboxImage: "hackhub-sandbox:latest" },
+      });
+      assert.strictEqual(rBuildFail.status, "PARTIAL_SUCCESS");
+      assert.strictEqual(rBuildFail.errorCode, "BUILD_FAILED");
+      assert.strictEqual(rBuildFail.runtimeResult.status, "skipped_build_failed");
+
+      // Concurrent multi-student isolation
+      const [cA, cB] = await Promise.all([
+        executeSandboxJob({
+          jobId: jobConcA,
+          sourceType: "files",
+          files: [{ path: "index.html", content: "<h1>Isolation A</h1>" }],
+          _isolation: { mode: "docker_container", isolated: true, canExecuteUntrustedCode: true, sandboxImage: "hackhub-sandbox:latest" },
+        }),
+        executeSandboxJob({
+          jobId: jobConcB,
+          sourceType: "files",
+          files: [
+            { path: "package.json", content: JSON.stringify({ name: "b", scripts: { start: "node srv.js" } }) },
+            {
+              path: "srv.js",
+              content:
+                "const http = require('http');\n" +
+                "http.createServer((q,r)=>{ r.writeHead(200); r.end('OK_B'); }).listen(Number(process.env.PORT)||4200,'127.0.0.1');\n",
+            },
+          ],
+          _isolation: { mode: "docker_container", isolated: true, canExecuteUntrustedCode: true, sandboxImage: "hackhub-sandbox:latest" },
+        }),
+      ]);
+      assert.strictEqual(cA.status, "COMPLETED");
+      assert.strictEqual(cB.status, "COMPLETED");
+      assert.notStrictEqual(cA.isolation.containerName, cB.isolation.containerName);
+      assert.strictEqual(dockerExec(["ps", "-a", "-q", "--filter", "name=hh_"]), "");
+      for (const j of [jobBad, job404, jobBuildFail, jobConcA, jobConcB]) {
+        await assertNoLeakedTempJob(j);
+      }
+    } finally {
+      if (prevAllowNet !== undefined) process.env.EXECUTION_ALLOW_INSTALL_NETWORK = prevAllowNet; else delete process.env.EXECUTION_ALLOW_INSTALL_NETWORK;
     }
   });
 

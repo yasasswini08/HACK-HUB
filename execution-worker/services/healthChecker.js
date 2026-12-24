@@ -20,6 +20,45 @@ const IN_CONTAINER_HTTP_PROBE_SCRIPT = [
   "req.on('timeout', () => { req.destroy(); console.log(JSON.stringify({ ok: false, statusCode: null, bodyPreview: '', error: 'timeout' })); });",
 ].join(" ");
 
+const IN_CONTAINER_LISTENING_PORTS_SCRIPT = [
+  "const fs = require('fs');",
+  "const ports = new Set();",
+  "for (const file of ['/proc/net/tcp', '/proc/net/tcp6']) {",
+  "  try {",
+  "    const lines = fs.readFileSync(file, 'utf8').trim().split('\\n').slice(1);",
+  "    for (const line of lines) {",
+  "      const cols = line.trim().split(/\\s+/);",
+  "      if (cols.length < 4 || cols[3] !== '0A') continue;",
+  "      const hexPort = String(cols[1] || '').split(':')[1];",
+  "      if (!hexPort) continue;",
+  "      const p = parseInt(hexPort, 16);",
+  "      if (Number.isInteger(p) && p > 0 && p <= 65535) ports.add(p);",
+  "    }",
+  "  } catch (_) {}",
+  "}",
+  "console.log(JSON.stringify(Array.from(ports)));",
+].join(" ");
+
+function discoverListeningPorts(containerName, _execFile = execFile) {
+  return new Promise((resolve) => {
+    if (!containerName) return resolve([]);
+    _execFile(
+      getDockerCommand(),
+      ["exec", containerName, "node", "-e", IN_CONTAINER_LISTENING_PORTS_SCRIPT],
+      { timeout: 2500, maxBuffer: 32 * 1024, env: getDockerCliEnv() },
+      (err, stdout) => {
+        if (err) return resolve([]);
+        try {
+          const parsed = JSON.parse(String(stdout || "").trim() || "[]");
+          return resolve(Array.isArray(parsed) ? parsed.filter((n) => Number.isInteger(n) && n > 0 && n <= 65535) : []);
+        } catch {
+          return resolve([]);
+        }
+      }
+    );
+  });
+}
+
 function probeContainerHttpGet(containerName, port, reqPath, timeoutMs = 1500, _execFile = execFile) {
   const start = Date.now();
   const cleanPort = Number(port);
@@ -151,6 +190,8 @@ async function probeHealth(port, timeoutMs = 12000, healthPaths = ["/health", "/
   let lastError = null;
   let lastStatusCode = null;
   const probedInsideContainer = Boolean(containerOptions && containerOptions.containerName);
+  const excludeSet = new Set(Array.isArray(controlOpts?.excludePorts) ? controlOpts.excludePorts.map(Number) : []);
+  let portScanAttempted = false;
   let failedOnce = false;
   const checkAbort = () =>
     Boolean(controlOpts && typeof controlOpts.shouldAbort === "function" && controlOpts.shouldAbort(failedOnce));
@@ -176,6 +217,7 @@ async function probeHealth(port, timeoutMs = 12000, healthPaths = ["/health", "/
         if (res.statusCode >= 200 && res.statusCode < 300) {
           return {
             healthy: true,
+            actualPort: port,
             probedInsideContainer,
             durationMs: Date.now() - startTime,
             statusCode: res.statusCode,
@@ -221,6 +263,38 @@ async function probeHealth(port, timeoutMs = 12000, healthPaths = ["/health", "/
     }
 
     failedOnce = true;
+    // If container app ignored PORT and bound another port cleanly (e.g. 5000/3000/5173), detect and verify it
+    if (
+      probedInsideContainer &&
+      !portScanAttempted &&
+      !checkAbort() &&
+      Date.now() - startTime >= 1000 &&
+      /ECONNREFUSED|timeout/i.test(String(lastError || ""))
+    ) {
+      portScanAttempted = true;
+      const listening = await discoverListeningPorts(
+        containerOptions.containerName,
+        containerOptions._execFile || execFile
+      );
+      for (const altPort of listening) {
+        if (altPort === Number(port) || excludeSet.has(altPort)) continue;
+        for (const p of healthPaths) {
+          const altRes = await singleHttpGet(altPort, p, 1200, containerOptions);
+          if (altRes.ok && altRes.statusCode >= 200 && altRes.statusCode < 300) {
+            return {
+              healthy: true,
+              actualPort: altPort,
+              probedInsideContainer,
+              durationMs: Date.now() - startTime,
+              statusCode: altRes.statusCode,
+              checkedPath: p,
+              bodyPreview: altRes.bodyPreview,
+              error: null,
+            };
+          }
+        }
+      }
+    }
     if (checkAbort()) {
       return {
         healthy: false,
@@ -314,5 +388,6 @@ module.exports = {
   probeApiEndpoints,
   runSafeSmokeTests,
   probeContainerHttpGet,
+  discoverListeningPorts,
   IN_CONTAINER_HTTP_PROBE_SCRIPT,
 };

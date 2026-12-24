@@ -148,7 +148,12 @@ const retryExecution = async (req, res, next) => {
         previousJobId: prevJob._id,
         roundNumber: prevJob.roundNumber,
         interactive: true,
-        triggerSource: req.user?.role === "organizer" ? "organizer_retry" : "judge",
+        triggerSource:
+          req.user?.role === "student"
+            ? "student_retry"
+            : req.user?.role === "organizer"
+              ? "organizer_retry"
+              : "judge",
       }
     );
 
@@ -252,17 +257,27 @@ const proxyExecutionPreview = async (req, res, next) => {
     const forwardQuery = reqUrlObj.searchParams.toString();
     const forwardPath = `${subPathRaw}${forwardQuery ? `?${forwardQuery}` : ""}`;
 
+    const mountPrefix = String(req.baseUrl || "").startsWith("/api/submissions")
+      ? "/api/submissions"
+      : "/api/judge";
+    const encodedExecParam = encodeURIComponent(executionId);
+    const baseHref = `${mountPrefix}/executions/${encodedExecParam}/preview/`;
+
     const authHeader = String(req.headers.authorization || "");
     const bearerToken = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
     const cookies = extractCookiesMap(req.headers.cookie || "");
     const cookieKey = `hh_ep_${String(executionId).replace(/[^a-zA-Z0-9_-]/g, "")}`;
     const previewToken = String(req.query?.pt || "");
     const bodyBase64 =
-      req.body && Buffer.isBuffer(req.body)
-        ? req.body.toString("base64")
-        : req.body && typeof req.body === "object" && Object.keys(req.body).length > 0
-          ? Buffer.from(JSON.stringify(req.body), "utf8").toString("base64")
-          : "";
+      req.rawBody && Buffer.isBuffer(req.rawBody) && req.rawBody.length > 0
+        ? req.rawBody.toString("base64")
+        : req.body && Buffer.isBuffer(req.body)
+          ? req.body.toString("base64")
+          : typeof req.body === "string" && req.body.length > 0
+            ? Buffer.from(req.body, "utf8").toString("base64")
+            : req.body && typeof req.body === "object" && Object.keys(req.body).length > 0
+              ? Buffer.from(JSON.stringify(req.body), "utf8").toString("base64")
+              : "";
 
     const result = await executionService.proxyPreviewRequest(
       executionId,
@@ -274,6 +289,7 @@ const proxyExecutionPreview = async (req, res, next) => {
       {
         method: req.method,
         forwardPath,
+        baseHref,
         headers: req.headers,
         bodyBase64,
       }
@@ -292,12 +308,12 @@ const proxyExecutionPreview = async (req, res, next) => {
         sameSite: isHttps ? "none" : "lax",
         secure: isHttps,
         maxAge: 180000,
-        path: `/api/judge/executions/${encodedId}/preview`,
+        path: `${mountPrefix}/executions/${encodedId}/preview`,
       });
     }
     for (const [hk, hv] of Object.entries(result.headers || {})) {
       const kl = hk.toLowerCase();
-      if (["content-security-policy", "x-frame-options", "set-cookie", "content-length", "transfer-encoding"].includes(kl)) continue;
+      if (["content-security-policy", "x-frame-options", "set-cookie", "content-length", "transfer-encoding", "content-encoding"].includes(kl)) continue;
       res.setHeader(hk, hv);
     }
     res.status(result.statusCode || 200).send(result.body);

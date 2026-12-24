@@ -14,8 +14,12 @@ class NodeJsViteAdapter extends BaseAdapter {
 
   async detect(projectDir) {
     try {
-      const pkgPath = path.join(projectDir, "package.json");
-      const pkgContent = await fs.readFile(pkgPath, "utf-8");
+      const files = await fs.readdir(projectDir);
+      if (files.some((f) => f.startsWith("vite.config."))) {
+        return true;
+      }
+      if (!files.includes("package.json")) return false;
+      const pkgContent = await fs.readFile(path.join(projectDir, "package.json"), "utf-8");
       const pkg = JSON.parse(pkgContent);
 
       const allDeps = {
@@ -26,10 +30,7 @@ class NodeJsViteAdapter extends BaseAdapter {
       if (allDeps.vite || allDeps["@vitejs/plugin-react"] || allDeps["@vitejs/plugin-vue"]) {
         return true;
       }
-
-      // Check for vite.config files
-      const files = await fs.readdir(projectDir);
-      return files.some((f) => f.startsWith("vite.config."));
+      return false;
     } catch (e) {
       return false;
     }
@@ -41,7 +42,20 @@ class NodeJsViteAdapter extends BaseAdapter {
 
   async build(projectDir, options = {}) {
     const { onLog, jobId, sandboxEnv = {} } = options;
-    const pkg = JSON.parse(await fs.readFile(path.join(projectDir, "package.json"), "utf-8"));
+    let pkg;
+    try {
+      pkg = JSON.parse(await fs.readFile(path.join(projectDir, "package.json"), "utf-8"));
+    } catch (err) {
+      return {
+        status: "failed",
+        command: "",
+        durationMs: 0,
+        exitCode: 1,
+        outputSummary: `Invalid or missing package.json: ${err.message}`,
+        errors: [err.message],
+        warnings: [],
+      };
+    }
 
     if (!pkg.scripts || !pkg.scripts.build) {
       return {
@@ -87,7 +101,23 @@ class NodeJsViteAdapter extends BaseAdapter {
 
   async test(projectDir, options = {}) {
     const { onLog, jobId, sandboxEnv = {} } = options;
-    const pkg = JSON.parse(await fs.readFile(path.join(projectDir, "package.json"), "utf-8"));
+    let pkg;
+    try {
+      pkg = JSON.parse(await fs.readFile(path.join(projectDir, "package.json"), "utf-8"));
+    } catch {
+      return {
+        status: "no_tests_found",
+        framework: "none",
+        command: "",
+        totalTests: 0,
+        passedTests: 0,
+        failedTests: 0,
+        skippedTests: 0,
+        durationMs: 0,
+        exitCode: 0,
+        failures: [],
+      };
+    }
 
     if (!pkg.scripts || !pkg.scripts.test || pkg.scripts.test.includes("no test specified")) {
       return {

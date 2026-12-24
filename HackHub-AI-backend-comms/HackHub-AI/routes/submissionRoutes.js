@@ -52,6 +52,18 @@ const {
 const { protect } = require("../middleware/authMiddleware");
 const { authorize } = require("../middleware/roleMiddleware");
 const { parseMultipartUpload, MAX_PRESENTATION_MULTIPART_BYTES } = require("../middleware/uploadMiddleware");
+const { executionRateLimit } = require("../middleware/rateLimitMiddleware");
+const {
+  startExecution,
+  getExecutionStatus,
+  getExecutionLogs,
+  cancelExecution,
+  retryExecution,
+  listSubmissionExecutions,
+  getExecutionPreviewSession,
+  stopExecutionPreview,
+  proxyExecutionPreview,
+} = require("../controllers/executionController");
 const MAX_SUPPORTING_MULTIPART_BYTES = 51 * 1024 * 1024; // 50 MB schema cap + 1 MB framing (PDF/PPT/PPTX capped at 20 MB in validator)
 
 
@@ -276,6 +288,18 @@ router.get(
   protect,
   getSubmissionFilePreviewSlide
 );
+
+// Own-team Student Round 2 sandbox execution & isolated live preview routes (placed above /:hackathonId)
+router.post("/executions/start/:submissionId", protect, authorize("student"), executionRateLimit, startExecution);
+router.get("/executions/submission/:submissionId", protect, authorize("student"), listSubmissionExecutions);
+router.get("/executions/:executionId", protect, authorize("student"), getExecutionStatus);
+router.get("/executions/:executionId/logs", protect, authorize("student"), getExecutionLogs);
+router.post("/executions/:executionId/cancel", protect, authorize("student"), cancelExecution);
+router.post("/executions/:executionId/retry", protect, authorize("student"), executionRateLimit, retryExecution);
+router.post("/executions/:executionId/preview/session", protect, authorize("student"), getExecutionPreviewSession);
+router.post("/executions/:executionId/preview/stop", protect, authorize("student"), stopExecutionPreview);
+router.all("/executions/:executionId/preview", proxyExecutionPreview);
+router.all("/executions/:executionId/preview/*", proxyExecutionPreview);
 
 // Submission audit log
 router.get(

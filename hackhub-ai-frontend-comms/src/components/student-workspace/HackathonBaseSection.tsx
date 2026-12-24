@@ -935,6 +935,7 @@ export function HackathonBaseSection({ data }: HackathonBaseSectionProps) {
                  ======================================================== */
               <Round2RepoSubmissionForm
                 hackathonId={hackathon._id}
+                submissionId={submission?._id}
                 roundNumber={selectedRoundNumber}
                 selectedRound={selectedRound}
                 roundSub={selectedRoundSub}

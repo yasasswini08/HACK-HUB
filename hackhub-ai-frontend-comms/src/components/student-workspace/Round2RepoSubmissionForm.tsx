@@ -37,6 +37,7 @@ import {
   type RepoVerificationUiStatus,
 } from "./round2RepoVerificationState";
 import { useToast } from "@/hooks/useToast";
+import { StudentExecutionPreviewCard } from "./StudentExecutionPreviewCard";
 import { cn } from "@/lib/utils";
 import type { DelegationPermissionScope, ReviewRound } from "@/types";
 import type { ResolvedRoundAuthorization } from "./roundDelegationAuthorization";
@@ -57,6 +58,7 @@ export interface Round2FormState {
 
 interface Round2RepoSubmissionFormProps {
   hackathonId: string;
+  submissionId?: string;
   roundNumber: number;
   selectedRound?: ReviewRound | null;
   roundSub: any | null;
@@ -84,6 +86,7 @@ interface Round2RepoSubmissionFormProps {
 
 export function Round2RepoSubmissionForm({
   hackathonId,
+  submissionId,
   roundNumber,
   selectedRound,
   roundSub,
@@ -465,16 +468,31 @@ export function Round2RepoSubmissionForm({
                   tone={
                     executionSummary.status === "COMPLETED"
                       ? "success"
-                      : ["PARTIAL_SUCCESS", "QUEUED", "PREPARING", "BUILDING", "RUNNING_TESTS", "STARTING_APPLICATION"].includes(executionSummary.status)
+                      : [
+                          "PARTIAL_SUCCESS",
+                          "QUEUED",
+                          "PREPARING",
+                          "CLONING_SOURCE",
+                          "VALIDATING_SOURCE",
+                          "DETECTING_RUNTIME",
+                          "INSTALLING_DEPENDENCIES",
+                          "BUILDING",
+                          "RUNNING_TESTS",
+                          "STARTING_APPLICATION",
+                          "CAPTURING_EVIDENCE",
+                          "ANALYZING_RESULTS",
+                        ].includes(executionSummary.status)
                         ? "warning"
                         : "danger"
                   }
                   className="text-[10px] uppercase"
                 >
                   {executionSummary.status}
+                  {executionSummary.errorCode ? ` · ${executionSummary.errorCode}` : ""}
                 </Badge>
               </div>
               <div className="flex flex-wrap gap-3 text-[10px] text-slate-600">
+                {executionSummary.installStatus && <span>Install: <strong>{executionSummary.installStatus}</strong></span>}
                 {executionSummary.buildStatus && <span>Build: <strong>{executionSummary.buildStatus}</strong></span>}
                 {executionSummary.testStatus && <span>Tests: <strong>{executionSummary.testStatus}</strong></span>}
                 {executionSummary.runtimeStatus && <span>Runtime: <strong>{executionSummary.runtimeStatus}</strong></span>}
@@ -486,6 +504,14 @@ export function Round2RepoSubmissionForm({
           )}
         </div>
       )}
+
+      {/* Interactive Student Round 2 Docker Sandbox & Live Preview */}
+      <StudentExecutionPreviewCard
+        submissionId={submissionId}
+        roundNumber={roundNumber}
+        hasSavedRepo={Boolean(roundSub?.githubLink && String(roundSub.githubLink).trim())}
+        repoUrl={form.githubLink}
+      />
 
       {/* Personal GitHub OAuth Access (shared for team leader & delegated team members, NO PAT inputs) */}
       <div className="rounded-xl border-2 border-slate-200 bg-slate-50/90 p-3.5 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">

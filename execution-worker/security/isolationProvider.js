@@ -54,10 +54,15 @@ class BaseIsolationProvider {
       fs.mkdir(sandboxHome, { recursive: true, mode: 0o700 }),
       fs.mkdir(sandboxTmp, { recursive: true, mode: 0o700 }),
     ]);
+    const [realSandboxDir, realSandboxHome, realSandboxTmp] = await Promise.all([
+      fs.realpath(sandboxDir).catch(() => path.resolve(sandboxDir)),
+      fs.realpath(sandboxHome).catch(() => path.resolve(sandboxHome)),
+      fs.realpath(sandboxTmp).catch(() => path.resolve(sandboxTmp)),
+    ]);
     return {
-      sandboxDir,
-      sandboxHome,
-      sandboxTmp,
+      sandboxDir: realSandboxDir,
+      sandboxHome: realSandboxHome,
+      sandboxTmp: realSandboxTmp,
       envFilePath: "",
       provider: this.name,
       mode: this.capabilities.mode,
@@ -99,7 +104,7 @@ class DockerContainerProvider extends BaseIsolationProvider {
     super("docker_container", capabilities);
   }
 
-  async teardownJob({ jobRoot, envFilePath = "", sandboxDir = "" }) {
+  async teardownJob({ jobRoot, envFilePath = "", sandboxDir = "", _execFile = null } = {}) {
     if (sandboxDir) {
       const image = process.env.SANDBOX_CONTAINER_IMAGE || "hackhub-sandbox:latest";
 
@@ -107,7 +112,11 @@ class DockerContainerProvider extends BaseIsolationProvider {
         "find /cleanup -mindepth 1 -depth -exec chmod -R u+rwx {} + 2>/dev/null; " +
         "find /cleanup -mindepth 1 -delete";
 
-      await execFileAsync(
+      const execRunner = typeof _execFile === "function" ? (cmd, args, opts) => new Promise((resolve, reject) => {
+        _execFile(cmd, args, opts, (err, stdout, stderr) => err ? reject(err) : resolve({ stdout, stderr }));
+      }) : execFileAsync;
+
+      await execRunner(
         getDockerCommand(),
         [
           "run", "--rm",
@@ -144,7 +153,7 @@ class DockerContainerProvider extends BaseIsolationProvider {
     const envFilePath = path.join(ctx.jobRoot, "container.env");
     await fs.writeFile(
       envFilePath,
-      "HOME=/home/hackhub\nTMPDIR=/tmp\nGRADLE_USER_HOME=/workspace/.gradle-cache\nGRADLE_OPTS=-Djava.io.tmpdir=/workspace/.gradle-cache/tmp\nCI=true\nGIT_TERMINAL_PROMPT=0\nPIP_NO_INPUT=1\n",
+      "HOME=/home/hackhub\nTMPDIR=/tmp\nNPM_CONFIG_CACHE=/tmp/npm-cache\nPIP_CACHE_DIR=/tmp/pip-cache\nGRADLE_USER_HOME=/workspace/.gradle-cache\nGRADLE_OPTS=-Djava.io.tmpdir=/workspace/.gradle-cache/tmp\nCI=true\nGIT_TERMINAL_PROMPT=0\nPIP_NO_INPUT=1\n",
       { mode: 0o600 }
     );
     return {
@@ -153,6 +162,60 @@ class DockerContainerProvider extends BaseIsolationProvider {
       image: this.capabilities?.sandboxImage || process.env.SANDBOX_CONTAINER_IMAGE || "hackhub-sandbox:latest",
     };
   }
+
+  /**
+   * Synchronizes host-acquired workspace permissions so non-root sandbox UID 10001
+   * accessing the bind-mounted workspace via supplementary group (--group-add)
+   * can create dependencies (node_modules, .venv_sandbox) and build outputs inside
+   * nested directories without following symlinks or granting world permissions.
+   */
+  async syncWorkspacePermissions(sandboxDir) {
+    return await syncWorkspacePermissions(sandboxDir);
+  }
+}
+
+async function syncWorkspacePermissions(sandboxDir) {
+  if (!sandboxDir || typeof sandboxDir !== "string") {
+    throw new Error("sandboxDir is required for syncWorkspacePermissions.");
+  }
+  const rootResolved = path.resolve(sandboxDir);
+  const rootReal = await fs.realpath(rootResolved);
+  const workerGid = typeof process.getgid === "function" ? process.getgid() : null;
+
+  const rootStat = await fs.lstat(rootReal);
+  if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
+    throw new Error("SECURITY_BLOCKED: Sandbox workspace root must be a real directory.");
+  }
+  if (workerGid !== null && rootStat.gid !== workerGid) {
+    await fs.lchown(rootReal, -1, workerGid).catch(() => {});
+  }
+  await fs.chmod(rootReal, 0o2770);
+
+  const stack = [rootReal];
+  while (stack.length > 0) {
+    const currentDir = stack.pop();
+    const entries = await fs.readdir(currentDir, { withFileTypes: true });
+    for (const entry of entries) {
+      if (entry.isSymbolicLink()) continue;
+      const fullPath = path.resolve(currentDir, entry.name);
+      if (!fullPath.startsWith(rootReal + path.sep)) {
+        throw new Error(`SECURITY_BLOCKED: Workspace path escapes sandbox root: ${entry.name}`);
+      }
+      const st = await fs.lstat(fullPath);
+      if (st.isSymbolicLink()) continue;
+      if (workerGid !== null && st.gid !== workerGid) {
+        await fs.lchown(fullPath, -1, workerGid).catch(() => {});
+      }
+      if (st.isDirectory()) {
+        await fs.chmod(fullPath, 0o2770);
+        stack.push(fullPath);
+      } else if (st.isFile()) {
+        const targetMode = (st.mode & 0o100) !== 0 ? 0o770 : 0o660;
+        await fs.chmod(fullPath, targetMode);
+      }
+    }
+  }
+  return { rootReal };
 }
 
 class LocalDevUnisolatedProvider extends BaseIsolationProvider {
@@ -211,4 +274,5 @@ module.exports = {
   DockerContainerProvider,
   LocalDevUnisolatedProvider,
   resolveIsolationProvider,
+  syncWorkspacePermissions,
 };

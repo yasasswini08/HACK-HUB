@@ -16,7 +16,13 @@ class NodeJsExpressAdapter extends BaseAdapter {
     try {
       const pkgPath = path.join(projectDir, "package.json");
       const pkgContent = await fs.readFile(pkgPath, "utf-8");
-      const pkg = JSON.parse(pkgContent);
+      let pkg;
+      try {
+        pkg = JSON.parse(pkgContent);
+      } catch (parseErr) {
+        // Claim malformed package.json so runNodeInstall rejects it explicitly as INSTALLATION_FAILED
+        return true;
+      }
 
       const allDeps = {
         ...(pkg.dependencies || {}),
@@ -27,7 +33,14 @@ class NodeJsExpressAdapter extends BaseAdapter {
         return true;
       }
 
-      if (allDeps.vite || allDeps.next) {
+      if (
+        allDeps.vite ||
+        allDeps.next ||
+        allDeps["@angular/core"] ||
+        allDeps["@angular/cli"] ||
+        allDeps["react-scripts"] ||
+        allDeps["@vue/cli-service"]
+      ) {
         return false;
       }
 

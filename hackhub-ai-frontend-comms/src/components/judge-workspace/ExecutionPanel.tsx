@@ -178,8 +178,8 @@ export function ExecutionPanel({
     if (!activeJobId) return;
     try {
       const res = await startPreviewMut.mutateAsync(activeJobId);
-      if (res.active && res.previewUrl) {
-        setLivePreviewUrl(resolveFullPreviewUrl(res.previewUrl));
+      if (res.active && (res.apiPreviewUrl || res.previewUrl)) {
+        setLivePreviewUrl(resolveFullPreviewUrl(res.apiPreviewUrl || res.previewUrl));
         setLivePreviewExpiresAt(res.expiresAt || null);
         setLivePreviewReason("");
         setPreviewIframeKey((k) => k + 1);
@@ -563,21 +563,25 @@ export function ExecutionPanel({
 
           {/* Build Result Card */}
           <div className="bg-white border-2 border-[var(--hackhub-ink)] rounded-xl p-4 shadow-[0_3px_0_var(--hackhub-ink)]">
-            <span className="text-xs font-bold text-[var(--hackhub-ink)]/60 uppercase">Build Outcome</span>
-            <div className="mt-2 flex items-center justify-between">
+            <span className="text-xs font-bold text-[var(--hackhub-ink)]/60 uppercase">Install &amp; Build Outcome</span>
+            <div className="mt-2 flex items-center justify-between gap-2">
               <span
                 className={`inline-flex items-center gap-1 font-bold text-xs px-2 py-0.5 rounded ${
                   currentExecution.buildResult?.status === "passed"
                     ? "bg-emerald-100 text-emerald-800"
-                    : currentExecution.buildResult?.status === "failed"
+                    : currentExecution.buildResult?.status === "failed" ||
+                        currentExecution.buildResult?.status === "skipped_install_failed" ||
+                        currentExecution.installResult?.status === "failed"
                     ? "bg-rose-100 text-rose-800"
                     : "bg-slate-100 text-slate-700"
                 }`}
               >
-                {(
-                  currentExecution.buildResult?.status ||
-                  (isTerminal ? "NOT_RUN" : "PENDING")
-                ).toUpperCase()}
+                {currentExecution.installResult?.status === "failed" && currentExecution.buildResult?.status !== "passed"
+                  ? "INSTALL_FAILED"
+                  : (
+                      currentExecution.buildResult?.status ||
+                      (isTerminal ? "NOT_RUN" : "PENDING")
+                    ).toUpperCase()}
               </span>
               {currentExecution.buildResult?.durationMs ? (
                 <span className="text-xs font-mono text-slate-500">
@@ -586,9 +590,13 @@ export function ExecutionPanel({
               ) : null}
             </div>
             <p className="mt-2 text-xs text-[var(--hackhub-ink)]/70 line-clamp-2">
-              {currentExecution.buildResult?.outputSummary ||
-                currentExecution.installResult?.environmentLimitation ||
-                (isTerminal ? "Build stage was not executed." : "Build step in progress...")}
+              {currentExecution.installResult?.status === "failed"
+                ? currentExecution.installResult?.errors?.[0] ||
+                  currentExecution.buildResult?.outputSummary ||
+                  "Dependency installation failed."
+                : currentExecution.buildResult?.outputSummary ||
+                  currentExecution.installResult?.environmentLimitation ||
+                  (isTerminal ? "Build stage was not executed." : "Build step in progress...")}
             </p>
           </div>
 

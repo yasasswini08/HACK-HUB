@@ -1551,7 +1551,7 @@ export interface DetectedRuntime {
 }
 
 export interface BuildResult {
-  status: "passed" | "failed" | "skipped" | "not_applicable" | "pending";
+  status: "passed" | "failed" | "skipped" | "skipped_install_failed" | "not_applicable" | "pending";
   command?: string;
   durationMs?: number;
   exitCode?: number | null;
@@ -1561,7 +1561,7 @@ export interface BuildResult {
 }
 
 export interface TestResult {
-  status: "passed" | "failed" | "no_tests_found" | "unsupported" | "skipped" | "pending";
+  status: "passed" | "failed" | "no_tests_found" | "unsupported" | "skipped" | "skipped_build_failed" | "pending";
   framework?: string;
   command?: string;
   totalTests: number;
@@ -1576,6 +1576,7 @@ export interface TestResult {
 export interface RuntimeResult {
   status: "healthy" | "degraded" | "started" | "failed" | "timeout" | "skipped" | "skipped_build_failed" | "sandbox_restricted" | "unverified_sandbox" | "unsupported" | "not_applicable" | "pending";
   port?: number | null;
+  backendPort?: number | null;
   startupDurationMs?: number;
   healthCheckStatus: "passed" | "partial" | "failed" | "skipped" | "sandbox_blocked" | "unverified_sandbox" | "not_applicable" | "pending";
   reachabilityUrl?: string;

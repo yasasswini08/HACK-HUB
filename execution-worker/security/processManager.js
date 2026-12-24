@@ -5,6 +5,7 @@
 // memory/output protection, process group separation, and tree-kill.
 
 const { spawn, execFile } = require("child_process");
+const fs = require("fs");
 const path = require("path");
 const { getSanitizedEnv, redactSecretValues } = require("./envSanitizer");
 const {
@@ -21,16 +22,44 @@ const activeContainersByJob = new Map();
 const activeNetworksByJob = new Map();
 const jobRemovalPromises = new Map();
 
+function canonicalizeWithMissingLeaf(targetPath) {
+  const abs = path.resolve(targetPath);
+  const trailing = [];
+  let cur = abs;
+  while (true) {
+    try {
+      const realCur = fs.realpathSync(cur);
+      return trailing.length > 0 ? path.join(realCur, ...trailing.reverse()) : realCur;
+    } catch {
+      const parent = path.dirname(cur);
+      if (parent === cur) return abs;
+      trailing.push(path.basename(cur));
+      cur = parent;
+    }
+  }
+}
+
 function mapWorkspacePath(value, workspaceDir) {
   if (!value || !workspaceDir || typeof value !== "string") return value;
   const resolvedRoot = path.resolve(workspaceDir);
+  const realRoot = canonicalizeWithMissingLeaf(resolvedRoot);
   if (value === workspaceDir || path.resolve(value) === resolvedRoot) {
     return "/workspace";
   }
   const absVal = path.isAbsolute(value) ? path.resolve(value) : "";
-  if (absVal && absVal.startsWith(resolvedRoot + path.sep)) {
-    const rel = path.relative(resolvedRoot, absVal).split(path.sep).join("/");
-    return path.posix.join("/workspace", rel);
+  if (absVal) {
+    if (absVal.startsWith(resolvedRoot + path.sep)) {
+      const rel = path.relative(resolvedRoot, absVal).split(path.sep).join("/");
+      return path.posix.join("/workspace", rel);
+    }
+    const realVal = canonicalizeWithMissingLeaf(absVal);
+    if (realVal === realRoot) {
+      return "/workspace";
+    }
+    if (realVal.startsWith(realRoot + path.sep)) {
+      const rel = path.relative(realRoot, realVal).split(path.sep).join("/");
+      return path.posix.join("/workspace", rel);
+    }
   }
   return value;
 }

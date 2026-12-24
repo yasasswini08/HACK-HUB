@@ -906,6 +906,257 @@ function createGithubApiFetchStub({ repoPayload, contributors = [], tree = [], e
     }
   });
 
+  await runTest("9. Preview CORS allows Origin: null strictly on preview routes, rewrites ./ relative assets with ?pt=, and handles worker unreachable", async () => {
+    const { app } = require("../server");
+    const { EventEmitter } = require("events");
+    const hackId = oid();
+    const orgId = oid();
+    const judgeId = oid();
+    const teamId = oid();
+    const round2Id = oid();
+    const jobId = `exec_cors_prev_${Date.now()}`;
+
+    const dispatch = (method, reqPath, headers = {}) =>
+      new Promise((resolve) => {
+        const req = new EventEmitter();
+        req.method = method;
+        req.url = reqPath;
+        req.originalUrl = reqPath;
+        req.headers = { host: "localhost:5000", ...Object.fromEntries(Object.entries(headers).map(([k, v]) => [k.toLowerCase(), v])) };
+        req.socket = { remoteAddress: "127.0.0.1" };
+        req.connection = req.socket;
+
+        const resHeaders = {};
+        let body = "";
+        const res = new EventEmitter();
+        res.statusCode = 200;
+        res.setHeader = (k, v) => { resHeaders[String(k).toLowerCase()] = v; };
+        res.getHeader = (k) => resHeaders[String(k).toLowerCase()];
+        res.getHeaders = () => ({ ...resHeaders });
+        res.removeHeader = (k) => { delete resHeaders[String(k).toLowerCase()]; };
+        res.writeHead = (code, hdrs) => {
+          res.statusCode = code;
+          if (hdrs) for (const [k, v] of Object.entries(hdrs)) res.setHeader(k, v);
+        };
+        res.write = (chunk) => { body += Buffer.isBuffer(chunk) ? chunk.toString("utf8") : String(chunk || ""); };
+        res.end = (chunk) => {
+          if (chunk) body += Buffer.isBuffer(chunk) ? chunk.toString("utf8") : String(chunk);
+          resolve({ status: res.statusCode, headers: resHeaders, body });
+        };
+        res.status = (c) => { res.statusCode = c; return res; };
+        res.json = (obj) => {
+          res.setHeader("content-type", "application/json");
+          res.end(JSON.stringify(obj));
+          return res;
+        };
+        app.handle(req, res, () => { res.statusCode = 404; res.end(); });
+      });
+
+    // A) Non-preview routes still reject Origin: null with 403 CORS_ORIGIN_FORBIDDEN
+    const badNullApi = await dispatch("OPTIONS", "/api/hackathons", { Origin: "null", "Access-Control-Request-Method": "GET" });
+    assert.strictEqual(badNullApi.status, 403);
+    assert.strictEqual(JSON.parse(badNullApi.body).code, "CORS_ORIGIN_FORBIDDEN");
+
+    // B) Preview route allows Origin: null (credentials omitted) for sandboxed ES module <script type="module" crossorigin>
+    const okPreviewNull = await dispatch("OPTIONS", `/api/judge/executions/${jobId}/preview/assets/index.js`, {
+      Origin: "null",
+      "Access-Control-Request-Method": "GET",
+    });
+    assert.strictEqual(okPreviewNull.status, 204);
+    assert.strictEqual(okPreviewNull.headers["access-control-allow-origin"], "null");
+    assert.strictEqual(okPreviewNull.headers["access-control-allow-credentials"], undefined);
+
+    // C) Relative ./assets/app.js in preview HTML receives ?pt= alongside leading /assets/app.js
+    process.env.EXECUTION_WORKER_URL = "http://worker.internal.test:5050";
+    process.env.EXECUTION_WORKER_SECRET = "worker_secret_preview_test";
+    const origFetch = global.fetch;
+    global.fetch = async (url) => {
+      if (String(url).includes("/request")) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            statusCode: 200,
+            headers: { "content-type": "text/html" },
+            bodyBase64: Buffer.from('<html><head></head><body><script type="module" crossorigin src="./assets/index.js"></script></body></html>').toString("base64"),
+          }),
+        };
+      }
+      throw new Error("connect ECONNREFUSED");
+    };
+    const restore = saveAndPatch([
+      [ExecutionJob, "findOne", () => makeQuery({ _id: oid(), jobId, hackathon: hackId, round: round2Id, roundNumber: 2, team: teamId, submission: oid(), status: "COMPLETED" })],
+      [ExecutionJob, "updateOne", async () => ({})],
+      [Hackathon, "findById", () => makeQuery({ _id: hackId, organizer: orgId, assignedJudges: [judgeId] })],
+      [JudgeAssignment, "findOne", () => makeQuery(null)],
+      [JudgeAssignment, "exists", async () => false],
+      [User, "findById", (id) => makeQuery({ _id: id, role: "judge", accountStatus: "active" })],
+      [Team, "findOne", () => makeQuery(null)],
+    ]);
+    try {
+      const pt = executionService.signPreviewToken({ jobId, userId: judgeId, role: "judge", expMs: Date.now() + 60000 });
+      const proxied = await executionService.proxyPreviewRequest(jobId, { previewToken: pt }, { method: "GET", forwardPath: "/" });
+      const html = proxied.body.toString("utf8");
+      assert.ok(html.includes(`/api/judge/executions/${jobId}/preview/assets/index.js?pt=`), `Expected ./ asset rewrite with ?pt=, got: ${html}`);
+
+      // D) Worker communication failure marks execution UNSUPPORTED cleanly without crashing
+      let recordedUpdate = null;
+      ExecutionJob.updateOne = async (_f, u) => { recordedUpdate = u; return {}; };
+      ExecutionJob.countDocuments = async () => 0;
+      ExecutionJob.create = async (d) => d;
+      Submission.findById = () => makeQuery({
+        _id: oid(),
+        hackathon: hackId,
+        team: { _id: teamId, teamNumber: 1, hackathon: hackId },
+        githubLink: "https://github.com/test/repo",
+        roundSubmissions: [{ roundNumber: 2, githubLink: "https://github.com/test/repo" }],
+      });
+      ReviewRound.findOne = () => makeQuery({ _id: round2Id, roundNumber: 2 });
+      ExecutionJob.findOne = () => makeQuery(null);
+      const started = await executionService.startExecution(oid(), { _id: judgeId, role: "judge" }, { roundNumber: 2 });
+      assert.strictEqual(started.status, "QUEUED");
+      await new Promise((r) => setTimeout(r, 40));
+      assert.ok(recordedUpdate && recordedUpdate.$set, "Expected async worker-unreachable update");
+      assert.strictEqual(recordedUpdate.$set.status, "UNSUPPORTED");
+      assert.strictEqual(recordedUpdate.$set.progressStage, "UNSUPPORTED");
+      assert.ok(String(recordedUpdate.$set.failureReason || "").includes("ENVIRONMENT_UNAVAILABLE"));
+    } finally {
+      restore();
+      global.fetch = origFetch;
+      delete process.env.EXECUTION_WORKER_URL;
+      delete process.env.EXECUTION_WORKER_SECRET;
+    }
+  });
+
+  await runTest("10. Own-team student execution/preview RBAC, cross-student isolation, AI stripping, and runtime bridge rewriting", async () => {
+    const hackId = oid();
+    const teamAId = oid();
+    const teamBId = oid();
+    const studentA = oid();
+    const studentB = oid();
+    const round2Id = oid();
+    const subAId = oid();
+    const jobAId = `exec_stu_a_${Date.now()}`;
+
+    process.env.EXECUTION_WORKER_URL = "http://worker.internal.test:5050";
+    process.env.EXECUTION_WORKER_SECRET = "worker_secret_stu_test";
+
+    const zlib = require("zlib");
+    let lastWorkerReqHeaders = null;
+    const origFetch = global.fetch;
+    global.fetch = async (url, init) => {
+      const s = String(url);
+      if (s.includes(`/preview/${jobAId}/status`)) {
+        return { ok: true, status: 200, json: async () => ({ active: true, expiresAt: new Date(Date.now() + 120000).toISOString() }) };
+      }
+      if (s.includes(`/preview/${jobAId}/request`)) {
+        const parsedReq = JSON.parse(init?.body || "{}");
+        lastWorkerReqHeaders = parsedReq.headers || {};
+        if (parsedReq.forwardPath === "/compressed") {
+          const gz = zlib.gzipSync(Buffer.from('<html><head></head><body><script type="module" src="/app.js"></script></body></html>', "utf8"));
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              ok: true,
+              statusCode: 200,
+              headers: { "content-type": "text/html", "content-encoding": "gzip" },
+              bodyBase64: gz.toString("base64"),
+            }),
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            statusCode: 200,
+            headers: { "content-type": "application/javascript" },
+            bodyBase64: Buffer.from('import{x}from"./chunk-123.js";').toString("base64"),
+          }),
+        };
+      }
+      return { ok: true, status: 202, json: async () => ({ success: true }) };
+    };
+
+    let previewInactiveWrites = 0;
+    const restore = saveAndPatch([
+      [Team, "findById", (id) => makeQuery(String(id) === String(teamAId) ? { _id: teamAId, hackathon: hackId, leader: studentA, members: [] } : { _id: teamBId, hackathon: hackId, leader: studentB, members: [] })],
+      [Submission, "findById", () => makeQuery({ _id: subAId, hackathon: hackId, team: { _id: teamAId, hackathon: hackId, teamNumber: 4 }, githubLink: "https://github.com/team-a/app", roundSubmissions: [{ roundNumber: 2, githubLink: "https://github.com/team-a/app" }] })],
+      [ReviewRound, "findOne", () => makeQuery({ _id: round2Id, roundNumber: 2 })],
+      [ExecutionJob, "findOne", () => makeQuery({
+        _id: oid(),
+        jobId: jobAId,
+        hackathon: hackId,
+        round: round2Id,
+        roundNumber: 2,
+        team: teamAId,
+        submission: subAId,
+        status: "COMPLETED",
+        aiAnalysis: { status: "completed", alignmentScore: 88, summary: "SECRET_JUDGE_AI" },
+      })],
+      [ExecutionJob, "countDocuments", async () => 0],
+      [ExecutionJob, "updateOne", async (_q, u) => {
+        if (u?.$set?.["previewSession.active"] === false) previewInactiveWrites++;
+        return {};
+      }],
+      [User, "findById", (id) => makeQuery({ _id: id, role: "student", accountStatus: "active" })],
+    ]);
+
+    try {
+      // A) Own-team student status omits private aiAnalysis
+      const statusA = await executionService.getExecutionStatus(jobAId, { _id: studentA, role: "student" });
+      assert.strictEqual(statusA.jobId, jobAId);
+      assert.strictEqual(statusA.aiAnalysis, undefined, "Student execution view must never expose unpublished AI evaluation");
+
+      // B) Cross-student access to Team A's job is rejected with 403
+      await assert.rejects(
+        () => executionService.getExecutionStatus(jobAId, { _id: studentB, role: "student" }),
+        (err) => err.statusCode === 403
+      );
+
+      // C) Own-team student receives /submissions/executions/... preview URL
+      const sess = await executionService.issuePreviewSession(jobAId, { _id: studentA, role: "student" });
+      assert.strictEqual(sess.active, true);
+      assert.ok(sess.apiPreviewUrl.startsWith(`/api/submissions/executions/${jobAId}/preview/?pt=`));
+      const pt = new URL(`http://localhost${sess.apiPreviewUrl}`).searchParams.get("pt");
+
+      // D) Cross-student token forgery blocked on proxy
+      const forgedPt = executionService.signPreviewToken({ jobId: jobAId, userId: studentB, role: "student", expMs: Date.now() + 60000 });
+      await assert.rejects(
+        () => executionService.proxyPreviewRequest(jobAId, { previewToken: forgedPt }, { method: "GET", forwardPath: "/", baseHref: `/api/submissions/executions/${jobAId}/preview/` }),
+        (err) => err.statusCode === 403
+      );
+
+      // E) JS chunk imports propagate ?pt= and a non-session 404 doesn't deactivate preview session
+      const jsProxy = await executionService.proxyPreviewRequest(
+        jobAId,
+        { previewToken: pt },
+        { method: "GET", forwardPath: "/assets/index.js", baseHref: `/api/submissions/executions/${jobAId}/preview/` }
+      );
+      const jsCode = jsProxy.body.toString("utf8");
+      assert.ok(jsCode.includes("./chunk-123.js?pt="), `Expected ?pt= propagation on JS chunk import, got: ${jsCode}`);
+      assert.strictEqual(previewInactiveWrites, 0);
+
+      // F) accept-encoding is forced to identity and gzip preview bodies are decompressed + stripped cleanly before rewriting
+      const gzProxy = await executionService.proxyPreviewRequest(
+        jobAId,
+        { previewToken: pt },
+        { method: "GET", forwardPath: "/compressed", headers: { "accept-encoding": "gzip, br" }, baseHref: `/api/submissions/executions/${jobAId}/preview/` }
+      );
+      assert.strictEqual(lastWorkerReqHeaders["accept-encoding"], "identity");
+      assert.strictEqual(gzProxy.headers["content-encoding"], undefined);
+      const gzHtml = gzProxy.body.toString("utf8");
+      assert.ok(gzHtml.includes(`/api/submissions/executions/${jobAId}/preview/app.js?pt=`));
+    } finally {
+      restore();
+      global.fetch = origFetch;
+      delete process.env.EXECUTION_WORKER_URL;
+      delete process.env.EXECUTION_WORKER_SECRET;
+    }
+  });
+
   console.log(`\nRESULTS: ${passed} passed, ${failed} failed out of ${passed + failed}`);
   if (failed > 0) process.exit(1);
 })();

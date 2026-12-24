@@ -9,12 +9,53 @@ const path = require("path");
 const BaseAdapter = require("./BaseAdapter");
 const { getAvailablePort } = require("../services/portManager");
 const { probeHealth } = require("../services/healthChecker");
+const { runNodeInstall } = require("./nodePackageHelper");
+const { resolveWorkspaceSubdirs } = require("../security/packageManifestValidator");
+
+const BACKEND_ADAPTER_NAMES = new Set(["NodeJsExpressAdapter", "PythonAdapter", "JavaAdapter"]);
+const FRONTEND_ADAPTER_NAMES = new Set(["NextJsAdapter", "NodeJsViteAdapter", "FrontendSpaAdapter", "StaticHtmlAdapter"]);
+const IGNORED_SUBDIR_NAMES = new Set([
+  ".git",
+  "node_modules",
+  "dist",
+  "build",
+  "out",
+  ".next",
+  ".venv",
+  ".venv_sandbox",
+  "venv",
+  "src",
+  "public",
+  "assets",
+  "static",
+  "styles",
+  "components",
+  "pages",
+  "utils",
+  "lib",
+  "helpers",
+  "config",
+  "configs",
+  "models",
+  "controllers",
+  "routes",
+  "middleware",
+  "services",
+  "scripts",
+  "tests",
+  "test",
+  "__tests__",
+  "docs",
+  "coverage",
+]);
 
 class MultiServiceAdapter extends BaseAdapter {
   constructor(singleAdapters = []) {
     super("MultiServiceAdapter", "Multi-Service", "Full-Stack Monorepo");
     this.singleAdapters = singleAdapters;
     this.services = [];
+    this.hasRootWorkspaces = false;
+    this.workspaceSubdirs = new Set();
   }
 
   async _matchDir(dirPath) {
@@ -37,37 +78,92 @@ class MultiServiceAdapter extends BaseAdapter {
       const dirNames = new Set(entries.filter((e) => e.isDirectory()).map((e) => e.name.toLowerCase()));
 
       // Only trigger if root doesn't already declare a single cohesive app manifest
+      let rootPkg = null;
       const rootHasPkg = entries.some((e) => e.isFile() && (e.name === "package.json" || e.name === "requirements.txt" || e.name === "main.py"));
+      if (entries.some((e) => e.isFile() && e.name === "package.json")) {
+        rootPkg = await fs.readFile(path.join(projectDir, "package.json"), "utf-8").then((s) => JSON.parse(s)).catch(() => null);
+      }
       const backendNames = new Set(["backend", "server", "api"]);
       const frontendNames = new Set(["frontend", "client", "web", "ui"]);
 
+      this.hasRootWorkspaces = Boolean(rootPkg && rootPkg.workspaces);
+      this.workspaceSubdirs = new Set();
+      const wsRealDirs = this.hasRootWorkspaces
+        ? (await resolveWorkspaceSubdirs(projectDir, rootPkg.workspaces)).filter(Boolean)
+        : [];
+      for (const d of wsRealDirs) this.workspaceSubdirs.add(d);
+
       const candidateDirs = [];
+      const seenDirs = new Set();
+      const pushCandidate = async (role, name, dirPath) => {
+        const canonical = await fs.realpath(dirPath).catch(() => path.resolve(dirPath));
+        if (seenDirs.has(canonical)) return;
+        seenDirs.add(canonical);
+        candidateDirs.push({ role, name, dir: canonical });
+      };
+
       for (const e of entries) {
-        if (!e.isDirectory()) continue;
+        if (!e.isDirectory() || e.isSymbolicLink()) continue;
         const lower = e.name.toLowerCase();
         if (backendNames.has(lower)) {
-          candidateDirs.push({ role: "backend", name: e.name, dir: path.join(projectDir, e.name) });
+          await pushCandidate("backend", e.name, path.join(projectDir, e.name));
         } else if (frontendNames.has(lower)) {
-          candidateDirs.push({ role: "frontend", name: e.name, dir: path.join(projectDir, e.name) });
-        } else if ((lower === "apps" || lower === "services" || lower === "packages") && !rootHasPkg) {
+          await pushCandidate("frontend", e.name, path.join(projectDir, e.name));
+        } else if ((lower === "apps" || lower === "services" || lower === "packages") && (!rootHasPkg || this.hasRootWorkspaces)) {
           const nested = await fs.readdir(path.join(projectDir, e.name), { withFileTypes: true }).catch(() => []);
           for (const ne of nested) {
-            if (!ne.isDirectory()) continue;
+            if (!ne.isDirectory() || ne.isSymbolicLink()) continue;
             const nLower = ne.name.toLowerCase();
             if (backendNames.has(nLower) || frontendNames.has(nLower)) {
-              candidateDirs.push({
-                role: backendNames.has(nLower) ? "backend" : "frontend",
-                name: `${e.name}/${ne.name}`,
-                dir: path.join(projectDir, e.name, ne.name),
-              });
+              await pushCandidate(
+                backendNames.has(nLower) ? "backend" : "frontend",
+                `${e.name}/${ne.name}`,
+                path.join(projectDir, e.name, ne.name)
+              );
             }
           }
         }
       }
 
+      // Inspect declared workspace subdirs or non-standard child directories (e.g. client-app/ + api-server/)
+      if (this.hasRootWorkspaces) {
+        for (const wsDir of wsRealDirs) {
+          const canonWs = await fs.realpath(wsDir).catch(() => path.resolve(wsDir));
+          if (!seenDirs.has(canonWs)) {
+            const matched = await this._matchDir(canonWs);
+            if (matched) {
+              const role = FRONTEND_ADAPTER_NAMES.has(matched.name) ? "frontend" : "backend";
+              await pushCandidate(role, path.relative(projectDir, canonWs).replace(/\\/g, "/"), canonWs);
+            }
+          }
+        }
+      }
+
+      const hasExplicitNamedBackend = candidateDirs.some((c) => c.role === "backend");
+      if (candidateDirs.length < 2 && (!rootHasPkg || hasExplicitNamedBackend || this.hasRootWorkspaces)) {
+        for (const e of entries) {
+          if (!e.isDirectory() || e.isSymbolicLink()) continue;
+          const lower = e.name.toLowerCase();
+          const full = path.join(projectDir, e.name);
+          const canonFull = await fs.realpath(full).catch(() => path.resolve(full));
+          if (IGNORED_SUBDIR_NAMES.has(lower) || seenDirs.has(canonFull)) continue;
+          const matched = await this._matchDir(canonFull);
+          if (!matched) continue;
+          const role = BACKEND_ADAPTER_NAMES.has(matched.name)
+            ? "backend"
+            : FRONTEND_ADAPTER_NAMES.has(matched.name)
+              ? "frontend"
+              : "";
+          if (role) await pushCandidate(role, e.name, canonFull);
+        }
+      }
+
       if (candidateDirs.length === 0) return false;
       const hasBackend = candidateDirs.some((c) => c.role === "backend");
-      if (rootHasPkg && !hasBackend) return false;
+      if (rootHasPkg && !hasBackend && !this.hasRootWorkspaces) return false;
+      // Avoid splitting a single subdirectory without explicit monorepo naming unless multiple services exist
+      const hasNamedMonorepoDir = candidateDirs.some((c) => backendNames.has(c.name.toLowerCase()) || frontendNames.has(c.name.toLowerCase()));
+      if (candidateDirs.length === 1 && !hasNamedMonorepoDir && !this.hasRootWorkspaces) return false;
 
       // Order backend before frontend cleanly
       const orderedCandidates = [
@@ -79,8 +175,13 @@ class MultiServiceAdapter extends BaseAdapter {
       for (const cand of orderedCandidates) {
         const AdapterClassOrInst = await this._matchDir(cand.dir);
         if (AdapterClassOrInst) {
+          const role = BACKEND_ADAPTER_NAMES.has(AdapterClassOrInst.name)
+            ? "backend"
+            : FRONTEND_ADAPTER_NAMES.has(AdapterClassOrInst.name)
+              ? "frontend"
+              : cand.role;
           discovered.push({
-            role: cand.role,
+            role,
             name: cand.name,
             dir: cand.dir,
             adapter: AdapterClassOrInst,
@@ -89,8 +190,11 @@ class MultiServiceAdapter extends BaseAdapter {
       }
 
       if (discovered.length === 0) return false;
-      this.services = discovered;
-      this.framework = discovered.map((s) => `${s.name}:${s.adapter.framework}`).join(" + ");
+      this.services = [
+        ...discovered.filter((s) => s.role === "backend"),
+        ...discovered.filter((s) => s.role !== "backend"),
+      ];
+      this.framework = this.services.map((s) => `${s.name}:${s.adapter.framework}`).join(" + ");
       return true;
     } catch (_) {
       return false;
@@ -101,18 +205,59 @@ class MultiServiceAdapter extends BaseAdapter {
     const start = Date.now();
     const errors = [];
     const outputs = [];
+    const serviceResults = [];
     let finalExit = 0;
+    let detectedPm = "";
     const envLimitationNotes = [];
 
+    let rootWorkspaceCovered = new Set();
+    if (this.hasRootWorkspaces && this.workspaceSubdirs.size > 0) {
+      if (options.onLog) {
+        options.onLog({ level: "info", stage: "INSTALLING_DEPENDENCIES", message: "[workspace-root] Installing hoisted workspace dependencies..." });
+      }
+      const wsRes = await runNodeInstall(projectDir, options);
+      if (wsRes.packageManager) detectedPm = wsRes.packageManager;
+      if (wsRes.output) outputs.push(`[workspace-root] ${wsRes.output}`);
+      if (wsRes.environmentLimitation) envLimitationNotes.push(`[workspace-root] ${String(wsRes.environmentLimitation)}`);
+      if (wsRes.exitCode !== 0) {
+        finalExit = wsRes.exitCode;
+        errors.push(...(wsRes.errors || []).map((e) => `[workspace-root] ${e}`));
+      } else {
+        for (const wsReal of this.workspaceSubdirs) {
+          rootWorkspaceCovered.add(wsReal);
+        }
+      }
+    }
+
     for (const svc of this.services) {
+      const svcReal = await fs.realpath(svc.dir).catch(() => path.resolve(svc.dir));
+      const isNodeService = ["NextJsAdapter", "NodeJsViteAdapter", "FrontendSpaAdapter", "NodeJsExpressAdapter"].includes(svc.adapter.name);
+      const hasOwnLockfile = await fs
+        .access(path.join(svc.dir, "package-lock.json"))
+        .then(() => true)
+        .catch(() => false);
+      if (isNodeService && rootWorkspaceCovered.has(svcReal) && !hasOwnLockfile) {
+        outputs.push(`[${svc.name}] Dependencies installed via root npm workspaces.`);
+        serviceResults.push({ name: svc.name, role: svc.role, exitCode: 0, status: "passed", packageManager: detectedPm || "npm" });
+        continue;
+      }
+
       if (options.onLog) {
         options.onLog({ level: "info", stage: "INSTALLING_DEPENDENCIES", message: `[${svc.name}] Installing dependencies...` });
       }
       const res = await svc.adapter.install(svc.dir, options);
+      if (!detectedPm && res.packageManager) detectedPm = res.packageManager;
       if (res.output) outputs.push(`[${svc.name}] ${res.output}`);
       if (res.environmentLimitation) {
         envLimitationNotes.push(`[${svc.name}] ${String(res.environmentLimitation)}`);
       }
+      serviceResults.push({
+        name: svc.name,
+        role: svc.role,
+        exitCode: res.exitCode,
+        status: res.environmentLimitation ? "environment_limitation" : res.exitCode === 0 ? "passed" : "failed",
+        packageManager: res.packageManager || "",
+      });
       if (res.exitCode !== 0) {
         finalExit = res.exitCode;
         errors.push(...(res.errors || []).map((e) => `[${svc.name}] ${e}`));
@@ -122,8 +267,10 @@ class MultiServiceAdapter extends BaseAdapter {
     return {
       exitCode: finalExit,
       durationMs: Date.now() - start,
+      packageManager: detectedPm,
       output: outputs.join("\n"),
       errors,
+      services: serviceResults,
       ...(envLimitationNotes.length > 0 ? { environmentLimitation: envLimitationNotes.join(" | ") } : {}),
     };
   }
@@ -133,12 +280,20 @@ class MultiServiceAdapter extends BaseAdapter {
     const errors = [];
     const warnings = [];
     const summaries = [];
+    const serviceResults = [];
     let failed = false;
     let passedAny = false;
 
     for (const svc of this.services) {
       const res = await svc.adapter.build(svc.dir, options);
       summaries.push(`${svc.name}: ${res.status}`);
+      serviceResults.push({
+        name: svc.name,
+        role: svc.role,
+        status: res.status,
+        command: res.command || "",
+        exitCode: res.exitCode ?? null,
+      });
       if (res.status === "failed") failed = true;
       if (res.status === "passed") passedAny = true;
       if (res.errors) errors.push(...res.errors.map((e) => `[${svc.name}] ${e}`));
@@ -151,6 +306,7 @@ class MultiServiceAdapter extends BaseAdapter {
       durationMs: Date.now() - start,
       exitCode: failed ? 1 : 0,
       outputSummary: summaries.join(" | "),
+      services: serviceResults,
       errors,
       warnings,
     };
@@ -217,8 +373,10 @@ class MultiServiceAdapter extends BaseAdapter {
 
     const startedHandles = [];
     const allocatedPorts = [];
+    const claimedPorts = [];
     const serviceHealth = [];
     let backendUrl = "";
+    let backendPort = null;
     let mainHandle = null;
 
     for (let i = 0; i < ordered.length; i++) {
@@ -235,6 +393,8 @@ class MultiServiceAdapter extends BaseAdapter {
 
       const handle = await svc.adapter.start(svc.dir, port, { ...options, sandboxEnv: childSandboxEnv });
       if (handle) {
+        handle.serviceRole = svc.role;
+        handle.serviceName = svc.name;
         startedHandles.push(handle);
         const svcExitState = { exited: false };
         if (handle.childProcess && typeof handle.childProcess.on === "function") {
@@ -243,8 +403,16 @@ class MultiServiceAdapter extends BaseAdapter {
         const containerName = handle.containerName || childSandboxEnv.__DOCKER_CONFIG__?.containerName || "";
         const probeOpts = containerName ? { containerName, _execFile: options._execFile || childSandboxEnv.__DOCKER_CONFIG__?._execFile } : null;
         const health = await probeHealth(port, 6000, ["/health", "/api/health", "/"], probeOpts, {
+          excludePorts: claimedPorts,
           shouldAbort: (failedOnce) => Boolean((options.shouldAbort && options.shouldAbort()) || (failedOnce && svcExitState.exited)),
         });
+        const resolvedPort = health.actualPort || port;
+        if (resolvedPort !== port) {
+          port = resolvedPort;
+          handle.port = resolvedPort;
+          handle.reachabilityUrl = `http://127.0.0.1:${resolvedPort}`;
+        }
+        claimedPorts.push(port);
         serviceHealth.push({ name: svc.name, role: svc.role, port, ...health });
         if (options.onLog) {
           options.onLog({
@@ -255,6 +423,7 @@ class MultiServiceAdapter extends BaseAdapter {
         }
         if (svc.role === "backend") {
           backendUrl = handle.reachabilityUrl;
+          backendPort = port;
         }
         if (!mainHandle) mainHandle = handle;
       }
@@ -265,7 +434,7 @@ class MultiServiceAdapter extends BaseAdapter {
     }
 
     const primaryUiHandle =
-      startedHandles.find((h) => ordered.some((s) => s.role === "frontend" && s.adapter && h.reachabilityUrl && h.port !== primaryPort)) ||
+      startedHandles.find((h) => h.serviceRole === "frontend" && h.reachabilityUrl) ||
       mainHandle;
 
     return {
@@ -280,6 +449,8 @@ class MultiServiceAdapter extends BaseAdapter {
       },
       pid: mainHandle.pid,
       port: primaryUiHandle.port,
+      frontendPort: primaryUiHandle.serviceRole === "frontend" ? primaryUiHandle.port : null,
+      backendPort: backendPort || null,
       reachabilityUrl: primaryUiHandle.reachabilityUrl,
       apiReachabilityUrl: backendUrl || mainHandle.reachabilityUrl,
       entryPoint: startedHandles.map((h) => h.entryPoint).join(" + "),

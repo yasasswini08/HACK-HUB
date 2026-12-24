@@ -145,3 +145,72 @@ export function resolveFullPreviewUrl(previewPath?: string | null): string {
   const suffix = previewPath.startsWith("/") ? previewPath : `/${previewPath}`;
   return `${base}${suffix}`;
 }
+
+/**
+ * Own-team Student Round 2 sandbox execution & live preview endpoints (/api/submissions/executions/*)
+ */
+export async function startStudentExecution(
+  submissionId: string,
+  payload: StartExecutionPayload = {}
+): Promise<{ success: boolean; jobId: string; status: ExecutionStatus; execution: ExecutionJob }> {
+  const { data } = await apiClient.post(
+    `/submissions/executions/start/${submissionId}`,
+    payload
+  );
+  return data;
+}
+
+export async function listStudentSubmissionExecutions(
+  submissionId: string
+): Promise<{ success: boolean; executions: ExecutionJob[] }> {
+  const { data } = await apiClient.get(
+    `/submissions/executions/submission/${submissionId}`
+  );
+  return data;
+}
+
+export async function getStudentExecutionStatus(
+  executionId: string
+): Promise<{ success: boolean; execution: ExecutionJob }> {
+  const { data } = await apiClient.get(`/submissions/executions/${executionId}`);
+  return data;
+}
+
+export async function getStudentExecutionLogs(
+  executionId: string,
+  cursor: number = 0,
+  limit: number = 300
+): Promise<ExecutionLogsResponse> {
+  const { data } = await apiClient.get(`/submissions/executions/${executionId}/logs`, {
+    params: { cursor, limit },
+  });
+  return data;
+}
+
+export async function cancelStudentExecution(
+  executionId: string
+): Promise<{ success: boolean; message: string; job: ExecutionJob }> {
+  const { data } = await apiClient.post(`/submissions/executions/${executionId}/cancel`);
+  return data;
+}
+
+export async function retryStudentExecution(
+  executionId: string
+): Promise<{ success: boolean; message: string; jobId: string; status: ExecutionStatus; execution: ExecutionJob }> {
+  const { data } = await apiClient.post(`/submissions/executions/${executionId}/retry`);
+  return data;
+}
+
+export async function createStudentPreviewSession(
+  executionId: string
+): Promise<PreviewSessionResponse> {
+  const { data } = await apiClient.post(`/submissions/executions/${executionId}/preview/session`);
+  return data;
+}
+
+export async function stopStudentPreviewSession(
+  executionId: string
+): Promise<{ success: boolean; stopped: boolean; active: boolean }> {
+  const { data } = await apiClient.post(`/submissions/executions/${executionId}/preview/stop`);
+  return data;
+}

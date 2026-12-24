@@ -12,6 +12,7 @@
 // =============================================
 
 const crypto = require("crypto");
+const zlib = require("zlib");
 const mongoose = require("mongoose");
 const ExecutionJob = require("../models/ExecutionJob");
 const Submission = require("../models/Submission");
@@ -162,6 +163,51 @@ async function verifyJudgeExecutionAccess(hackathonId, teamId, userId, userRole,
   return { hackathon, authorizedRole: "judge" };
 }
 
+/**
+ * Verifies that a student user is an active leader or member of the submission's team
+ * in the matching hackathon (and not disqualified/eliminated). Prevents cross-student access.
+ */
+async function verifyStudentExecutionAccess(hackathonId, teamId, userId) {
+  if (!teamId || !userId) {
+    const err = new Error("Forbidden: team membership required for student execution access.");
+    err.statusCode = 403;
+    throw err;
+  }
+  const team = typeof Team?.findById === "function"
+    ? await Team.findById(teamId).select("_id hackathon leader members disqualified eliminationStatus").lean().catch(() => null)
+    : null;
+  if (!team || (team.hackathon && String(team.hackathon) !== String(hackathonId))) {
+    const err = new Error("Forbidden: execution access is restricted to verified members of the submitting team.");
+    err.statusCode = 403;
+    throw err;
+  }
+  if (team.disqualified || team.eliminationStatus === "eliminated") {
+    const err = new Error("Forbidden: team is not eligible for Round 2 execution.");
+    err.statusCode = 403;
+    throw err;
+  }
+  const uid = String(userId);
+  const isLeader = String(team.leader?._id || team.leader || "") === uid;
+  const isActiveMember = (team.members || []).some((m) => {
+    const mid = String(m?.user?._id || m?.user || m || "");
+    const status = String(m?.status || "active").toLowerCase();
+    return mid === uid && status === "active";
+  });
+  if (!isLeader && !isActiveMember) {
+    const err = new Error("Forbidden: only members of this team can view or run its live preview.");
+    err.statusCode = 403;
+    throw err;
+  }
+  return { team, authorizedRole: "student" };
+}
+
+function stripUnpublishedAiFromExecution(jobDoc) {
+  if (!jobDoc || typeof jobDoc !== "object") return jobDoc;
+  const plain = typeof jobDoc.toObject === "function" ? jobDoc.toObject() : { ...jobDoc };
+  delete plain.aiAnalysis;
+  return plain;
+}
+
 async function reapStaleExecutionJobs(submissionId, roundNumber = null) {
   if (typeof ExecutionJob.updateMany !== "function") return;
   const cutoff = new Date(Date.now() - 10 * 60 * 1000);
@@ -276,7 +322,11 @@ async function startExecution(submissionId, requestingUser, options = {}, intern
     throw err;
   }
 
-  await verifyJudgeExecutionAccess(hackathonId, teamId, userId, userRole);
+  if (userRole === "student") {
+    await verifyStudentExecutionAccess(hackathonId, teamId, userId);
+  } else {
+    await verifyJudgeExecutionAccess(hackathonId, teamId, userId, userRole);
+  }
 
   const roundNumber = Number(options.roundNumber || submission.roundNumber || 2);
   if (roundNumber === 1) {
@@ -296,7 +346,9 @@ async function startExecution(submissionId, requestingUser, options = {}, intern
       await ReviewRound.findOne({ hackathon: hackathonId }).sort({ roundNumber: 1 });
   }
 
-  await verifyJudgeExecutionAccess(hackathonId, teamId, userId, userRole, reviewRound?._id || null);
+  if (userRole !== "student") {
+    await verifyJudgeExecutionAccess(hackathonId, teamId, userId, userRole, reviewRound?._id || null);
+  }
   await reapStaleExecutionJobs(submissionId, roundNumber);
 
   const cleanIdempotencyKey =
@@ -443,9 +495,11 @@ async function startExecution(submissionId, requestingUser, options = {}, intern
   const isInteractiveRun = !isTrustedInternal || Boolean(options.interactive);
   const triggerSource = isTrustedInternal && options.triggerSource
     ? options.triggerSource
-    : (isInteractiveRun
-        ? (options.previousJobId && userRole === "organizer" ? "organizer_retry" : "judge")
-        : (userRole === "organizer" ? "organizer_batch" : "judge"));
+    : userRole === "student"
+      ? (options.previousJobId ? "student_retry" : "student")
+      : (isInteractiveRun
+          ? (options.previousJobId && userRole === "organizer" ? "organizer_retry" : "judge")
+          : (userRole === "organizer" ? "organizer_batch" : "judge"));
   const evaluationBatchId = isTrustedInternal && options.evaluationBatchId ? options.evaluationBatchId : null;
 
   let executionJob;
@@ -1128,6 +1182,12 @@ async function getExecutionStatus(jobIdOrId, requestingUser) {
     throw err;
   }
 
+  if (requestingUser.role === "student") {
+    await verifyStudentExecutionAccess(job.hackathon, job.team._id || job.team, requestingUser._id);
+    const synced = await syncExecutionJobFromWorker(job);
+    return stripUnpublishedAiFromExecution(synced);
+  }
+
   await verifyJudgeExecutionAccess(job.hackathon, job.team._id || job.team, requestingUser._id, requestingUser.role, job.round || null);
 
   return await syncExecutionJobFromWorker(job);
@@ -1277,19 +1337,25 @@ async function listSubmissionExecutions(submissionId, requestingUser) {
     throw err;
   }
 
-  await verifyJudgeExecutionAccess(submission.hackathon, submission.team, requestingUser._id, requestingUser.role);
+  const isStudent = requestingUser.role === "student";
+  if (isStudent) {
+    await verifyStudentExecutionAccess(submission.hackathon, submission.team, requestingUser._id);
+  } else {
+    await verifyJudgeExecutionAccess(submission.hackathon, submission.team, requestingUser._id, requestingUser.role);
+  }
 
   const executions = await ExecutionJob.find({ submission: submissionId })
     .sort({ createdAt: -1 })
-    .select("jobId attemptNumber status progressStage progressPercent detectedRuntime buildResult.status testResult.status runtimeResult.status runtimeResult.previewAvailable runtimeResult.previewExpiresAt previewSession durationMs startedAt completedAt updatedAt createdAt");
+    .select("jobId attemptNumber roundNumber status progressStage progressPercent sourceUrl sourceBranch targetCommitSha sourceRevision errorCode failureReason detectedRuntime installResult buildResult.status buildResult.outputSummary testResult.status testResult.totalTests testResult.passedTests testResult.failedTests runtimeResult previewSession evidence.limitations durationMs startedAt completedAt updatedAt createdAt");
 
   if (Array.isArray(executions) && executions.some((ex) => ACTIVE_STATUSES.includes(ex?.status))) {
-    return await Promise.all(
+    const synced = await Promise.all(
       executions.map((ex) => (ACTIVE_STATUSES.includes(ex?.status) ? syncExecutionJobFromWorker(ex) : ex))
     );
+    return isStudent ? synced.map(stripUnpublishedAiFromExecution) : synced;
   }
 
-  return executions;
+  return isStudent ? executions.map(stripUnpublishedAiFromExecution) : executions;
 }
 
 function derivePreviewHmacKey() {
@@ -1421,12 +1487,13 @@ async function issuePreviewSession(jobIdOrId, requestingUser) {
 
   const encodedJob = encodeURIComponent(job.jobId);
   const encodedPt = encodeURIComponent(pt);
+  const routePrefix = requestingUser.role === "student" ? "submissions" : "judge";
   return {
     active: true,
     jobId: job.jobId,
     expiresAt: new Date(expiresAtMs).toISOString(),
-    previewUrl: `/judge/executions/${encodedJob}/preview/?pt=${encodedPt}`,
-    apiPreviewUrl: `/api/judge/executions/${encodedJob}/preview/?pt=${encodedPt}`,
+    previewUrl: `/${routePrefix}/executions/${encodedJob}/preview/?pt=${encodedPt}`,
+    apiPreviewUrl: `/api/${routePrefix}/executions/${encodedJob}/preview/?pt=${encodedPt}`,
   };
 }
 
@@ -1493,17 +1560,19 @@ async function proxyPreviewRequest(jobIdOrId, authContext = {}, reqDetails = {})
   }
 
   if (!actorUser || actorUser.accountStatus === "suspended" || actorUser.accountStatus === "deleted") {
-    const err = new Error("Unauthorized preview access. Please relaunch preview from Judge Workspace.");
+    const err = new Error("Unauthorized preview access. Please relaunch preview from HackHub Workspace.");
     err.statusCode = 401;
     throw err;
   }
-  if (!["judge", "organizer", "admin"].includes(actorUser.role)) {
-    const err = new Error("Forbidden: preview access is restricted to authorized judges and organizers.");
+  if (actorUser.role === "student") {
+    await verifyStudentExecutionAccess(job.hackathon, job.team, actorUser._id);
+  } else if (["judge", "organizer", "admin"].includes(actorUser.role)) {
+    await verifyJudgeExecutionAccess(job.hackathon, job.team, actorUser._id, actorUser.role, job.round || null);
+  } else {
+    const err = new Error("Forbidden: preview access is restricted to authorized team members, judges, and organizers.");
     err.statusCode = 403;
     throw err;
   }
-
-  await verifyJudgeExecutionAccess(job.hackathon, job.team, actorUser._id, actorUser.role, job.round || null);
 
   const workerUrl = normalizeServiceUrl(process.env.EXECUTION_WORKER_URL || "");
   const workerSecret = (process.env.EXECUTION_WORKER_SECRET || "").trim();
@@ -1516,6 +1585,14 @@ async function proxyPreviewRequest(jobIdOrId, authContext = {}, reqDetails = {})
   const forwardPath = String(reqDetails.forwardPath || "/").startsWith("/")
     ? String(reqDetails.forwardPath || "/")
     : `/${String(reqDetails.forwardPath || "")}`;
+
+  const forwardHeaders = {};
+  for (const [hk, hv] of Object.entries(reqDetails.headers || {})) {
+    const kl = String(hk || "").toLowerCase();
+    if (!kl || ["host", "cookie", "authorization", "content-length", "transfer-encoding", "connection", "accept-encoding", "origin", "referer"].includes(kl)) continue;
+    forwardHeaders[kl] = hv;
+  }
+  forwardHeaders["accept-encoding"] = "identity";
 
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), 14000);
@@ -1530,7 +1607,7 @@ async function proxyPreviewRequest(jobIdOrId, authContext = {}, reqDetails = {})
       body: JSON.stringify({
         method: reqDetails.method || "GET",
         forwardPath,
-        headers: reqDetails.headers || {},
+        headers: forwardHeaders,
         bodyBase64: reqDetails.bodyBase64 || "",
       }),
       signal: ctrl.signal,
@@ -1540,7 +1617,14 @@ async function proxyPreviewRequest(jobIdOrId, authContext = {}, reqDetails = {})
     clearTimeout(timer);
   }
 
-  if (workerResp?.statusCode === 404 || workerResp?.statusCode === 410) {
+  let bodyBufRaw = workerResp?.bodyBase64
+    ? Buffer.from(String(workerResp.bodyBase64), "base64")
+    : Buffer.alloc(0);
+
+  if (
+    (workerResp?.statusCode === 404 || workerResp?.statusCode === 410) &&
+    /Live preview session (?:has expired|TTL expired)/i.test(bodyBufRaw.toString("utf8"))
+  ) {
     await ExecutionJob.updateOne(
       { _id: job._id },
       { $set: { "previewSession.active": false, "runtimeResult.previewAvailable": false } }
@@ -1548,32 +1632,89 @@ async function proxyPreviewRequest(jobIdOrId, authContext = {}, reqDetails = {})
   }
 
   const encodedJob = encodeURIComponent(job.jobId);
-  const baseHref = `/api/judge/executions/${encodedJob}/preview/`;
-  const headersOut = { ...(workerResp?.headers || {}) };
-  let bodyBuf = workerResp?.bodyBase64
-    ? Buffer.from(String(workerResp.bodyBase64), "base64")
-    : Buffer.alloc(0);
+  const rawBaseHref = String(reqDetails.baseHref || "").trim();
+  const baseHref =
+    rawBaseHref && /^\/api\/(?:judge|submissions)\/executions\/[^/]+\/preview\/$/i.test(rawBaseHref)
+      ? rawBaseHref
+      : `/api/judge/executions/${encodedJob}/preview/`;
+  const headersOut = {};
+  for (const [k, v] of Object.entries(workerResp?.headers || {})) {
+    headersOut[String(k).toLowerCase()] = v;
+  }
+  const respEnc = String(headersOut["content-encoding"] || "").toLowerCase();
+  if (respEnc && bodyBufRaw.length > 0) {
+    try {
+      if (respEnc === "gzip") bodyBufRaw = zlib.gunzipSync(bodyBufRaw, { maxOutputLength: 8 * 1024 * 1024 });
+      else if (respEnc === "deflate") bodyBufRaw = zlib.inflateSync(bodyBufRaw, { maxOutputLength: 8 * 1024 * 1024 });
+      else if (respEnc === "br") bodyBufRaw = zlib.brotliDecompressSync(bodyBufRaw, { maxOutputLength: 8 * 1024 * 1024 });
+      delete headersOut["content-encoding"];
+    } catch (_) {}
+  } else {
+    delete headersOut["content-encoding"];
+  }
+  let bodyBuf = bodyBufRaw;
 
+  const ptSuffix = parsedPt && candidatePt ? `?pt=${encodeURIComponent(candidatePt)}` : "";
   const ct = String(headersOut["content-type"] || "").toLowerCase();
   if (ct.includes("text/html") && bodyBuf.length > 0) {
     let html = bodyBuf.toString("utf8");
-    const ptSuffix = parsedPt && candidatePt ? `?pt=${encodeURIComponent(candidatePt)}` : "";
     // Rewrite root-absolute src/href/action references inside HTML cleanly into the authenticated preview proxy path
     html = html.replace(
-      /\b(href|src|action)=["']\/(?!\/|api\/judge\/executions\/)([^"'?#]+)(\?[^"']*)?(["'])/gi,
-      (_m, attr, rel, qs, qEnd) => {
+      /\b(href|src|action|poster)=(["'])\/(?!\/|api\/(?:judge|submissions)\/executions\/)([^"'?#]*)(\?[^"']*)?\2/gi,
+      (_m, attr, qChar, rel, qs) => {
         const cleanQs = qs ? (ptSuffix ? `${qs}&pt=${encodeURIComponent(candidatePt)}` : qs) : ptSuffix;
-        return `${attr}="${baseHref}${rel}${cleanQs}${qEnd}`;
+        return `${attr}=${qChar}${baseHref}${rel}${cleanQs}${qChar}`;
       }
     );
+    // Also attach ?pt= on relative ./ asset URLs so opaque sandboxed iframes (where cookies are omitted) load assets cleanly
+    if (ptSuffix) {
+      html = html.replace(
+        /\b(href|src|action|poster)=(["'])\.\/([^"'?#]+)(\?[^"']*)?\2/gi,
+        (_m, attr, qChar, rel, qs) => {
+          const cleanQs = qs ? `${qs}&pt=${encodeURIComponent(candidatePt)}` : ptSuffix;
+          return `${attr}=${qChar}${baseHref}${rel}${cleanQs}${qChar}`;
+        }
+      );
+    }
+    const baseTag = `<base href="${baseHref}">`;
+    const ptJson = JSON.stringify(ptSuffix ? candidatePt : "").replace(/</g, "\\u003c");
+    const baseHrefJson = JSON.stringify(baseHref).replace(/</g, "\\u003c");
+    const runtimeBridgeScript = `<script data-hackhub-preview-bridge="true">(function(){try{var baseHref=${baseHrefJson};var pt=${ptJson};var baseOrigin="";try{baseOrigin=new URL(document.baseURI).origin;}catch(_){}function makeMemStorage(){var s=Object.create(null);return{getItem:function(k){return Object.prototype.hasOwnProperty.call(s,String(k))?s[String(k)]:null;},setItem:function(k,v){s[String(k)]=String(v);},removeItem:function(k){delete s[String(k)];},clear:function(){s=Object.create(null);},key:function(i){return Object.keys(s)[i]||null;},get length(){return Object.keys(s).length;}};}try{var _ls=window.localStorage;_ls.setItem("__hh_chk","1");_ls.removeItem("__hh_chk");}catch(_){try{Object.defineProperty(window,"localStorage",{value:makeMemStorage(),configurable:true});}catch(_e){}try{Object.defineProperty(window,"sessionStorage",{value:makeMemStorage(),configurable:true});}catch(_e2){}}if(window.history){var op=window.history.pushState,orr=window.history.replaceState;if(typeof op==="function")window.history.pushState=function(){try{return op.apply(window.history,arguments);}catch(_){}};if(typeof orr==="function")window.history.replaceState=function(){try{return orr.apply(window.history,arguments);}catch(_){}};}function rewriteUrl(raw){try{var s=String(raw||"");if(!s)return s;if(s.indexOf(baseHref)===0||(baseOrigin&&s.indexOf(baseOrigin+baseHref)===0)){var ex=new URL(s,baseOrigin||"http://localhost");if(pt&&!ex.searchParams.has("pt"))ex.searchParams.set("pt",pt);return baseOrigin?ex.href:(ex.pathname+ex.search+ex.hash);}if(s.charAt(0)==="/"&&s.charAt(1)!=="/"){var nu=new URL(baseHref+s.slice(1),baseOrigin||"http://localhost");if(pt)nu.searchParams.set("pt",pt);return baseOrigin?nu.href:(nu.pathname+nu.search+nu.hash);}if(/^https?:\\/\\/(?:localhost|127\\.0\\.0\\.1|0\\.0\\.0\\.0)(?::\\d+)?\\//i.test(s)){var lu=new URL(s);var rel=lu.pathname.replace(/^\\//,"")+lu.search;var mapped=new URL(baseHref+rel,baseOrigin||"http://localhost");if(pt)mapped.searchParams.set("pt",pt);return baseOrigin?mapped.href:(mapped.pathname+mapped.search+mapped.hash);}if(!/^(?:https?:|data:|blob:|mailto:|javascript:|#)/i.test(s)){var ru=new URL(s.replace(/^\\.\\//,""),(baseOrigin||"http://localhost")+baseHref);if(pt&&!ru.searchParams.has("pt"))ru.searchParams.set("pt",pt);return baseOrigin?ru.href:(ru.pathname+ru.search+ru.hash);}}catch(_){}return raw;}var origFetch=window.fetch;if(typeof origFetch==="function"){window.fetch=function(input,init){if(typeof input==="string"){return origFetch.call(this,rewriteUrl(input),init);}if(input&&typeof Request!=="undefined"&&input instanceof Request){var nextU=rewriteUrl(input.url);if(nextU!==input.url){return origFetch.call(this,new Request(nextU,input),init);}}return origFetch.call(this,input,init);};}if(typeof XMLHttpRequest!=="undefined"&&XMLHttpRequest.prototype){var origOpen=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(m,u){var args=Array.prototype.slice.call(arguments);args[1]=rewriteUrl(u);return origOpen.apply(this,args);};}}catch(_){}})();</script>`;
+
     if (!/<base\b/i.test(html)) {
       if (/<head\b[^>]*>/i.test(html)) {
-        html = html.replace(/<head\b[^>]*>/i, (m) => `${m}\n<base href="${baseHref}">`);
+        html = html.replace(/<head\b[^>]*>/i, (m) => `${m}\n${baseTag}\n${runtimeBridgeScript}`);
       } else {
-        html = `<base href="${baseHref}">\n${html}`;
+        html = `${baseTag}\n${runtimeBridgeScript}\n${html}`;
+      }
+    } else if (!html.includes("data-hackhub-preview-bridge")) {
+      if (/<head\b[^>]*>/i.test(html)) {
+        html = html.replace(/<\/base>|<base\b[^>]*>/i, (m) => `${m}\n${runtimeBridgeScript}`);
+      } else {
+        html = `${runtimeBridgeScript}\n${html}`;
       }
     }
     bodyBuf = Buffer.from(html, "utf8");
+  } else if (ptSuffix && (ct.includes("javascript") || ct.includes("ecmascript")) && bodyBuf.length > 0) {
+    let js = bodyBuf.toString("utf8");
+    // Propagate ?pt= onto static & dynamic relative ES module chunk imports inside opaque sandboxed iframes
+    js = js
+      .replace(
+        /(\bfrom\s*["']|import\s*\(\s*["']|\bimport\s*["'])(\.\.?\/[^"'?\n]+\.(?:m?js|css))(["'])/g,
+        (_m, pre, rel, qEnd) => `${pre}${rel}${ptSuffix}${qEnd}`
+      )
+      .replace(
+        /(\bfrom\s*["']|import\s*\(\s*["']|\bimport\s*["'])\/(?!\/|api\/(?:judge|submissions)\/executions\/)([^"'?\n]+\.(?:m?js|css))(["'])/g,
+        (_m, pre, rel, qEnd) => `${pre}${baseHref}${rel}${ptSuffix}${qEnd}`
+      );
+    bodyBuf = Buffer.from(js, "utf8");
+  } else if (ptSuffix && ct.includes("text/css") && bodyBuf.length > 0) {
+    let css = bodyBuf.toString("utf8");
+    css = css.replace(
+      /url\(\s*(['"]?)\/(?!\/|api\/(?:judge|submissions)\/executions\/)([^)'"?#]+)(\?[^)'"]*)?\1\s*\)/gi,
+      (_m, q, rel, qs) => `url(${q}${baseHref}${rel}${qs ? `${qs}&pt=${encodeURIComponent(candidatePt)}` : ptSuffix}${q})`
+    );
+    bodyBuf = Buffer.from(css, "utf8");
   }
 
   return {
@@ -1588,6 +1729,7 @@ async function proxyPreviewRequest(jobIdOrId, authContext = {}, reqDetails = {})
 
 module.exports = {
   verifyJudgeExecutionAccess,
+  verifyStudentExecutionAccess,
   startExecution,
   startInternalExecution,
   getExecutionStatus,

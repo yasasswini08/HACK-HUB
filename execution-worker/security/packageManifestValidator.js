@@ -261,11 +261,19 @@ async function validateNodeManifestAndConfigs(projectDir, options = {}) {
 
   const pkgPath = path.join(projectDir, "package.json");
   let rootPkg = null;
-  try {
-    rootPkg = JSON.parse(await fs.readFile(pkgPath, "utf-8"));
+  if (await checkFileExists("package.json")) {
+    try {
+      rootPkg = JSON.parse(await fs.readFile(pkgPath, "utf-8"));
+    } catch (parseErr) {
+      return {
+        valid: false,
+        malformedManifest: true,
+        error: `Malformed package.json rejected before installation: ${parseErr.message}`,
+      };
+    }
     const pkgDepCheck = await validatePackageJsonDependencies(rootPkg, options);
     if (!pkgDepCheck.valid) return pkgDepCheck;
-  } catch (_) {}
+  }
 
   // Validate declared npm/yarn/pnpm workspace subpackage directories as well
   if (rootPkg && rootPkg.workspaces) {
@@ -276,11 +284,22 @@ async function validateNodeManifestAndConfigs(projectDir, options = {}) {
       }
       const wsCfg = await validateNodeConfigFilesInDir(wsDir, options);
       if (!wsCfg.valid) return wsCfg;
-      try {
-        const wsPkg = JSON.parse(await fs.readFile(path.join(wsDir, "package.json"), "utf-8"));
+      const wsPkgPath = path.join(wsDir, "package.json");
+      const hasWsPkg = await fs.lstat(wsPkgPath).then((s) => s.isFile()).catch(() => false);
+      if (hasWsPkg) {
+        let wsPkg;
+        try {
+          wsPkg = JSON.parse(await fs.readFile(wsPkgPath, "utf-8"));
+        } catch (parseErr) {
+          return {
+            valid: false,
+            malformedManifest: true,
+            error: `Malformed workspace package.json rejected (${path.relative(projectDir, wsPkgPath)}): ${parseErr.message}`,
+          };
+        }
         const wsDepCheck = await validatePackageJsonDependencies(wsPkg, options);
         if (!wsDepCheck.valid) return wsDepCheck;
-      } catch (_) {}
+      }
     }
   }
 
@@ -425,4 +444,5 @@ module.exports = {
   validatePythonRequirementsContent,
   validatePythonConfigs,
   validateJavaManifests,
+  resolveWorkspaceSubdirs,
 };

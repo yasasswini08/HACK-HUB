@@ -359,6 +359,17 @@ async function executeSandboxJob(jobData, onProgress = null) {
     }
 
     if (prepared.provider === "docker_container") {
+      if (typeof provider.syncWorkspacePermissions === "function") {
+        try {
+          await provider.syncWorkspacePermissions(sandboxDir);
+        } catch (permErr) {
+          status = "FAILED";
+          errorCode = "SECURITY_BLOCKED";
+          failureReason = redactSecretValues(`Workspace permission verification failed: ${permErr.message}`, secretList);
+          addLog({ stage: "CLONING_SOURCE", level: "error", message: failureReason });
+          return finalizeReport(status, failureReason);
+        }
+      }
       try {
         dockerSession = await startContainerSession({
           image: sandboxEnv.__DOCKER_CONFIG__.image,
@@ -455,7 +466,7 @@ async function executeSandboxJob(jobData, onProgress = null) {
       !diskQuotaExceeded &&
       !timedOut &&
       !isAborted() &&
-      /network|--network=none|ENETUNREACH|EAI_AGAIN|ENOTFOUND|Temporary failure|Could not transfer|Unknown host|No plugin found for prefix|Could not resolve/i.test(
+      /network|--network=none|ENETUNREACH|EAI_AGAIN|ENOTFOUND|EHOSTUNREACH|ECONNREFUSED|getaddrinfo|request to https?:\/\/.* failed|FetchError|ERR_PNPM_FETCH|Temporary failure|Could not transfer|Unknown host|No plugin found for prefix|Could not resolve/i.test(
         `${installRes.environmentLimitation || ""} ${installRes.output || ""} ${(installRes.errors || []).join(" ")}`
       )
     ) {
@@ -537,6 +548,7 @@ async function executeSandboxJob(jobData, onProgress = null) {
       exitCode: installRes.exitCode,
       outputSummary: redactSecretValues(String(installRes.output || "").slice(0, 600), secretList),
       environmentLimitation: redactSecretValues(installRes.environmentLimitation || "", secretList),
+      ...(Array.isArray(installRes.services) ? { services: installRes.services } : {}),
       errors: Array.isArray(installRes.errors) ? installRes.errors.map((e) => redactSecretValues(String(e), secretList)) : [],
     };
     if (installRes.packageManager) {
@@ -548,13 +560,15 @@ async function executeSandboxJob(jobData, onProgress = null) {
     if (isAborted()) return finalizeReport("CANCELLED", "Job cancelled during dependency installation.");
 
     if (installRes.exitCode !== 0) {
-      status = installRes.environmentLimitation ? "UNSUPPORTED" : "PARTIAL_SUCCESS";
+      status = installRes.environmentLimitation ? "UNSUPPORTED" : "FAILED";
       if (!installRes.environmentLimitation) errorCode = errorCode || "INSTALLATION_FAILED";
       failureReason = redactSecretValues(
-        installRes.environmentLimitation || "Dependency installation exited with non-zero status.",
+        installRes.environmentLimitation ||
+          (report.installResult.errors && report.installResult.errors[0]) ||
+          "Dependency installation exited with non-zero status.",
         secretList
       );
-      addLog({ stage: "INSTALLING_DEPENDENCIES", level: "warn", message: failureReason });
+      addLog({ stage: "INSTALLING_DEPENDENCIES", level: installRes.environmentLimitation ? "warn" : "error", message: failureReason });
       limitations.push(failureReason);
       if (installRes.environmentLimitation) {
         report.buildResult.status = "skipped";
@@ -563,6 +577,19 @@ async function executeSandboxJob(jobData, onProgress = null) {
         report.runtimeResult.healthCheckStatus = "skipped";
         return finalizeReport("UNSUPPORTED", failureReason);
       }
+      report.buildResult = {
+        status: "skipped_install_failed",
+        command: "",
+        durationMs: 0,
+        exitCode: null,
+        outputSummary: "Build skipped because dependency installation failed.",
+        errors: report.installResult.errors.slice(0, 5),
+        warnings: [],
+      };
+      report.testResult.status = "skipped";
+      report.runtimeResult.status = "skipped";
+      report.runtimeResult.healthCheckStatus = "skipped";
+      return finalizeReport("FAILED", failureReason);
     }
 
     // ----------------------------------------------------
@@ -646,6 +673,11 @@ async function executeSandboxJob(jobData, onProgress = null) {
         appHandle = await adapter.start(sandboxDir, port, runtimeStartOpts);
         if (diskQuotaExceeded || !(await enforceDiskQuota())) return finalizeReport("FAILED", failureReason);
         if (appHandle && !appHandle.noMainHandle) {
+          let runtimePort = appHandle.port || port;
+          report.runtimeResult.port = runtimePort;
+          if (appHandle.backendPort) {
+            report.runtimeResult.backendPort = appHandle.backendPort;
+          }
           report.runtimeResult.reachabilityUrl = appHandle.reachabilityUrl;
           report.detectedRuntime.entryPoint = appHandle.entryPoint;
 
@@ -670,12 +702,21 @@ async function executeSandboxJob(jobData, onProgress = null) {
           addLog({
             stage: "STARTING_APPLICATION",
             message: probeOpts
-              ? `Probing HTTP health inside isolated container ${activeContainerName} on 127.0.0.1:${port}...`
-              : `Probing HTTP health on http://127.0.0.1:${port}...`,
+              ? `Probing HTTP health inside isolated container ${activeContainerName} on 127.0.0.1:${runtimePort}...`
+              : `Probing HTTP health on http://127.0.0.1:${runtimePort}...`,
           });
-          const health = await probeHealth(port, 12000, ["/health", "/api/health", "/"], probeOpts, {
+          const health = await probeHealth(runtimePort, 12000, ["/health", "/api/health", "/"], probeOpts, {
+            excludePorts: appHandle.backendPort && appHandle.backendPort !== runtimePort ? [appHandle.backendPort] : [],
             shouldAbort: (failedOnce) => timedOut || diskQuotaExceeded || isAborted() || (failedOnce && appExitState.exited),
           });
+          if (health.actualPort && health.actualPort !== runtimePort) {
+            runtimePort = health.actualPort;
+            appHandle.port = runtimePort;
+            appHandle.reachabilityUrl = `http://127.0.0.1:${runtimePort}`;
+            report.runtimeResult.port = runtimePort;
+            report.runtimeResult.reachabilityUrl = appHandle.reachabilityUrl;
+            addLog({ stage: "STARTING_APPLICATION", message: `Detected application listening on port ${runtimePort}.` });
+          }
           if (diskQuotaExceeded || !(await enforceDiskQuota())) return finalizeReport("FAILED", failureReason);
           if (timedOut) return finalizeReport("TIMED_OUT", failureReason);
           if (isAborted()) return finalizeReport("CANCELLED", "Job cancelled while verifying application health.");
@@ -712,9 +753,10 @@ async function executeSandboxJob(jobData, onProgress = null) {
                 }
               }
             }
-            const apiProbes = await probeApiEndpoints(port, Array.from(discoveredPaths).slice(0, 8), probeOpts);
+            const apiProbePort = appHandle.backendPort || runtimePort;
+            const apiProbes = await probeApiEndpoints(apiProbePort, Array.from(discoveredPaths).slice(0, 8), probeOpts);
             report.runtimeResult.apiProbes = apiProbes;
-            report.smokeTestResult = await runSafeSmokeTests({ port, healthCheck: health, endpointProbes: apiProbes });
+            report.smokeTestResult = await runSafeSmokeTests({ port: runtimePort, healthCheck: health, endpointProbes: apiProbes });
 
             // ----------------------------------------------------
             // STAGE 7: CAPTURING EVIDENCE (SCREENSHOT)
@@ -808,6 +850,7 @@ async function executeSandboxJob(jobData, onProgress = null) {
       const lease = await registerPreviewSession({
         jobId,
         port: appHandle.port,
+        backendPort: appHandle.backendPort || null,
         containerName: appHandle.containerName || dockerSession?.containerName || "",
         provider: prepared.provider,
         ttlMs: requestedPreviewMs,
@@ -900,7 +943,7 @@ async function executeSandboxJob(jobData, onProgress = null) {
       }
     }
     for (const p of portsToRelease) releasePort(p);
-    await provider.teardownJob({ jobRoot, envFilePath, sandboxDir });
+    await provider.teardownJob({ jobRoot, envFilePath, sandboxDir, _execFile: _dockerExecFile });
   }
 
   function finalizeReport(finalStatus, reason) {

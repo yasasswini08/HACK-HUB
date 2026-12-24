@@ -12,6 +12,14 @@ import {
   listSubmissionExecutions,
   createExecutionPreviewSession,
   stopExecutionPreviewSession,
+  startStudentExecution,
+  listStudentSubmissionExecutions,
+  getStudentExecutionStatus,
+  getStudentExecutionLogs,
+  cancelStudentExecution,
+  retryStudentExecution,
+  createStudentPreviewSession,
+  stopStudentPreviewSession,
   type StartExecutionPayload,
 } from "@/api/executions";
 import type { ExecutionStatus } from "@/types";
@@ -128,6 +136,101 @@ export function useStopPreviewSession() {
     mutationFn: (executionId: string) => stopExecutionPreviewSession(executionId),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["executions"] });
+    },
+  });
+}
+
+// Own-team Student Round 2 sandbox execution & live preview hooks
+export function useStudentSubmissionExecutions(submissionId: string | undefined) {
+  return useQuery({
+    queryKey: ["executions", "student", "submission", submissionId],
+    queryFn: () => listStudentSubmissionExecutions(submissionId as string),
+    enabled: !!submissionId,
+    refetchInterval: (query) => {
+      const execs = query.state?.data?.executions || [];
+      const hasActive = execs.some((e) => ACTIVE_STATUSES.includes(e.status));
+      return hasActive ? 2500 : false;
+    },
+    refetchIntervalInBackground: false,
+  });
+}
+
+export function useStudentExecutionStatus(executionId: string | null | undefined) {
+  return useQuery({
+    queryKey: ["executions", "student", "status", executionId],
+    queryFn: () => getStudentExecutionStatus(executionId as string),
+    enabled: !!executionId,
+    refetchInterval: (query) => {
+      const status = query.state?.data?.execution?.status;
+      return status && ACTIVE_STATUSES.includes(status) ? 2000 : false;
+    },
+    refetchIntervalInBackground: false,
+  });
+}
+
+export function useStudentExecutionLogs(
+  executionId: string | null | undefined,
+  cursor: number = 0,
+  isActive: boolean = false
+) {
+  return useQuery({
+    queryKey: ["executions", "student", "logs", executionId, cursor],
+    queryFn: () => getStudentExecutionLogs(executionId as string, cursor),
+    enabled: !!executionId,
+    refetchInterval: isActive ? 1500 : false,
+    refetchIntervalInBackground: false,
+  });
+}
+
+export function useStartStudentExecution() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      submissionId,
+      payload,
+    }: {
+      submissionId: string;
+      payload?: StartExecutionPayload;
+    }) => startStudentExecution(submissionId, payload),
+    onSuccess: (_, variables) => {
+      qc.invalidateQueries({ queryKey: ["executions", "student", "submission", variables.submissionId] });
+      qc.invalidateQueries({ queryKey: ["submissions"] });
+    },
+  });
+}
+
+export function useCancelStudentExecution() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (executionId: string) => cancelStudentExecution(executionId),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["executions", "student"] });
+    },
+  });
+}
+
+export function useRetryStudentExecution() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (executionId: string) => retryStudentExecution(executionId),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["executions", "student"] });
+    },
+  });
+}
+
+export function useStartStudentPreviewSession() {
+  return useMutation({
+    mutationFn: (executionId: string) => createStudentPreviewSession(executionId),
+  });
+}
+
+export function useStopStudentPreviewSession() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (executionId: string) => stopStudentPreviewSession(executionId),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["executions", "student"] });
     },
   });
 }

@@ -81,8 +81,8 @@ async function runNodeInstall(projectDir, options = {}) {
       exitCode: 1,
       durationMs: 0,
       packageManager: "npm",
-      output: "",
-      environmentLimitation: manifestValidation.error,
+      output: manifestValidation.malformedManifest ? manifestValidation.error : "",
+      ...(manifestValidation.malformedManifest ? {} : { environmentLimitation: manifestValidation.error }),
       errors: [manifestValidation.error],
     };
   }
@@ -90,13 +90,23 @@ async function runNodeInstall(projectDir, options = {}) {
   const pkgPath = path.join(projectDir, "package.json");
   let pkg = {};
   try {
-    pkg = JSON.parse(await fs.readFile(pkgPath, "utf-8"));
+    const rawPkg = await fs.readFile(pkgPath, "utf-8");
+    try {
+      pkg = JSON.parse(rawPkg);
+    } catch (parseErr) {
+      const msg = `Malformed package.json: ${parseErr.message}`;
+      return { exitCode: 1, durationMs: 0, packageManager: "npm", output: msg, errors: [msg] };
+    }
   } catch (e) {
     return { exitCode: 0, durationMs: 0, output: "No package.json present.", errors: [] };
   }
 
-  const depsCount = Object.keys(pkg.dependencies || {}).length + Object.keys(pkg.devDependencies || {}).length;
-  if (depsCount === 0) {
+  const depsCount =
+    Object.keys(pkg.dependencies || {}).length +
+    Object.keys(pkg.devDependencies || {}).length +
+    Object.keys(pkg.optionalDependencies || {}).length;
+  const hasWorkspaces = Boolean(pkg.workspaces);
+  if (depsCount === 0 && !hasWorkspaces) {
     return { exitCode: 0, durationMs: 0, output: "Zero dependencies declared; install skipped.", errors: [] };
   }
 
@@ -162,22 +172,45 @@ async function runNodeInstall(projectDir, options = {}) {
   });
 
   const combinedErr = `${res.stderr || ""}\n${res.stdout || ""}`;
+  const isPermissionErr = res.exitCode !== 0 && /\b(?:EACCES|EPERM)\b|permission denied/i.test(combinedErr);
+  const isMissingPkgErr = res.exitCode !== 0 && /\b(?:E404|ETARGET|notarget)\b|404 Not Found/i.test(combinedErr);
+  const isResolveConflictErr = res.exitCode !== 0 && /\bERESOLVE\b|unable to resolve dependency tree/i.test(combinedErr);
+  const isLockSyncErr =
+    res.exitCode !== 0 &&
+    /can only install packages when your package\.json and package-lock\.json/i.test(combinedErr);
   const offlineRegistryErr =
     res.exitCode !== 0 &&
-    /ENETUNREACH|EAI_AGAIN|ENOTFOUND|getaddrinfo|network request to .* failed|ERR_PNPM_FETCH/i.test(combinedErr);
+    !isPermissionErr &&
+    !isMissingPkgErr &&
+    !isResolveConflictErr &&
+    !isLockSyncErr &&
+    /ENETUNREACH|EAI_AGAIN|ENOTFOUND|EHOSTUNREACH|ECONNREFUSED|getaddrinfo|network request to .* failed|request to https?:\/\/.* failed|FetchError|ERR_PNPM_FETCH/i.test(
+      combinedErr
+    );
+
+  const diagnosticPrefix = isPermissionErr
+    ? `Filesystem permission error during ${cmd} install (EACCES/EPERM)`
+    : isMissingPkgErr
+      ? `Missing or unresolvable package on registry during ${cmd} install (404/ETARGET)`
+      : isResolveConflictErr
+        ? `Dependency version resolution conflict (ERESOLVE) during ${cmd} install`
+        : isLockSyncErr
+          ? `package.json and package-lock.json are out of sync for ${cmd} ci`
+          : "";
+  const rawErr = res.stderr || res.stdout || `${cmd} install failed`;
 
   return {
     exitCode: res.exitCode,
     durationMs: res.durationMs,
     packageManager: cmd,
-    output: res.stdout || res.stderr,
+    output: res.stderr ? `${res.stdout ? `${res.stdout}\n` : ""}${res.stderr}`.trim() : res.stdout || "",
     ...(offlineRegistryErr
       ? {
           environmentLimitation:
             "Dependency registry download was blocked under strict --network=none sandbox isolation. Vendor dependencies cleanly or enable EXECUTION_ALLOW_INSTALL_NETWORK=true for isolated install.",
         }
       : {}),
-    errors: res.exitCode !== 0 ? [res.stderr || res.stdout || `${cmd} install failed`] : [],
+    errors: res.exitCode !== 0 ? [diagnosticPrefix ? `${diagnosticPrefix}: ${rawErr}` : rawErr] : [],
   };
 }
 

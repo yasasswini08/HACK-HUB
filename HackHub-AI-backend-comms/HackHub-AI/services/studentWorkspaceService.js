@@ -375,7 +375,7 @@ const getWorkspaceData = async (hackathonId, studentId, options = {}) => {
             const ex = await ExecutionJob.findOne({ submission: sub._id })
               .sort({ createdAt: -1 })
               .select(
-                "jobId roundNumber status progressStage progressPercent detectedRuntime.framework detectedRuntime.language buildResult.status testResult.status testResult.totalTests testResult.passedTests testResult.failedTests runtimeResult.status failureReason errorCode evidence.limitations startedAt completedAt durationMs"
+                "jobId roundNumber status progressStage progressPercent detectedRuntime.framework detectedRuntime.language installResult.status buildResult.status testResult.status testResult.totalTests testResult.passedTests testResult.failedTests runtimeResult.status failureReason errorCode evidence.limitations startedAt completedAt durationMs"
               )
               .lean()
               .catch(() => null);
@@ -388,6 +388,7 @@ const getWorkspaceData = async (hackathonId, studentId, options = {}) => {
                 progressPercent: ex.progressPercent || 0,
                 framework: ex.detectedRuntime?.framework || "",
                 language: ex.detectedRuntime?.language || "",
+                installStatus: ex.installResult?.status || "",
                 buildStatus: ex.buildResult?.status || "",
                 testStatus: ex.testResult?.status || "",
                 totalTests: ex.testResult?.totalTests || 0,

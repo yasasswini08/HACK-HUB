@@ -115,6 +115,38 @@ runTest("Test 6: Execution hooks export mutations and queries with polling inter
   assert.ok(content.includes("export function useRetryExecution"), "useRetryExecution must be exported");
 });
 
+runTest("Test 7: Student Round 2 submission form renders installStatus, buildStatus, and errorCode feedback", () => {
+  const formPath = path.join(srcDir, "components/student-workspace/Round2RepoSubmissionForm.tsx");
+  const panelPath = path.join(srcDir, "components/judge-workspace/ExecutionPanel.tsx");
+  const typesPath = path.join(srcDir, "types/index.ts");
+  const formContent = fs.readFileSync(formPath, "utf-8");
+  const panelContent = fs.readFileSync(panelPath, "utf-8");
+  const typesContent = fs.readFileSync(typesPath, "utf-8");
+
+  assert.ok(formContent.includes("executionSummary.installStatus"), "Round2RepoSubmissionForm must display installStatus");
+  assert.ok(formContent.includes("executionSummary.errorCode"), "Round2RepoSubmissionForm must display errorCode");
+  assert.ok(panelContent.includes("INSTALL_FAILED"), "ExecutionPanel must surface INSTALL_FAILED clearly");
+  assert.ok(typesContent.includes('"skipped_install_failed"'), "BuildResult status type must include skipped_install_failed");
+});
+
+runTest("Test 8: Student Round 2 workspace integrates live StudentExecutionPreviewCard with iframe & controls", () => {
+  const cardPath = path.join(srcDir, "components/student-workspace/StudentExecutionPreviewCard.tsx");
+  const formPath = path.join(srcDir, "components/student-workspace/Round2RepoSubmissionForm.tsx");
+  const apiPath = path.join(srcDir, "api/executions.ts");
+  const hooksPath = path.join(srcDir, "hooks/useExecutions.ts");
+  const cardContent = fs.readFileSync(cardPath, "utf-8");
+  const formContent = fs.readFileSync(formPath, "utf-8");
+  const apiContent = fs.readFileSync(apiPath, "utf-8");
+  const hooksContent = fs.readFileSync(hooksPath, "utf-8");
+
+  assert.ok(formContent.includes("<StudentExecutionPreviewCard"), "Round2RepoSubmissionForm must render StudentExecutionPreviewCard");
+  assert.ok(cardContent.includes("<iframe"), "StudentExecutionPreviewCard must render live preview iframe");
+  assert.ok(cardContent.includes("Run & Preview Project"), "Must allow student to launch sandbox preview");
+  assert.ok(cardContent.includes("Stop Preview"), "Must allow student to stop preview session");
+  assert.ok(apiContent.includes("/submissions/executions/start/"), "Must define student execution API endpoints");
+  assert.ok(hooksContent.includes("useStartStudentExecution"), "Must export student execution React Query hooks");
+});
+
 console.log("\n------------------------------------------------------------------------");
 console.log(`  SUMMARY: ${passed} passed, ${failed} failed out of ${passed + failed} tests`);
 console.log("------------------------------------------------------------------------\n");

@@ -9,6 +9,7 @@
 // =============================================
 
 const http = require("http");
+const zlib = require("zlib");
 const { spawn } = require("child_process");
 const { getDockerCommand, getDockerCliEnv } = require("../security/isolationRuntime");
 
@@ -23,6 +24,7 @@ const MAX_PROXY_RESPONSE_BYTES = 4 * 1024 * 1024;
 // Reads JSON `{ port, method, path, headers, bodyBase64 }` on stdin and writes JSON result on stdout.
 const IN_CONTAINER_PROXY_SCRIPT = [
   "const http = require('http');",
+  "const zlib = require('zlib');",
   "let raw = '';",
   "process.stdin.setEncoding('utf8');",
   "process.stdin.on('data', (c) => { if (raw.length < 2 * 1024 * 1024) raw += c; });",
@@ -33,7 +35,7 @@ const IN_CONTAINER_PROXY_SCRIPT = [
   "  const reqPath = typeof reqSpec.path === 'string' && reqSpec.path.startsWith('/') ? reqSpec.path : '/';",
   "  const method = String(reqSpec.method || 'GET').toUpperCase();",
   "  const bodyBuf = reqSpec.bodyBase64 ? Buffer.from(String(reqSpec.bodyBase64), 'base64') : null;",
-  "  const headers = { ...(reqSpec.headers || {}) };",
+  "  const headers = { ...(reqSpec.headers || {}), 'accept-encoding': 'identity' };",
   "  if (bodyBuf && !headers['content-length'] && !headers['Content-Length']) headers['content-length'] = String(bodyBuf.length);",
   "  const req = http.request({ hostname: '127.0.0.1', port, path: reqPath, method, headers, timeout: 10000 }, (res) => {",
   "    const chunks = [];",
@@ -42,13 +44,20 @@ const IN_CONTAINER_PROXY_SCRIPT = [
   "      if (total < " + MAX_PROXY_RESPONSE_BYTES + ") { const slice = d.slice(0, " + MAX_PROXY_RESPONSE_BYTES + " - total); chunks.push(slice); total += slice.length; }",
   "    });",
   "    res.on('end', () => {",
+  "      let bodyBufOut = Buffer.concat(chunks);",
+  "      const enc = String((res.headers && res.headers['content-encoding']) || '').toLowerCase();",
+  "      try {",
+  "        if (enc === 'gzip') bodyBufOut = zlib.gunzipSync(bodyBufOut, { maxOutputLength: " + MAX_PROXY_RESPONSE_BYTES + " });",
+  "        else if (enc === 'deflate') bodyBufOut = zlib.inflateSync(bodyBufOut, { maxOutputLength: " + MAX_PROXY_RESPONSE_BYTES + " });",
+  "        else if (enc === 'br') bodyBufOut = zlib.brotliDecompressSync(bodyBufOut, { maxOutputLength: " + MAX_PROXY_RESPONSE_BYTES + " });",
+  "      } catch (_) {}",
   "      const outHeaders = {};",
   "      for (const [k, v] of Object.entries(res.headers || {})) {",
   "        const kl = k.toLowerCase();",
-  "        if (kl === 'set-cookie' || kl === 'transfer-encoding' || kl === 'connection' || kl === 'content-length') continue;",
+  "        if (kl === 'set-cookie' || kl === 'transfer-encoding' || kl === 'connection' || kl === 'content-length' || kl === 'content-encoding') continue;",
   "        outHeaders[kl] = Array.isArray(v) ? v.join(', ') : String(v);",
   "      }",
-  "      process.stdout.write(JSON.stringify({ ok: true, statusCode: res.statusCode || 200, headers: outHeaders, bodyBase64: Buffer.concat(chunks).toString('base64') }));",
+  "      process.stdout.write(JSON.stringify({ ok: true, statusCode: res.statusCode || 200, headers: outHeaders, bodyBase64: bodyBufOut.toString('base64') }));",
   "    });",
   "  });",
   "  req.on('timeout', () => { req.destroy(new Error('timeout')); });",
@@ -71,10 +80,11 @@ function sanitizeProxyHeaders(rawHeaders = {}) {
     "x-execution-secret",
     "content-length",
     "transfer-encoding",
+    "accept-encoding",
     "origin",
     "referer",
   ]);
-  const safe = {};
+  const safe = { "accept-encoding": "identity" };
   for (const [k, v] of Object.entries(rawHeaders || {})) {
     const kl = String(k || "").toLowerCase();
     if (!kl || blocked.has(kl)) continue;
@@ -108,6 +118,7 @@ async function stopAllPreviewSessions() {
 async function registerPreviewSession({
   jobId,
   port,
+  backendPort = null,
   containerName = "",
   provider = "",
   ttlMs = DEFAULT_PREVIEW_TTL_MS,
@@ -138,6 +149,7 @@ async function registerPreviewSession({
   const session = {
     jobId,
     port: Number(port),
+    backendPort: backendPort ? Number(backendPort) : null,
     containerName: containerName || "",
     provider: provider || "",
     createdAt: new Date(now),
@@ -150,6 +162,8 @@ async function registerPreviewSession({
   return {
     active: true,
     jobId,
+    frontendPort: session.port,
+    backendPort: session.backendPort,
     expiresAt: expiresAt.toISOString(),
   };
 }
@@ -164,6 +178,8 @@ function getPreviewSessionStatus(jobId) {
   return {
     active: true,
     jobId,
+    frontendPort: entry.port,
+    backendPort: entry.backendPort || null,
     expiresAt: entry.expiresAt.toISOString(),
     provider: entry.provider,
   };
@@ -253,17 +269,24 @@ function directLoopbackHttpRequest({ port, method, forwardPath, headers, bodyBas
           }
         });
         res.on("end", () => {
+          let bodyBufOut = Buffer.concat(chunks);
+          const enc = String(res.headers?.["content-encoding"] || "").toLowerCase();
+          try {
+            if (enc === "gzip") bodyBufOut = zlib.gunzipSync(bodyBufOut, { maxOutputLength: MAX_PROXY_RESPONSE_BYTES });
+            else if (enc === "deflate") bodyBufOut = zlib.inflateSync(bodyBufOut, { maxOutputLength: MAX_PROXY_RESPONSE_BYTES });
+            else if (enc === "br") bodyBufOut = zlib.brotliDecompressSync(bodyBufOut, { maxOutputLength: MAX_PROXY_RESPONSE_BYTES });
+          } catch (_) {}
           const outHeaders = {};
           for (const [k, v] of Object.entries(res.headers || {})) {
             const kl = k.toLowerCase();
-            if (["set-cookie", "transfer-encoding", "connection", "content-length"].includes(kl)) continue;
+            if (["set-cookie", "transfer-encoding", "connection", "content-length", "content-encoding"].includes(kl)) continue;
             outHeaders[kl] = Array.isArray(v) ? v.join(", ") : String(v);
           }
           resolve({
             ok: true,
             statusCode: res.statusCode || 200,
             headers: outHeaders,
-            bodyBase64: Buffer.concat(chunks).toString("base64"),
+            bodyBase64: bodyBufOut.toString("base64"),
           });
         });
       }
@@ -308,24 +331,52 @@ async function forwardHttpToPreviewSession(jobId, { method = "GET", forwardPath 
     : "GET";
   const cleanHeaders = sanitizeProxyHeaders(headers);
 
-  if (session.provider === "docker_container" && session.containerName) {
-    return await execContainerHttpRequest({
-      containerName: session.containerName,
-      port: session.port,
+  const sendToPort = async (targetPort, targetPath) => {
+    if (session.provider === "docker_container" && session.containerName) {
+      return await execContainerHttpRequest({
+        containerName: session.containerName,
+        port: targetPort,
+        method: cleanMethod,
+        forwardPath: targetPath,
+        headers: cleanHeaders,
+        bodyBase64,
+        _spawn: session._spawn || spawn,
+      });
+    }
+    return await directLoopbackHttpRequest({
+      port: targetPort,
       method: cleanMethod,
-      forwardPath: cleanPath,
+      forwardPath: targetPath,
       headers: cleanHeaders,
       bodyBase64,
-      _spawn: session._spawn || spawn,
     });
+  };
+
+  const hasSeparateBackend = Boolean(session.backendPort && session.backendPort !== session.port);
+  if (hasSeparateBackend) {
+    // Explicit /__api/* proxy prefix strips prefix before hitting backend
+    if (/^\/__api(?:\/|$|\?)/i.test(cleanPath)) {
+      const stripped = cleanPath.replace(/^\/__api/i, "") || "/";
+      return await sendToPort(session.backendPort, stripped.startsWith("/") ? stripped : `/${stripped}`);
+    }
+    // Standard backend API / health paths route directly to backend service port
+    if (/^\/(?:api|graphql|health)(?:\/|$|\?)/i.test(cleanPath)) {
+      return await sendToPort(session.backendPort, cleanPath);
+    }
   }
-  return await directLoopbackHttpRequest({
-    port: session.port,
-    method: cleanMethod,
-    forwardPath: cleanPath,
-    headers: cleanHeaders,
-    bodyBase64,
-  });
+
+  const primaryRes = await sendToPort(session.port, cleanPath);
+  if (
+    hasSeparateBackend &&
+    primaryRes?.statusCode === 404 &&
+    (cleanMethod !== "GET" || (!/\.[a-z0-9]{1,8}(?:\?|$)/i.test(cleanPath) && !/text\/html/i.test(String(cleanHeaders.accept || ""))))
+  ) {
+    const fallbackRes = await sendToPort(session.backendPort, cleanPath);
+    if (fallbackRes && fallbackRes.statusCode !== 404) {
+      return fallbackRes;
+    }
+  }
+  return primaryRes;
 }
 
 module.exports = {

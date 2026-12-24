@@ -5,7 +5,7 @@
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
-    "test": "node tests/index.test.js && node tests/security_remediation.test.js && node tests/phase6_worker_regressions.test.js && node tests/round2_live_preview_and_monorepo.test.js && node tests/worker_docker_regressions.test.js",
+    "test": "node tests/index.test.js && node tests/security_remediation.test.js && node tests/phase6_worker_regressions.test.js && node tests/round2_live_preview_and_monorepo.test.js && node tests/worker_docker_regressions.test.js && node tests/round2_execution_repair.test.js",
     "test:docker": "node tests/live_docker_integration.test.js",
     "test:all": "npm test && npm run test:docker"
   },
