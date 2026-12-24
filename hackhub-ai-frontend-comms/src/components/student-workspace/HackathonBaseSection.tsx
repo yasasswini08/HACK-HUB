@@ -40,7 +40,13 @@ import {
 import { Round1IdeaSubmissionFlow } from "./Round1IdeaSubmissionFlow";
 import { Round2RepoSubmissionForm } from "./Round2RepoSubmissionForm";
 import { SubmissionAuthorizationPanel } from "./SubmissionAuthorizationPanel";
-import { useSaveDraft, useSubmitProject } from "@/hooks/useSubmissions";
+import { resolveRoundAuthorizationState } from "./roundDelegationAuthorization";
+import {
+  useSaveDraft,
+  useSubmitProject,
+  useSubmissionApprovals,
+  useRequestSubmissionApproval,
+} from "@/hooks/useSubmissions";
 import { useStudentPreCheck } from "@/hooks/useOriginality";
 import { useAskAssistant, useInvalidateWorkspace } from "@/hooks/useStudentWorkspace";
 import { useAuth } from "@/hooks/useAuth";
@@ -184,6 +190,7 @@ export function HackathonBaseSection({ data }: HackathonBaseSectionProps) {
   const hackathonId = hackathon?._id || "";
   const saveDraftMut = useSaveDraft(hackathonId);
   const submitMut = useSubmitProject(hackathonId);
+  const requestApprovalMut = useRequestSubmissionApproval(hackathonId);
   const preCheckMut = useStudentPreCheck(hackathonId);
   const askAssistantMut = useAskAssistant(hackathonId);
   const hasWorkspaceRounds = Boolean(data?.reviewRounds && data.reviewRounds.length > 0);
@@ -300,11 +307,11 @@ export function HackathonBaseSection({ data }: HackathonBaseSectionProps) {
     ? roundInfo.lockReason
     : windowLockReason || roundInfo.lockReason;
 
-  // Authoritative Team Leader & Delegated Submitter identification
+  // Authoritative Team Leader & Per-Round Delegated Submitter identification
   const { user } = useAuth();
   const auth = data?.submissionAuthorization;
   const leaderId = team?.leader?._id || (typeof team?.leader === "string" ? team.leader : null);
-  const isLeader =
+  const isLeaderFallback =
     auth?.isLeader !== undefined
       ? Boolean(auth.isLeader)
       : data?.isLeader !== undefined
@@ -312,9 +319,27 @@ export function HackathonBaseSection({ data }: HackathonBaseSectionProps) {
       : team?.isLeader !== undefined
       ? Boolean(team.isLeader)
       : Boolean(leaderId && user?._id && leaderId.toString() === user._id.toString());
-  const isDelegated = Boolean(!isLeader && auth?.isDelegated);
-  const leaderName = auth?.leaderName || team?.leader?.name || "Team Leader";
-  const isInputDisabled = isLocked || (!isLeader && !isDelegated);
+
+  const { data: selectedRoundApprovals } = useSubmissionApprovals(
+    team?._id ? hackathonId : undefined,
+    selectedRoundNumber
+  );
+
+  const roundAuth = resolveRoundAuthorizationState({
+    roundNumber: selectedRoundNumber,
+    actorPermission: selectedRoundApprovals?.actorPermission || null,
+    workspaceAuthorization: auth,
+    approvalSummary: selectedRoundApprovals?.approvalSummary || null,
+    latestRequest: selectedRoundApprovals?.requests?.[0] || null,
+    submission,
+    isLeaderFallback,
+    leaderNameFallback: auth?.leaderName || team?.leader?.name || "Team Leader",
+  });
+
+  const isLeader = roundAuth.isLeader;
+  const isDelegated = roundAuth.isDelegated;
+  const leaderName = roundAuth.leaderName;
+  const isInputDisabled = isLocked || !roundAuth.canEditDraft;
 
   // Countdown timer derived from persisted deadline or end date
   const countdown = useCountdownTimer(
@@ -489,8 +514,13 @@ export function HackathonBaseSection({ data }: HackathonBaseSectionProps) {
   };
 
   const handleSaveDraft = async () => {
-    if (!isLeader) {
-      toast(`Only your Team Leader (${leaderName}) can edit or save draft deliverables for this round.`, "error");
+    if (!roundAuth.canEditDraft) {
+      toast(
+        roundAuth.delegationStatus === "revoked"
+          ? `Your delegated access for Round ${selectedRoundNumber} was revoked by ${leaderName}.`
+          : `Only your Team Leader (${leaderName}) or an authorized delegated member can edit or save draft deliverables for this round.`,
+        "error"
+      );
       return;
     }
     if (isLocked) {
@@ -529,8 +559,12 @@ export function HackathonBaseSection({ data }: HackathonBaseSectionProps) {
   };
 
   const handleSubmitFinal = async () => {
-    if (!isLeader) {
-      toast(`Only your Team Leader (${leaderName}) can submit deliverables for this round.`, "error");
+    if (!roundAuth.canFinalSubmit && !isLeader) {
+      toast(
+        roundAuth.submitBlockedReason ||
+          `Only your Team Leader (${leaderName}) or an approved delegated submitter can submit Round ${selectedRoundNumber}.`,
+        "error"
+      );
       return;
     }
     if (isLocked) {
@@ -569,42 +603,49 @@ export function HackathonBaseSection({ data }: HackathonBaseSectionProps) {
     }
 
     try {
-      await saveDraftMut.mutateAsync({
-        title: form.title,
-        description: form.description,
-        githubLink: form.githubLink,
-        branch: form.branch || undefined,
-        commitSha: form.commitSha || undefined,
-        setupInstructions: form.setupInstructions || undefined,
-        envDocs: form.envDocs || undefined,
-        demoLink: form.demoLink,
-        presentationLink: form.presentationLink || form.pitchDeckUrl,
-        videoLink: form.videoLink,
-        problemStatementText: form.problemStatementText,
-        proposedSolution: form.proposedSolution,
-        coreInnovation: form.coreInnovation,
-        pitchDeckUrl: form.pitchDeckUrl || form.presentationLink,
-        ideaDocumentUrl: form.ideaDocumentUrl,
-        architectureDocumentUrl: form.architectureDocumentUrl,
-        implementationApproach: form.implementationApproach,
-        techStack: form.techStack,
-        roundNumber: selectedRoundNumber,
-        roundId: selectedRound?._id,
-      });
+      if (isLeader) {
+        await saveDraftMut.mutateAsync({
+          title: form.title,
+          description: form.description,
+          githubLink: form.githubLink,
+          branch: form.branch || undefined,
+          commitSha: form.commitSha || undefined,
+          setupInstructions: form.setupInstructions || undefined,
+          envDocs: form.envDocs || undefined,
+          demoLink: form.demoLink,
+          presentationLink: form.presentationLink || form.pitchDeckUrl,
+          videoLink: form.videoLink,
+          problemStatementText: form.problemStatementText,
+          proposedSolution: form.proposedSolution,
+          coreInnovation: form.coreInnovation,
+          pitchDeckUrl: form.pitchDeckUrl || form.presentationLink,
+          ideaDocumentUrl: form.ideaDocumentUrl,
+          architectureDocumentUrl: form.architectureDocumentUrl,
+          implementationApproach: form.implementationApproach,
+          techStack: form.techStack,
+          roundNumber: selectedRoundNumber,
+          roundId: selectedRound?._id,
+        });
 
-      await submitMut.mutateAsync({
-        roundNumber: selectedRoundNumber,
-        roundId: selectedRound?._id,
-        title: form.title,
-        description: form.description,
-        githubLink: form.githubLink || undefined,
-        branch: form.branch || undefined,
-        commitSha: form.commitSha || undefined,
-        demoLink: form.demoLink || undefined,
-        setupInstructions: form.setupInstructions || undefined,
-        envDocs: form.envDocs || undefined,
-        techStack: form.techStack || undefined,
-      });
+        await submitMut.mutateAsync({
+          roundNumber: selectedRoundNumber,
+          roundId: selectedRound?._id,
+          title: form.title,
+          description: form.description,
+          githubLink: form.githubLink || undefined,
+          branch: form.branch || undefined,
+          commitSha: form.commitSha || undefined,
+          demoLink: form.demoLink || undefined,
+          setupInstructions: form.setupInstructions || undefined,
+          envDocs: form.envDocs || undefined,
+          techStack: form.techStack || undefined,
+        });
+      } else {
+        await submitMut.mutateAsync({
+          roundNumber: selectedRoundNumber,
+          roundId: selectedRound?._id,
+        });
+      }
 
       invalidateWorkspace(hackathon._id);
       toast(
@@ -784,38 +825,59 @@ export function HackathonBaseSection({ data }: HackathonBaseSectionProps) {
         <div
           className={cn(
             "rounded-xl border-2 p-4 text-xs font-medium flex items-start gap-3",
-            isDelegated
+            roundAuth.uiCase === "submit_approved"
+              ? "border-emerald-300 bg-emerald-50 text-emerald-900 shadow-[2px_2px_0_#6EE7B7]"
+              : roundAuth.uiCase === "access_revoked" || roundAuth.uiCase === "approval_rejected"
+              ? "border-rose-300 bg-rose-50 text-rose-900 shadow-[2px_2px_0_#FDA4AF]"
+              : isDelegated
               ? "border-blue-300 bg-blue-50 text-blue-900 shadow-[2px_2px_0_#93C5FD]"
               : "border-amber-300 bg-amber-50 text-amber-900 shadow-[2px_2px_0_#FCD34D]"
           )}
         >
           {isDelegated ? (
-            <ShieldCheck className="h-5 w-5 text-blue-700 shrink-0 mt-0.5" />
+            <ShieldCheck
+              className={cn(
+                "h-5 w-5 shrink-0 mt-0.5",
+                roundAuth.uiCase === "submit_approved"
+                  ? "text-emerald-700"
+                  : roundAuth.uiCase === "approval_rejected"
+                  ? "text-rose-700"
+                  : "text-blue-700"
+              )}
+            />
           ) : (
-            <ShieldAlert className="h-5 w-5 text-amber-700 shrink-0 mt-0.5" />
+            <ShieldAlert
+              className={cn(
+                "h-5 w-5 shrink-0 mt-0.5",
+                roundAuth.delegationStatus === "revoked" ? "text-rose-700" : "text-amber-700"
+              )}
+            />
           )}
           <div className="flex-1">
-            <div className="flex items-center gap-2">
-              <span className="font-extrabold text-sm">
-                {isDelegated
-                  ? "Delegated Submission Access Granted"
-                  : "Read-Only View · Team Member"}
-              </span>
-              <Badge tone={isDelegated ? "primary" : "warning"} className="text-[10px]">
-                {isDelegated ? "Delegated" : "Non-Leader"}
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-extrabold text-sm">{roundAuth.accessHeadline}</span>
+              <Badge
+                tone={
+                  roundAuth.uiCase === "submit_approved"
+                    ? "success"
+                    : roundAuth.uiCase === "access_revoked" || roundAuth.uiCase === "approval_rejected"
+                    ? "danger"
+                    : isDelegated
+                    ? "primary"
+                    : "warning"
+                }
+                className="text-[10px]"
+              >
+                {roundAuth.delegationStatus === "revoked"
+                  ? "Access Revoked"
+                  : isDelegated
+                  ? roundAuth.permissionScope === "DRAFT_AND_UPLOAD"
+                    ? "Draft & Upload"
+                    : "Submit Round"
+                  : "Non-Leader"}
               </Badge>
             </div>
-            <p className="mt-1 leading-relaxed">
-              {isDelegated ? (
-                <>
-                  Your Team Leader (<strong>{leaderName}</strong>) granted you delegated access for this round. You may prepare the project idea and upload your presentation, then click <strong>Request Team Leader Approval</strong> before final submission.
-                </>
-              ) : (
-                <>
-                  Final submission is controlled by your Team Leader (<strong>{leaderName}</strong>). Ask your Team Leader to grant delegated access if you need to prepare drafts or upload the presentation.
-                </>
-              )}
-            </p>
+            <p className="mt-1 leading-relaxed">{roundAuth.accessDescription}</p>
           </div>
         </div>
       )}
@@ -893,13 +955,28 @@ export function HackathonBaseSection({ data }: HackathonBaseSectionProps) {
                 }}
                 onChangeForm={(patch) => setForm((prev) => ({ ...prev, ...patch }))}
                 isLeader={isLeader}
+                isDelegated={isDelegated}
+                delegationStatus={roundAuth.delegationStatus}
+                permissionScope={roundAuth.permissionScope}
+                hasSubmitPermission={roundAuth.hasSubmitPermission}
+                resolvedAuth={roundAuth}
                 leaderName={leaderName}
                 isLocked={isLocked}
                 isInputDisabled={isInputDisabled}
                 effectiveLockReason={effectiveLockReason}
                 isSaving={saveDraftMut.isPending}
                 isSubmitting={submitMut.isPending}
+                isRequestingApproval={requestApprovalMut.isPending}
                 onSaveDraft={handleSaveDraft}
+                onRequestApproval={async () => {
+                  try {
+                    await requestApprovalMut.mutateAsync(selectedRoundNumber);
+                    invalidateWorkspace(hackathon._id);
+                    toast(`Approval request sent to ${leaderName} for Round ${selectedRoundNumber}.`, "success");
+                  } catch (err) {
+                    toast(err instanceof Error ? err.message : "Failed to request approval", "error");
+                  }
+                }}
                 onOpenConfirmSubmit={() => setConfirmSubmitOpen(true)}
               />
             )}

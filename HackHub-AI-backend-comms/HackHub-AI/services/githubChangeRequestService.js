@@ -327,12 +327,24 @@ async function reviewChangeRequest(requestId, reviewerOrId, { decision, decision
     }
 
     // 2. Atomically update student's verified GitHub identity
-    student.githubId = request.proposedGithub.id;
+    const previousGithubId = String(student.githubId || student.githubUserId || "").trim();
+    const nextGithubId = String(request.proposedGithub.id || "").trim();
+    student.githubId = nextGithubId;
+    student.githubUserId = nextGithubId;
     student.githubUsername = request.proposedGithub.username;
     student.githubProfileUrl = request.proposedGithub.profileUrl;
     student.githubAvatarUrl = request.proposedGithub.avatarUrl;
     student.githubVerified = true;
     student.githubVerifiedAt = new Date();
+    // Clear any stale OAuth repo token from the previous GitHub account so
+    // another account's token can never remain bound to the updated identity.
+    if (previousGithubId !== nextGithubId || (student.githubTokenOwnerId && student.githubTokenOwnerId !== nextGithubId)) {
+      student.githubAccessTokenEncrypted = "";
+      student.githubTokenScope = "";
+      student.githubTokenUpdatedAt = null;
+      student.githubTokenOwnerId = "";
+      student.githubTokenOwnerUsername = "";
+    }
     await student.save();
 
     // 3. Mark request as approved

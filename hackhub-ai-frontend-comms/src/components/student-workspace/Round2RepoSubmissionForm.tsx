@@ -19,6 +19,7 @@ import {
   Presentation,
   Video,
   Info,
+  Clock,
 } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { Badge } from "@/components/ui/Badge";
@@ -37,7 +38,8 @@ import {
 } from "./round2RepoVerificationState";
 import { useToast } from "@/hooks/useToast";
 import { cn } from "@/lib/utils";
-import type { ReviewRound } from "@/types";
+import type { DelegationPermissionScope, ReviewRound } from "@/types";
+import type { ResolvedRoundAuthorization } from "./roundDelegationAuthorization";
 
 export interface Round2FormState {
   title: string;
@@ -63,13 +65,20 @@ interface Round2RepoSubmissionFormProps {
   form: Round2FormState;
   onChangeForm: (patch: Partial<Round2FormState>) => void;
   isLeader: boolean;
+  isDelegated?: boolean;
+  delegationStatus?: "leader" | "no_access" | "granted" | "revoked";
+  permissionScope?: DelegationPermissionScope | null;
+  hasSubmitPermission?: boolean;
+  resolvedAuth?: ResolvedRoundAuthorization | null;
   leaderName: string;
   isLocked: boolean;
   isInputDisabled: boolean;
   effectiveLockReason: string;
   isSaving: boolean;
   isSubmitting: boolean;
+  isRequestingApproval?: boolean;
   onSaveDraft: () => void;
+  onRequestApproval?: () => Promise<void> | void;
   onOpenConfirmSubmit: () => void;
 }
 
@@ -83,13 +92,20 @@ export function Round2RepoSubmissionForm({
   form,
   onChangeForm,
   isLeader,
+  isDelegated = false,
+  delegationStatus = isLeader ? "leader" : "no_access",
+  permissionScope = isLeader ? "TEAM_LEADER" : null,
+  hasSubmitPermission = isLeader,
+  resolvedAuth = null,
   leaderName,
   isLocked,
   isInputDisabled,
   effectiveLockReason,
   isSaving,
   isSubmitting,
+  isRequestingApproval = false,
   onSaveDraft,
+  onRequestApproval,
   onOpenConfirmSubmit,
 }: Round2RepoSubmissionFormProps) {
   const { toast } = useToast();
@@ -117,10 +133,10 @@ export function Round2RepoSubmissionForm({
   );
   const disableFields = isInputDisabled || !isQualified || isImmutable;
 
-  const loadRepoAccessStatus = async () => {
+  const loadRepoAccessStatus = async (forceRefresh = false) => {
     setAccessLoading(true);
     try {
-      const status = await githubRepoApi.getRepoAccessStatus();
+      const status = await githubRepoApi.getRepoAccessStatus(forceRefresh);
       setRepoAccess(status);
     } catch {
       // Non-fatal: user may not have GitHub connected yet
@@ -130,16 +146,21 @@ export function Round2RepoSubmissionForm({
   };
 
   useEffect(() => {
-    loadRepoAccessStatus();
-    if (oauthHandledRef.current) return;
+    if (oauthHandledRef.current) {
+      loadRepoAccessStatus();
+      return;
+    }
     // Handle return from GitHub OAuth callback (?githubOAuth=connected|error)
     const params = new URLSearchParams(window.location.search);
     const oauthState = params.get("githubOAuth");
     if (oauthState === "connected") {
       oauthHandledRef.current = true;
+      loadRepoAccessStatus(true);
+      setVerificationErrorView(null);
+      setVerificationStatus((prev) => (prev === "verified" ? prev : "idle"));
       toast(
         params.get("hasRepoAccessToken") === "true"
-          ? "GitHub private repository OAuth access connected successfully."
+          ? "GitHub OAuth repository access connected (5,000 req/hr quota ready)."
           : "GitHub account verified and connected.",
         "success"
       );
@@ -151,6 +172,7 @@ export function Round2RepoSubmissionForm({
       window.history.replaceState({}, "", next);
     } else if (oauthState === "error") {
       oauthHandledRef.current = true;
+      loadRepoAccessStatus(true);
       const errMsg =
         params.get("message") ||
         params.get("error_description") ||
@@ -170,6 +192,8 @@ export function Round2RepoSubmissionForm({
       params.delete("error_description");
       const next = `${window.location.pathname}${params.toString() ? `?${params.toString()}` : ""}${window.location.hash}`;
       window.history.replaceState({}, "", next);
+    } else {
+      loadRepoAccessStatus();
     }
   }, []);
 
@@ -209,17 +233,34 @@ export function Round2RepoSubmissionForm({
       if (res.validation) {
         const pinnedSha = res.validation.commitSha || form.commitSha;
         lastAutoPinnedShaRef.current = res.validation.commitSha || "";
-        setValidationResult(res.validation);
-        setVerificationStatus("verified");
         onChangeForm({
           githubLink: res.validation.canonicalUrl || url,
           branch: res.validation.resolvedBranch || res.validation.defaultBranch || form.branch,
           commitSha: pinnedSha,
         });
-        toast(
-          `Verified ${res.validation.fullName} @ ${(res.validation.commitSha || "").slice(0, 7) || "HEAD"}`,
-          "success"
-        );
+        if (res.validation.ownershipVerified === false) {
+          setValidationResult(null);
+          setVerificationStatus("ownership_mismatch");
+          setVerificationErrorView({
+            status: "ownership_mismatch",
+            title: "Team Repository Ownership Mismatch",
+            message:
+              res.validation.ownershipNote ||
+              "Repository owner must match a verified member of your current team.",
+          });
+          toast(
+            res.validation.ownershipNote || "Repository owner does not match your team.",
+            "error"
+          );
+        } else {
+          setValidationResult(res.validation);
+          setVerificationStatus("verified");
+          setVerificationErrorView(null);
+          toast(
+            `Verified ${res.validation.fullName} @ ${(res.validation.commitSha || "").slice(0, 7) || "HEAD"}`,
+            "success"
+          );
+        }
       }
     } catch (err: any) {
       const classified = classifyRepoVerificationError(err);
@@ -446,42 +487,77 @@ export function Round2RepoSubmissionForm({
         </div>
       )}
 
-      {/* Private Repository GitHub OAuth Access (NO PAT input fields) */}
+      {/* Personal GitHub OAuth Access (shared for team leader & delegated team members, NO PAT inputs) */}
       <div className="rounded-xl border-2 border-slate-200 bg-slate-50/90 p-3.5 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="flex items-start gap-2.5 min-w-0">
           <KeyRound className="h-4 w-4 text-slate-700 shrink-0 mt-0.5" />
           <div>
             <p className="font-bold text-[var(--hackhub-ink)]">
-              Private Repository Access (GitHub OAuth)
+              GitHub OAuth Access (Required for Verification &amp; Private Repos)
             </p>
             {accessLoading ? (
               <p className="text-[11px] text-slate-500">Checking GitHub authorization status...</p>
-            ) : repoAccess?.hasPrivateRepoAccess ? (
+            ) : repoAccess?.tokenNeedsReconnect ||
+              repoAccess?.authStatus === "account_mismatch" ||
+              repoAccess?.authStatus === "insufficient_scope" ||
+              repoAccess?.authStatus === "needs_reconnect" ? (
+              <p className="text-[11px] text-amber-800 font-medium">
+                {repoAccess.authStatus === "account_mismatch"
+                  ? `Stored GitHub OAuth session does not match @${repoAccess.githubUsername || "your linked account"}. Reconnect GitHub OAuth to continue verifying repositories.`
+                  : repoAccess.authStatus === "insufficient_scope"
+                    ? `GitHub OAuth session for @${repoAccess.githubUsername || "your account"} lacks required repository scope. Reconnect GitHub OAuth.`
+                    : `Your GitHub OAuth session needs to be reconnected${repoAccess.githubUsername ? ` for @${repoAccess.githubUsername}` : ""}. Click "Reconnect GitHub OAuth" to restore verification.`}
+              </p>
+            ) : repoAccess?.oauthConnected ?? repoAccess?.hasPrivateRepoAccess ? (
               <p className="text-[11px] text-emerald-700 font-medium">
-                Connected as <strong>@{repoAccess.githubUsername}</strong>
-                {repoAccess.githubId ? ` (ID #${repoAccess.githubId})` : ""} with encrypted OAuth{" "}
-                <code className="bg-emerald-100 px-1 rounded">repo</code> scope. Used only to clone
-                &amp; inspect your submission inside the isolated runner.
+                OAuth connected as <strong>@{repoAccess.githubUsername}</strong>
+                {repoAccess.githubId ? ` (ID #${repoAccess.githubId})` : ""} using your{" "}
+                <strong>5,000 req/hr personal quota</strong> and encrypted{" "}
+                <code className="bg-emerald-100 px-1 rounded">
+                  {repoAccess.scope || "repo"}
+                </code>{" "}
+                scope. Repositories owned by any verified member of your team are eligible.
               </p>
             ) : repoAccess?.githubVerified && repoAccess?.githubUsername ? (
-              <p className="text-[11px] text-sky-800 font-medium">
+              <p className="text-[11px] text-amber-800 font-medium">
                 Linked GitHub identity: <strong>@{repoAccess.githubUsername}</strong>
-                {repoAccess.githubId ? ` (ID #${repoAccess.githubId})` : ""} — ready for{" "}
-                <strong>public</strong> repositories. Connect GitHub OAuth for{" "}
-                <strong>private</strong> repositories or to use your personal 5,000 req/hr quota.
+                {repoAccess.githubId ? ` (ID #${repoAccess.githubId})` : ""} —{" "}
+                <strong>GitHub OAuth token is not connected yet</strong>. Connect GitHub OAuth
+                before verifying so requests run with your personal 5,000 req/hr quota and private
+                repository access.
               </p>
             ) : (
               <p className="text-[11px] text-slate-600">
-                Public repos owned by a verified team member require no extra OAuth token. Link your
-                GitHub account (and grant <code className="bg-slate-200 px-1 rounded">repo</code>{" "}
-                scope for private repos) — never paste Personal Access Tokens.
+                Connect your own GitHub OAuth account (never paste Personal Access Tokens). Either
+                authorized team member can verify repositories owned by any verified member of your
+                team.
               </p>
             )}
           </div>
         </div>
-        {isLeader && (
-          <div className="shrink-0">
-            {repoAccess?.hasPrivateRepoAccess ? (
+        {!isImmutable && (
+          <div className="shrink-0 flex items-center gap-2">
+            {(repoAccess?.tokenNeedsReconnect ||
+              repoAccess?.authStatus === "account_mismatch" ||
+              repoAccess?.authStatus === "insufficient_scope" ||
+              repoAccess?.authStatus === "needs_reconnect") && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={oauthConnecting}
+                onClick={handleConnectGithubOAuth}
+                className="border-2 border-[var(--hackhub-ink)] bg-amber-100 text-[var(--hackhub-ink)] hover:bg-amber-200 rounded-full text-xs font-bold shadow-[1px_1px_0_var(--hackhub-ink)] flex items-center gap-1.5"
+              >
+                {oauthConnecting ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Link2 className="h-3.5 w-3.5" />
+                )}
+                Reconnect GitHub OAuth
+              </Button>
+            )}
+            {(repoAccess?.oauthConnected ?? repoAccess?.hasPrivateRepoAccess) ? (
               <Button
                 type="button"
                 size="sm"
@@ -497,12 +573,17 @@ export function Round2RepoSubmissionForm({
                 )}
                 Disconnect
               </Button>
-            ) : (
+            ) : !(
+                repoAccess?.tokenNeedsReconnect ||
+                repoAccess?.authStatus === "account_mismatch" ||
+                repoAccess?.authStatus === "insufficient_scope" ||
+                repoAccess?.authStatus === "needs_reconnect"
+              ) ? (
               <Button
                 type="button"
                 size="sm"
                 variant="outline"
-                disabled={oauthConnecting || disableFields}
+                disabled={oauthConnecting}
                 onClick={handleConnectGithubOAuth}
                 className="border-2 border-[var(--hackhub-ink)] bg-white text-[var(--hackhub-ink)] hover:bg-slate-100 rounded-full text-xs font-bold shadow-[1px_1px_0_var(--hackhub-ink)] flex items-center gap-1.5"
               >
@@ -513,7 +594,7 @@ export function Round2RepoSubmissionForm({
                 )}
                 Connect GitHub OAuth
               </Button>
-            )}
+            ) : null}
           </div>
         )}
       </div>
@@ -681,14 +762,14 @@ export function Round2RepoSubmissionForm({
                 )}
               </div>
             </div>
-            {isLeader &&
+            {!isImmutable &&
               (verificationErrorView.showReconnectOAuth ||
                 verificationErrorView.showConnectOAuth) && (
                 <Button
                   type="button"
                   size="sm"
                   variant="outline"
-                  disabled={oauthConnecting || disableFields}
+                  disabled={oauthConnecting}
                   onClick={handleConnectGithubOAuth}
                   className="border-2 border-[var(--hackhub-ink)] bg-white text-[var(--hackhub-ink)] hover:bg-slate-100 rounded-full text-[11px] font-bold shrink-0 flex items-center gap-1.5"
                 >
@@ -976,13 +1057,114 @@ export function Round2RepoSubmissionForm({
       </div>
 
       {/* Action Buttons Row */}
-      {!isLeader ? (
-        <div className="flex items-center gap-2.5 rounded-2xl border-2 border-amber-300 bg-amber-50 px-5 py-3 text-xs font-bold text-amber-900 shadow-[2px_2px_0_#FCD34D]">
-          <Lock className="h-4 w-4 text-amber-700 shrink-0" />
+      {!isLeader && !isDelegated ? (
+        <div
+          className={cn(
+            "flex items-center gap-2.5 rounded-2xl border-2 px-5 py-3 text-xs font-bold shadow-[2px_2px_0_#FCD34D]",
+            delegationStatus === "revoked"
+              ? "border-rose-300 bg-rose-50 text-rose-900 shadow-[2px_2px_0_#FDA4AF]"
+              : "border-amber-300 bg-amber-50 text-amber-900"
+          )}
+        >
+          <Lock
+            className={cn(
+              "h-4 w-4 shrink-0",
+              delegationStatus === "revoked" ? "text-rose-700" : "text-amber-700"
+            )}
+          />
           <span>
-            Viewing shared team repository details. Only your Team Leader ({leaderName}) can edit
-            drafts or submit Round {roundNumber}.
+            {delegationStatus === "revoked"
+              ? `Delegated Round ${roundNumber} access was revoked by ${leaderName}. Editing drafts, uploading files, and submitting are disabled.`
+              : `Viewing shared team repository details. Only your Team Leader (${leaderName}) or an authorized delegated member can edit drafts or submit Round ${roundNumber}.`}
           </span>
+        </div>
+      ) : !isLeader && isDelegated ? (
+        <div className="space-y-3 pt-2">
+          {isLocked && effectiveLockReason && (
+            <p className="text-[11px] font-semibold text-amber-800">{effectiveLockReason}</p>
+          )}
+
+          {resolvedAuth?.approvalStatus === "rejected" && resolvedAuth.rejectionReason && (
+            <div className="rounded-xl border-2 border-rose-300 bg-rose-50 px-4 py-2.5 text-xs text-rose-900">
+              <p className="font-bold">Team Leader Rejected Approval Request</p>
+              <p>{resolvedAuth.rejectionReason}</p>
+            </div>
+          )}
+
+          {(resolvedAuth?.approvalStatus === "invalidated" ||
+            (!resolvedAuth?.isApprovedCurrent && resolvedAuth?.approvalStatus === "approved")) && (
+            <div className="rounded-xl border-2 border-amber-300 bg-amber-50 px-4 py-2.5 text-xs text-amber-900">
+              <p className="font-bold">Fresh Approval Needed</p>
+              <p>{resolvedAuth.invalidationReason}</p>
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center gap-3">
+            <Button
+              type="button"
+              onClick={onSaveDraft}
+              disabled={disableFields || isSaving}
+              className="bg-[#FF6534] hover:bg-[#E55729] text-white border-2 border-[var(--hackhub-ink)] rounded-full font-bold text-xs sm:text-sm px-6 py-2.5 shadow-[2px_2px_0_var(--hackhub-ink)] flex items-center gap-2"
+            >
+              {isSaving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
+              Save Draft
+            </Button>
+
+            {onRequestApproval &&
+              !resolvedAuth?.isRoundSubmitted &&
+              !resolvedAuth?.isApprovedCurrent &&
+              resolvedAuth?.approvalStatus !== "awaiting_approval" && (
+                <Button
+                  type="button"
+                  onClick={onRequestApproval}
+                  disabled={disableFields || isRequestingApproval || isSaving}
+                  className="bg-white hover:bg-[var(--hackhub-cream)] text-[var(--hackhub-ink)] border-2 border-[var(--hackhub-ink)] rounded-full font-bold text-xs sm:text-sm px-5 py-2.5 shadow-[2px_2px_0_var(--hackhub-ink)] flex items-center gap-2"
+                >
+                  {isRequestingApproval ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <Clock className="h-4 w-4" />
+                  )}
+                  {resolvedAuth?.approvalStatus === "invalidated" ||
+                  resolvedAuth?.approvalStatus === "rejected"
+                    ? "Request Fresh Approval"
+                    : "Request Approval"}
+                </Button>
+              )}
+
+            {resolvedAuth?.approvalStatus === "awaiting_approval" && !resolvedAuth?.isRoundSubmitted && (
+              <Badge tone="warning" className="text-xs px-3 py-1.5">
+                Waiting for Team Leader ({leaderName}) Approval
+              </Badge>
+            )}
+
+            {resolvedAuth?.canFinalSubmit && (
+              <Button
+                type="button"
+                onClick={onOpenConfirmSubmit}
+                disabled={disableFields || isSubmitting}
+                className="bg-emerald-600 hover:bg-emerald-700 text-white border-2 border-[var(--hackhub-ink)] rounded-full font-bold text-xs sm:text-sm px-6 py-2.5 shadow-[2px_2px_0_var(--hackhub-ink)] flex items-center gap-2"
+              >
+                {isSubmitting ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Send className="h-4 w-4" />
+                )}
+                Submit Round {roundNumber}
+              </Button>
+            )}
+
+            {!hasSubmitPermission && !resolvedAuth?.isRoundSubmitted && (
+              <div className="flex items-center gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2 text-[11px] font-semibold text-amber-900">
+                <Lock className="h-3.5 w-3.5 text-amber-700 shrink-0" />
+                <span>
+                  {permissionScope === "DRAFT_AND_UPLOAD" && resolvedAuth?.isApprovedCurrent
+                    ? `Draft approved, but Draft & Upload access cannot finalize submission without SUBMIT_ROUND permission from ${leaderName}.`
+                    : `Draft & Upload access only. Request approval and obtain SUBMIT_ROUND permission from ${leaderName} to finalize Round ${roundNumber}.`}
+                </span>
+              </div>
+            )}
+          </div>
         </div>
       ) : (
         <div className="space-y-2 pt-2">

@@ -639,7 +639,17 @@ async function runAll() {
       [ExecutionJob, "findOne", () => makeQuery(null)],
       [EvaluationBatch, "findOne", () => makeQuery(null)],
       [EvaluationJob, "findOne", () => makeQuery(null)],
-      [githubOAuthService, "resolveTeamGithubTokens", async () => []],
+      [
+        githubOAuthService,
+        "resolveActorGithubToken",
+        async (uid) => ({
+          userId: String(uid),
+          githubId: "999",
+          githubUsername: "leaderGH",
+          token: "gho_p24_test_token",
+          scopes: ["repo"],
+        }),
+      ],
       [githubService, "analyzeRepository", async () => ({
         canonicalUrl: "https://github.com/org/repo",
         owner: "org",

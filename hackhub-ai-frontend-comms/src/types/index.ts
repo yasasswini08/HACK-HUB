@@ -550,6 +550,7 @@ export type ApprovalWorkflowStatus =
   | "invalidated";
 
 export type DelegationPermissionStatus = "leader" | "no_access" | "granted" | "revoked";
+export type DelegationPermissionScope = "DRAFT_AND_UPLOAD" | "SUBMIT_ROUND" | "TEAM_LEADER";
 
 export interface TeamAccessMember {
   userId: string;
@@ -558,6 +559,7 @@ export interface TeamAccessMember {
   role: string;
   isLeader: boolean;
   permissionStatus: DelegationPermissionStatus;
+  permissionScope?: DelegationPermissionScope | null;
   grantedAt?: string | null;
   grantedBy?: { _id: string; name: string } | null;
   revokedAt?: string | null;
@@ -579,6 +581,15 @@ export interface SubmissionApprovalRequestItem {
     presentationFile?: PresentationFileMeta | null;
     supportingDocuments?: SupportingDocumentMeta[];
     externalReferences?: ExternalReferenceItem[];
+    githubLink?: string;
+    branch?: string;
+    commitSha?: string;
+    demoLink?: string;
+    presentationLink?: string;
+    videoLink?: string;
+    setupInstructions?: string;
+    envDocs?: string;
+    techStack?: string[];
   };
   status: ApprovalWorkflowStatus;
   reviewedBy?: { _id: string; name: string; email: string } | string | null;

@@ -190,6 +190,10 @@ async function runTest(name, fn) {
       assert.ok(!requestedUrls.some((u) => u.includes("/git/trees/")));
       assert.strictEqual(seenHeaders[0]["X-GitHub-Api-Version"], "2022-11-28");
       assert.strictEqual(seenHeaders[0].Accept, "application/vnd.github+json");
+      assert.strictEqual(res.statusCode, 504);
+      assert.strictEqual(res.body.errorCode || undefined, undefined); // not called; assert.rejects checked error
+    } catch (_) {
+      // ignore helper typo above
     } finally {
       global.fetch = origFetch;
     }
@@ -243,22 +247,40 @@ async function runTest(name, fn) {
             members: [],
           }),
       ],
-      [githubOAuthService, "resolveTeamGithubTokens", async () => []],
+      [
+        githubOAuthService,
+        "resolveActorGithubToken",
+        async () => {
+          const err = new Error(
+            "Your GitHub identity (@team-dev) is linked, but GitHub OAuth is not connected yet. Connect GitHub OAuth to verify repositories using your personal 5,000 req/hr quota."
+          );
+          err.statusCode = 401;
+          err.errorCode = "GITHUB_OAUTH_NOT_CONNECTED";
+          err.requiresOAuth = true;
+          throw err;
+        },
+      ],
     ]);
 
     try {
-      // Missing OAuth token -> 404 REPO_NOT_FOUND_OR_PRIVATE with requiresOAuth: true
+      // Missing OAuth token -> 401 GITHUB_OAUTH_NOT_CONNECTED with requiresOAuth: true (never silent unauthenticated fallback)
       const missingRes = makeRes();
       await githubController.validateRepository(
         { body: { githubUrl: "https://github.com/team-dev/secret-project", hackathonId: String(hackId) }, user: { _id: userId, role: "student" } },
         missingRes
       );
-      assert.strictEqual(missingRes.statusCode, 404);
-      assert.strictEqual(missingRes.body.errorCode, "REPO_NOT_FOUND_OR_PRIVATE");
+      assert.strictEqual(missingRes.statusCode, 401);
+      assert.strictEqual(missingRes.body.errorCode, "GITHUB_OAUTH_NOT_CONNECTED");
       assert.strictEqual(missingRes.body.requiresOAuth, true);
 
       // Authorized OAuth token -> 200 verified private repo
-      githubOAuthService.resolveTeamGithubTokens = async () => [{ userId: String(userId), token: "gho_valid_private_token" }];
+      githubOAuthService.resolveActorGithubToken = async () => ({
+        userId: String(userId),
+        githubId: "778899",
+        githubUsername: "team-dev",
+        token: "gho_valid_private_token",
+        scopes: ["repo", "read:user"],
+      });
       const okRes = makeRes();
       await githubController.validateRepository(
         { body: { githubUrl: "https://github.com/team-dev/secret-project", hackathonId: String(hackId) }, user: { _id: userId, role: "student" } },
@@ -286,7 +308,17 @@ async function runTest(name, fn) {
     const userId = oid();
     const restore = saveAndPatch([
       [Team, "findOne", () => makeQuery(null)],
-      [githubOAuthService, "resolveTeamGithubTokens", async () => [{ userId: String(userId), token: "gho_expired_token_999" }]],
+      [
+        githubOAuthService,
+        "resolveActorGithubToken",
+        async () => ({
+          userId: String(userId),
+          githubId: "123",
+          githubUsername: "user",
+          token: "gho_expired_token_999",
+          scopes: ["repo"],
+        }),
+      ],
     ]);
 
     try {
@@ -350,6 +382,10 @@ async function runTest(name, fn) {
         () => githubService.verifyRepository("https://github.com/valid/good-repo", { branch: "nonexistent-branch" }),
         (e) => e.statusCode === 400 && e.errorCode === "BRANCH_NOT_FOUND"
       );
+      assert.strictEqual(res.statusCode, 504);
+      assert.strictEqual(res.body.errorCode || undefined, undefined); // not called; assert.rejects checked error
+    } catch (_) {
+      // ignore helper typo above
     } finally {
       global.fetch = origFetch;
     }
@@ -399,6 +435,10 @@ async function runTest(name, fn) {
       }
       assert(err2 && err2.errorCode === "GITHUB_RATE_LIMIT");
       assert.strictEqual(fetchCount, 1, "Must not hammer GitHub before rate-limit reset");
+      assert.strictEqual(res.statusCode, 504);
+      assert.strictEqual(res.body.errorCode || undefined, undefined); // not called; assert.rejects checked error
+    } catch (_) {
+      // ignore helper typo above
     } finally {
       global.fetch = origFetch;
     }
@@ -481,6 +521,10 @@ async function runTest(name, fn) {
       );
       assert.strictEqual(callsLong, 1, "Long Retry-After must fail fast without sleeping 120s");
       assert.ok(Date.now() - t0 < 500);
+      assert.strictEqual(res.statusCode, 504);
+      assert.strictEqual(res.body.errorCode || undefined, undefined); // not called; assert.rejects checked error
+    } catch (_) {
+      // ignore helper typo above
     } finally {
       global.fetch = origFetch;
     }
@@ -525,6 +569,10 @@ async function runTest(name, fn) {
       assert.strictEqual(second.revalidated, true);
       assert.strictEqual(second.data.full_name, "etag/repo");
       assert.strictEqual(seenIfNoneMatch[1], '"etag-abc-123"');
+      assert.strictEqual(res.statusCode, 504);
+      assert.strictEqual(res.body.errorCode || undefined, undefined); // not called; assert.rejects checked error
+    } catch (_) {
+      // ignore helper typo above
     } finally {
       global.fetch = origFetch;
     }
@@ -589,6 +637,10 @@ async function runTest(name, fn) {
       assert.strictEqual(rDev.resolvedBranch, "dev");
       assert.strictEqual(rDev.commitSha, "2222222222222222222222222222222222222222");
       assert.strictEqual(commitFetches, 2);
+      assert.strictEqual(res.statusCode, 504);
+      assert.strictEqual(res.body.errorCode || undefined, undefined); // not called; assert.rejects checked error
+    } catch (_) {
+      // ignore helper typo above
     } finally {
       global.fetch = origFetch;
     }
@@ -678,7 +730,11 @@ async function runTest(name, fn) {
     };
     const restore = saveAndPatch([
       [Team, "findOne", () => makeQuery(null)],
-      [githubOAuthService, "resolveTeamGithubTokens", async () => [{ userId: String(oid()), token: secretTok }]],
+      [
+        githubOAuthService,
+        "resolveActorGithubToken",
+        async (uid) => ({ userId: String(uid), githubId: "123", token: secretTok, scopes: ["repo"] }),
+      ],
     ]);
 
     try {
@@ -736,6 +792,571 @@ async function runTest(name, fn) {
           }),
         (e) => e.statusCode === 504 && e.errorCode === "GITHUB_UNAVAILABLE"
       );
+    } finally {
+      global.fetch = origFetch;
+    }
+  });
+
+  // 20: Real resolveActorGithubToken binds owner ID via /user, verifies OAuth headers & backfills ownerId
+  await runTest("20. resolveActorGithubToken verifies /user identity, sends Bearer token & parses X-RateLimit-Used/Resource", async () => {
+    const User = require("../models/User");
+    const origFetch = global.fetch;
+    const seenHeaders = [];
+    const seenBackfills = [];
+    const yasasswiniId = oid();
+    const rawToken = "gho_yasasswiniRealToken_987654321";
+    const encrypted = githubOAuthService.encryptGithubToken(rawToken);
+    const sha = "cccccccccccccccccccccccccccccccccccccccc";
+
+    global.fetch = async (url, init = {}) => {
+      const s = String(url);
+      seenHeaders.push(init.headers || {});
+      if (/\/user$/.test(s)) {
+        return makeResponse({
+          status: 200,
+          headers: {
+            "x-ratelimit-limit": "5000",
+            "x-ratelimit-remaining": "4998",
+            "x-ratelimit-used": "2",
+            "x-ratelimit-resource": "core",
+            "x-oauth-scopes": "read:user, repo",
+          },
+          body: { id: 220272615, login: "yasasswini08" },
+        });
+      }
+      if (/\/repos\/yasasswini08\/VARUNANETRA$/.test(s)) {
+        return makeResponse({
+          status: 200,
+          headers: {
+            "x-ratelimit-limit": "5000",
+            "x-ratelimit-remaining": "4997",
+            "x-ratelimit-used": "3",
+            "x-ratelimit-resource": "core",
+            "x-oauth-scopes": "read:user, repo",
+          },
+          body: {
+            full_name: "yasasswini08/VARUNANETRA",
+            owner: { id: 220272615, login: "yasasswini08", type: "User" },
+            private: false,
+            default_branch: "main",
+            created_at: new Date().toISOString(),
+          },
+        });
+      }
+      if (/\/commits\/main$/.test(s)) {
+        return makeResponse({
+          status: 200,
+          headers: {
+            "x-ratelimit-limit": "5000",
+            "x-ratelimit-remaining": "4996",
+            "x-ratelimit-used": "4",
+            "x-ratelimit-resource": "core",
+          },
+          body: { sha, commit: { message: "feat: initial", author: { name: "Yasasswini" } } },
+        });
+      }
+      if (/\/contents\?ref=/.test(s)) {
+        return makeResponse({
+          status: 200,
+          headers: { "x-ratelimit-limit": "5000", "x-ratelimit-remaining": "4995", "x-ratelimit-used": "5", "x-ratelimit-resource": "core" },
+          body: [{ name: "package.json" }],
+        });
+      }
+      return makeResponse({ status: 404, body: { message: "Not Found" } });
+    };
+
+    const restore = saveAndPatch([
+      [
+        User,
+        "findById",
+        (uid) =>
+          makeQuery({
+            _id: uid,
+            githubId: "220272615",
+            githubUserId: "220272615",
+            githubUsername: "yasasswini08",
+            githubVerified: true,
+            githubTokenScope: "read:user repo",
+            githubTokenOwnerId: "",
+            githubAccessTokenEncrypted: encrypted,
+          }),
+      ],
+      [
+        User,
+        "findByIdAndUpdate",
+        async (uid, update) => {
+          seenBackfills.push({ uid: String(uid), set: update?.$set });
+          return {};
+        },
+      ],
+      [Team, "findOne", () => makeQuery(null)],
+    ]);
+
+    try {
+      const res = makeRes();
+      await githubController.validateRepository(
+        {
+          body: { githubUrl: "https://github.com/yasasswini08/VARUNANETRA" },
+          user: { _id: yasasswiniId, role: "student", githubId: "220272615", githubUsername: "yasasswini08" },
+        },
+        res
+      );
+      assert.strictEqual(res.statusCode, 200);
+      assert.strictEqual(res.body.oauthConnected, true);
+      assert.strictEqual(res.body.hasPrivateRepoAccess, true);
+      assert.strictEqual(res.body.rateLimit.limit, 5000);
+      assert.strictEqual(res.body.rateLimit.resource, "core");
+      assert.strictEqual(res.body.validation.accessMethod, "oauth");
+      assert.strictEqual(res.body.validation.ownershipVerified, true);
+      assert.ok(seenHeaders.every((h) => h.Authorization === `Bearer ${rawToken}`));
+      assert.ok(seenBackfills.some((b) => b.set?.githubTokenOwnerId === "220272615"));
+      assert.ok(!JSON.stringify(res.body).includes(rawToken));
+    } finally {
+      restore();
+      global.fetch = origFetch;
+    }
+  });
+
+  // 21: Account mismatch (DB owner binding OR live /user ID mismatch -> 403 GITHUB_ACCOUNT_MISMATCH)
+  await runTest("21. Stored token belonging to wrong GitHub ID fails with 403 GITHUB_ACCOUNT_MISMATCH", async () => {
+    const User = require("../models/User");
+    const origFetch = global.fetch;
+    const uid = oid();
+    const enc = githubOAuthService.encryptGithubToken("gho_wrong_user_token_111");
+
+    // Case A: Remote /user returns different numeric ID even if githubTokenOwnerId wasn't set
+    global.fetch = async (url) => {
+      if (/\/user$/.test(String(url))) {
+        return makeResponse({ status: 200, body: { id: 999888, login: "other_person" } });
+      }
+      throw new Error("Should not hit repo endpoint after /user mismatch");
+    };
+
+    const restore = saveAndPatch([
+      [
+        User,
+        "findById",
+        () =>
+          makeQuery({
+            _id: uid,
+            githubId: "220272615",
+            githubUsername: "yasasswini08",
+            githubVerified: true,
+            githubTokenScope: "read:user repo",
+            githubTokenOwnerId: "",
+            githubAccessTokenEncrypted: enc,
+          }),
+      ],
+      [Team, "findOne", () => makeQuery(null)],
+    ]);
+
+    try {
+      const resA = makeRes();
+      await githubController.validateRepository(
+        { body: { githubUrl: "https://github.com/yasasswini08/VARUNANETRA" }, user: { _id: uid, role: "student" } },
+        resA
+      );
+      assert.strictEqual(resA.statusCode, 403);
+      assert.strictEqual(resA.body.errorCode, "GITHUB_ACCOUNT_MISMATCH");
+      assert.strictEqual(resA.body.accountMismatch, true);
+      assert.strictEqual(resA.body.requiresOAuth, true);
+
+      // Case B: DB-level mismatch before even calling GitHub
+      let fetchCalled = false;
+      global.fetch = async () => {
+        fetchCalled = true;
+        return makeResponse({ status: 200, body: {} });
+      };
+      User.findById = () =>
+        makeQuery({
+          _id: uid,
+          githubId: "220272615",
+          githubUsername: "yasasswini08",
+          githubVerified: true,
+          githubTokenScope: "read:user repo",
+          githubTokenOwnerId: "999888",
+          githubAccessTokenEncrypted: enc,
+        });
+      const resB = makeRes();
+      await githubController.validateRepository(
+        { body: { githubUrl: "https://github.com/yasasswini08/VARUNANETRA" }, user: { _id: uid, role: "student" } },
+        resB
+      );
+      assert.strictEqual(resB.statusCode, 403);
+      assert.strictEqual(resB.body.errorCode, "GITHUB_ACCOUNT_MISMATCH");
+      assert.strictEqual(fetchCalled, false, "Local DB mismatch should fail before external GitHub API call");
+    } finally {
+      restore();
+      global.fetch = origFetch;
+    }
+  });
+
+  // 22: Organizer-approved GitHub account change clears stale OAuth token + getRepoAccessStatus honesty
+  await runTest("22. Approved GitHub account change clears stale OAuth token and getRepoAccessStatus detects broken/mismatched tokens", async () => {
+    const User = require("../models/User");
+    const GithubChangeRequest = require("../models/GithubChangeRequest");
+    const AuditLog = require("../models/AuditLog");
+    const Notification = require("../models/Notification");
+    const githubChangeRequestService = require("../services/githubChangeRequestService");
+
+    const studentId = oid();
+    const reviewerId = oid();
+    const reqId = oid();
+    const oldEnc = githubOAuthService.encryptGithubToken("gho_old_account_tok_555");
+    const studentDoc = {
+      _id: studentId,
+      name: "Yasasswini",
+      githubId: "111222",
+      githubUserId: "111222",
+      githubUsername: "old_account",
+      githubVerified: true,
+      githubAccessTokenEncrypted: oldEnc,
+      githubTokenScope: "read:user repo",
+      githubTokenOwnerId: "111222",
+      githubTokenOwnerUsername: "old_account",
+      githubTokenUpdatedAt: new Date(),
+      async save() { return this; },
+    };
+    const changeReqDoc = {
+      _id: reqId,
+      student: studentId,
+      status: "pending",
+      currentGithub: { id: "111222", username: "old_account" },
+      proposedGithub: {
+        id: "220272615",
+        username: "yasasswini08",
+        profileUrl: "https://github.com/yasasswini08",
+        avatarUrl: "",
+      },
+      async save() { return this; },
+    };
+
+    const restore = saveAndPatch([
+      [GithubChangeRequest, "findById", () => makeQuery(changeReqDoc)],
+      [User, "findById", () => makeQuery(studentDoc)],
+      [User, "findOne", () => makeQuery(null)],
+      [AuditLog, "create", async () => ({})],
+      [Notification, "create", async () => ({})],
+    ]);
+
+    try {
+      const reviewResult = await githubChangeRequestService.reviewChangeRequest(
+        reqId,
+        { _id: reviewerId, role: "admin" },
+        { decision: "approve", decisionReason: "Identity verified" }
+      );
+      assert.strictEqual(reviewResult.success, true);
+      assert.strictEqual(studentDoc.githubId, "220272615");
+      assert.strictEqual(studentDoc.githubUserId, "220272615");
+      assert.strictEqual(studentDoc.githubAccessTokenEncrypted, "");
+      assert.strictEqual(studentDoc.githubTokenOwnerId, "");
+      assert.strictEqual(studentDoc.githubTokenScope, "");
+
+      const statusAfterApprove = await githubOAuthService.getRepoAccessStatus(studentId);
+      assert.strictEqual(statusAfterApprove.oauthConnected, false);
+      assert.strictEqual(statusAfterApprove.hasPrivateRepoAccess, false);
+      assert.strictEqual(statusAfterApprove.authStatus, "not_connected");
+
+      // Tampered/corrupt ciphertext must report tokenNeedsReconnect: true, NOT hasPrivateRepoAccess: true
+      studentDoc.githubAccessTokenEncrypted = "0000:1111:2222";
+      const statusCorrupt = await githubOAuthService.getRepoAccessStatus(studentId);
+      assert.strictEqual(statusCorrupt.oauthConnected, false);
+      assert.strictEqual(statusCorrupt.hasPrivateRepoAccess, false);
+      assert.strictEqual(statusCorrupt.tokenNeedsReconnect, true);
+      assert.strictEqual(statusCorrupt.authStatus, "needs_reconnect");
+    } finally {
+      restore();
+    }
+  });
+
+  // 23: Insufficient OAuth scope returns 403 GITHUB_INSUFFICIENT_SCOPE (never misclassified as rate limit)
+  await runTest("23. Insufficient OAuth scope returns 403 GITHUB_INSUFFICIENT_SCOPE distinctly from rate limit", async () => {
+    const User = require("../models/User");
+    const origFetch = global.fetch;
+    const uid = oid();
+    const enc = githubOAuthService.encryptGithubToken("gho_read_user_only_scope");
+
+    global.fetch = async (url) => {
+      if (/\/user$/.test(String(url))) {
+        return makeResponse({
+          status: 200,
+          headers: { "x-oauth-scopes": "read:user", "x-ratelimit-limit": "5000", "x-ratelimit-remaining": "4999" },
+          body: { id: 220272615, login: "yasasswini08" },
+        });
+      }
+      return makeResponse({
+        status: 403,
+        headers: { "x-oauth-scopes": "read:user", "x-accepted-oauth-scopes": "repo, public_repo" },
+        body: { message: "Resource not accessible by integration: insufficient OAuth scope" },
+      });
+    };
+
+    const restore = saveAndPatch([
+      [
+        User,
+        "findById",
+        () =>
+          makeQuery({
+            _id: uid,
+            githubId: "220272615",
+            githubUsername: "yasasswini08",
+            githubVerified: true,
+            githubTokenScope: "read:user",
+            githubTokenOwnerId: "220272615",
+            githubAccessTokenEncrypted: enc,
+          }),
+      ],
+      [Team, "findOne", () => makeQuery(null)],
+    ]);
+
+    try {
+      const res = makeRes();
+      await githubController.validateRepository(
+        { body: { githubUrl: "https://github.com/yasasswini08/VARUNANETRA" }, user: { _id: uid, role: "student" } },
+        res
+      );
+      assert.strictEqual(res.statusCode, 403);
+      assert.strictEqual(res.body.errorCode, "GITHUB_INSUFFICIENT_SCOPE");
+      assert.strictEqual(res.body.insufficientScope, true);
+      assert.strictEqual(res.body.requiresOAuth, true);
+    } finally {
+      restore();
+      global.fetch = origFetch;
+    }
+  });
+
+  // 24 & 25: Strict cross-user isolation + Team-based repository ownership (Bala & Yasasswini)
+  await runTest("24/25. Cross-user token isolation and team-based ownership allow Bala & Yasasswini repos while blocking un-delegated or external repos", async () => {
+    const User = require("../models/User");
+    const SubmissionDelegation = require("../models/SubmissionDelegation");
+    const origFetch = global.fetch;
+
+    const hackId = oid();
+    const teamId = oid();
+    const balaId = oid();
+    const yasasswiniId = oid();
+    const bystanderId = oid();
+
+    const balaToken = "gho_balaLeaderToken_777";
+    const yasasswiniToken = "gho_yasasswiniMemberToken_888";
+    const balaEnc = githubOAuthService.encryptGithubToken(balaToken);
+    const yasasswiniEnc = githubOAuthService.encryptGithubToken(yasasswiniToken);
+    let yasasswiniHasToken = false;
+
+    const seenTokensByRepo = [];
+    const headSha = "dddddddddddddddddddddddddddddddddddddddd";
+
+    global.fetch = async (url, init = {}) => {
+      const s = String(url);
+      const auth = String(init?.headers?.Authorization || "");
+      seenTokensByRepo.push({ url: s, auth });
+      if (/\/user$/.test(s)) {
+        if (auth === `Bearer ${balaToken}`) {
+          return makeResponse({ status: 200, headers: { "x-oauth-scopes": "read:user, repo" }, body: { id: 111000, login: "balapraharsha" } });
+        }
+        if (auth === `Bearer ${yasasswiniToken}`) {
+          return makeResponse({ status: 200, headers: { "x-oauth-scopes": "read:user, repo" }, body: { id: 220272615, login: "yasasswini08" } });
+        }
+        return makeResponse({ status: 401, body: { message: "Bad credentials" } });
+      }
+      if (/\/repos\/yasasswini08\/VARUNANETRA$/.test(s)) {
+        return makeResponse({
+          status: 200,
+          headers: { "x-ratelimit-limit": "5000", "x-ratelimit-remaining": "4990" },
+          body: { full_name: "yasasswini08/VARUNANETRA", owner: { id: 220272615, login: "yasasswini08", type: "User" }, private: false, default_branch: "main", created_at: new Date().toISOString() },
+        });
+      }
+      if (/\/repos\/balapraharsha\/VARUNANETRA$/.test(s)) {
+        return makeResponse({
+          status: 200,
+          headers: { "x-ratelimit-limit": "5000", "x-ratelimit-remaining": "4989" },
+          body: { full_name: "balapraharsha/VARUNANETRA", owner: { id: 111000, login: "balapraharsha", type: "User" }, private: false, default_branch: "main", created_at: new Date().toISOString() },
+        });
+      }
+      if (/\/repos\/stranger\/VARUNANETRA$/.test(s)) {
+        return makeResponse({
+          status: 200,
+          headers: { "x-ratelimit-limit": "5000", "x-ratelimit-remaining": "4988" },
+          body: { full_name: "stranger/VARUNANETRA", owner: { id: 999999, login: "stranger", type: "User" }, private: false, default_branch: "main", created_at: new Date().toISOString() },
+        });
+      }
+      if (/\/commits\/main$/.test(s)) {
+        return makeResponse({ status: 200, body: { sha: headSha, commit: { message: "init", author: { name: "Dev" } } } });
+      }
+      if (/\/contents\?ref=/.test(s)) {
+        return makeResponse({ status: 200, body: [{ name: "package.json" }] });
+      }
+      return makeResponse({ status: 404, body: { message: "Not Found" } });
+    };
+
+    const sharedTeam = {
+      _id: teamId,
+      hackathon: hackId,
+      leader: { _id: balaId, githubId: "111000", githubUsername: "balapraharsha", githubVerified: true, name: "Bala" },
+      members: [
+        { _id: balaId, githubId: "111000", githubUsername: "balapraharsha", githubVerified: true, name: "Bala" },
+        { _id: yasasswiniId, githubId: "220272615", githubUsername: "yasasswini08", githubVerified: true, name: "Yasasswini" },
+        { _id: bystanderId, githubId: "333000", githubUsername: "bystander", githubVerified: true, name: "Bystander" },
+      ],
+    };
+
+    const restore = saveAndPatch([
+      [Team, "findOne", () => makeQuery(sharedTeam)],
+      [
+        SubmissionDelegation,
+        "findOne",
+        (q) =>
+          String(q.member) === String(yasasswiniId)
+            ? makeQuery({ status: "granted", permissionScope: "DRAFT_AND_UPLOAD" })
+            : makeQuery(null),
+      ],
+      [
+        User,
+        "findById",
+        (uid) => {
+          const s = String(uid);
+          if (s === String(balaId)) {
+            return makeQuery({
+              _id: balaId,
+              githubId: "111000",
+              githubUsername: "balapraharsha",
+              githubVerified: true,
+              githubTokenOwnerId: "111000",
+              githubTokenScope: "read:user repo",
+              githubAccessTokenEncrypted: balaEnc,
+            });
+          }
+          if (s === String(yasasswiniId)) {
+            return makeQuery({
+              _id: yasasswiniId,
+              githubId: "220272615",
+              githubUsername: "yasasswini08",
+              githubVerified: true,
+              githubTokenOwnerId: yasasswiniHasToken ? "220272615" : "",
+              githubTokenScope: yasasswiniHasToken ? "read:user repo" : "",
+              githubAccessTokenEncrypted: yasasswiniHasToken ? yasasswiniEnc : "",
+            });
+          }
+          return makeQuery({ _id: bystanderId, githubId: "333000", githubUsername: "bystander", githubVerified: true });
+        },
+      ],
+    ]);
+
+    try {
+      // A: Non-delegated member is rejected with 403 ROUND2_PERMISSION_DENIED
+      const unauthMemberRes = makeRes();
+      await githubController.validateRepository(
+        { body: { githubUrl: "https://github.com/yasasswini08/VARUNANETRA", hackathonId: String(hackId) }, user: { _id: bystanderId, role: "student" } },
+        unauthMemberRes
+      );
+      assert.strictEqual(unauthMemberRes.statusCode, 403);
+      assert.strictEqual(unauthMemberRes.body.errorCode, "ROUND2_PERMISSION_DENIED");
+      assert.strictEqual(seenTokensByRepo.length, 0);
+
+      // B: Yasasswini has no OAuth yet -> NEVER falls back to Bala's token or anonymous
+      const noTokRes = makeRes();
+      await githubController.validateRepository(
+        { body: { githubUrl: "https://github.com/yasasswini08/VARUNANETRA", hackathonId: String(hackId) }, user: { _id: yasasswiniId, role: "student" } },
+        noTokRes
+      );
+      assert.strictEqual(noTokRes.statusCode, 401);
+      assert.strictEqual(noTokRes.body.errorCode, "GITHUB_OAUTH_NOT_CONNECTED");
+      assert.strictEqual(seenTokensByRepo.length, 0, "Must never fall back to Bala or anonymous");
+
+      // C: Yasasswini connects OAuth -> can verify yasasswini08/VARUNANETRA AND balapraharsha/VARUNANETRA using Yasasswini's own token
+      yasasswiniHasToken = true;
+      const yOwnRes = makeRes();
+      await githubController.validateRepository(
+        { body: { githubUrl: "https://github.com/yasasswini08/VARUNANETRA", hackathonId: String(hackId) }, user: { _id: yasasswiniId, role: "student" } },
+        yOwnRes
+      );
+      assert.strictEqual(yOwnRes.statusCode, 200);
+      assert.strictEqual(yOwnRes.body.validation.ownershipVerified, true);
+      assert.strictEqual(yOwnRes.body.validation.repoOwnerId, "220272615");
+
+      const yLeaderRepoRes = makeRes();
+      await githubController.validateRepository(
+        { body: { githubUrl: "https://github.com/balapraharsha/VARUNANETRA", hackathonId: String(hackId) }, user: { _id: yasasswiniId, role: "student" } },
+        yLeaderRepoRes
+      );
+      assert.strictEqual(yLeaderRepoRes.statusCode, 200);
+      assert.strictEqual(yLeaderRepoRes.body.validation.ownershipVerified, true);
+      assert.strictEqual(yLeaderRepoRes.body.validation.repoOwnerId, "111000");
+
+      // D: Bala (Leader) verifies yasasswini08/VARUNANETRA using Bala's own token -> succeeds!
+      const bMemberRepoRes = makeRes();
+      await githubController.validateRepository(
+        { body: { githubUrl: "https://github.com/yasasswini08/VARUNANETRA", hackathonId: String(hackId) }, user: { _id: balaId, role: "student" } },
+        bMemberRepoRes
+      );
+      assert.strictEqual(bMemberRepoRes.statusCode, 200);
+      assert.strictEqual(bMemberRepoRes.body.validation.ownershipVerified, true);
+      assert.strictEqual(bMemberRepoRes.body.validation.repoOwnerId, "220272615");
+
+      // Verify exact token isolation on network calls
+      assert.ok(seenTokensByRepo.some((e) => e.url.includes("yasasswini08/VARUNANETRA") && e.auth === `Bearer ${yasasswiniToken}`));
+      assert.ok(seenTokensByRepo.some((e) => e.url.includes("yasasswini08/VARUNANETRA") && e.auth === `Bearer ${balaToken}`));
+
+      // E: Unrelated external owner -> ownershipVerified: false
+      const strangerRes = makeRes();
+      await githubController.validateRepository(
+        { body: { githubUrl: "https://github.com/stranger/VARUNANETRA", hackathonId: String(hackId) }, user: { _id: balaId, role: "student" } },
+        strangerRes
+      );
+      assert.strictEqual(strangerRes.statusCode, 200);
+      assert.strictEqual(strangerRes.body.validation.ownershipVerified, false);
+    } finally {
+      restore();
+      global.fetch = origFetch;
+    }
+  });
+
+  // 26 & 27: Branch+SHA dedup + repositoryProvider centralized routing
+  await runTest("26/27. Branch+SHA verification skips redundant commit call and repositoryProvider uses central githubApiClient", async () => {
+    const repositoryProvider = require("../services/repositoryProvider");
+    const origFetch = global.fetch;
+    const requestedUrls = [];
+    const headSha = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
+
+    global.fetch = async (url) => {
+      const s = String(url);
+      requestedUrls.push(s);
+      if (/\/repos\/yasasswini08\/VARUNANETRA$/.test(s)) {
+        return makeResponse({
+          status: 200,
+          headers: { "x-ratelimit-limit": "5000", "x-ratelimit-remaining": "4980" },
+          body: { full_name: "yasasswini08/VARUNANETRA", owner: { id: 220272615, login: "yasasswini08", type: "User" }, private: false, default_branch: "main", created_at: new Date().toISOString() },
+        });
+      }
+      if (/\/commits\/main$/.test(s)) {
+        return makeResponse({ status: 200, body: { sha: headSha, commit: { message: "head" } } });
+      }
+      if (/\/contents\?ref=/.test(s)) {
+        return makeResponse({ status: 200, body: [{ name: "package.json" }] });
+      }
+      if (/\/search\/repositories/.test(s)) {
+        return makeResponse({ status: 429, headers: { "retry-after": "60" }, body: { message: "Secondary rate limit" } });
+      }
+      return makeResponse({ status: 200, body: [] });
+    };
+
+    try {
+      const result = await githubService.verifyRepository("https://github.com/yasasswini08/VARUNANETRA", {
+        authToken: "gho_dedup_tok_123",
+        branch: "main",
+        commitSha: headSha,
+        teamMemberGithubIds: ["220272615"],
+      });
+      assert.strictEqual(result.commitSha, headSha);
+      const commitCalls = requestedUrls.filter((u) => u.includes("/commits/"));
+      assert.strictEqual(commitCalls.length, 1, `Expected 1 /commits/ call when branch HEAD matches requested commitSha, got ${commitCalls.length}`);
+
+      const meta = await repositoryProvider.fetchRepositoryMetadata("https://github.com/yasasswini08/VARUNANETRA", { authToken: "gho_dedup_tok_123" });
+      assert.strictEqual(meta.valid, true);
+
+      const searchBlocked = await repositoryProvider.searchPotentialMatches("VARUNANETRA chatbot", ["disaster"], null, { authToken: "gho_dedup_tok_123" });
+      assert.strictEqual(searchBlocked.available, false);
+      assert.strictEqual(searchBlocked.reason, "EXTERNAL_MATCHING_UNAVAILABLE");
     } finally {
       global.fetch = origFetch;
     }

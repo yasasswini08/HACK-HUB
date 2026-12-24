@@ -37,6 +37,7 @@ import { useToast } from "@/hooks/useToast";
 import type { StudentWorkspaceData } from "@/api/studentWorkspace";
 import type { SubmissionAuditEntry, SubmissionVersion } from "@/types";
 import { PresentationPreviewModal, type PreviewFileTarget } from "./PresentationPreviewModal";
+import { resolveRoundAuthorizationState } from "./roundDelegationAuthorization";
 
 interface SubmissionAuthorizationPanelProps {
   data: StudentWorkspaceData;
@@ -55,9 +56,8 @@ export function SubmissionAuthorizationPanel({
   const { toast } = useToast();
   const invalidateWorkspace = useInvalidateWorkspace();
 
-  const isLeader = Boolean(auth?.isLeader ?? data.isLeader);
-  const isDelegated = Boolean(!isLeader && auth?.isDelegated);
-  const leaderName = auth?.leaderName || team?.leader?.name || "Team Leader";
+  const isLeaderFallback = Boolean(auth?.isLeader ?? data.isLeader);
+  const leaderNameFallback = auth?.leaderName || team?.leader?.name || "Team Leader";
 
   const [accessModalOpen, setAccessModalOpen] = useState(false);
   const [approvalsModalOpen, setApprovalsModalOpen] = useState(false);
@@ -66,17 +66,36 @@ export function SubmissionAuthorizationPanel({
   const [auditLogs, setAuditLogs] = useState<SubmissionAuditEntry[]>([]);
   const [versions, setVersions] = useState<SubmissionVersion[]>([]);
   const [historyLoading, setHistoryLoading] = useState(false);
+  const [selectedScopes, setSelectedScopes] = useState<
+    Record<string, "DRAFT_AND_UPLOAD" | "SUBMIT_ROUND">
+  >({});
 
   const [rejectingId, setRejectingId] = useState<string | null>(null);
   const [rejectReason, setRejectReason] = useState("");
   const [previewTarget, setPreviewTarget] = useState<PreviewFileTarget | null>(null);
 
-  const { data: rosterData, isLoading: rosterLoading } = useSubmissionAccessRoster(
-    accessModalOpen || isLeader ? hackathonId : undefined,
+  const { data: approvalsData, isLoading: approvalsLoading } = useSubmissionApprovals(
+    team?._id ? hackathonId : undefined,
     selectedRoundNumber
   );
-  const { data: approvalsData, isLoading: approvalsLoading } = useSubmissionApprovals(
-    approvalsModalOpen || isLeader || isDelegated ? hackathonId : undefined,
+
+  const roundAuth = resolveRoundAuthorizationState({
+    roundNumber: selectedRoundNumber,
+    actorPermission: approvalsData?.actorPermission || null,
+    workspaceAuthorization: auth,
+    approvalSummary: approvalsData?.approvalSummary || null,
+    latestRequest: approvalsData?.requests?.[0] || null,
+    submission,
+    isLeaderFallback,
+    leaderNameFallback,
+  });
+
+  const isLeader = roundAuth.isLeader;
+  const isDelegated = roundAuth.isDelegated;
+  const leaderName = roundAuth.leaderName;
+
+  const { data: rosterData, isLoading: rosterLoading } = useSubmissionAccessRoster(
+    accessModalOpen || isLeader ? hackathonId : undefined,
     selectedRoundNumber
   );
 
@@ -87,10 +106,9 @@ export function SubmissionAuthorizationPanel({
   const rejectMut = useRejectSubmissionRequest(hackathonId);
   const submitMut = useSubmitProject(hackathonId);
 
-  const approvalSummary = approvalsData?.approvalSummary || auth?.approvalSummary || null;
+  const approvalSummary = approvalsData?.approvalSummary || (auth?.roundNumber === undefined || auth?.roundNumber === selectedRoundNumber ? auth?.approvalSummary : null) || null;
   const requests = approvalsData?.requests || [];
   const pendingCount = requests.filter((r) => r.status === "awaiting_approval").length;
-  const latestReq = approvalSummary?.latestRequest || requests[0] || auth?.latestApprovalRequest || null;
 
   const openHistoryModal = async () => {
     if (!team?._id) return;
@@ -110,11 +128,23 @@ export function SubmissionAuthorizationPanel({
     }
   };
 
-  const handleGrant = async (memberId: string) => {
+  const handleGrant = async (
+    memberId: string,
+    permissionScope: "DRAFT_AND_UPLOAD" | "SUBMIT_ROUND"
+  ) => {
     try {
-      await grantMut.mutateAsync({ memberId, roundNumber: selectedRoundNumber });
+      await grantMut.mutateAsync({
+        memberId,
+        roundNumber: selectedRoundNumber,
+        permissionScope,
+      });
       invalidateWorkspace(hackathonId);
-      toast("Delegated submission access granted.", "success");
+      toast(
+        permissionScope === "SUBMIT_ROUND"
+          ? "Granted Draft, Upload & Submit Round permission."
+          : "Granted Draft & Upload permission.",
+        "success"
+      );
     } catch (err) {
       toast(err instanceof Error ? err.message : "Failed to grant access", "error");
     }
@@ -188,17 +218,8 @@ export function SubmissionAuthorizationPanel({
     }
   };
 
-  const round1Entry =
-    submission?.roundSubmissions?.find((rs) => rs.roundNumber === selectedRoundNumber) ||
-    submission;
-  const effectiveStatus = approvalSummary?.status || latestReq?.status || "not_requested";
-  const isApprovedCurrent = approvalSummary
-    ? Boolean(approvalSummary.isApprovedForCurrentVersion)
-    : Boolean(
-        latestReq &&
-          latestReq.status === "approved" &&
-          latestReq.submissionVersion === (round1Entry?.version || submission?.version || 1)
-      );
+  const effectiveStatus = roundAuth.approvalStatus;
+  const isApprovedCurrent = roundAuth.isApprovedCurrent;
 
   const approvalStatusLabel = (st?: string) => {
     switch (st) {
@@ -296,28 +317,65 @@ export function SubmissionAuthorizationPanel({
         </div>
       ) : isDelegated ? (
         <div className="space-y-3 text-xs">
-          <div className="rounded-xl border border-blue-200 bg-blue-50/70 p-3 space-y-1">
-            <p className="font-bold text-blue-950">Current Access Status: Access Granted</p>
-            <p className="text-blue-800">
-              You are authorized to prepare Round {selectedRoundNumber} drafts & upload files, then request approval from {leaderName}.
+          <div
+            className={cn(
+              "rounded-xl border p-3 space-y-1",
+              roundAuth.uiCase === "submit_approved"
+                ? "border-emerald-200 bg-emerald-50/70"
+                : "border-blue-200 bg-blue-50/70"
+            )}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-1.5">
+              <p
+                className={cn(
+                  "font-bold",
+                  roundAuth.uiCase === "submit_approved" ? "text-emerald-950" : "text-blue-950"
+                )}
+              >
+                {roundAuth.accessHeadline}
+              </p>
+              <Badge
+                tone={roundAuth.hasSubmitPermission ? "success" : "primary"}
+                className="text-[10px]"
+              >
+                {roundAuth.permissionScope === "SUBMIT_ROUND"
+                  ? "SUBMIT_ROUND"
+                  : "DRAFT_AND_UPLOAD"}
+              </Badge>
+            </div>
+            <p
+              className={cn(
+                roundAuth.uiCase === "submit_approved" ? "text-emerald-800" : "text-blue-800"
+              )}
+            >
+              {roundAuth.accessDescription}
             </p>
           </div>
 
           <div className="flex items-center justify-between">
             <span className="font-bold text-slate-600">Approval Status:</span>
-            <Badge tone={approvalBadgeTone(isApprovedCurrent ? "approved" : effectiveStatus === "approved" ? "invalidated" : effectiveStatus)} className="text-[10px] uppercase">
+            <Badge
+              tone={approvalBadgeTone(
+                isApprovedCurrent
+                  ? "approved"
+                  : effectiveStatus === "approved"
+                  ? "invalidated"
+                  : effectiveStatus
+              )}
+              className="text-[10px] uppercase"
+            >
               {approvalStatusLabel(effectiveStatus)}
             </Badge>
           </div>
 
-          {isApprovedCurrent && approvalSummary?.approvedVersion && (
+          {isApprovedCurrent && roundAuth.approvedVersion && (
             <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 p-2.5 text-[11px] text-emerald-900 space-y-0.5">
               <p className="font-bold">
-                Approved Version: v{approvalSummary.approvedVersion}
+                Approved Version: v{roundAuth.approvedVersion}
               </p>
               <p>
-                Approved by {approvalSummary.approvedBy?.name || leaderName}
-                {approvalSummary.approvedAt
+                Approved by {approvalSummary?.approvedBy?.name || leaderName}
+                {approvalSummary?.approvedAt
                   ? ` on ${new Date(approvalSummary.approvedAt).toLocaleString()}`
                   : ""}
               </p>
@@ -327,42 +385,63 @@ export function SubmissionAuthorizationPanel({
           {(effectiveStatus === "invalidated" || (!isApprovedCurrent && effectiveStatus === "approved")) && (
             <div className="rounded-lg border border-rose-200 bg-rose-50/70 p-2.5 text-[11px] text-rose-900">
               <p className="font-bold">Fresh Approval Required</p>
-              <p>
-                {approvalSummary?.invalidationReason ||
-                  latestReq?.invalidationReason ||
-                  "Submission content or version changed after Team Leader approval."}
-              </p>
+              <p>{roundAuth.invalidationReason}</p>
             </div>
           )}
 
-          {effectiveStatus === "rejected" && (approvalSummary?.rejectionReason || latestReq?.rejectionReason) && (
+          {effectiveStatus === "rejected" && roundAuth.rejectionReason && (
             <div className="rounded-lg border border-rose-200 bg-rose-50/70 p-2.5 text-[11px] text-rose-900">
               <p className="font-bold">Rejection Feedback</p>
-              <p>{approvalSummary?.rejectionReason || latestReq?.rejectionReason}</p>
+              <p>{roundAuth.rejectionReason}</p>
             </div>
           )}
 
           <div className="space-y-2">
-            {!isApprovedCurrent && effectiveStatus !== "awaiting_approval" && (
+            {!roundAuth.isRoundSubmitted && !isApprovedCurrent && effectiveStatus !== "awaiting_approval" && (
               <Button
                 type="button"
-                onClick={() => requestMut.mutateAsync(selectedRoundNumber).then(() => invalidateWorkspace(hackathonId)).catch((e) => toast(e.message, "error"))}
+                onClick={() =>
+                  requestMut
+                    .mutateAsync(selectedRoundNumber)
+                    .then(() => invalidateWorkspace(hackathonId))
+                    .catch((e) => toast(e.message, "error"))
+                }
                 disabled={requestMut.isPending}
                 className="w-full bg-[#FF6534] hover:bg-[#E55729] text-white border-2 border-[var(--hackhub-ink)] text-xs font-bold"
               >
-                {requestMut.isPending ? <Loader2 className="h-3.5 w-3.5 animate-spin mr-1.5" /> : <Clock className="h-3.5 w-3.5 mr-1.5" />}
-                {effectiveStatus === "invalidated" || effectiveStatus === "rejected" ? "Request Fresh Approval" : "Request Approval"}
+                {requestMut.isPending ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin mr-1.5" />
+                ) : (
+                  <Clock className="h-3.5 w-3.5 mr-1.5" />
+                )}
+                {effectiveStatus === "invalidated" || effectiveStatus === "rejected"
+                  ? "Request Fresh Approval"
+                  : "Request Approval"}
               </Button>
             )}
 
-            {isApprovedCurrent && submission?.status !== "submitted" && (
+            {!roundAuth.hasSubmitPermission && !roundAuth.isRoundSubmitted && (
+              <div className="rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-[11px] text-amber-900">
+                <p className="font-bold">Draft &amp; Upload Access Only</p>
+                <p>
+                  Final Round {selectedRoundNumber} submission is disabled until Team Leader (<strong>{leaderName}</strong>) grants <strong>SUBMIT_ROUND</strong> permission or submits directly.
+                </p>
+              </div>
+            )}
+
+            {isApprovedCurrent && roundAuth.hasSubmitPermission && !roundAuth.isRoundSubmitted && (
               <Button
                 type="button"
-                onClick={() => submitMut.mutateAsync({ roundNumber: selectedRoundNumber }).then(() => invalidateWorkspace(hackathonId)).catch((e) => toast(e.message, "error"))}
+                onClick={() =>
+                  submitMut
+                    .mutateAsync({ roundNumber: selectedRoundNumber })
+                    .then(() => invalidateWorkspace(hackathonId))
+                    .catch((e) => toast(e.message, "error"))
+                }
                 disabled={submitMut.isPending}
                 className="w-full bg-emerald-600 hover:bg-emerald-700 text-white border-2 border-[var(--hackhub-ink)] text-xs font-bold"
               >
-                <Send className="h-3.5 w-3.5 mr-1.5" /> Submit Approved Version (v{approvalSummary?.approvedVersion || round1Entry?.version || submission?.version || 1})
+                <Send className="h-3.5 w-3.5 mr-1.5" /> Submit Approved Version (v{roundAuth.approvedVersion || roundAuth.currentRoundVersion || 1})
               </Button>
             )}
 
@@ -383,14 +462,24 @@ export function SubmissionAuthorizationPanel({
         </div>
       ) : (
         <div className="space-y-3 text-xs">
-          <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 space-y-1 text-amber-900">
+          <div
+            className={cn(
+              "rounded-xl border p-3 space-y-1",
+              roundAuth.delegationStatus === "revoked"
+                ? "border-rose-200 bg-rose-50 text-rose-900"
+                : "border-amber-200 bg-amber-50 text-amber-900"
+            )}
+          >
             <p className="font-bold flex items-center gap-1.5">
-              <Lock className="h-3.5 w-3.5 text-amber-700" />
-              Team Leader Controlled Submission
+              <Lock
+                className={cn(
+                  "h-3.5 w-3.5",
+                  roundAuth.delegationStatus === "revoked" ? "text-rose-700" : "text-amber-700"
+                )}
+              />
+              {roundAuth.accessHeadline}
             </p>
-            <p className="leading-relaxed">
-              Final submission is controlled by your Team Leader (<strong>{leaderName}</strong>). If you need to prepare drafts or upload the presentation, ask your Team Leader to grant delegated access from <strong>Manage Submission Access</strong>.
-            </p>
+            <p className="leading-relaxed">{roundAuth.accessDescription}</p>
           </div>
           {team?._id && (
             <Button
@@ -421,13 +510,18 @@ export function SubmissionAuthorizationPanel({
               <Loader2 className="h-6 w-6 animate-spin text-slate-500" />
             </div>
           ) : (
-            (rosterData?.members || []).map((m) => (
+            (rosterData?.members || []).map((m) => {
+              const currentScope: "DRAFT_AND_UPLOAD" | "SUBMIT_ROUND" =
+                m.permissionScope === "DRAFT_AND_UPLOAD" ? "DRAFT_AND_UPLOAD" : "SUBMIT_ROUND";
+              const chosenScope = selectedScopes[m.userId] || (m.permissionStatus === "granted" ? currentScope : "DRAFT_AND_UPLOAD");
+
+              return (
               <div
                 key={m.userId}
                 className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-xs"
               >
                 <div className="space-y-1">
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <span className="font-extrabold text-[var(--hackhub-ink)]">{m.name}</span>
                     <Badge
                       tone={
@@ -444,7 +538,9 @@ export function SubmissionAuthorizationPanel({
                       {m.isLeader
                         ? "Team Leader"
                         : m.permissionStatus === "granted"
-                        ? "Access Granted"
+                        ? currentScope === "DRAFT_AND_UPLOAD"
+                          ? "Access Granted · Draft & Upload"
+                          : "Access Granted · Submit Round"
                         : m.permissionStatus === "revoked"
                         ? "Access Revoked"
                         : "No Access"}
@@ -460,33 +556,64 @@ export function SubmissionAuthorizationPanel({
                 </div>
 
                 {!m.isLeader && (
-                  <div className="shrink-0">
-                    {m.permissionStatus === "granted" ? (
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        disabled={revokeMut.isPending}
-                        onClick={() => handleRevoke(m.userId)}
-                        className="text-xs font-bold text-rose-700 border-rose-300 bg-white hover:bg-rose-50"
-                      >
-                        <UserX className="h-3.5 w-3.5 mr-1" /> Revoke Access
-                      </Button>
-                    ) : (
-                      <Button
-                        type="button"
-                        size="sm"
-                        disabled={grantMut.isPending}
-                        onClick={() => handleGrant(m.userId)}
-                        className="text-xs font-bold bg-[#FF6534] hover:bg-[#E55729] text-white"
-                      >
-                        <UserCheck className="h-3.5 w-3.5 mr-1" /> Grant Access
-                      </Button>
-                    )}
+                  <div className="flex flex-col sm:items-end gap-2 shrink-0">
+                    <select
+                      aria-label={`Permission scope for ${m.name}`}
+                      value={chosenScope}
+                      onChange={(e) =>
+                        setSelectedScopes((prev) => ({
+                          ...prev,
+                          [m.userId]: e.target.value as "DRAFT_AND_UPLOAD" | "SUBMIT_ROUND",
+                        }))
+                      }
+                      className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-bold text-slate-700"
+                    >
+                      <option value="DRAFT_AND_UPLOAD">Draft &amp; Upload Only</option>
+                      <option value="SUBMIT_ROUND">Draft, Upload &amp; Submit Round</option>
+                    </select>
+
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {m.permissionStatus === "granted" ? (
+                        <>
+                          {chosenScope !== currentScope && (
+                            <Button
+                              type="button"
+                              size="sm"
+                              disabled={grantMut.isPending}
+                              onClick={() => handleGrant(m.userId, chosenScope)}
+                              className="text-xs font-bold bg-[#FF6534] hover:bg-[#E55729] text-white"
+                            >
+                              <UserCheck className="h-3.5 w-3.5 mr-1" /> Update Scope
+                            </Button>
+                          )}
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            disabled={revokeMut.isPending}
+                            onClick={() => handleRevoke(m.userId)}
+                            className="text-xs font-bold text-rose-700 border-rose-300 bg-white hover:bg-rose-50"
+                          >
+                            <UserX className="h-3.5 w-3.5 mr-1" /> Revoke Access
+                          </Button>
+                        </>
+                      ) : (
+                        <Button
+                          type="button"
+                          size="sm"
+                          disabled={grantMut.isPending}
+                          onClick={() => handleGrant(m.userId, chosenScope)}
+                          className="text-xs font-bold bg-[#FF6534] hover:bg-[#E55729] text-white"
+                        >
+                          <UserCheck className="h-3.5 w-3.5 mr-1" /> Grant Access
+                        </Button>
+                      )}
+                    </div>
                   </div>
                 )}
               </div>
-            ))
+              );
+            })
           )}
         </div>
       </Dialog>
@@ -538,6 +665,42 @@ export function SubmissionAuthorizationPanel({
                     <p className="text-slate-600 bg-white rounded-lg p-2.5 border border-slate-200">
                       {reqItem.snapshot.description}
                     </p>
+                  )}
+
+                  {(reqItem.snapshot?.githubLink ||
+                    reqItem.snapshot?.branch ||
+                    reqItem.snapshot?.commitSha ||
+                    reqItem.snapshot?.demoLink ||
+                    (reqItem.snapshot?.techStack && reqItem.snapshot.techStack.length > 0)) && (
+                    <div className="bg-white rounded-lg p-2.5 border border-slate-200 space-y-1 text-[11px] text-slate-700">
+                      {reqItem.snapshot?.githubLink && (
+                        <p className="truncate">
+                          <strong>Repository:</strong>{" "}
+                          <span className="font-mono">{reqItem.snapshot.githubLink}</span>
+                        </p>
+                      )}
+                      {(reqItem.snapshot?.branch || reqItem.snapshot?.commitSha) && (
+                        <p>
+                          <strong>Branch / Commit:</strong>{" "}
+                          <span className="font-mono">
+                            {reqItem.snapshot?.branch || "default"} @{" "}
+                            {reqItem.snapshot?.commitSha
+                              ? reqItem.snapshot.commitSha.slice(0, 10)
+                              : "HEAD"}
+                          </span>
+                        </p>
+                      )}
+                      {reqItem.snapshot?.demoLink && (
+                        <p className="truncate">
+                          <strong>Demo URL:</strong> {reqItem.snapshot.demoLink}
+                        </p>
+                      )}
+                      {reqItem.snapshot?.techStack && reqItem.snapshot.techStack.length > 0 && (
+                        <p>
+                          <strong>Tech Stack:</strong> {reqItem.snapshot.techStack.join(", ")}
+                        </p>
+                      )}
+                    </div>
                   )}
 
                   {pres?.fileId && (

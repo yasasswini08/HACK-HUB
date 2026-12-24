@@ -317,7 +317,7 @@ async function runTest(name, fn) {
     }
   });
 
-  await runTest("5. githubApiClient detects primary rate-limit message without Remaining header and submissionService falls back across team tokens", async () => {
+  await runTest("5. githubApiClient detects primary rate-limit message without Remaining header and submissionService strictly enforces actor OAuth", async () => {
     githubService.clearGithubCaches();
     const origFetch = global.fetch;
     let calls = 0;
@@ -346,7 +346,7 @@ async function runTest(name, fn) {
       githubService.clearGithubCaches();
     }
 
-    // submissionService verifyRound2GithubPayload falls back to public when teammate token fails with rate limit
+    // submissionService verifyRound2GithubPayload must NEVER use another teammate's token or unauthenticated fallback
     const hackId = oid();
     const r1Id = oid();
     const r2Id = oid();
@@ -355,10 +355,14 @@ async function runTest(name, fn) {
     const mateId = oid();
     const seenAuthTokens = [];
 
+    process.env.GITHUB_TOKEN_ENCRYPTION_KEY =
+      process.env.GITHUB_TOKEN_ENCRYPTION_KEY || "test_github_encryption_secret_distinct_key_987654";
+    const encryptedLeaderToken = githubOAuthService.encryptGithubToken("gho_leader_own_token");
+    const encryptedMateToken = githubOAuthService.encryptGithubToken("gho_mate_other_token");
+
     const restore = saveAndPatch([
       [Hackathon, "findById", () => makeStrictQuery(Hackathon, { _id: hackId, status: "ongoing", submissionStatus: "open", teamsFinalized: true, save: async () => {} })],
       [Hackathon, "findOne", () => makeStrictQuery(Hackathon, { _id: hackId, status: "ongoing", submissionStatus: "open", teamsFinalized: true, save: async () => {} })],
-      [User, "findById", () => makeStrictQuery(null)],
       [ReviewRound, "find", () => makeStrictQuery(ReviewRound, [{ _id: r1Id, roundNumber: 1, status: "completed", resultsPublished: true }, { _id: r2Id, roundNumber: 2, status: "active", submissionStatus: "open" }])],
       [ReviewRound, "findOne", () => makeStrictQuery(ReviewRound, { _id: r2Id, roundNumber: 2, status: "active", submissionStatus: "open", submissionRequirements: { github: true } })],
       [Team, "findById", () => makeStrictQuery(Team, {
@@ -369,18 +373,11 @@ async function runTest(name, fn) {
         currentQualifiedRound: 2,
         status: "finalized",
       })],
-      [githubOAuthService, "resolveTeamGithubTokens", async () => [{ userId: String(mateId), token: "gho_mate_rate_limited" }]],
       [
         githubService,
         "analyzeRepository",
         async (_url, opts) => {
           seenAuthTokens.push(opts.authToken);
-          if (opts.authToken === "gho_mate_rate_limited") {
-            const rlErr = new Error("Rate limited");
-            rlErr.statusCode = 429;
-            rlErr.errorCode = "GITHUB_RATE_LIMIT";
-            throw rlErr;
-          }
           return {
             canonicalUrl: "https://github.com/leader/app",
             owner: "leader",
@@ -390,7 +387,7 @@ async function runTest(name, fn) {
             visibility: "public",
             ownershipVerified: true,
             ownershipNote: "Verified",
-            accessMethod: "public",
+            accessMethod: "oauth",
             detectedProjectFiles: [],
           };
         },
@@ -398,7 +395,6 @@ async function runTest(name, fn) {
     ]);
 
     try {
-      // Trigger verify via createOrUpdateDraft -> calls verifyRound2GithubPayload cleanly
       const subDoc = { _id: oid(), hackathon: hackId, team: teamId, roundNumber: 1, title: "R1", status: "submitted", roundSubmissions: [] };
       const teamObj = {
         _id: teamId,
@@ -410,6 +406,20 @@ async function runTest(name, fn) {
         status: "finalized",
         submissionAccess: { allowMembersToEdit: true, allowMembersToSubmit: false },
         save: async () => ({}),
+      };
+      let leaderHasToken = false;
+      const prevFetch = global.fetch;
+      global.fetch = async (url) => {
+        const s = String(url);
+        if (s.endsWith("/user")) {
+          return {
+            ok: true,
+            status: 200,
+            headers: { get: () => null },
+            async json() { return { id: 1001, login: "leader" }; },
+          };
+        }
+        return { ok: false, status: 404, headers: { get: () => null }, async json() { return {}; } };
       };
       const subModelRestore = saveAndPatch([
         [Hackathon, "findById", () => makeStrictQuery(Hackathon, { _id: hackId, status: "ongoing", submissionStatus: "open", organizer: oid(), assignedJudges: [], teamsFinalized: true, save: async () => {} })],
@@ -423,8 +433,30 @@ async function runTest(name, fn) {
         [require("../models/SubmissionDelegation"), "find", () => makeStrictQuery(null, [])],
         [require("../models/ExecutionJob"), "findOne", () => makeStrictQuery(null, null)],
         [require("../models/EvaluationBatch"), "findOne", () => makeStrictQuery(null, null)],
-        [User, "findById", () => makeStrictQuery(User, { _id: leaderId, name: "Leader", role: "student", githubVerified: true, githubId: "1001" })],
-        [User, "find", () => makeStrictQuery(User, [])],
+        [
+          User,
+          "findById",
+          (uid) =>
+            makeStrictQuery(User, {
+              _id: uid,
+              name: "Leader",
+              role: "student",
+              githubVerified: true,
+              githubId: "1001",
+              githubUsername: "leader",
+              githubTokenOwnerId: leaderHasToken ? "1001" : "",
+              githubTokenScope: leaderHasToken ? "read:user repo" : "",
+              githubAccessTokenEncrypted: leaderHasToken ? encryptedLeaderToken : "",
+            }),
+        ],
+        [
+          User,
+          "find",
+          () =>
+            makeStrictQuery(User, [
+              { _id: mateId, githubId: "1002", githubVerified: true, githubAccessTokenEncrypted: encryptedMateToken },
+            ]),
+        ],
         [Submission, "findOne", () => makeStrictQuery(Submission, subDoc)],
         [Submission, "findById", () => makeStrictQuery(Submission, subDoc)],
         [Submission, "findOneAndUpdate", (_f, u) => makeStrictQuery(Submission, { ...subDoc, ...(u?.$set || {}) })],
@@ -439,14 +471,30 @@ async function runTest(name, fn) {
         [Notification, "insertMany", async () => []],
       ]);
       try {
+        // Without leader's own token, must reject with GITHUB_OAUTH_NOT_CONNECTED (never use mateId token or "")
+        await assert.rejects(
+          () =>
+            submissionService.submitProject(hackId, leaderId, {
+              roundId: r2Id,
+              roundNumber: 2,
+              title: "Fallback Verify Submit",
+              githubLink: "https://github.com/leader/app",
+            }),
+          (err) => err.statusCode === 401 && err.errorCode === "GITHUB_OAUTH_NOT_CONNECTED"
+        );
+        assert.deepStrictEqual(seenAuthTokens, [], "Must not invoke analyzeRepository without actor OAuth token");
+
+        // With leader's own token, succeeds using ONLY leader's token
+        leaderHasToken = true;
         await submissionService.submitProject(hackId, leaderId, {
           roundId: r2Id,
           roundNumber: 2,
-          title: "Fallback Verify Submit",
+          title: "Strict Actor Submit",
           githubLink: "https://github.com/leader/app",
         });
-        assert.deepStrictEqual(seenAuthTokens, ["gho_mate_rate_limited", ""]);
+        assert.deepStrictEqual(seenAuthTokens, ["gho_leader_own_token"]);
       } finally {
+        global.fetch = prevFetch;
         subModelRestore();
       }
     } finally {

@@ -1,19 +1,26 @@
 // =============================================
 //      HackHub AI — GitHub Controller
 // =============================================
+const crypto = require("crypto");
+const mongoose = require("mongoose");
 const githubService = require("../services/githubService");
 const githubApiClient = require("../services/githubApiClient");
 const githubOAuthService = require("../services/githubOAuthService");
 const Team = require("../models/Team");
+const SubmissionDelegation = require("../models/SubmissionDelegation");
+const submissionAuthorizationService = require("../services/submissionAuthorizationService");
 
 const OAUTH_REQUIRED_ERROR_CODES = new Set([
+  "GITHUB_OAUTH_NOT_CONNECTED",
+  "GITHUB_ACCOUNT_MISMATCH",
+  "GITHUB_INSUFFICIENT_SCOPE",
   "REPO_NOT_FOUND_OR_PRIVATE",
   "REPO_PRIVATE_OAUTH_REQUIRED",
   "REPO_PERMISSION_DENIED",
   "GITHUB_AUTH_EXPIRED",
 ]);
 
-function buildGithubErrorPayload(error, fallbackMessage, extraSecrets = []) {
+function buildGithubErrorPayload(error, fallbackMessage, extraSecrets = [], extraMeta = {}) {
   const errorCode = error?.errorCode || "GITHUB_ERROR";
   const requiresOAuth = Boolean(
     error?.requiresOAuth || OAUTH_REQUIRED_ERROR_CODES.has(errorCode)
@@ -30,6 +37,21 @@ function buildGithubErrorPayload(error, fallbackMessage, extraSecrets = []) {
   if (error?.authExpired || errorCode === "GITHUB_AUTH_EXPIRED") {
     payload.authExpired = true;
   }
+  if (error?.accountMismatch || errorCode === "GITHUB_ACCOUNT_MISMATCH") {
+    payload.accountMismatch = true;
+  }
+  if (error?.insufficientScope || errorCode === "GITHUB_INSUFFICIENT_SCOPE") {
+    payload.insufficientScope = true;
+  }
+  if (errorCode === "GITHUB_OWNERSHIP_MISMATCH") {
+    payload.ownershipMismatch = true;
+  }
+  if (error?.grantedScopes) {
+    payload.grantedScopes = error.grantedScopes;
+  }
+  if (error?.requiredScopes) {
+    payload.requiredScopes = error.requiredScopes;
+  }
   if (error?.rateLimitType) {
     payload.rateLimitType = error.rateLimitType;
   }
@@ -41,6 +63,9 @@ function buildGithubErrorPayload(error, fallbackMessage, extraSecrets = []) {
   }
   if (error?.rateLimit) {
     payload.rateLimit = error.rateLimit;
+  }
+  if (extraMeta?.correlationId) {
+    payload.correlationId = extraMeta.correlationId;
   }
   return payload;
 }
@@ -80,9 +105,23 @@ const analyzeRepository = async (req, res) => {
 
 // POST /api/github/validate — Validate URL, accessibility, branch, commit SHA & team ownership
 const validateRepository = async (req, res) => {
-  let candidateTokens = [];
+  const redactedSecrets = [];
+  const correlationId =
+    typeof crypto.randomUUID === "function"
+      ? crypto.randomUUID()
+      : `ghv_${Date.now()}_${crypto.randomBytes(4).toString("hex")}`;
+  let team = null;
+  let actorAuth = null;
+
   try {
-    const { githubUrl, branch = "", commitSha = "", hackathonId = "" } = req.body || {};
+    const {
+      githubUrl,
+      branch = "",
+      commitSha = "",
+      hackathonId = "",
+      bypassCache = false,
+    } = req.body || {};
+
     if (!githubUrl || typeof githubUrl !== "string" || !githubUrl.trim() || githubUrl.length > 500) {
       return res.status(400).json({
         success: false,
@@ -105,7 +144,8 @@ const validateRepository = async (req, res) => {
       });
     }
 
-    let team = null;
+    const isPrivilegedReviewer = ["organizer", "judge", "admin"].includes(req.user?.role);
+
     if (hackathonId && req.user?._id) {
       team = await Team.findOne({
         hackathon: hackathonId,
@@ -116,7 +156,44 @@ const validateRepository = async (req, res) => {
           { "members.user": req.user._id },
         ],
         status: { $nin: ["forming", "deleted"] },
-      }).populate("leader members", "githubId githubUserId githubUsername githubVerified");
+      }).populate("leader members", "githubId githubUserId githubUsername githubVerified name");
+
+      if (!team && !isPrivilegedReviewer) {
+        return res.status(403).json({
+          success: false,
+          errorCode: "TEAM_REQUIRED",
+          requiresOAuth: false,
+          message: "You must belong to an eligible finalized team in this hackathon to verify a Round 2 repository.",
+        });
+      }
+
+      if (team && !isPrivilegedReviewer) {
+        const leaderId = String(team.leader?._id || team.leader || team.createdBy || "");
+        const isLeader = Boolean(leaderId && leaderId === String(req.user._id));
+        if (!isLeader) {
+          const canCheckDelegation =
+            mongoose.connection?.readyState === 1 ||
+            SubmissionDelegation.findOne !== mongoose.Model.findOne ||
+            submissionAuthorizationService.resolveActorPermission.name !== "resolveActorPermission";
+          if (canCheckDelegation) {
+            const actorPerm = await submissionAuthorizationService.resolveActorPermission(
+              hackathonId,
+              team,
+              req.user._id,
+              2
+            );
+            if (!actorPerm?.canEditDraft) {
+              return res.status(403).json({
+                success: false,
+                errorCode: "ROUND2_PERMISSION_DENIED",
+                requiresOAuth: false,
+                message:
+                  "You do not have Round 2 repository editing permission for this team. Ask your Team Leader to grant delegated Round 2 access.",
+              });
+            }
+          }
+        }
+      }
     }
 
     const teamLogins = [];
@@ -139,116 +216,109 @@ const validateRepository = async (req, res) => {
       collectVerifiedUser(req.user);
     }
 
-    const rawCandidates = typeof githubOAuthService.resolveTeamGithubTokens === "function"
-      ? await githubOAuthService.resolveTeamGithubTokens({ actorUserId: req.user?._id, team })
-      : [await githubOAuthService.resolveTeamGithubToken({ actorUserId: req.user?._id, team })].filter(Boolean);
+    let analysis;
+    if (!isPrivilegedReviewer) {
+      // Strict single-user OAuth resolution: never use another user's token or silently fall back to unauthenticated requests.
+      actorAuth = await githubOAuthService.resolveActorGithubToken(req.user?._id, {
+        correlationId,
+        bypassCache: Boolean(bypassCache),
+        verifyRemoteIdentity: true,
+      });
+      if (actorAuth?.token) redactedSecrets.push(actorAuth.token);
 
-    // resolveTeamGithubTokens returns Array<{ userId, token }> — always unwrap to non-empty token strings.
-    const actorUserIdStr = req.user?._id ? String(req.user._id) : "";
-    const tokenEntries = [];
-    const seenTokenValues = new Set();
-    for (const entry of rawCandidates || []) {
-      const tok = typeof entry === "string" ? entry.trim() : typeof entry?.token === "string" ? entry.token.trim() : "";
-      if (!tok || seenTokenValues.has(tok)) continue;
-      seenTokenValues.add(tok);
-      const isActor = Boolean(actorUserIdStr && entry?.userId && String(entry.userId) === actorUserIdStr);
-      tokenEntries.push({ token: tok, isActor });
-    }
-    candidateTokens = tokenEntries.map((e) => e.token);
-
-    const allowServerFallback = ["organizer", "judge", "admin"].includes(req.user?.role);
-    const tokensToTry = tokenEntries.length > 0 ? tokenEntries : [{ token: "", isActor: false }];
-
-    const IMMEDIATE_FATAL_CODES = new Set([
-      "INVALID_GITHUB_URL",
-      "INVALID_BRANCH_NAME",
-      "INVALID_COMMIT_SHA",
-      "BRANCH_NOT_FOUND",
-      "COMMIT_NOT_FOUND",
-      "EMPTY_REPOSITORY",
-    ]);
-
-    let analysis = null;
-    let lastError = null;
-    let expiredError = null;
-    let actorTokenExpired = false;
-    let rateLimitError = null;
-    let permissionError = null;
-    let usedToken = "";
-
-    for (const entry of tokensToTry) {
-      try {
-        analysis = await githubService.analyzeRepository(githubUrl, {
-          authToken: entry.token,
-          branch,
-          commitSha,
-          teamMemberGithubIds,
-          teamGithubUsernames: teamLogins,
-          allowServerFallback,
-          allowPublicServerToken: true,
-          mode: "verify",
-        });
-        usedToken = entry.token;
-        break;
-      } catch (err) {
-        lastError = err;
-        const code = err?.errorCode || "";
-        if (IMMEDIATE_FATAL_CODES.has(code)) {
-          throw err;
-        }
-        if (code === "GITHUB_AUTH_EXPIRED" || err?.statusCode === 401) {
-          expiredError = err;
-          if (entry.isActor) actorTokenExpired = true;
-          continue;
-        }
-        if (code === "GITHUB_RATE_LIMIT" || err?.statusCode === 429) {
-          rateLimitError = err;
-          continue;
-        }
-        if (code === "REPO_PERMISSION_DENIED") {
-          permissionError = err;
-          continue;
-        }
-        if (!["REPO_NOT_FOUND_OR_PRIVATE", "REPO_NOT_FOUND", "REPO_PRIVATE_OAUTH_REQUIRED"].includes(code)) {
-          throw err;
-        }
-      }
+      analysis = await githubService.analyzeRepository(githubUrl, {
+        authToken: actorAuth.token,
+        branch,
+        commitSha,
+        teamMemberGithubIds,
+        teamGithubUsernames: teamLogins,
+        allowServerFallback: false,
+        allowPublicServerToken: false,
+        mode: "verify",
+        bypassCache: Boolean(bypassCache),
+        correlationId,
+        actorUserId: req.user?._id ? String(req.user._id) : null,
+      });
+    } else {
+      const reviewerToken = req.user?._id
+        ? await githubOAuthService.getDecryptedGithubToken(req.user._id)
+        : "";
+      if (reviewerToken) redactedSecrets.push(reviewerToken);
+      analysis = await githubService.analyzeRepository(githubUrl, {
+        authToken: reviewerToken,
+        branch,
+        commitSha,
+        teamMemberGithubIds,
+        teamGithubUsernames: teamLogins,
+        allowServerFallback: true,
+        allowPublicServerToken: true,
+        mode: "verify",
+        bypassCache: Boolean(bypassCache),
+        correlationId,
+        actorUserId: req.user?._id ? String(req.user._id) : null,
+      });
     }
 
-    // If actor has NO token and only a teammate's stored token failed (401/403/429), retry once via public verification
-    if (!analysis && tokenEntries.length > 0 && !actorTokenExpired && !tokenEntries.some((e) => e.isActor)) {
-      try {
-        analysis = await githubService.analyzeRepository(githubUrl, {
-          authToken: "",
-          branch,
-          commitSha,
-          teamMemberGithubIds,
-          teamGithubUsernames: teamLogins,
-          allowServerFallback,
-          allowPublicServerToken: true,
-          mode: "verify",
-        });
-      } catch (publicErr) {
-        lastError = lastError || publicErr;
-      }
+    if (process.env.NODE_ENV !== "test" || process.env.GITHUB_API_LOGGING === "true") {
+      console.info(
+        "[Round2RepoValidate]",
+        JSON.stringify({
+          correlationId,
+          actorUserId: req.user?._id ? String(req.user._id) : null,
+          teamId: team?._id ? String(team._id) : null,
+          hackathonId: hackathonId ? String(hackathonId) : null,
+          linkedGithubId: actorAuth?.githubId || String(req.user?.githubId || req.user?.githubUserId || ""),
+          linkedUsername: actorAuth?.githubUsername || req.user?.githubUsername || "",
+          repoOwner: analysis?.owner || "",
+          repoName: analysis?.repo || "",
+          repoOwnerId: analysis?.repoOwnerId || "",
+          ownershipVerified: Boolean(analysis?.ownershipVerified),
+          authMode: analysis?.diagnostics?.authMode || (actorAuth?.token ? "user_oauth" : "server_privileged"),
+          apiCallsCount: analysis?.diagnostics?.networkCallsCount ?? null,
+          cacheHitsCount: analysis?.diagnostics?.cacheHitsCount ?? null,
+          rateLimitRemaining: analysis?.rateLimit?.remaining ?? null,
+          rateLimitResetAt: analysis?.rateLimit?.resetAt || null,
+          status: "success",
+        })
+      );
     }
 
-    if (!analysis) {
-      if (actorTokenExpired && expiredError) throw expiredError;
-      if (rateLimitError && !permissionError && !expiredError) throw rateLimitError;
-      throw expiredError || permissionError || rateLimitError || lastError || new Error("Repository validation failed.");
-    }
+    const hasPrivateScope = actorAuth?.token
+      ? actorAuth.scopes?.length > 0
+        ? githubApiClient.hasAcceptedScope(actorAuth.scopes, ["repo"])
+        : true
+      : isPrivilegedReviewer;
 
     res.json({
       success: true,
+      correlationId,
       validation: analysis,
-      hasPrivateRepoAccess: Boolean(usedToken || candidateTokens.length > 0),
+      oauthConnected: Boolean(actorAuth?.token),
+      hasPrivateRepoAccess: Boolean(hasPrivateScope),
+      rateLimit: analysis?.rateLimit || actorAuth?.rateLimit || null,
     });
   } catch (error) {
     const statusCode = error.statusCode || 500;
+    if (process.env.NODE_ENV !== "test" || process.env.GITHUB_API_LOGGING === "true") {
+      console.warn(
+        "[Round2RepoValidate]",
+        JSON.stringify({
+          correlationId,
+          actorUserId: req.user?._id ? String(req.user._id) : null,
+          teamId: team?._id ? String(team._id) : null,
+          linkedGithubId: actorAuth?.githubId || String(req.user?.githubId || req.user?.githubUserId || ""),
+          linkedUsername: actorAuth?.githubUsername || req.user?.githubUsername || "",
+          status: "error",
+          httpStatus: statusCode,
+          errorCode: error?.errorCode || "GITHUB_ERROR",
+          rateLimitRemaining: error?.rateLimit?.remaining ?? null,
+          rateLimitResetAt: error?.resetAt || error?.rateLimit?.resetAt || null,
+        })
+      );
+    }
     res
       .status(statusCode)
-      .json(buildGithubErrorPayload(error, "Repository validation failed.", candidateTokens));
+      .json(buildGithubErrorPayload(error, "Repository validation failed.", redactedSecrets, { correlationId }));
   }
 };
 

@@ -18,7 +18,7 @@ const crypto = require("crypto");
 const githubApiClient = require("./githubApiClient");
 
 const MAX_VERIFICATION_CACHE_ENTRIES = 300;
-const VERIFICATION_MUTABLE_TTL_MS = 60 * 1000;
+const VERIFICATION_MUTABLE_TTL_MS = 15 * 1000;
 const VERIFICATION_IMMUTABLE_TTL_MS = 15 * 60 * 1000;
 
 const verificationCache = new Map();
@@ -330,6 +330,8 @@ const analyzeRepository = async (githubUrl, options = {}) => {
     allowPublicServerToken = false,
     mode = "full",
     bypassCache = false,
+    correlationId = null,
+    actorUserId = null,
   } = options;
 
   const parsed = parseGithubUrl(githubUrl);
@@ -353,17 +355,28 @@ const analyzeRepository = async (githubUrl, options = {}) => {
   });
   const teamHash = buildTeamContextHash(teamMemberGithubIds, teamGithubUsernames);
   const verifyCacheKey = `${githubApiClient.getGithubApiBaseUrl()}|${authCtx.authScopeKey}|${normalizedMode}|${canonicalUrl}|${requestedBranch}|${requestedCommit}|${teamHash}`;
+  const inFlightKey = bypassCache ? `${verifyCacheKey}|bypass` : verifyCacheKey;
 
   const nowMs = Date.now();
   if (!bypassCache) {
     const cached = verificationCache.get(verifyCacheKey);
     if (cached && nowMs < cached.expiresAt) {
-      return cached.value;
+      return {
+        ...cached.value,
+        diagnostics: cached.value?.diagnostics
+          ? {
+              ...cached.value.diagnostics,
+              fromVerificationCache: true,
+              networkCallsCount: 0,
+              cacheHitsCount: (cached.value.diagnostics.endpointCategories?.length || 1),
+            }
+          : { fromVerificationCache: true, networkCallsCount: 0, authMode: authCtx.authMode },
+      };
     }
   }
 
-  if (inFlightVerifications.has(verifyCacheKey)) {
-    return inFlightVerifications.get(verifyCacheKey);
+  if (inFlightVerifications.has(inFlightKey)) {
+    return inFlightVerifications.get(inFlightKey);
   }
 
   const runPromise = (async () => {
@@ -372,13 +385,37 @@ const analyzeRepository = async (githubUrl, options = {}) => {
       allowServerFallback,
       allowPublicServerToken,
       bypassCache,
+      correlationId,
+      actorUserId,
     };
+    let latestRateLimit = null;
+    let networkCallsCount = 0;
+    let cacheHitsCount = 0;
+    let revalidatedHitsCount = 0;
+    let quotaCallsCount = 0;
+    const endpointCategories = [];
+
+    const trackedRequest = async (pathOrUrl, extraOpts = {}) => {
+      const res = await githubApiClient.request(pathOrUrl, { ...clientOpts, ...extraOpts });
+      if (res?.rateLimit) latestRateLimit = res.rateLimit;
+      if (res?.endpointCategory) endpointCategories.push(res.endpointCategory);
+      if (res?.fromCache && !res?.revalidated) {
+        cacheHitsCount += 1;
+      } else if (res?.revalidated) {
+        revalidatedHitsCount += 1;
+        networkCallsCount += 1;
+      } else {
+        networkCallsCount += 1;
+        quotaCallsCount += 1;
+      }
+      return res;
+    };
+
     const repoPath = `/repos/${owner}/${repo}`;
 
     // 1. Fetch repository metadata (authoritative owner, visibility, default branch)
-    const repoResponse = await githubApiClient.request(repoPath, clientOpts);
+    const repoResponse = await trackedRequest(repoPath);
     const r = repoResponse.data;
-    let latestRateLimit = repoResponse.rateLimit || null;
 
     // Hard private-repo security boundary: never allow public-read or unauthenticated contexts to access private repos
     if (r?.private === true && !authCtx.hasUserToken && authCtx.authMode !== "server_privileged") {
@@ -389,6 +426,24 @@ const analyzeRepository = async (githubUrl, options = {}) => {
       privErr.errorCode = "REPO_PRIVATE_OAUTH_REQUIRED";
       privErr.requiresOAuth = true;
       throw privErr;
+    }
+
+    if (
+      r?.private === true &&
+      authCtx.hasUserToken &&
+      Array.isArray(repoResponse.oauthScopes) &&
+      !githubApiClient.hasAcceptedScope(repoResponse.oauthScopes, ["repo"])
+    ) {
+      const scopeErr = new Error(
+        "Your connected GitHub OAuth token lacks the 'repo' scope required to inspect this private repository. Reconnect GitHub OAuth with repository scope."
+      );
+      scopeErr.statusCode = 403;
+      scopeErr.errorCode = "GITHUB_INSUFFICIENT_SCOPE";
+      scopeErr.requiresOAuth = true;
+      scopeErr.insufficientScope = true;
+      scopeErr.grantedScopes = repoResponse.oauthScopes;
+      scopeErr.requiredScopes = ["repo"];
+      throw scopeErr;
     }
 
     const resolvedBranch = requestedBranch || r.default_branch || "main";
@@ -402,29 +457,45 @@ const analyzeRepository = async (githubUrl, options = {}) => {
     let resolvedCommitObj = null;
 
     if (normalizedMode === "verify") {
-      // Minimal, rate-limit-safe Round 2 verification: validate exact branch + commit SHA without fetching commit history
-      if (requestedBranch && requestedCommit) {
+      // Minimal, rate-limit-safe Round 2 verification: validate branch & resolve exact commit SHA without duplicate calls
+      let branchHeadRes = null;
+      if (requestedBranch) {
         try {
-          await githubApiClient.request(`${repoPath}/commits/${encodeURIComponent(requestedBranch)}`, clientOpts);
+          branchHeadRes = await trackedRequest(`${repoPath}/commits/${encodeURIComponent(requestedBranch)}`);
         } catch (branchErr) {
           throw mapNotFoundRefError(branchErr, { kind: "branch", ref: requestedBranch, owner, repo });
         }
       }
 
-      try {
-        const headRes = await githubApiClient.request(
-          `${repoPath}/commits/${encodeURIComponent(targetRef)}`,
-          clientOpts
-        );
-        resolvedCommitObj = headRes.data;
-        if (headRes.rateLimit) latestRateLimit = headRes.rateLimit;
-      } catch (refErr) {
-        throw mapNotFoundRefError(refErr, {
-          kind: requestedCommit ? "commit" : "branch",
-          ref: targetRef,
-          owner,
-          repo,
-        });
+      if (requestedCommit) {
+        if (
+          branchHeadRes?.data?.sha &&
+          String(branchHeadRes.data.sha).toLowerCase() === requestedCommit.toLowerCase()
+        ) {
+          // Branch HEAD already resolved to this exact pinned SHA — zero redundant /commits/:sha call
+          resolvedCommitObj = branchHeadRes.data;
+        } else {
+          try {
+            const commitRes = await trackedRequest(`${repoPath}/commits/${encodeURIComponent(requestedCommit)}`);
+            resolvedCommitObj = commitRes.data;
+          } catch (refErr) {
+            throw mapNotFoundRefError(refErr, { kind: "commit", ref: requestedCommit, owner, repo });
+          }
+        }
+      } else if (branchHeadRes) {
+        resolvedCommitObj = branchHeadRes.data;
+      } else {
+        try {
+          const headRes = await trackedRequest(`${repoPath}/commits/${encodeURIComponent(targetRef)}`);
+          resolvedCommitObj = headRes.data;
+        } catch (refErr) {
+          throw mapNotFoundRefError(refErr, {
+            kind: "branch",
+            ref: targetRef,
+            owner,
+            repo,
+          });
+        }
       }
 
       // Optional single-call root workspace inspection cached immutably by resolved commit SHA
@@ -433,14 +504,12 @@ const analyzeRepository = async (githubUrl, options = {}) => {
         latestRateLimit?.remaining == null || Number(latestRateLimit.remaining) > 2;
       if (resolvedShaForContents && hasQuotaForOptional) {
         try {
-          const contentsRes = await githubApiClient.request(
-            `${repoPath}/contents?ref=${encodeURIComponent(resolvedShaForContents)}`,
-            clientOpts
+          const contentsRes = await trackedRequest(
+            `${repoPath}/contents?ref=${encodeURIComponent(resolvedShaForContents)}`
           );
           if (Array.isArray(contentsRes.data)) {
             rootItems = contentsRes.data;
           }
-          if (contentsRes.rateLimit) latestRateLimit = contentsRes.rateLimit;
         } catch (optErr) {
           if (optErr?.statusCode === 401) throw optErr;
         }
@@ -569,9 +638,8 @@ const analyzeRepository = async (githubUrl, options = {}) => {
     if (envExampleItem?.name && (normalizedMode === "full" || resolvedCommitSha)) {
       try {
         const envRef = resolvedCommitSha || targetRef;
-        const envExRes = await githubApiClient.request(
-          `${repoPath}/contents/${encodeURIComponent(envExampleItem.name)}?ref=${encodeURIComponent(envRef)}`,
-          clientOpts
+        const envExRes = await trackedRequest(
+          `${repoPath}/contents/${encodeURIComponent(envExampleItem.name)}?ref=${encodeURIComponent(envRef)}`
         );
         const envExData = envExRes.data;
         if (envExData?.content) {
@@ -618,17 +686,15 @@ const analyzeRepository = async (githubUrl, options = {}) => {
       if (tokenStr) {
         try {
           const [tokenUserRes, orgMembershipRes] = await Promise.all([
-            githubApiClient.request("/user", {
+            trackedRequest("/user", {
               authToken: tokenStr,
               allowServerFallback: false,
               allowPublicServerToken: false,
-              bypassCache,
             }),
-            githubApiClient.request(`/user/memberships/orgs/${encodeURIComponent(repoOwnerLogin)}`, {
+            trackedRequest(`/user/memberships/orgs/${encodeURIComponent(repoOwnerLogin)}`, {
               authToken: tokenStr,
               allowServerFallback: false,
               allowPublicServerToken: false,
-              bypassCache,
             }),
           ]);
           const tokenUser = tokenUserRes.data;
@@ -804,6 +870,19 @@ const analyzeRepository = async (githubUrl, options = {}) => {
       readmePreview,
       topics: r.topics || [],
       provenance,
+      rateLimit: latestRateLimit,
+      diagnostics: {
+        correlationId,
+        authMode: authCtx.authMode,
+        hasUserToken: authCtx.hasUserToken,
+        fromVerificationCache: false,
+        networkCallsCount,
+        cacheHitsCount,
+        revalidatedHitsCount,
+        quotaCallsCount,
+        endpointCategories,
+        rateLimit: latestRateLimit,
+      },
     };
 
     const cacheTtlMs = /^[a-fA-F0-9]{40}$/.test(requestedCommit)
@@ -818,10 +897,10 @@ const analyzeRepository = async (githubUrl, options = {}) => {
 
     return result;
   })().finally(() => {
-    inFlightVerifications.delete(verifyCacheKey);
+    inFlightVerifications.delete(inFlightKey);
   });
 
-  inFlightVerifications.set(verifyCacheKey, runPromise);
+  inFlightVerifications.set(inFlightKey, runPromise);
   return runPromise;
 };
 

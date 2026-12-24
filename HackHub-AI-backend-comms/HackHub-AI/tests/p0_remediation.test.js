@@ -351,18 +351,19 @@ async function runAll() {
   await test("P0-6: githubController unwraps { userId, token } objects and never sends [object Object]", async () => {
     const seenTokens = [];
     const saved = saveOriginals([
-      [githubOAuthService, "resolveTeamGithubTokens"],
+      [githubOAuthService, "resolveActorGithubToken"],
       [githubService, "analyzeRepository"],
       [Team, "findOne"],
     ]);
     try {
-      Team.findOne = () => makeQuery({ _id: oid(), leader: { githubUsername: "lead" }, members: [] });
-      githubOAuthService.resolveTeamGithubTokens = async () => [{ userId: String(oid()), token: "gho_realTokenString12345" }];
+      const uid = oid();
+      Team.findOne = () => makeQuery({ _id: oid(), leader: { _id: uid, githubId: "1001", githubUsername: "lead", githubVerified: true }, members: [] });
+      githubOAuthService.resolveActorGithubToken = async () => ({ userId: String(uid), githubId: "1001", token: "gho_realTokenString12345", scopes: ["repo"] });
       githubService.analyzeRepository = async (_url, opts) => {
         seenTokens.push(opts.authToken);
         return { valid: true, owner: "org", repo: "private-app" };
       };
-      const req = { body: { githubUrl: "https://github.com/org/private-app", hackathonId: String(oid()) }, user: { _id: oid() } };
+      const req = { body: { githubUrl: "https://github.com/org/private-app", hackathonId: String(oid()) }, user: { _id: uid, role: "student" } };
       const res = makeRes();
       await githubController.validateRepository(req, res);
       assert.strictEqual(res.statusCode, 200);

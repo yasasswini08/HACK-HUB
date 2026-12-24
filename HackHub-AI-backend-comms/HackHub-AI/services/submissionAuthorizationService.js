@@ -56,6 +56,34 @@ const idToString = (val) => {
   return String(val);
 };
 
+const PERMISSION_SCOPES = Object.freeze({
+  TEAM_LEADER: "TEAM_LEADER",
+  DRAFT_AND_UPLOAD: "DRAFT_AND_UPLOAD",
+  SUBMIT_ROUND: "SUBMIT_ROUND",
+});
+
+function normalizePermissionScope(scope, fallback = PERMISSION_SCOPES.SUBMIT_ROUND) {
+  const raw = String(scope || "").trim().toUpperCase();
+  if (raw === PERMISSION_SCOPES.DRAFT_AND_UPLOAD) return PERMISSION_SCOPES.DRAFT_AND_UPLOAD;
+  if (raw === PERMISSION_SCOPES.SUBMIT_ROUND) return PERMISSION_SCOPES.SUBMIT_ROUND;
+  if (raw === PERMISSION_SCOPES.TEAM_LEADER) return PERMISSION_SCOPES.TEAM_LEADER;
+  return fallback;
+}
+
+function hasIndependentRound1Entry(submission, roundNumber = 1) {
+  if (!submission || Number(roundNumber || 1) < 2) return false;
+  const hasR1InArr = (submission.roundSubmissions || []).some((r) => Number(r.roundNumber) === 1);
+  const hasR1TopLevel =
+    Number(submission.roundNumber || 1) === 1 &&
+    Boolean(
+      submission.submittedAt ||
+        submission.title ||
+        submission.presentationFile?.fileId ||
+        submission.status === "submitted"
+    );
+  return hasR1InArr || hasR1TopLevel;
+}
+
 function buildSubmissionHashInput(roundEntry = null, submission = null, overrides = {}) {
   const srcA = roundEntry || {};
   const srcB = submission || {};
@@ -301,6 +329,14 @@ async function resolveActorPermission(hackathonId, team, userId, roundNumber = 1
     ? "leader"
     : delegationRecord?.status || "no_access";
   const isDelegated = !isLeader && delegationStatus === "granted";
+  const permissionScope = isLeader
+    ? PERMISSION_SCOPES.TEAM_LEADER
+    : isDelegated
+    ? normalizePermissionScope(delegationRecord?.permissionScope, PERMISSION_SCOPES.SUBMIT_ROUND)
+    : null;
+  const hasSubmitPermission = Boolean(
+    isLeader || (isDelegated && permissionScope === PERMISSION_SCOPES.SUBMIT_ROUND)
+  );
 
   return {
     isLeader,
@@ -308,7 +344,10 @@ async function resolveActorPermission(hackathonId, team, userId, roundNumber = 1
     leaderId: leaderIdStr,
     leaderName,
     delegationStatus,
+    permissionScope,
+    hasSubmitPermission,
     delegationRecord,
+    roundNumber: Number(roundNumber || 1),
     effectiveRole: isLeader
       ? "team_leader"
       : isDelegated
@@ -317,6 +356,7 @@ async function resolveActorPermission(hackathonId, team, userId, roundNumber = 1
     canEditDraft: isLeader || isDelegated,
     canUploadFiles: isLeader || isDelegated,
     canSubmitDirectly: isLeader,
+    canSubmitRound: hasSubmitPermission,
     canGrantAccess: isLeader,
     canRevokeAccess: isLeader,
     canRequestApproval: isDelegated,
@@ -476,6 +516,12 @@ async function getTeamAccessRoster(hackathonId, requesterId, roundNumber = 1) {
 
     const memberIsLeader = mId === leaderIdStr;
     const del = delegationByMember.get(mId);
+    const permissionStatus = memberIsLeader ? "leader" : del?.status || "no_access";
+    const permissionScope = memberIsLeader
+      ? PERMISSION_SCOPES.TEAM_LEADER
+      : permissionStatus === "granted"
+      ? normalizePermissionScope(del?.permissionScope, PERMISSION_SCOPES.SUBMIT_ROUND)
+      : null;
 
     members.push({
       userId: mId,
@@ -483,7 +529,8 @@ async function getTeamAccessRoster(hackathonId, requesterId, roundNumber = 1) {
       email: typeof m === "object" ? m.email : "",
       role: memberIsLeader ? "Team Leader" : "Team Member",
       isLeader: memberIsLeader,
-      permissionStatus: memberIsLeader ? "leader" : del?.status || "no_access",
+      permissionStatus,
+      permissionScope,
       grantedAt: del?.grantedAt || null,
       grantedBy: del?.grantedBy
         ? { _id: idToString(del.grantedBy), name: del.grantedBy.name || leaderName }
@@ -503,15 +550,31 @@ async function getTeamAccessRoster(hackathonId, requesterId, roundNumber = 1) {
   };
 }
 
-async function grantDelegatedAccess({ hackathonId, memberId, actorId, roundNumber = 1 }) {
+async function grantDelegatedAccess({ hackathonId, memberId, actorId, roundNumber = 1, permissionScope }) {
   const { team, leaderIdStr, isLeader } = await resolveTeamAndLeader(
     hackathonId,
     actorId
   );
 
   if (!isLeader) {
-    throw fail("Only the authorized Team Leader can grant submission access.", 403);
+    throw fail("Only the authorized Team Leader can grant submission access.", 403, {
+      errorCode: "LEADER_AUTHORIZATION_REQUIRED",
+    });
   }
+
+  if (permissionScope !== undefined && permissionScope !== null && permissionScope !== "") {
+    const validated = normalizePermissionScope(permissionScope, null);
+    if (!validated || validated === PERMISSION_SCOPES.TEAM_LEADER) {
+      throw fail(
+        'Invalid permissionScope. Allowed values are "DRAFT_AND_UPLOAD" or "SUBMIT_ROUND".',
+        400,
+        { errorCode: "INVALID_PERMISSION_SCOPE" }
+      );
+    }
+  }
+  const hasExplicitScope =
+    permissionScope !== undefined && permissionScope !== null && String(permissionScope).trim() !== "";
+  const targetScope = normalizePermissionScope(permissionScope, PERMISSION_SCOPES.SUBMIT_ROUND);
 
   const targetId = idToString(memberId);
   if (!targetId) {
@@ -526,40 +589,111 @@ async function grantDelegatedAccess({ hackathonId, memberId, actorId, roundNumbe
     throw fail("Selected user is not a member of your team.", 403);
   }
 
-  const round = await resolveRoundForHackathon(hackathonId, { roundNumber });
+  const numRound = Number(roundNumber || 1);
+  const round = await resolveRoundForHackathon(hackathonId, { roundNumber: numRound });
   const now = new Date();
 
   const existing = await SubmissionDelegation.findOne({
     hackathon: hackathonId,
     team: team._id,
-    roundNumber: Number(roundNumber || 1),
+    roundNumber: numRound,
     member: targetId,
   });
 
   if (existing && existing.status === "granted") {
-    return existing;
+    const existingScope = normalizePermissionScope(
+      existing.permissionScope,
+      PERMISSION_SCOPES.SUBMIT_ROUND
+    );
+    if (!hasExplicitScope || existingScope === targetScope) {
+      return existing;
+    }
+
+    const updated = await SubmissionDelegation.findOneAndUpdate(
+      {
+        hackathon: hackathonId,
+        team: team._id,
+        roundNumber: numRound,
+        member: targetId,
+      },
+      {
+        $set: {
+          round: round?._id || null,
+          permissionScope: targetScope,
+          grantedBy: actorId,
+          grantedAt: now,
+        },
+        $push: {
+          history: {
+            action: "scope_updated",
+            permissionScope: targetScope,
+            actor: actorId,
+            timestamp: now,
+            reason: `Delegated permission scope updated to ${targetScope} by Team Leader`,
+          },
+        },
+      },
+      { new: true }
+    );
+
+    const sub = await Submission.findOne({ hackathon: hackathonId, team: team._id }).select("version").lean();
+    await logSubmissionAudit({
+      hackathonId,
+      teamId: team._id,
+      roundId: round?._id || null,
+      roundNumber: numRound,
+      userId: actorId,
+      userRoleAtTime: "team_leader",
+      action: "SUBMISSION_ACCESS_GRANTED",
+      submissionVersion: sub?.version || 1,
+      metadata: {
+        memberId: targetId,
+        scopedRoundNumber: numRound,
+        permissionScope: targetScope,
+        previousPermissionScope: existingScope,
+      },
+    });
+
+    const actorUser = await User.findById(actorId).select("name").lean();
+    await notify({
+      recipient: targetId,
+      hackathon: hackathonId,
+      type: "submission_access_granted",
+      title: `Round ${numRound} Submission Permission Updated`,
+      body:
+        targetScope === PERMISSION_SCOPES.SUBMIT_ROUND
+          ? `${actorUser?.name || "Your Team Leader"} updated your Round ${numRound} permission to Draft, Upload & Submit Round (subject to approval).`
+          : `${actorUser?.name || "Your Team Leader"} updated your Round ${numRound} permission to Draft & Upload only (Team Leader submits).`,
+      actionUrl: `/student/hackathons/${hackathonId}/workspace/base`,
+    });
+
+    return updated;
   }
 
   const delegation = await SubmissionDelegation.findOneAndUpdate(
     {
       hackathon: hackathonId,
       team: team._id,
-      roundNumber: Number(roundNumber || 1),
+      roundNumber: numRound,
       member: targetId,
     },
     {
       $set: {
         round: round?._id || null,
         status: "granted",
+        permissionScope: targetScope,
         grantedBy: actorId,
         grantedAt: now,
+        revokedBy: null,
+        revokedAt: null,
       },
       $push: {
         history: {
           action: "granted",
+          permissionScope: targetScope,
           actor: actorId,
           timestamp: now,
-          reason: "Delegated submission access granted by Team Leader",
+          reason: `Delegated submission access (${targetScope}) granted by Team Leader`,
         },
       },
     },
@@ -571,14 +705,15 @@ async function grantDelegatedAccess({ hackathonId, memberId, actorId, roundNumbe
     hackathonId,
     teamId: team._id,
     roundId: round?._id || null,
-    roundNumber,
+    roundNumber: numRound,
     userId: actorId,
     userRoleAtTime: "team_leader",
     action: "SUBMISSION_ACCESS_GRANTED",
     submissionVersion: sub?.version || 1,
     metadata: {
       memberId: targetId,
-      scopedRoundNumber: Number(roundNumber || 1),
+      scopedRoundNumber: numRound,
+      permissionScope: targetScope,
     },
   });
 
@@ -587,8 +722,11 @@ async function grantDelegatedAccess({ hackathonId, memberId, actorId, roundNumbe
     recipient: targetId,
     hackathon: hackathonId,
     type: "submission_access_granted",
-    title: `Delegated Submission Access Granted (Round ${roundNumber})`,
-    body: `${actorUser?.name || "Your Team Leader"} granted you delegated submission access for Round ${roundNumber}. You can prepare the submission and request Team Leader approval before submitting.`,
+    title: `Delegated Submission Access Granted (Round ${numRound})`,
+    body:
+      targetScope === PERMISSION_SCOPES.SUBMIT_ROUND
+        ? `${actorUser?.name || "Your Team Leader"} granted you Round ${numRound} Draft, Upload & Submit permission. Save your draft and request approval before final submission.`
+        : `${actorUser?.name || "Your Team Leader"} granted you Round ${numRound} Draft & Upload access. You can prepare drafts and request approval from your Team Leader.`,
     actionUrl: `/student/hackathons/${hackathonId}/workspace/base`,
   });
 
@@ -652,13 +790,15 @@ async function revokeDelegatedAccess({ hackathonId, memberId, actorId, roundNumb
 
   if (activeReqs.length > 0) {
     const sub = await Submission.findOne({ hackathon: hackathonId, team: team._id });
-    if (sub && sub.status !== "submitted") {
-      sub.approvalStatus = "revoked";
+    if (sub) {
       const rIdx = (sub.roundSubmissions || []).findIndex(
-        (rs) => rs.roundNumber === Number(roundNumber || 1)
+        (rs) => Number(rs.roundNumber) === Number(roundNumber || 1)
       );
       if (rIdx >= 0 && sub.roundSubmissions[rIdx].status !== "submitted") {
         sub.roundSubmissions[rIdx].approvalStatus = "revoked";
+      }
+      if (!hasIndependentRound1Entry(sub, roundNumber) && sub.status !== "submitted") {
+        sub.approvalStatus = "revoked";
       }
       await sub.save();
     }
@@ -733,7 +873,20 @@ async function createApprovalRequest({ hackathonId, actorId, roundNumber = 1, ru
   const roundIdx = (submission.roundSubmissions || []).findIndex(
     (rs) => rs.roundNumber === Number(roundNumber || 1)
   );
-  const roundEntry = roundIdx >= 0 ? submission.roundSubmissions[roundIdx] : submission;
+  const numRound = Number(roundNumber || 1);
+  if (numRound >= 2 && roundIdx < 0) {
+    throw fail(
+      `Please save a Round ${numRound} draft before requesting submission approval.`,
+      400,
+      { errorCode: "ROUND_DRAFT_REQUIRED" }
+    );
+  }
+  const roundEntry =
+    roundIdx >= 0
+      ? submission.roundSubmissions[roundIdx]
+      : numRound === 1
+      ? submission
+      : null;
 
   const title = String(roundEntry?.title || submission.title || "").trim();
   const maxTitleLength = hackathon.submissionConfig?.maxTitleLength || 120;
@@ -748,7 +901,7 @@ async function createApprovalRequest({ hackathonId, actorId, roundNumber = 1, ru
     ? roundEntry.presentationFile
     : submission.presentationFile;
 
-  if (Number(roundNumber || 1) === 1 && (!presFile || !presFile.fileId)) {
+  if (numRound === 1 && (!presFile || !presFile.fileId)) {
     throw fail(
       "Please upload your mandatory Idea Presentation (PPT, PPTX, or PDF) before requesting approval.",
       400
@@ -764,37 +917,77 @@ async function createApprovalRequest({ hackathonId, actorId, roundNumber = 1, ru
   const oldPendingOrApproved = await SubmissionApprovalRequest.find({
     hackathon: hackathonId,
     team: team._id,
-    roundNumber: Number(roundNumber || 1),
+    roundNumber: numRound,
     status: { $in: ["awaiting_approval", "approved"] },
   });
+
+  // Deduplicate identical pending requests from the same delegated actor on the same unchanged version/hash
+  const existingIdenticalPending = oldPendingOrApproved.find(
+    (r) =>
+      r.status === "awaiting_approval" &&
+      idToString(r.requestedBy) === idToString(actorId) &&
+      r.contentHash === contentHash &&
+      Number(r.submissionVersion) === currentVersion
+  );
+  if (existingIdenticalPending && oldPendingOrApproved.length === 1) {
+    return sanitizeApprovalRequestForClient(existingIdenticalPending);
+  }
+
   for (const oldReq of oldPendingOrApproved) {
     oldReq.status = "invalidated";
     oldReq.invalidationReason = "Superseded by a newer approval request.";
     await oldReq.save();
   }
 
+  const pickSnapshotStr = (field) => {
+    const roundVal = roundEntry && roundEntry[field] !== undefined ? roundEntry[field] : undefined;
+    if (roundVal !== undefined && roundVal !== null && roundVal !== "") return String(roundVal);
+    if (numRound === 1 && submission[field] !== undefined && submission[field] !== null) {
+      return String(submission[field]);
+    }
+    return "";
+  };
+
   const approvalReq = await SubmissionApprovalRequest.create({
     hackathon: hackathonId,
     team: team._id,
     submission: submission._id,
     round: round?._id || null,
-    roundNumber: Number(roundNumber || 1),
+    roundNumber: numRound,
     requestedBy: actorId,
     requestedByRole: "delegated_member",
     submissionVersion: currentVersion,
     contentHash,
     snapshot: {
       title,
-      description: String(roundEntry?.description ?? submission.description ?? ""),
-      presentationFile: presFile || null,
-      supportingDocuments: roundEntry?.supportingDocuments || submission.supportingDocuments || [],
-      externalReferences: roundEntry?.externalReferences || submission.externalReferences || [],
+      description: String(roundEntry?.description ?? (numRound === 1 ? submission.description : "") ?? ""),
+      presentationFile:
+        numRound === 1 ? presFile || null : roundEntry?.presentationFile || null,
+      supportingDocuments:
+        roundEntry?.supportingDocuments || (numRound === 1 ? submission.supportingDocuments : []) || [],
+      externalReferences:
+        roundEntry?.externalReferences || (numRound === 1 ? submission.externalReferences : []) || [],
+      githubLink: pickSnapshotStr("githubLink"),
+      branch: pickSnapshotStr("branch"),
+      commitSha: pickSnapshotStr("commitSha"),
+      demoLink: pickSnapshotStr("demoLink"),
+      presentationLink: pickSnapshotStr("presentationLink"),
+      videoLink: pickSnapshotStr("videoLink"),
+      setupInstructions: pickSnapshotStr("setupInstructions"),
+      envDocs: pickSnapshotStr("envDocs"),
+      techStack: Array.isArray(roundEntry?.techStack)
+        ? roundEntry.techStack
+        : Array.isArray(submission?.techStack)
+        ? submission.techStack
+        : [],
     },
     status: "awaiting_approval",
   });
 
-  submission.approvalStatus = "awaiting_approval";
-  submission.contentHash = contentHash;
+  if (!hasIndependentRound1Entry(submission, numRound)) {
+    submission.approvalStatus = "awaiting_approval";
+    submission.contentHash = contentHash;
+  }
   if (roundIdx >= 0) {
     submission.roundSubmissions[roundIdx].approvalStatus = "awaiting_approval";
     submission.roundSubmissions[roundIdx].contentHash = contentHash;
@@ -851,16 +1044,20 @@ async function computeAuthoritativeApprovalSummary({
   );
   const isDelegatedActor = Boolean(!isLeaderActor && actorPermission?.isDelegated);
 
-  const roundEntry = submission
-    ? (submission.roundSubmissions || []).find((rs) => Number(rs.roundNumber) === numRound) ||
-      (Number(submission.roundNumber || 1) === numRound ? submission : null) ||
-      submission
+  const roundEntryFromArr = submission
+    ? (submission.roundSubmissions || []).find((rs) => Number(rs.roundNumber) === numRound) || null
     : null;
+  const roundEntry =
+    roundEntryFromArr ||
+    (submission && numRound === 1 && Number(submission.roundNumber || 1) === 1 ? submission : null);
 
-  const currentVersion = Number(roundEntry?.version || submission?.version || 1);
-  const currentContentHash = submission
-    ? computeSubmissionContentHash(buildSubmissionHashInput(roundEntry, submission))
-    : "";
+  const currentVersion = Number(
+    roundEntry?.version ?? (numRound === 1 && submission ? submission.version : 0) ?? 0
+  );
+  const currentContentHash =
+    submission && roundEntry
+      ? computeSubmissionContentHash(buildSubmissionHashInput(roundEntry, submission))
+      : "";
 
   const baseFilter = {
     hackathon: hackathonId,
@@ -921,9 +1118,27 @@ async function computeAuthoritativeApprovalSummary({
       ? latestReq.reviewedBy?.name || ""
       : actorPermission?.leaderName || "";
 
+  const permScope = actorPermission
+    ? actorPermission.permissionScope ??
+      (isLeaderActor
+        ? PERMISSION_SCOPES.TEAM_LEADER
+        : isDelegatedActor
+        ? PERMISSION_SCOPES.SUBMIT_ROUND
+        : null)
+    : undefined;
+  const hasSubmitPermission = actorPermission
+    ? Boolean(
+        actorPermission.hasSubmitPermission ??
+          (isLeaderActor ||
+            (isDelegatedActor &&
+              normalizePermissionScope(permScope, PERMISSION_SCOPES.SUBMIT_ROUND) ===
+                PERMISSION_SCOPES.SUBMIT_ROUND))
+      )
+    : undefined;
+
   if (!latestReq) {
     return {
-      status: "not_requested",
+      status: roundEntry?.status === "submitted" ? "submitted" : "not_requested",
       isApprovedForCurrentVersion: false,
       currentVersion,
       currentContentHash,
@@ -934,6 +1149,9 @@ async function computeAuthoritativeApprovalSummary({
       invalidationReason: "",
       rejectionReason: "",
       latestRequest: null,
+      ...(permScope !== undefined ? { permissionScope: permScope } : {}),
+      ...(hasSubmitPermission !== undefined ? { hasSubmitPermission } : {}),
+      canSubmitApproved: false,
     };
   }
 
@@ -1003,6 +1221,13 @@ async function computeAuthoritativeApprovalSummary({
       : null,
     invalidationReason,
     rejectionReason: latestReq.rejectionReason || "",
+    ...(permScope !== undefined ? { permissionScope: permScope } : {}),
+    ...(hasSubmitPermission !== undefined ? { hasSubmitPermission } : {}),
+    canSubmitApproved: Boolean(
+      isApprovedForCurrentVersion &&
+        (hasSubmitPermission === undefined ? true : hasSubmitPermission) &&
+        roundEntry?.status !== "submitted"
+    ),
     latestRequest: {
       ...latestReq,
       status: effectiveStatus === "invalidated" && latestReq.status === "approved" ? "invalidated" : latestReq.status,
@@ -1037,6 +1262,7 @@ async function listApprovalRequests(hackathonId, actorId, roundNumber = 1) {
 
   return {
     isLeader,
+    actorPermission: perm,
     approvalSummary,
     requests: requests.map((r) => sanitizeApprovalRequestForClient(r)),
   };
@@ -1107,9 +1333,21 @@ async function reviewApprovalRequest({
     }
 
     const roundIdx = (submission.roundSubmissions || []).findIndex(
-      (rs) => rs.roundNumber === reqDoc.roundNumber
+      (rs) => Number(rs.roundNumber) === Number(reqDoc.roundNumber)
     );
-    const roundEntry = roundIdx >= 0 ? submission.roundSubmissions[roundIdx] : submission;
+    const roundEntry =
+      roundIdx >= 0
+        ? submission.roundSubmissions[roundIdx]
+        : Number(reqDoc.roundNumber || 1) === 1
+        ? submission
+        : null;
+    if (!roundEntry) {
+      throw fail(
+        `No Round ${reqDoc.roundNumber} submission draft exists for this approval request.`,
+        409,
+        { errorCode: "APPROVAL_VERSION_MISMATCH" }
+      );
+    }
     const latestHash = computeSubmissionContentHash(
       buildSubmissionHashInput(roundEntry, submission)
     );
@@ -1118,7 +1356,9 @@ async function reviewApprovalRequest({
       reqDoc.status = "invalidated";
       reqDoc.invalidationReason = "Submission was modified after approval was requested.";
       await reqDoc.save();
-      throw fail("Submission content changed since the request was created. A new approval request is required.", 409);
+      throw fail("Submission content changed since the request was created. A new approval request is required.", 409, {
+        errorCode: "APPROVAL_VERSION_MISMATCH",
+      });
     }
 
     reqDoc.status = "approved";
@@ -1126,7 +1366,9 @@ async function reviewApprovalRequest({
     reqDoc.reviewedAt = new Date();
     await reqDoc.save();
 
-    submission.approvalStatus = "approved";
+    if (!hasIndependentRound1Entry(submission, reqDoc.roundNumber)) {
+      submission.approvalStatus = "approved";
+    }
     if (roundIdx >= 0) submission.roundSubmissions[roundIdx].approvalStatus = "approved";
     await submission.save();
 
@@ -1171,9 +1413,11 @@ async function reviewApprovalRequest({
   await reqDoc.save();
 
   const roundIdx = (submission.roundSubmissions || []).findIndex(
-    (rs) => rs.roundNumber === reqDoc.roundNumber
+    (rs) => Number(rs.roundNumber) === Number(reqDoc.roundNumber)
   );
-  submission.approvalStatus = "rejected";
+  if (!hasIndependentRound1Entry(submission, reqDoc.roundNumber)) {
+    submission.approvalStatus = "rejected";
+  }
   if (roundIdx >= 0) submission.roundSubmissions[roundIdx].approvalStatus = "rejected";
   await submission.save();
 
@@ -1421,6 +1665,8 @@ function computeRound1Readiness({
 }
 
 module.exports = {
+  PERMISSION_SCOPES,
+  normalizePermissionScope,
   buildSubmissionHashInput,
   computeSubmissionContentHash,
   computeAuthoritativeApprovalSummary,

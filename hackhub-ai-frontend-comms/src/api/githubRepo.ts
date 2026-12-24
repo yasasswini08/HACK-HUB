@@ -22,12 +22,22 @@ export interface RepoInspectionPlan {
   confidence: "high" | "medium" | "low";
 }
 
+export interface RepoRateLimitInfo {
+  limit?: number | null;
+  remaining?: number | null;
+  used?: number | null;
+  resource?: string | null;
+  resetAt?: string | null;
+  retryAfterSeconds?: number | null;
+}
+
 export interface RepoValidationResult {
   valid: boolean;
   canonicalUrl: string;
   owner: string;
   repoOwnerId?: string;
   repoOwnerType?: string;
+  matchedTeamMemberGithubId?: string;
   repo: string;
   fullName: string;
   description: string;
@@ -50,15 +60,30 @@ export interface RepoValidationResult {
   language: string;
   hasReadme: boolean;
   recentCommits?: Array<{ sha: string; shortSha: string; message: string; author: string; date: string | null }>;
+  rateLimit?: RepoRateLimitInfo | null;
 }
+
+export type RepoOAuthAuthStatus =
+  | "not_connected"
+  | "connected"
+  | "needs_reconnect"
+  | "account_mismatch"
+  | "insufficient_scope"
+  | "server_misconfigured";
 
 export interface RepoAccessStatus {
   success: boolean;
   githubId?: string;
   githubVerified: boolean;
   githubUsername: string;
+  oauthConnected?: boolean;
   hasPrivateRepoAccess: boolean;
+  hasUsableOAuthToken?: boolean;
+  tokenNeedsReconnect?: boolean;
+  authStatus?: RepoOAuthAuthStatus;
   scope: string;
+  scopes?: string[];
+  tokenOwnerId?: string;
   updatedAt: string | null;
 }
 
@@ -70,12 +95,16 @@ export const githubRepoApi = {
     branch?: string;
     commitSha?: string;
     hackathonId?: string;
+    bypassCache?: boolean;
   }) =>
     apiClient
       .post<{
         success: boolean;
+        correlationId?: string;
         validation: RepoValidationResult;
+        oauthConnected?: boolean;
         hasPrivateRepoAccess: boolean;
+        rateLimit?: RepoRateLimitInfo | null;
       }>("/github/validate", payload)
       .then((r) => r.data),
 
@@ -91,17 +120,20 @@ export const githubRepoApi = {
       })
       .then((r) => r.data),
 
-  getRepoAccessStatus: () => {
-    if (inFlightAccessStatusRequest) {
+  getRepoAccessStatus: (forceRefresh = false) => {
+    if (inFlightAccessStatusRequest && !forceRefresh) {
       return inFlightAccessStatusRequest;
     }
-    inFlightAccessStatusRequest = apiClient
+    const req = apiClient
       .get<RepoAccessStatus>("/github/oauth/repo-access-status")
       .then((r) => r.data)
       .finally(() => {
-        inFlightAccessStatusRequest = null;
+        if (inFlightAccessStatusRequest === req) {
+          inFlightAccessStatusRequest = null;
+        }
       });
-    return inFlightAccessStatusRequest;
+    inFlightAccessStatusRequest = req;
+    return req;
   },
 
   revokeRepoAccess: () =>

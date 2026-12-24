@@ -118,21 +118,39 @@ function encryptGithubToken(plainToken) {
   return `${iv.toString("hex")}:${tag.toString("hex")}:${encrypted.toString("hex")}`;
 }
 
-function decryptGithubToken(payload) {
-  if (!payload || typeof payload !== "string") return "";
+function decryptGithubTokenResult(payload) {
+  if (!payload || typeof payload !== "string") {
+    return { ok: false, token: "", reason: "missing_token" };
+  }
   const parts = payload.split(":");
-  if (parts.length !== 3) return "";
+  if (parts.length !== 3) {
+    return { ok: false, token: "", reason: "malformed_token" };
+  }
+  let key;
   try {
-    const key = getTokenEncryptionKey();
+    key = getTokenEncryptionKey();
+  } catch (configErr) {
+    return { ok: false, token: "", reason: "missing_encryption_key", error: configErr };
+  }
+  try {
     const iv = Buffer.from(parts[0], "hex");
     const tag = Buffer.from(parts[1], "hex");
     const enc = Buffer.from(parts[2], "hex");
     const decipher = crypto.createDecipheriv("aes-256-gcm", key, iv);
     decipher.setAuthTag(tag);
-    return Buffer.concat([decipher.update(enc), decipher.final()]).toString("utf8");
+    const token = Buffer.concat([decipher.update(enc), decipher.final()]).toString("utf8");
+    if (!token) {
+      return { ok: false, token: "", reason: "empty_decrypted_token" };
+    }
+    return { ok: true, token, reason: null };
   } catch (_) {
-    return "";
+    return { ok: false, token: "", reason: "decryption_failed" };
   }
+}
+
+function decryptGithubToken(payload) {
+  const res = decryptGithubTokenResult(payload);
+  return res.ok ? res.token : "";
 }
 
 /**
@@ -492,6 +510,8 @@ async function handleOAuthCallback({ code, state, redirectUri = "" }) {
           githubAccessTokenEncrypted: encryptGithubToken(capturedRepoAccessToken),
           githubTokenScope: grantedScopes,
           githubTokenUpdatedAt: new Date(),
+          githubTokenOwnerId: numericIdStr,
+          githubTokenOwnerUsername: githubUser.username || "",
         },
       });
     } else if (!linkedId || !existingUser.githubVerified) {
@@ -521,13 +541,163 @@ async function handleOAuthCallback({ code, state, redirectUri = "" }) {
  */
 async function getDecryptedGithubToken(userId) {
   if (!userId) return "";
-  const u = await User.findById(userId).select("+githubAccessTokenEncrypted githubTokenScope").lean();
+  const u = await User.findById(userId)
+    .select("+githubAccessTokenEncrypted githubId githubUserId githubTokenScope githubTokenOwnerId")
+    .lean();
   if (!u || !u.githubAccessTokenEncrypted) return "";
+  const linkedId = String(u.githubId || u.githubUserId || "").trim();
+  const ownerId = String(u.githubTokenOwnerId || "").trim();
+  if (ownerId && linkedId && ownerId !== linkedId) return "";
   return decryptGithubToken(u.githubAccessTokenEncrypted);
 }
 
 /**
- * Resolves the best available OAuth token among team leader + members + requesting actor.
+ * Strictly resolves ONLY the requesting actor's own GitHub OAuth token, verifies it decrypts cleanly,
+ * verifies owner binding against linked GitHub ID (DB + cached GET /user), and validates OAuth scopes.
+ * Never falls back to another HackHub user's token or anonymous requests.
+ */
+async function resolveActorGithubToken(
+  actorUserId,
+  {
+    correlationId = null,
+    bypassCache = false,
+    requirePrivateRepo = false,
+    verifyRemoteIdentity = true,
+  } = {}
+) {
+  if (!actorUserId) {
+    const err = new Error("Authentication required. Please log in and connect GitHub OAuth.");
+    err.statusCode = 401;
+    err.errorCode = "GITHUB_OAUTH_NOT_CONNECTED";
+    err.requiresOAuth = true;
+    throw err;
+  }
+
+  const u = await User.findById(actorUserId)
+    .select(
+      "+githubAccessTokenEncrypted githubId githubUserId githubUsername githubVerified githubTokenScope githubTokenUpdatedAt githubTokenOwnerId githubTokenOwnerUsername"
+    )
+    .lean();
+
+  if (!u) {
+    const err = new Error("User account not found. Please log in again.");
+    err.statusCode = 401;
+    err.errorCode = "GITHUB_OAUTH_NOT_CONNECTED";
+    err.requiresOAuth = true;
+    throw err;
+  }
+
+  const linkedGithubId = String(u.githubId || u.githubUserId || "").trim();
+  const linkedUsername = String(u.githubUsername || "").trim();
+
+  if (!u.githubAccessTokenEncrypted) {
+    const msg = linkedGithubId
+      ? `Your GitHub identity (@${linkedUsername || linkedGithubId}) is linked, but GitHub OAuth is not connected yet. Connect GitHub OAuth to verify repositories using your personal 5,000 req/hr quota.`
+      : "GitHub OAuth is not connected for your account. Connect GitHub OAuth to verify repositories using your personal 5,000 req/hr quota.";
+    const err = new Error(msg);
+    err.statusCode = 401;
+    err.errorCode = "GITHUB_OAUTH_NOT_CONNECTED";
+    err.requiresOAuth = true;
+    throw err;
+  }
+
+  const dec = decryptGithubTokenResult(u.githubAccessTokenEncrypted);
+  if (!dec.ok) {
+    if (dec.reason === "missing_encryption_key" && dec.error) {
+      throw dec.error;
+    }
+    const err = new Error(
+      "Your stored GitHub OAuth token could not be decrypted or has expired. Please reconnect GitHub OAuth."
+    );
+    err.statusCode = 401;
+    err.errorCode = "GITHUB_AUTH_EXPIRED";
+    err.authExpired = true;
+    err.requiresOAuth = true;
+    throw err;
+  }
+
+  const storedOwnerId = String(u.githubTokenOwnerId || "").trim();
+  if (storedOwnerId && linkedGithubId && storedOwnerId !== linkedGithubId) {
+    const err = new Error(
+      `Stored GitHub OAuth session belongs to a different GitHub account than your linked identity${linkedUsername ? ` (@${linkedUsername})` : ""}. Please reconnect GitHub OAuth.`
+    );
+    err.statusCode = 403;
+    err.errorCode = "GITHUB_ACCOUNT_MISMATCH";
+    err.accountMismatch = true;
+    err.requiresOAuth = true;
+    throw err;
+  }
+
+  const githubApiClient = require("./githubApiClient");
+  let remoteCheck = null;
+  if (verifyRemoteIdentity !== false) {
+    remoteCheck = await githubApiClient.verifyTokenIdentity({
+      token: dec.token,
+      expectedGithubId: linkedGithubId,
+      expectedUsername: linkedUsername,
+      correlationId,
+      actorUserId: String(u._id),
+      bypassCache,
+    });
+
+    if (
+      !storedOwnerId &&
+      remoteCheck?.verified &&
+      !remoteCheck?.skippedMockUserEndpoint &&
+      remoteCheck?.githubId &&
+      (!linkedGithubId || remoteCheck.githubId === linkedGithubId)
+    ) {
+      User.findByIdAndUpdate(actorUserId, {
+        $set: {
+          githubTokenOwnerId: remoteCheck.githubId,
+          githubTokenOwnerUsername: remoteCheck.username || linkedUsername || "",
+        },
+      }).catch(() => {});
+    }
+  }
+
+  const dbScopes = String(u.githubTokenScope || "")
+    .split(/[\s,]+/)
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean);
+  const remoteScopes = remoteCheck?.oauthScopes;
+  const effectiveScopes =
+    remoteScopes !== null && remoteScopes !== undefined
+      ? remoteScopes
+      : dbScopes.length > 0
+        ? dbScopes
+        : null;
+
+  if (effectiveScopes !== null) {
+    const requiredScopes = requirePrivateRepo ? ["repo"] : ["repo", "public_repo"];
+    if (!githubApiClient.hasAcceptedScope(effectiveScopes, requiredScopes)) {
+      const scopeErr = new Error(
+        "Your connected GitHub OAuth token does not have sufficient repository verification scope. Reconnect GitHub OAuth to authorize repository access."
+      );
+      scopeErr.statusCode = 403;
+      scopeErr.errorCode = "GITHUB_INSUFFICIENT_SCOPE";
+      scopeErr.requiresOAuth = true;
+      scopeErr.insufficientScope = true;
+      scopeErr.grantedScopes = effectiveScopes;
+      scopeErr.requiredScopes = requiredScopes;
+      throw scopeErr;
+    }
+  }
+
+  return {
+    token: dec.token,
+    userId: String(u._id),
+    githubId: remoteCheck?.githubId || linkedGithubId || storedOwnerId || "",
+    githubUsername: remoteCheck?.username || linkedUsername || "",
+    scopes: effectiveScopes || [],
+    rateLimit: remoteCheck?.rateLimit || null,
+  };
+}
+
+/**
+ * Resolves valid OAuth tokens among team leader + members + requesting actor.
+ * Intended strictly for post-submission / isolated execution worker cloning flows,
+ * NOT as a silent fallback for another user during submission-time verification.
  */
 async function resolveTeamGithubTokens({ actorUserId = null, team = null } = {}) {
   const candidates = [];
@@ -541,17 +711,20 @@ async function resolveTeamGithubTokens({ actorUserId = null, team = null } = {})
   const users = await User.find({
     _id: { $in: uniqueIds },
     githubAccessTokenEncrypted: { $exists: true, $ne: "" },
-  }).select("+githubAccessTokenEncrypted githubId githubUserId githubVerified").lean();
+  }).select("+githubAccessTokenEncrypted githubId githubUserId githubVerified githubTokenOwnerId").lean();
   const tokens = [];
   for (const uid of uniqueIds) {
     const match = users.find((u) => String(u._id) === uid);
     if (match?.githubVerified === false) continue;
+    const linkedId = String(match?.githubId || match?.githubUserId || "").trim();
+    const ownerId = String(match?.githubTokenOwnerId || "").trim();
+    if (ownerId && linkedId && ownerId !== linkedId) continue;
     if (match?.githubAccessTokenEncrypted) {
       const dec = decryptGithubToken(match.githubAccessTokenEncrypted);
       if (dec) {
         tokens.push({
           userId: uid,
-          githubId: String(match.githubId || match.githubUserId || "").trim() || undefined,
+          githubId: linkedId || undefined,
           token: dec,
         });
       }
@@ -567,15 +740,44 @@ async function resolveTeamGithubToken(opts = {}) {
 
 async function getRepoAccessStatus(userId) {
   const u = await User.findById(userId)
-    .select("+githubAccessTokenEncrypted githubId githubUserId githubUsername githubVerified githubTokenScope githubTokenUpdatedAt")
+    .select(
+      "+githubAccessTokenEncrypted githubId githubUserId githubUsername githubVerified githubTokenScope githubTokenUpdatedAt githubTokenOwnerId githubTokenOwnerUsername"
+    )
     .lean();
   const numericGithubId = String(u?.githubId || u?.githubUserId || "").trim();
+  const hasEncrypted = Boolean(u?.githubAccessTokenEncrypted);
+  const dec = hasEncrypted ? decryptGithubTokenResult(u.githubAccessTokenEncrypted) : { ok: false, reason: "missing_token" };
+  const ownerId = String(u?.githubTokenOwnerId || "").trim();
+  const ownerMismatch = Boolean(ownerId && numericGithubId && ownerId !== numericGithubId);
+  const scopeList = String(u?.githubTokenScope || "")
+    .split(/[\s,]+/)
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean);
+  const hasRepoScope = scopeList.includes("repo");
+  const hasPublicRepoScope = hasRepoScope || scopeList.includes("public_repo");
+  const hasValidToken = Boolean(hasEncrypted && dec.ok && !ownerMismatch);
+
+  let authStatus = "not_connected";
+  if (hasEncrypted) {
+    if (dec.reason === "missing_encryption_key") authStatus = "server_misconfigured";
+    else if (!dec.ok) authStatus = "needs_reconnect";
+    else if (ownerMismatch) authStatus = "account_mismatch";
+    else if (scopeList.length > 0 && !hasPublicRepoScope) authStatus = "insufficient_scope";
+    else authStatus = "connected";
+  }
+
   return {
     githubId: numericGithubId,
     githubVerified: Boolean(u?.githubVerified && numericGithubId),
     githubUsername: u?.githubUsername || "",
-    hasPrivateRepoAccess: Boolean(u?.githubAccessTokenEncrypted),
+    oauthConnected: hasValidToken,
+    hasPrivateRepoAccess: Boolean(hasValidToken && (scopeList.length === 0 || hasRepoScope)),
+    hasUsableOAuthToken: Boolean(hasValidToken && (scopeList.length === 0 || hasPublicRepoScope)),
+    tokenNeedsReconnect: Boolean(hasEncrypted && (!dec.ok || ownerMismatch || (scopeList.length > 0 && !hasPublicRepoScope))),
+    authStatus,
     scope: u?.githubTokenScope || "",
+    scopes: scopeList,
+    tokenOwnerId: ownerId,
     updatedAt: u?.githubTokenUpdatedAt || null,
   };
 }
@@ -608,6 +810,8 @@ async function disconnectGithubRepoAccess(userId) {
       githubAccessTokenEncrypted: "",
       githubTokenScope: "",
       githubTokenUpdatedAt: null,
+      githubTokenOwnerId: "",
+      githubTokenOwnerUsername: "",
     },
   });
   return { success: true, revokedOnGithub };
@@ -646,7 +850,9 @@ module.exports = {
   verifyVerificationTicket,
   encryptGithubToken,
   decryptGithubToken,
+  decryptGithubTokenResult,
   getDecryptedGithubToken,
+  resolveActorGithubToken,
   resolveTeamGithubToken,
   resolveTeamGithubTokens,
   getRepoAccessStatus,

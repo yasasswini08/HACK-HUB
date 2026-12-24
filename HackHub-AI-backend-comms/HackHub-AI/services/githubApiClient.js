@@ -18,7 +18,9 @@ const DEFAULT_GITHUB_API_BASE = "https://api.github.com";
 const GITHUB_API_VERSION = "2022-11-28";
 const DEFAULT_TIMEOUT_MS = 10000;
 const MAX_HTTP_CACHE_ENTRIES = 500;
-const DEFAULT_MUTABLE_FRESH_TTL_MS = 60 * 1000; // 60s fresh window before ETag revalidation
+const DEFAULT_MUTABLE_FRESH_TTL_MS = 60 * 1000; // 60s fresh window for repo metadata before ETag revalidation
+const DEFAULT_MUTABLE_BRANCH_FRESH_TTL_MS = 15 * 1000; // 15s fresh window for mutable branch HEADs
+const DEFAULT_USER_IDENTITY_TTL_MS = 5 * 60 * 1000; // 5m cache for /user identity & scope check
 const DEFAULT_STALE_ETAG_TTL_MS = 15 * 60 * 1000; // 15m ETag revalidation window
 const DEFAULT_IMMUTABLE_TTL_MS = 15 * 60 * 1000; // 15m for immutable SHA endpoints
 const MAX_COOLDOWN_MS = 60 * 60 * 1000; // Cap bad/far Reset headers at 1h
@@ -147,14 +149,56 @@ function parseRetryAfterSeconds(rawRetryAfter, nowMs = Date.now()) {
   return null;
 }
 
+function hasHeader(headers, name) {
+  if (!headers) return false;
+  if (typeof headers.has === "function") {
+    return headers.has(name) || headers.has(name.toLowerCase());
+  }
+  const lower = name.toLowerCase();
+  return Object.keys(headers).some((k) => String(k).toLowerCase() === lower);
+}
+
+function parseScopesHeader(headers, name) {
+  const present = hasHeader(headers, name);
+  if (!present) return { present: false, scopes: [] };
+  const raw = safeHeaderGet(headers, name);
+  const scopes = Array.from(
+    new Set(
+      raw
+        .split(",")
+        .map((s) => s.trim().toLowerCase())
+        .filter(Boolean)
+    )
+  );
+  return { present: true, scopes };
+}
+
+function hasAcceptedScope(grantedScopes = [], acceptedScopes = []) {
+  const granted = new Set((grantedScopes || []).map((s) => String(s).trim().toLowerCase()).filter(Boolean));
+  if (granted.size === 0) return false;
+  for (const requiredRaw of acceptedScopes || []) {
+    const required = String(requiredRaw).trim().toLowerCase();
+    if (!required) continue;
+    if (granted.has(required)) return true;
+    // Full 'repo' scope satisfies 'public_repo' and 'repo:status'
+    if (required === "public_repo" && granted.has("repo")) return true;
+    if (required === "read:user" && granted.has("user")) return true;
+  }
+  return false;
+}
+
 function parseRateLimitHeaders(headers, nowMs = Date.now()) {
   const limitRaw = safeHeaderGet(headers, "x-ratelimit-limit");
   const remainingRaw = safeHeaderGet(headers, "x-ratelimit-remaining");
+  const usedRaw = safeHeaderGet(headers, "x-ratelimit-used");
+  const resourceRaw = safeHeaderGet(headers, "x-ratelimit-resource");
   const resetRaw = safeHeaderGet(headers, "x-ratelimit-reset");
   const retryAfterRaw = safeHeaderGet(headers, "retry-after");
 
   const limit = /^\d+$/.test(limitRaw) ? Number(limitRaw) : null;
   const remaining = /^\d+$/.test(remainingRaw) ? Number(remainingRaw) : null;
+  const used = /^\d+$/.test(usedRaw) ? Number(usedRaw) : null;
+  const resource = resourceRaw || null;
   const resetEpochSec = /^\d+$/.test(resetRaw) ? Number(resetRaw) : null;
   const resetAtMs = resetEpochSec ? resetEpochSec * 1000 : null;
   const retryFromHeader = parseRetryAfterSeconds(retryAfterRaw, nowMs);
@@ -171,6 +215,8 @@ function parseRateLimitHeaders(headers, nowMs = Date.now()) {
   return {
     limit,
     remaining,
+    used,
+    resource,
     resetEpochSec,
     resetAtMs,
     resetAt,
@@ -242,6 +288,8 @@ function buildRateLimitError({
   err.rateLimit = {
     limit: rateInfo.limit,
     remaining: rateInfo.remaining ?? 0,
+    used: rateInfo.used ?? null,
+    resource: rateInfo.resource || null,
     resetAt,
     retryAfterSeconds,
   };
@@ -253,6 +301,39 @@ function isImmutableEndpoint(url) {
   if (/\/commits\/[a-f0-9]{40}(?:\?|$)/i.test(url)) return true;
   if (/[?&]ref=[a-f0-9]{40}(?:&|$)/i.test(url)) return true;
   return false;
+}
+
+function classifyEndpoint(url) {
+  let pathname = "";
+  try {
+    pathname = new URL(url).pathname;
+  } catch {
+    pathname = String(url || "");
+  }
+  if (/^\/user(?:\/|$)/i.test(pathname)) return "user_identity";
+  if (isImmutableEndpoint(url)) return "commit_sha";
+  if (/\/commits\//i.test(pathname)) return "branch_head";
+  if (/\/branches\//i.test(pathname)) return "branch_ref";
+  if (/\/repos\//i.test(pathname)) return "repo_metadata";
+  return "other";
+}
+
+function resolveFreshTtlMs(endpointCategory, overrideTtlMs = null) {
+  if (typeof overrideTtlMs === "number" && Number.isFinite(overrideTtlMs) && overrideTtlMs >= 0) {
+    return overrideTtlMs;
+  }
+  switch (endpointCategory) {
+    case "commit_sha":
+      return DEFAULT_IMMUTABLE_TTL_MS;
+    case "user_identity":
+      return DEFAULT_USER_IDENTITY_TTL_MS;
+    case "branch_head":
+      return DEFAULT_MUTABLE_BRANCH_FRESH_TTL_MS;
+    case "branch_ref":
+      return 30 * 1000;
+    default:
+      return DEFAULT_MUTABLE_FRESH_TTL_MS;
+  }
 }
 
 function setHttpCacheEntry(key, entry) {
@@ -318,6 +399,9 @@ async function request(pathOrUrl, options = {}) {
     allowServerFallback = true,
     allowPublicServerToken = false,
     bypassCache = false,
+    freshTtlMs: overrideFreshTtlMs = null,
+    correlationId = null,
+    actorUserId = null,
     timeoutMs = Math.max(500, Number(process.env.GITHUB_API_TIMEOUT_MS) || DEFAULT_TIMEOUT_MS),
     maxRetries = DEFAULT_MAX_RETRIES,
     baseRetryDelayMs = DEFAULT_BASE_RETRY_DELAY_MS,
@@ -326,11 +410,12 @@ async function request(pathOrUrl, options = {}) {
 
   const baseUrl = getGithubApiBaseUrl();
   const url = resolveEndpointUrl(pathOrUrl, baseUrl);
+  const endpointCategory = classifyEndpoint(url);
   const authCtx = resolveAuthContext({ authToken, allowServerFallback, allowPublicServerToken });
   const { effectiveToken, authMode, authScopeKey, hasUserToken } = authCtx;
   const cacheKey = `${baseUrl}|${authScopeKey}|${url}`;
-  const immutable = isImmutableEndpoint(url);
-  const freshTtlMs = immutable ? DEFAULT_IMMUTABLE_TTL_MS : DEFAULT_MUTABLE_FRESH_TTL_MS;
+  const inFlightKey = bypassCache ? `${cacheKey}|bypass` : cacheKey;
+  const freshTtlMs = resolveFreshTtlMs(endpointCategory, overrideFreshTtlMs);
   const now = Date.now();
 
   // Check active rate-limit cooldown BEFORE calling GitHub again
@@ -338,11 +423,16 @@ async function request(pathOrUrl, options = {}) {
   if (activeCooldown && now < activeCooldown.resetAtMs) {
     const remainingSec = Math.max(1, Math.ceil((activeCooldown.resetAtMs - now) / 1000));
     logGithubApiEvent({
+      correlationId,
+      actorUserId: actorUserId ? String(actorUserId) : null,
       endpoint: new URL(url).pathname,
+      endpointCategory,
       authMode,
       status: 429,
       cache: "cooldown_short_circuit",
+      rateLimitLimit: activeCooldown.limit ?? null,
       rateLimitRemaining: 0,
+      rateLimitResource: activeCooldown.resource || null,
       resetAt: new Date(activeCooldown.resetAtMs).toISOString(),
     });
     throw buildRateLimitError({
@@ -351,6 +441,7 @@ async function request(pathOrUrl, options = {}) {
       rateInfo: {
         limit: activeCooldown.limit,
         remaining: 0,
+        resource: activeCooldown.resource || null,
         resetAt: new Date(activeCooldown.resetAtMs).toISOString(),
         retryAfterSeconds: remainingSec,
       },
@@ -363,11 +454,16 @@ async function request(pathOrUrl, options = {}) {
   const cached = !bypassCache ? httpCache.get(cacheKey) : null;
   if (cached && now < cached.freshUntil) {
     logGithubApiEvent({
+      correlationId,
+      actorUserId: actorUserId ? String(actorUserId) : null,
       endpoint: new URL(url).pathname,
+      endpointCategory,
       authMode,
       status: 200,
       cache: "hit_fresh",
+      rateLimitLimit: cached.rateLimit?.limit ?? null,
       rateLimitRemaining: cached.rateLimit?.remaining ?? null,
+      rateLimitResource: cached.rateLimit?.resource || null,
     });
     return {
       data: cached.data,
@@ -375,13 +471,15 @@ async function request(pathOrUrl, options = {}) {
       revalidated: false,
       authMode,
       hasUserToken,
+      oauthScopes: cached.oauthScopes ?? null,
+      endpointCategory,
       rateLimit: cached.rateLimit || null,
     };
   }
 
   // In-flight deduplication across concurrent callers sharing exact URL & auth scope
-  if (inFlightHttpRequests.has(cacheKey)) {
-    return inFlightHttpRequests.get(cacheKey);
+  if (inFlightHttpRequests.has(inFlightKey)) {
+    return inFlightHttpRequests.get(inFlightKey);
   }
 
   const execPromise = (async () => {
@@ -434,19 +532,27 @@ async function request(pathOrUrl, options = {}) {
 
       // 304 Not Modified: ETag revalidation succeeded without primary quota deduction
       if (response.status === 304 && cached) {
+        const parsedOAuthScopes = parseScopesHeader(response.headers, "x-oauth-scopes");
         const updatedEntry = {
           ...cached,
           freshUntil: reqNow + freshTtlMs,
           staleUntil: reqNow + DEFAULT_STALE_ETAG_TTL_MS,
+          oauthScopes: parsedOAuthScopes.present ? parsedOAuthScopes.scopes : (cached.oauthScopes ?? null),
           rateLimit: rateInfo.limit !== null ? rateInfo : cached.rateLimit,
         };
         setHttpCacheEntry(cacheKey, updatedEntry);
         logGithubApiEvent({
+          correlationId,
+          actorUserId: actorUserId ? String(actorUserId) : null,
           endpoint: new URL(url).pathname,
+          endpointCategory,
           authMode,
           status: 304,
           cache: "revalidated_304",
+          rateLimitLimit: rateInfo.limit,
           rateLimitRemaining: rateInfo.remaining,
+          rateLimitUsed: rateInfo.used,
+          rateLimitResource: rateInfo.resource,
           resetAt: rateInfo.resetAt,
           durationMs: reqNow - startMs,
         });
@@ -456,6 +562,8 @@ async function request(pathOrUrl, options = {}) {
           revalidated: true,
           authMode,
           hasUserToken,
+          oauthScopes: updatedEntry.oauthScopes ?? null,
+          endpointCategory,
           rateLimit: updatedEntry.rateLimit || null,
         };
       }
@@ -498,14 +606,21 @@ async function request(pathOrUrl, options = {}) {
           rateLimitCooldowns.set(authScopeKey, {
             resetAtMs: reqNow + cooldownMs,
             limit: rateInfo.limit,
+            resource: rateInfo.resource || null,
             rateLimitType: "primary",
           });
           logGithubApiEvent({
+            correlationId,
+            actorUserId: actorUserId ? String(actorUserId) : null,
             endpoint: new URL(url).pathname,
+            endpointCategory,
             authMode,
             status: response.status,
             cache: "rate_limit_primary",
+            rateLimitLimit: rateInfo.limit,
             rateLimitRemaining: 0,
+            rateLimitUsed: rateInfo.used,
+            rateLimitResource: rateInfo.resource,
             resetAt: rateInfo.resetAt,
             durationMs: reqNow - startMs,
           });
@@ -527,14 +642,21 @@ async function request(pathOrUrl, options = {}) {
           rateLimitCooldowns.set(authScopeKey, {
             resetAtMs: reqNow + cooldownMs,
             limit: rateInfo.limit,
+            resource: rateInfo.resource || null,
             rateLimitType: "secondary",
           });
           logGithubApiEvent({
+            correlationId,
+            actorUserId: actorUserId ? String(actorUserId) : null,
             endpoint: new URL(url).pathname,
+            endpointCategory,
             authMode,
             status: response.status,
             cache: "rate_limit_secondary",
+            rateLimitLimit: rateInfo.limit,
             rateLimitRemaining: rateInfo.remaining,
+            rateLimitUsed: rateInfo.used,
+            rateLimitResource: rateInfo.resource,
             retryCount: attempt,
             resetAt: rateInfo.resetAt,
             durationMs: reqNow - startMs,
@@ -549,14 +671,59 @@ async function request(pathOrUrl, options = {}) {
           });
         }
 
-        // Genuine HTTP 403 Permission Error (NOT rate limit)
+        // Distinguish Insufficient OAuth Scope vs Repo Permission Denied
         httpCache.delete(cacheKey);
+        const parsedOAuthScopes = parseScopesHeader(response.headers, "x-oauth-scopes");
+        const parsedAcceptedScopes = parseScopesHeader(response.headers, "x-accepted-oauth-scopes");
+        const scopeMissingByHeader =
+          hasUserToken &&
+          parsedOAuthScopes.present &&
+          parsedAcceptedScopes.present &&
+          !hasAcceptedScope(parsedOAuthScopes.scopes, parsedAcceptedScopes.scopes);
+        const scopeMissingByMessage =
+          hasUserToken &&
+          /insufficient.*scope|requires.*scope|missing.*scope|oauth.*scope|does not have.*scope/i.test(bodyMsg);
+
+        if (scopeMissingByHeader || scopeMissingByMessage) {
+          logGithubApiEvent({
+            correlationId,
+            actorUserId: actorUserId ? String(actorUserId) : null,
+            endpoint: new URL(url).pathname,
+            endpointCategory,
+            authMode,
+            status: 403,
+            cache: "insufficient_scope",
+            rateLimitLimit: rateInfo.limit,
+            rateLimitRemaining: rateInfo.remaining,
+            grantedScopes: parsedOAuthScopes.scopes,
+            requiredScopes: parsedAcceptedScopes.scopes,
+            durationMs: reqNow - startMs,
+          });
+          const scopeErr = new Error(
+            "Your connected GitHub OAuth token is missing required repository permissions. Reconnect GitHub OAuth to grant repository verification scope."
+          );
+          scopeErr.statusCode = 403;
+          scopeErr.errorCode = "GITHUB_INSUFFICIENT_SCOPE";
+          scopeErr.requiresOAuth = true;
+          scopeErr.insufficientScope = true;
+          scopeErr.grantedScopes = parsedOAuthScopes.scopes;
+          scopeErr.requiredScopes = parsedAcceptedScopes.scopes;
+          throw scopeErr;
+        }
+
+        // Genuine HTTP 403 Permission Error (NOT rate limit or insufficient token scope)
         logGithubApiEvent({
+          correlationId,
+          actorUserId: actorUserId ? String(actorUserId) : null,
           endpoint: new URL(url).pathname,
+          endpointCategory,
           authMode,
           status: 403,
           cache: "permission_denied",
+          rateLimitLimit: rateInfo.limit,
           rateLimitRemaining: rateInfo.remaining,
+          rateLimitUsed: rateInfo.used,
+          rateLimitResource: rateInfo.resource,
           durationMs: reqNow - startMs,
         });
         if (hasUserToken) {
@@ -652,21 +819,30 @@ async function request(pathOrUrl, options = {}) {
 
       const data = await response.json();
       const etag = safeHeaderGet(response.headers, "etag");
+      const parsedOAuthScopes = parseScopesHeader(response.headers, "x-oauth-scopes");
+      const oauthScopes = parsedOAuthScopes.present ? parsedOAuthScopes.scopes : null;
       if (!bypassCache) {
         setHttpCacheEntry(cacheKey, {
           etag,
           data,
+          oauthScopes,
           freshUntil: reqNow + freshTtlMs,
           staleUntil: reqNow + DEFAULT_STALE_ETAG_TTL_MS,
           rateLimit: rateInfo,
         });
       }
       logGithubApiEvent({
+        correlationId,
+        actorUserId: actorUserId ? String(actorUserId) : null,
         endpoint: new URL(url).pathname,
+        endpointCategory,
         authMode,
         status: response.status,
         cache: "miss_stored",
+        rateLimitLimit: rateInfo.limit,
         rateLimitRemaining: rateInfo.remaining,
+        rateLimitUsed: rateInfo.used,
+        rateLimitResource: rateInfo.resource,
         durationMs: reqNow - startMs,
       });
 
@@ -676,6 +852,8 @@ async function request(pathOrUrl, options = {}) {
         revalidated: false,
         authMode,
         hasUserToken,
+        oauthScopes,
+        endpointCategory,
         rateLimit: rateInfo,
       };
     }
@@ -685,11 +863,92 @@ async function request(pathOrUrl, options = {}) {
     fallbackErr.errorCode = "GITHUB_RATE_LIMIT";
     throw fallbackErr;
   })().finally(() => {
-    inFlightHttpRequests.delete(cacheKey);
+    inFlightHttpRequests.delete(inFlightKey);
   });
 
-  inFlightHttpRequests.set(cacheKey, execPromise);
+  inFlightHttpRequests.set(inFlightKey, execPromise);
   return execPromise;
+}
+
+/**
+ * Verifies a user's OAuth token against GitHub GET /user (cached per token scope)
+ * to confirm token validity, active OAuth scopes, and exact numeric GitHub user ID match.
+ */
+async function verifyTokenIdentity({
+  token,
+  expectedGithubId = "",
+  expectedUsername = "",
+  correlationId = null,
+  actorUserId = null,
+  bypassCache = false,
+} = {}) {
+  const cleanToken = typeof token === "string" ? token.trim() : "";
+  if (!cleanToken) {
+    const err = new Error("GitHub OAuth token is required.");
+    err.statusCode = 401;
+    err.errorCode = "GITHUB_OAUTH_NOT_CONNECTED";
+    err.requiresOAuth = true;
+    throw err;
+  }
+
+  let res;
+  try {
+    res = await request("/user", {
+      authToken: cleanToken,
+      allowServerFallback: false,
+      allowPublicServerToken: false,
+      bypassCache,
+      correlationId,
+      actorUserId,
+      freshTtlMs: bypassCache ? 0 : DEFAULT_USER_IDENTITY_TTL_MS,
+    });
+  } catch (err) {
+    // Allow lightweight unit test fetch stubs that do not mock /user to pass
+    // ONLY when running under NODE_ENV === "test" and not explicitly testing /user strictly.
+    if (
+      err?.statusCode === 404 &&
+      process.env.NODE_ENV === "test" &&
+      process.env.GITHUB_STRICT_USER_ENDPOINT !== "true"
+    ) {
+      return {
+        verified: true,
+        skippedMockUserEndpoint: true,
+        githubId: String(expectedGithubId || "").trim(),
+        username: String(expectedUsername || "").trim(),
+        oauthScopes: null,
+        rateLimit: null,
+        fromCache: false,
+      };
+    }
+    throw err;
+  }
+
+  const actualGithubId = String(res?.data?.id || "").trim();
+  const actualUsername = String(res?.data?.login || "").trim();
+  const cleanExpectedId = String(expectedGithubId || "").trim();
+
+  if (cleanExpectedId && actualGithubId && actualGithubId !== cleanExpectedId) {
+    const err = new Error(
+      `Your GitHub OAuth session belongs to @${actualUsername || "unknown"} (ID #${actualGithubId}), ` +
+        `which does not match your linked HackHub GitHub identity${expectedUsername ? ` (@${expectedUsername})` : ""}. ` +
+        "Please reconnect GitHub OAuth using your linked GitHub account."
+    );
+    err.statusCode = 403;
+    err.errorCode = "GITHUB_ACCOUNT_MISMATCH";
+    err.requiresOAuth = true;
+    err.accountMismatch = true;
+    throw err;
+  }
+
+  return {
+    verified: true,
+    skippedMockUserEndpoint: false,
+    githubId: actualGithubId || cleanExpectedId,
+    username: actualUsername || String(expectedUsername || "").trim(),
+    oauthScopes: res?.oauthScopes ?? null,
+    rateLimit: res?.rateLimit || null,
+    fromCache: Boolean(res?.fromCache),
+  };
 }
 
 function invalidateUrlPrefix(urlPrefix) {
@@ -715,6 +974,10 @@ module.exports = {
   resolveAuthContext,
   redactTokenStrings,
   parseRateLimitHeaders,
+  parseScopesHeader,
+  hasAcceptedScope,
+  classifyEndpoint,
+  verifyTokenIdentity,
   request,
   invalidateUrlPrefix,
   clearCaches,

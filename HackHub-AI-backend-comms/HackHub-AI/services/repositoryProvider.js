@@ -14,15 +14,7 @@
 // =============================================
 
 const config = require("../config/originalityConfig");
-
-const GITHUB_TOKEN = process.env.GITHUB_TOKEN || "";
-const GITHUB_API = "https://api.github.com";
-
-const githubHeaders = {
-  Accept: "application/vnd.github.v3+json",
-  "User-Agent": "HackHub-AI-Originality-Engine",
-  ...(GITHUB_TOKEN ? { Authorization: `Bearer ${GITHUB_TOKEN}` } : {}),
-};
+const githubApiClient = require("./githubApiClient");
 
 /**
  * Validates and extracts owner and repo from a GitHub URL.
@@ -62,31 +54,12 @@ const parseGithubUrl = (url) => {
 };
 
 /**
- * Safe fetch wrapper with timeout
- */
-const safeFetch = async (endpoint, options = {}) => {
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 12000);
-
-  try {
-    const res = await fetch(endpoint, {
-      ...options,
-      headers: { ...githubHeaders, ...(options.headers || {}) },
-      signal: controller.signal,
-    });
-    clearTimeout(timeoutId);
-    return res;
-  } catch (err) {
-    clearTimeout(timeoutId);
-    throw err;
-  }
-};
-
-/**
- * Fetches repository metadata, recent commits, contributors, and languages.
+ * Fetches repository metadata, recent commits, contributors, and languages
+ * through the centralized GitHub API client (caching, ETag/304, rate-limit safety).
  * @param {string} githubUrl
+ * @param {{ authToken?: string, correlationId?: string }} options
  */
-const fetchRepositoryMetadata = async (githubUrl) => {
+const fetchRepositoryMetadata = async (githubUrl, { authToken = "", correlationId = null } = {}) => {
   const parsed = parseGithubUrl(githubUrl);
   if (!parsed) {
     const err = new Error("Invalid GitHub repository URL. Expected https://github.com/owner/repo");
@@ -95,55 +68,59 @@ const fetchRepositoryMetadata = async (githubUrl) => {
   }
 
   const { owner, repo } = parsed;
-  const repoBase = `${GITHUB_API}/repos/${owner}/${repo}`;
+  const repoPath = `/repos/${owner}/${repo}`;
+  const reqOpts = {
+    authToken,
+    allowServerFallback: true,
+    allowPublicServerToken: true,
+    correlationId,
+  };
 
-  const [repoRes, commitsRes, contribsRes, langsRes, readmeRes] = await Promise.allSettled([
-    safeFetch(repoBase),
-    safeFetch(`${repoBase}/commits?per_page=30`),
-    safeFetch(`${repoBase}/contributors?per_page=15`),
-    safeFetch(`${repoBase}/languages`),
-    safeFetch(`${repoBase}/readme`),
-  ]);
-
-  if (repoRes.status === "rejected" || !repoRes.value.ok) {
-    const status = repoRes.value?.status;
-    if (status === 404) {
-      const err = new Error("GitHub repository not found or is private.");
-      err.statusCode = 404;
-      throw err;
+  let repoRes;
+  try {
+    repoRes = await githubApiClient.request(repoPath, reqOpts);
+  } catch (err) {
+    if (err?.statusCode === 404) {
+      const notFoundErr = new Error("GitHub repository not found or is private.");
+      notFoundErr.statusCode = 404;
+      throw notFoundErr;
     }
-    if (status === 403 || status === 429) {
-      const err = new Error("GitHub API rate limit exceeded.");
-      err.statusCode = 429;
-      err.code = "EXTERNAL_MATCHING_UNAVAILABLE";
-      throw err;
+    if (err?.statusCode === 429 || err?.errorCode === "GITHUB_RATE_LIMIT") {
+      const rateErr = new Error("GitHub API rate limit exceeded.");
+      rateErr.statusCode = 429;
+      rateErr.code = "EXTERNAL_MATCHING_UNAVAILABLE";
+      throw rateErr;
     }
-    const err = new Error("Failed to communicate with GitHub repository API.");
-    err.statusCode = 502;
-    throw err;
+    const apiErr = new Error("Failed to communicate with GitHub repository API.");
+    apiErr.statusCode = err?.statusCode || 502;
+    throw apiErr;
   }
 
-  const r = await repoRes.value.json();
+  const [commitsRes, contribsRes, langsRes, readmeRes] = await Promise.allSettled([
+    githubApiClient.request(`${repoPath}/commits?per_page=30`, reqOpts),
+    githubApiClient.request(`${repoPath}/contributors?per_page=15`, reqOpts),
+    githubApiClient.request(`${repoPath}/languages`, reqOpts),
+    githubApiClient.request(`${repoPath}/readme`, reqOpts),
+  ]);
 
-  const commits = commitsRes.status === "fulfilled" && commitsRes.value.ok
-    ? await commitsRes.value.json()
+  const r = repoRes.data;
+
+  const commits = commitsRes.status === "fulfilled" && Array.isArray(commitsRes.value?.data)
+    ? commitsRes.value.data
     : [];
 
-  const contributors = contribsRes.status === "fulfilled" && contribsRes.value.ok
-    ? await contribsRes.value.json()
+  const contributors = contribsRes.status === "fulfilled" && Array.isArray(contribsRes.value?.data)
+    ? contribsRes.value.data
     : [];
 
-  const languages = langsRes.status === "fulfilled" && langsRes.value.ok
-    ? await langsRes.value.json()
+  const languages = langsRes.status === "fulfilled" && langsRes.value?.data
+    ? langsRes.value.data
     : {};
 
   let readmeText = "";
-  if (readmeRes.status === "fulfilled" && readmeRes.value.ok) {
+  if (readmeRes.status === "fulfilled" && readmeRes.value?.data?.content) {
     try {
-      const readmeData = await readmeRes.value.json();
-      if (readmeData?.content) {
-        readmeText = Buffer.from(readmeData.content, "base64").toString("utf-8");
-      }
+      readmeText = Buffer.from(readmeRes.value.data.content, "base64").toString("utf-8");
     } catch {
       readmeText = "";
     }
@@ -228,16 +205,24 @@ const isAllowableSourceFile = (path) => {
  * @param {string} branchOrSha
  * @returns {Promise<Array<{ path: string, content: string, size: number }>>}
  */
-const fetchRepositorySourceFiles = async (owner, repo, branchOrSha = "main") => {
+const fetchRepositorySourceFiles = async (
+  owner,
+  repo,
+  branchOrSha = "main",
+  { authToken = "", correlationId = null } = {}
+) => {
   try {
-    const treeUrl = `${GITHUB_API}/repos/${owner}/${repo}/git/trees/${branchOrSha}?recursive=1`;
-    const res = await safeFetch(treeUrl);
-
-    if (!res.ok) {
-      return [];
-    }
-
-    const data = await res.json();
+    const reqOpts = {
+      authToken,
+      allowServerFallback: true,
+      allowPublicServerToken: true,
+      correlationId,
+    };
+    const treeRes = await githubApiClient.request(
+      `/repos/${owner}/${repo}/git/trees/${encodeURIComponent(branchOrSha)}?recursive=1`,
+      reqOpts
+    );
+    const data = treeRes?.data;
     if (!data || !Array.isArray(data.tree)) {
       return [];
     }
@@ -248,14 +233,12 @@ const fetchRepositorySourceFiles = async (owner, repo, branchOrSha = "main") => 
       .filter((node) => !node.size || node.size <= config.limits.maxFileSizeKb * 1024)
       .slice(0, config.limits.maxFilesPerRepo);
 
-    // Fetch individual file contents (concurrency-limited)
+    // Fetch individual file contents (cached via central client)
     const filePromises = candidateFiles.map(async (fileNode) => {
       try {
-        const contentUrl = `${GITHUB_API}/repos/${owner}/${repo}/contents/${fileNode.path}?ref=${branchOrSha}`;
-        const fileRes = await safeFetch(contentUrl);
-        if (!fileRes.ok) return null;
-
-        const fileData = await fileRes.json();
+        const contentPath = `/repos/${owner}/${repo}/contents/${fileNode.path}?ref=${encodeURIComponent(branchOrSha)}`;
+        const fileRes = await githubApiClient.request(contentPath, reqOpts);
+        const fileData = fileRes?.data;
         if (fileData?.content) {
           const content = Buffer.from(fileData.content, "base64").toString("utf-8");
           return {
@@ -282,7 +265,7 @@ const fetchRepositorySourceFiles = async (owner, repo, branchOrSha = "main") => 
  * Searches GitHub for potential public match repositories.
  * Returns legitimate EXTERNAL_MATCHING_UNAVAILABLE if rate limited.
  */
-const searchPotentialMatches = async (title, keywords = [], parentRepo = null) => {
+const searchPotentialMatches = async (title, keywords = [], parentRepo = null, { authToken = "" } = {}) => {
   if (parentRepo) {
     return {
       available: true,
@@ -305,23 +288,11 @@ const searchPotentialMatches = async (title, keywords = [], parentRepo = null) =
 
   try {
     const encoded = encodeURIComponent(queryTerms.substring(0, 60));
-    const searchUrl = `${GITHUB_API}/search/repositories?q=${encoded}&sort=stars&order=desc&per_page=5`;
-    const res = await safeFetch(searchUrl);
-
-    if (res.status === 403 || res.status === 429) {
-      return {
-        available: false,
-        reason: "EXTERNAL_MATCHING_UNAVAILABLE",
-        message: "GitHub API rate limit prevents external public search. Completed local cross-team analysis.",
-        matches: [],
-      };
-    }
-
-    if (!res.ok) {
-      return { available: false, reason: "EXTERNAL_MATCHING_UNAVAILABLE", matches: [] };
-    }
-
-    const data = await res.json();
+    const searchRes = await githubApiClient.request(
+      `/search/repositories?q=${encoded}&sort=stars&order=desc&per_page=5`,
+      { authToken, allowServerFallback: true, allowPublicServerToken: true }
+    );
+    const data = searchRes?.data || {};
     const matches = Array.isArray(data.items)
       ? data.items.map((item) => ({
           fullName: item.full_name,
@@ -333,7 +304,15 @@ const searchPotentialMatches = async (title, keywords = [], parentRepo = null) =
       : [];
 
     return { available: true, matches };
-  } catch {
+  } catch (err) {
+    if (err?.statusCode === 429 || err?.errorCode === "GITHUB_RATE_LIMIT") {
+      return {
+        available: false,
+        reason: "EXTERNAL_MATCHING_UNAVAILABLE",
+        message: "GitHub API rate limit prevents external public search. Completed local cross-team analysis.",
+        matches: [],
+      };
+    }
     return {
       available: false,
       reason: "EXTERNAL_MATCHING_UNAVAILABLE",

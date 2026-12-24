@@ -98,6 +98,61 @@ runTest("1. classifyRepoVerificationError maps all error states and formats retr
   assert.strictEqual(exp.status, "auth_expired");
   assert.strictEqual(exp.showReconnectOAuth, true);
 
+  // OAuth not connected (401 GITHUB_OAUTH_NOT_CONNECTED must NOT be misclassified as auth_expired)
+  const notConn = classifyRepoVerificationError({
+    errorCode: "GITHUB_OAUTH_NOT_CONNECTED",
+    status: 401,
+    requiresOAuth: true,
+    message: "Connect GitHub OAuth before verifying.",
+  });
+  assert.strictEqual(notConn.status, "oauth_not_connected");
+  assert.strictEqual(notConn.showConnectOAuth, true);
+
+  // Account mismatch (403 GITHUB_ACCOUNT_MISMATCH)
+  const mismatch = classifyRepoVerificationError({
+    errorCode: "GITHUB_ACCOUNT_MISMATCH",
+    status: 403,
+    requiresOAuth: true,
+    message: "OAuth account mismatch",
+  });
+  assert.strictEqual(mismatch.status, "account_mismatch");
+  assert.strictEqual(mismatch.showReconnectOAuth, true);
+
+  // Insufficient OAuth scope (403 GITHUB_INSUFFICIENT_SCOPE)
+  const scopeErr = classifyRepoVerificationError({
+    errorCode: "GITHUB_INSUFFICIENT_SCOPE",
+    status: 403,
+    requiresOAuth: true,
+    message: "Missing repo scope",
+  });
+  assert.strictEqual(scopeErr.status, "insufficient_scope");
+  assert.strictEqual(scopeErr.showReconnectOAuth, true);
+
+  // Team ownership mismatch
+  const ownErr = classifyRepoVerificationError({
+    errorCode: "GITHUB_OWNERSHIP_MISMATCH",
+    status: 403,
+    message: "Repo owner mismatch",
+  });
+  assert.strictEqual(ownErr.status, "ownership_mismatch");
+
+  // Secondary rate limit vs Primary rate limit titles
+  const secRl = classifyRepoVerificationError({
+    errorCode: "GITHUB_RATE_LIMIT",
+    status: 429,
+    rateLimitType: "secondary",
+    retryAfterSeconds: 30,
+  });
+  assert.strictEqual(secRl.status, "rate_limited");
+  assert.match(secRl.title, /Secondary Rate Limit/i);
+  assert.ok(secRl.retryHint && secRl.retryHint.includes("30s"));
+
+  // Repository permission denied & 404
+  const permErr = classifyRepoVerificationError({ errorCode: "REPO_PERMISSION_DENIED", status: 403, requiresOAuth: true });
+  assert.strictEqual(permErr.status, "permission_denied");
+  const notFoundErr = classifyRepoVerificationError({ errorCode: "REPO_NOT_FOUND", status: 404, requiresOAuth: true });
+  assert.strictEqual(notFoundErr.status, "not_found");
+
   // Temporarily unavailable (503 / network)
   const unavail = classifyRepoVerificationError({ errorCode: "GITHUB_UNAVAILABLE", status: 503 });
   assert.strictEqual(unavail.status, "temporarily_unavailable");
@@ -112,7 +167,7 @@ runTest("1. classifyRepoVerificationError maps all error states and formats retr
   assert.ok(formatRetryAfterLabel(45, null).includes("45s"));
 });
 
-runTest("2. Round2RepoSubmissionForm supports all 9 verification states, duplicate submit guard, and auto-pin preservation", () => {
+runTest("2. Round2RepoSubmissionForm supports all verification states, member OAuth access, duplicate submit guard, and auto-pin preservation", () => {
   const formCode = fs.readFileSync(
     path.join(srcDir, "components/student-workspace/Round2RepoSubmissionForm.tsx"),
     "utf8"
@@ -122,10 +177,14 @@ runTest("2. Round2RepoSubmissionForm supports all 9 verification states, duplica
   assert.ok(formCode.includes("disabled={disableFields || validating || !form.githubLink.trim()}"), "Verify button must disable while verifying");
   assert.ok(formCode.includes('verificationStatus === "verifying"'));
   assert.ok(formCode.includes('verificationStatus === "verified"'));
+  assert.ok(formCode.includes('setVerificationStatus("ownership_mismatch")'));
   assert.ok(formCode.includes("verificationErrorView"));
   assert.ok(formCode.includes("Reconnect GitHub OAuth"));
   assert.ok(formCode.includes("Connect GitHub OAuth"));
   assert.ok(formCode.includes("validationResult.verifiedAt"));
+  assert.ok(formCode.includes("loadRepoAccessStatus(true)"), "Must force-refresh OAuth status after callback");
+  assert.ok(!formCode.includes("ready for public repositories"), "Must not show contradictory public-ready message without OAuth token");
+  assert.ok(!/\{isLeader\s*&&[\s\S]{0,180}Connect GitHub OAuth/.test(formCode), "Connect GitHub OAuth must be available to authorized team members too, not gated behind isLeader");
 });
 
 runTest("3. client.ts exempts /github/ 401 errors from wiping HackHub JWT session and attaches errorCode/rateLimit", () => {

@@ -67,6 +67,7 @@ const saveDraft = async (req, res) => {
     const statusCode = error.statusCode || 500;
     res.status(statusCode).json({
       success: false,
+      ...(error.errorCode || error.code ? { errorCode: error.errorCode || error.code } : {}),
       message: error.message || "Server error while saving draft",
     });
   }
@@ -104,6 +105,8 @@ const submitProject = async (req, res) => {
     const statusCode = error.statusCode || 500;
     res.status(statusCode).json({
       success: false,
+      ...(error.errorCode || error.code ? { errorCode: error.errorCode || error.code } : {}),
+      ...(error.reason ? { reason: error.reason } : {}),
       message: error.message || "Server error while submitting project",
     });
   }
@@ -397,12 +400,13 @@ const getAccessRoster = async (req, res) => {
 const grantAccess = async (req, res) => {
   try {
     const { hackathonId } = req.params;
-    const { memberId, roundNumber = 1 } = req.body || {};
+    const { memberId, roundNumber = 1, permissionScope } = req.body || {};
     const delegation = await authService.grantDelegatedAccess({
       hackathonId,
       memberId,
       actorId: req.user._id,
       roundNumber,
+      permissionScope,
     });
     res.status(200).json({
       success: true,
@@ -413,6 +417,7 @@ const grantAccess = async (req, res) => {
     const statusCode = error.statusCode || 500;
     res.status(statusCode).json({
       success: false,
+      ...(error.errorCode || error.code ? { errorCode: error.errorCode || error.code } : {}),
       message: error.message || "Failed to grant submission access",
     });
   }
@@ -481,6 +486,7 @@ const requestApproval = async (req, res) => {
     const statusCode = error.statusCode || 500;
     res.status(statusCode).json({
       success: false,
+      ...(error.errorCode || error.code ? { errorCode: error.errorCode || error.code } : {}),
       message: error.message || "Failed to request approval",
     });
   }
@@ -505,6 +511,7 @@ const approveApprovalRequest = async (req, res) => {
     const statusCode = error.statusCode || 500;
     res.status(statusCode).json({
       success: false,
+      ...(error.errorCode || error.code ? { errorCode: error.errorCode || error.code } : {}),
       message: error.message || "Failed to approve submission request",
     });
   }
@@ -531,6 +538,7 @@ const rejectApprovalRequest = async (req, res) => {
     const statusCode = error.statusCode || 500;
     res.status(statusCode).json({
       success: false,
+      ...(error.errorCode || error.code ? { errorCode: error.errorCode || error.code } : {}),
       message: error.message || "Failed to reject submission request",
     });
   }

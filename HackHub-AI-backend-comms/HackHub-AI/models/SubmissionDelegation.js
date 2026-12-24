@@ -12,8 +12,13 @@ const delegationEventSchema = new mongoose.Schema(
   {
     action: {
       type: String,
-      enum: ["granted", "revoked"],
+      enum: ["granted", "revoked", "scope_updated"],
       required: true,
+    },
+    permissionScope: {
+      type: String,
+      enum: ["DRAFT_AND_UPLOAD", "SUBMIT_ROUND"],
+      default: "SUBMIT_ROUND",
     },
     actor: {
       type: mongoose.Schema.Types.ObjectId,
@@ -67,6 +72,11 @@ const submissionDelegationSchema = new mongoose.Schema(
       type: String,
       enum: ["no_access", "granted", "revoked"],
       default: "no_access",
+    },
+    permissionScope: {
+      type: String,
+      enum: ["DRAFT_AND_UPLOAD", "SUBMIT_ROUND"],
+      default: "SUBMIT_ROUND",
     },
     grantedBy: {
       type: mongoose.Schema.Types.ObjectId,

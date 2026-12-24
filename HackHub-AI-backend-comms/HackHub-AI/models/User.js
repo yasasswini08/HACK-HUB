@@ -288,6 +288,14 @@ const userSchema = new mongoose.Schema(
       type: Date,
       default: null,
     },
+    githubTokenOwnerId: {
+      type: String,
+      default: "",
+    },
+    githubTokenOwnerUsername: {
+      type: String,
+      default: "",
+    },
 
     // ------------------------------------------
     // Registration Step 3: Developer Profile & Preferences

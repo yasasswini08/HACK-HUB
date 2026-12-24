@@ -168,6 +168,11 @@ export function Round1IdeaSubmissionFlow({
     isLeader || isDelegated ? hackathonId : undefined,
     1
   );
+  const hasSubmitPermission = Boolean(
+    isLeader ||
+      (isDelegated &&
+        (approvalsData?.actorPermission?.hasSubmitPermission ?? auth?.hasSubmitPermission ?? true))
+  );
   const approvalSummary = approvalsData?.approvalSummary || auth?.approvalSummary || null;
   const latestApproval = approvalSummary?.latestRequest || auth?.latestApprovalRequest || null;
   const approvalStatus =
@@ -1696,7 +1701,7 @@ export function Round1IdeaSubmissionFlow({
                   </>
                 )}
 
-                {isApprovedForCurrentVersion && (!isRound1Submitted || resubmitEditMode) && (
+                {isApprovedForCurrentVersion && hasSubmitPermission && (!isRound1Submitted || resubmitEditMode) && (
                   <Button
                     type="button"
                     onClick={() => setConfirmSubmitOpen(true)}
@@ -1705,6 +1710,12 @@ export function Round1IdeaSubmissionFlow({
                   >
                     <Send className="h-3.5 w-3.5 mr-1.5" /> Submit Approved Version
                   </Button>
+                )}
+
+                {isApprovedForCurrentVersion && !hasSubmitPermission && (
+                  <span className="text-[11px] font-semibold text-amber-800">
+                    Approved by {leaderName} — SUBMIT_ROUND permission required for final submit.
+                  </span>
                 )}
               </div>
             )}

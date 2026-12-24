@@ -70,6 +70,8 @@ const {
 const githubService = require("./githubService");
 const githubOAuthService = require("./githubOAuthService");
 const {
+  PERMISSION_SCOPES,
+  normalizePermissionScope,
   buildSubmissionHashInput,
   computeSubmissionContentHash,
   resolveActorPermission,
@@ -178,82 +180,31 @@ async function verifyRound2GithubPayload({ hackathonId, team, studentId, githubL
     addTeamMemberIdentity(m?.user || m);
   }
 
-  const rawTokens = typeof githubOAuthService.resolveTeamGithubTokens === "function"
-    ? await githubOAuthService.resolveTeamGithubTokens({
-        actorUserId: studentId,
-        team: hydratedTeam,
-      })
-    : [await githubOAuthService.resolveTeamGithubToken({ actorUserId: studentId, team: hydratedTeam })].filter(Boolean);
-
   const actorIdStr = studentId ? String(studentId) : "";
-  const tokenEntries = [];
-  const seenTokens = new Set();
-  for (const entry of rawTokens || []) {
-    const tok = typeof entry === "string" ? entry.trim() : typeof entry?.token === "string" ? entry.token.trim() : "";
-    if (!tok || seenTokens.has(tok)) continue;
-    seenTokens.add(tok);
-    const isActor = Boolean(actorIdStr && entry?.userId && String(entry.userId) === actorIdStr);
-    tokenEntries.push({ token: tok, isActor });
-  }
-  const tokensToTry = tokenEntries.length > 0 ? tokenEntries : [{ token: "", isActor: false }];
   const uniqueMemberIds = Array.from(new Set(teamMemberGithubIds));
   const uniqueUsernames = Array.from(new Set(teamGithubUsernames));
+  const correlationId = `sub_${Date.now()}_${crypto.randomBytes(4).toString("hex")}`;
 
   try {
-    let analysis = null;
-    let lastRepoErr = null;
-    let actorTokenExpired = false;
-    for (const entry of tokensToTry) {
-      try {
-        analysis = await githubService.analyzeRepository(parsed.canonicalUrl, {
-          authToken: entry.token,
-          branch: branch || parsed.branchFromUrl || "",
-          commitSha: commitSha || parsed.commitFromUrl || "",
-          teamMemberGithubIds: uniqueMemberIds,
-          teamGithubUsernames: uniqueUsernames,
-          allowServerFallback: false,
-          allowPublicServerToken: true,
-          mode: "verify",
-        });
-        break;
-      } catch (innerErr) {
-        lastRepoErr = innerErr;
-        if (innerErr?.errorCode === "GITHUB_AUTH_EXPIRED" && entry.isActor) {
-          actorTokenExpired = true;
-        }
-        if (
-          ![
-            "REPO_NOT_FOUND_OR_PRIVATE",
-            "REPO_NOT_FOUND",
-            "REPO_PRIVATE_OAUTH_REQUIRED",
-            "REPO_PERMISSION_DENIED",
-            "GITHUB_AUTH_EXPIRED",
-            "GITHUB_RATE_LIMIT",
-          ].includes(innerErr?.errorCode)
-        ) {
-          throw innerErr;
-        }
-      }
-    }
-    if (!analysis && tokenEntries.length > 0 && !actorTokenExpired && !tokenEntries.some((e) => e.isActor)) {
-      try {
-        analysis = await githubService.analyzeRepository(parsed.canonicalUrl, {
-          authToken: "",
-          branch: branch || parsed.branchFromUrl || "",
-          commitSha: commitSha || parsed.commitFromUrl || "",
-          teamMemberGithubIds: uniqueMemberIds,
-          teamGithubUsernames: uniqueUsernames,
-          allowServerFallback: false,
-          allowPublicServerToken: true,
-          mode: "verify",
-        });
-      } catch (publicErr) {
-        lastRepoErr = lastRepoErr || publicErr;
-      }
-    }
-    if (!analysis) {
-      throw lastRepoErr || new Error("Repository verification failed.");
-    }
+    // Strictly resolve ONLY the submitting actor's own GitHub OAuth token
+    // (never fall back silently to another teammate's token or unauthenticated quota).
+    const actorAuth = await githubOAuthService.resolveActorGithubToken(studentId, {
+      correlationId,
+      verifyRemoteIdentity: true,
+    });
+
+    const analysis = await githubService.analyzeRepository(parsed.canonicalUrl, {
+      authToken: actorAuth.token,
+      branch: branch || parsed.branchFromUrl || "",
+      commitSha: commitSha || parsed.commitFromUrl || "",
+      teamMemberGithubIds: uniqueMemberIds,
+      teamGithubUsernames: uniqueUsernames,
+      allowServerFallback: false,
+      allowPublicServerToken: false,
+      mode: "verify",
+      correlationId,
+      actorUserId: actorIdStr,
+    });
 
     if (!analysis?.ownershipVerified) {
       const ownerErr = new Error(
@@ -283,8 +234,14 @@ async function verifyRound2GithubPayload({ hackathonId, team, studentId, githubL
       inspectionPlan: analysis.inspectionPlan || null,
     };
   } catch (err) {
-    // Reject hard errors (invalid URL, private without OAuth, 404 nonexistent, commit not found)
-    if (err.statusCode === 400 || err.statusCode === 401 || err.statusCode === 403 || err.statusCode === 404) {
+    // Reject hard errors (invalid URL, auth, permission, 404 nonexistent, commit not found, rate limit)
+    if (
+      err.statusCode === 400 ||
+      err.statusCode === 401 ||
+      err.statusCode === 403 ||
+      err.statusCode === 404 ||
+      err.statusCode === 429
+    ) {
       throw err;
     }
     // Optional explicit offline bypass ONLY in non-production/non-staging when explicitly opted in
@@ -583,6 +540,12 @@ const runGates = async (hackathonId, studentId, options = {}) => {
       const err = new Error(availability.message);
       err.statusCode = availability.statusCode || 400;
       err.reason = availability.reason;
+      err.errorCode =
+        availability.reason === "DEADLINE_PASSED"
+          ? "SUBMISSION_DEADLINE_PASSED"
+          : availability.reason === "ROUND_NOT_FOUND"
+          ? "ROUND_NOT_FOUND"
+          : "ROUND_NOT_OPEN";
       if (availability.opensAt) err.opensAt = availability.opensAt;
       if (availability.closedAt) err.closedAt = availability.closedAt;
       throw err;
@@ -686,6 +649,10 @@ const runGates = async (hackathonId, studentId, options = {}) => {
       `Only your Team Leader (${actorPermission.leaderName}) or an authorized delegated member can prepare or modify this round submission.`
     );
     err.statusCode = 403;
+    err.errorCode =
+      actorPermission.delegationStatus === "revoked"
+        ? "DELEGATED_ACCESS_REVOKED"
+        : "DELEGATED_ACCESS_NOT_FOUND";
     throw err;
   }
 
@@ -1156,18 +1123,32 @@ const createOrUpdateDraft = async (hackathonId, studentId, data = {}) => {
     }
 
     const extRefs = normalizeExternalReferences(externalReferences);
-    const contentHash = computeSubmissionContentHash({
-      title: resolvedTitle,
-      description: resolvedDescription,
-      externalReferences: extRefs,
-      pitchDeckUrl: resolvedPitchDeck,
-      presentationLink: resolvedPresentation,
-      githubLink: norm(githubLink),
-      demoLink: norm(demoLink),
-      videoLink: norm(videoLink),
-      techStack: normStack(techStack),
-      implementationApproach: norm(implementationApproach),
-    });
+    const contentHash = computeSubmissionContentHash(
+      buildSubmissionHashInput({
+        title: resolvedTitle,
+        description: resolvedDescription,
+        externalReferences: extRefs,
+        pitchDeckUrl: resolvedPitchDeck,
+        presentationLink: resolvedPresentation,
+        githubLink: norm(githubLink),
+        branch: norm(branch),
+        commitSha: norm(commitSha),
+        setupInstructions: norm(setupInstructions),
+        envDocs: norm(envDocs),
+        demoLink: norm(demoLink),
+        videoLink: norm(videoLink),
+        problemStatementText: pText,
+        proposedSolution: pSol,
+        coreInnovation: pInnov,
+        expectedImpact: pImpact,
+        ideaDocumentUrl: norm(ideaDocumentUrl),
+        architectureDocumentUrl: norm(architectureDocumentUrl),
+        implementationApproach: norm(implementationApproach),
+        techStack: normStack(techStack),
+        modelDetails: norm(modelDetails),
+        attachments: attachments || [],
+      })
+    );
 
     assertNoPlaintextSecretsInEnvDocs(norm(envDocs));
     assertNoPlaintextSecretsInEnvDocs(norm(setupInstructions), "Setup instructions");
@@ -3110,6 +3091,7 @@ const submitProject = async (hackathonId, studentId, data = {}) => {
   if (!lockedSub) {
     const err = new Error("A submission request is already in progress. Please wait.");
     err.statusCode = 409;
+    err.errorCode = "SUBMISSION_IN_PROGRESS";
     throw err;
   }
 
@@ -3315,7 +3297,7 @@ const submitProject = async (hackathonId, studentId, data = {}) => {
         `Round ${roundNum} submission is immutable and locked because the submission deadline has passed or evaluation has started.`
       );
       err.statusCode = 403;
-      err.errorCode = "SUBMISSION_IMMUTABLE";
+      err.errorCode = "SUBMISSION_ALREADY_FINALIZED";
       throw err;
     }
 
@@ -3327,23 +3309,26 @@ const submitProject = async (hackathonId, studentId, data = {}) => {
           `This exact version has already been submitted (${prevEntry.referenceId || "recorded"}).`
         );
         err.statusCode = 409;
+        err.errorCode = "SUBMISSION_ALREADY_FINALIZED";
         throw err;
       }
       const policy = targetRound?.resubmissionPolicy || { allowResubmission: true, maxAttempts: 3 };
       if (policy.allowResubmission === false) {
         const err = new Error(`Resubmissions are disabled for Round ${roundNum}.`);
         err.statusCode = 400;
+        err.errorCode = "SUBMISSION_ALREADY_FINALIZED";
         throw err;
       }
       const maxAttempts = Number(policy.maxAttempts || 3);
       if ((prevEntry.submissionAttemptCount || 1) >= maxAttempts) {
         const err = new Error(`Maximum submission attempts (${maxAttempts}) reached for Round ${roundNum}.`);
         err.statusCode = 400;
+        err.errorCode = "SUBMISSION_ALREADY_FINALIZED";
         throw err;
       }
     }
 
-    // Enforce Team Leader OR Delegated Member WITH exact approved version
+    // Enforce Team Leader OR Delegated Member WITH SUBMIT_ROUND scope & exact approved version
     let approvedById = actorPermission.isLeader ? studentId : null;
     let usedApprovalDoc = null;
     if (!actorPermission.isLeader) {
@@ -3352,6 +3337,10 @@ const submitProject = async (hackathonId, studentId, data = {}) => {
           `Only your Team Leader (${actorPermission.leaderName}) can submit directly.`
         );
         err.statusCode = 403;
+        err.errorCode =
+          actorPermission.delegationStatus === "revoked"
+            ? "DELEGATED_ACCESS_REVOKED"
+            : "DELEGATED_ACCESS_NOT_FOUND";
         throw err;
       }
 
@@ -3360,12 +3349,30 @@ const submitProject = async (hackathonId, studentId, data = {}) => {
         team: team._id,
         roundNumber: roundNum,
         member: studentId,
-        status: "granted",
       }).lean();
 
-      if (!delegationCheck) {
-        const err = new Error("Your delegated submission access is no longer active.");
+      if (!delegationCheck || delegationCheck.status !== "granted") {
+        const isRevoked = delegationCheck?.status === "revoked";
+        const err = new Error(
+          isRevoked
+            ? "Your delegated submission access has been revoked by your Team Leader."
+            : "Your delegated submission access is no longer active."
+        );
         err.statusCode = 403;
+        err.errorCode = isRevoked ? "DELEGATED_ACCESS_REVOKED" : "DELEGATED_ACCESS_NOT_FOUND";
+        throw err;
+      }
+
+      const resolvedScope = normalizePermissionScope(
+        delegationCheck.permissionScope,
+        PERMISSION_SCOPES.SUBMIT_ROUND
+      );
+      if (resolvedScope !== PERMISSION_SCOPES.SUBMIT_ROUND) {
+        const err = new Error(
+          `Your delegated access only allows preparing drafts and uploading files (DRAFT_AND_UPLOAD). Team Leader SUBMIT_ROUND permission is required to finalize Round ${roundNum}.`
+        );
+        err.statusCode = 403;
+        err.errorCode = "ROUND_SUBMISSION_PERMISSION_REQUIRED";
         throw err;
       }
 
@@ -3382,6 +3389,7 @@ const submitProject = async (hackathonId, studentId, data = {}) => {
           "Team Leader approval is required before submitting a delegated submission. Please request Team Leader approval first."
         );
         err.statusCode = 403;
+        err.errorCode = "SUBMISSION_APPROVAL_REQUIRED";
         throw err;
       }
 
@@ -3393,6 +3401,7 @@ const submitProject = async (hackathonId, studentId, data = {}) => {
           }`
         );
         err.statusCode = 403;
+        err.errorCode = "APPROVAL_VERSION_MISMATCH";
         throw err;
       }
 
@@ -3403,6 +3412,7 @@ const submitProject = async (hackathonId, studentId, data = {}) => {
           } Please update your submission and request approval again.`
         );
         err.statusCode = 403;
+        err.errorCode = "SUBMISSION_APPROVAL_REJECTED";
         throw err;
       }
 
@@ -3411,12 +3421,14 @@ const submitProject = async (hackathonId, studentId, data = {}) => {
           `Your approval request for v${latestApprovalDoc.submissionVersion} is pending Team Leader review.`
         );
         err.statusCode = 403;
+        err.errorCode = "SUBMISSION_APPROVAL_PENDING";
         throw err;
       }
 
       if (latestApprovalDoc.status === "revoked") {
         const err = new Error("Your delegated submission approval has been revoked.");
         err.statusCode = 403;
+        err.errorCode = "DELEGATED_ACCESS_REVOKED";
         throw err;
       }
 
@@ -3425,6 +3437,7 @@ const submitProject = async (hackathonId, studentId, data = {}) => {
           "Team Leader approval is required before submitting a delegated submission. Please request Team Leader approval first."
         );
         err.statusCode = 403;
+        err.errorCode = "SUBMISSION_APPROVAL_REQUIRED";
         throw err;
       }
 
@@ -3433,6 +3446,7 @@ const submitProject = async (hackathonId, studentId, data = {}) => {
       if (String(approvalDoc.submission) !== String(submission._id)) {
         const err = new Error("Approval record does not match the active team submission.");
         err.statusCode = 403;
+        err.errorCode = "APPROVAL_VERSION_MISMATCH";
         throw err;
       }
 
@@ -3447,6 +3461,7 @@ const submitProject = async (hackathonId, studentId, data = {}) => {
           "Approval Status: INVALIDATED. Team Leader changed since approval was granted. Please request fresh approval."
         );
         err.statusCode = 403;
+        err.errorCode = "APPROVAL_VERSION_MISMATCH";
         throw err;
       }
 
@@ -3461,7 +3476,11 @@ const submitProject = async (hackathonId, studentId, data = {}) => {
         try {
           const subDoc = await Submission.findById(submission._id);
           if (subDoc) {
-            subDoc.approvalStatus = "invalidated";
+            const preserveTopLevel =
+              roundNum >= 2 && Number(subDoc.roundNumber || 1) === 1;
+            if (!preserveTopLevel) {
+              subDoc.approvalStatus = "invalidated";
+            }
             const rIdx = (subDoc.roundSubmissions || []).findIndex(
               (rs) => Number(rs.roundNumber) === roundNum
             );
@@ -3473,6 +3492,7 @@ const submitProject = async (hackathonId, studentId, data = {}) => {
           "Approval Status: INVALIDATED. Your approved submission was modified and requires fresh Team Leader approval."
         );
         err.statusCode = 403;
+        err.errorCode = "APPROVAL_VERSION_MISMATCH";
         throw err;
       }
 

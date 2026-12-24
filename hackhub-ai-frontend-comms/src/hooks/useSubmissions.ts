@@ -12,6 +12,7 @@ export function useMySubmission(hackathonId: string | undefined) {
 
 function invalidateAllSubmissionQueries(qc: ReturnType<typeof useQueryClient>, hackathonId: string) {
   qc.invalidateQueries({ queryKey: ["submissions", "my", hackathonId] });
+  qc.invalidateQueries({ queryKey: ["submissions", hackathonId] });
   qc.invalidateQueries({ queryKey: ["student-workspace", hackathonId] });
   qc.invalidateQueries({ queryKey: ["reviewRounds", hackathonId] });
   qc.invalidateQueries({ queryKey: ["submissions", "access", hackathonId] });
@@ -120,8 +121,15 @@ export function useSubmissionAccessRoster(hackathonId: string | undefined, round
 export function useGrantSubmissionAccess(hackathonId: string) {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: ({ memberId, roundNumber = 1 }: { memberId: string; roundNumber?: number }) =>
-      submissionsApi.grantAccess(hackathonId, memberId, roundNumber),
+    mutationFn: ({
+      memberId,
+      roundNumber = 1,
+      permissionScope,
+    }: {
+      memberId: string;
+      roundNumber?: number;
+      permissionScope?: "DRAFT_AND_UPLOAD" | "SUBMIT_ROUND";
+    }) => submissionsApi.grantAccess(hackathonId, memberId, roundNumber, permissionScope),
     onSuccess: () => invalidateAllSubmissionQueries(qc, hackathonId),
   });
 }

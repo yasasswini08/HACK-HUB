@@ -342,6 +342,13 @@ const getWorkspaceData = async (hackathonId, studentId, options = {}) => {
   let submissionAuthorization = null;
   let latestApprovalRequest = null;
 
+  const activeRoundObj =
+    (requestedRoundNumber ? reviewRounds.find((r) => Number(r.roundNumber) === requestedRoundNumber) : null) ||
+    reviewRounds.find((r) => r.status === "active") ||
+    reviewRounds[0] ||
+    null;
+  const effectiveRoundNumber = activeRoundObj ? Number(activeRoundObj.roundNumber || 1) : (requestedRoundNumber || 1);
+
   const teamQueries = [];
 
   if (team) {
@@ -399,7 +406,11 @@ const getWorkspaceData = async (hackathonId, studentId, options = {}) => {
         })
     );
     teamQueries.push(
-      SubmissionApprovalRequest.findOne({ hackathon: hackathonId, team: team._id, roundNumber: 1 })
+      SubmissionApprovalRequest.findOne({
+        hackathon: hackathonId,
+        team: team._id,
+        roundNumber: effectiveRoundNumber,
+      })
         .sort({ createdAt: -1 })
         .populate("requestedBy", "name email")
         .populate("reviewedBy", "name email")
@@ -489,13 +500,6 @@ const getWorkspaceData = async (hackathonId, studentId, options = {}) => {
 
   await Promise.all(teamQueries);
 
-  const activeRoundObj =
-    (requestedRoundNumber ? reviewRounds.find((r) => Number(r.roundNumber) === requestedRoundNumber) : null) ||
-    reviewRounds.find((r) => r.status === "active") ||
-    reviewRounds[0] ||
-    null;
-  const effectiveRoundNumber = activeRoundObj ? Number(activeRoundObj.roundNumber || 1) : (requestedRoundNumber || 1);
-
   let approvalSummary = null;
   if (team) {
     submissionAuthorization = await resolveActorPermission(
@@ -511,7 +515,7 @@ const getWorkspaceData = async (hackathonId, studentId, options = {}) => {
       roundNumber: effectiveRoundNumber,
       actorId: studentId,
       actorPermission: submissionAuthorization,
-      prefetchedLatestRequest: effectiveRoundNumber === 1 ? latestApprovalRequest : undefined,
+      prefetchedLatestRequest: latestApprovalRequest,
     });
     if (approvalSummary?.latestRequest) {
       latestApprovalRequest = approvalSummary.latestRequest;

@@ -29,7 +29,30 @@ export interface SubmissionApprovalSummary {
   requestedBy?: { _id: string; name: string; email?: string } | null;
   invalidationReason?: string;
   rejectionReason?: string;
+  permissionScope?: import("@/types").DelegationPermissionScope | null;
+  hasSubmitPermission?: boolean;
+  canSubmitApproved?: boolean;
   latestRequest?: SubmissionApprovalRequestItem | null;
+}
+
+export interface SubmissionActorPermission {
+  isLeader: boolean;
+  isDelegated: boolean;
+  leaderId: string;
+  leaderName: string;
+  delegationStatus: "leader" | "no_access" | "granted" | "revoked";
+  permissionScope?: import("@/types").DelegationPermissionScope | null;
+  hasSubmitPermission?: boolean;
+  canEditDraft: boolean;
+  canUploadFiles: boolean;
+  canSubmitDirectly: boolean;
+  canSubmitRound?: boolean;
+  canGrantAccess: boolean;
+  canRevokeAccess: boolean;
+  canRequestApproval: boolean;
+  canApproveRequests: boolean;
+  roundNumber?: number;
+  effectiveRole: "team_leader" | "delegated_member" | "team_member";
 }
 
 export interface SubmissionDraftPayload {
@@ -242,11 +265,17 @@ export const submissionsApi = {
       }>(`/submissions/${hackathonId}/access?roundNumber=${roundNumber}`)
       .then((r) => r.data),
 
-  grantAccess: (hackathonId: string, memberId: string, roundNumber = 1) =>
+  grantAccess: (
+    hackathonId: string,
+    memberId: string,
+    roundNumber = 1,
+    permissionScope?: "DRAFT_AND_UPLOAD" | "SUBMIT_ROUND"
+  ) =>
     apiClient
-      .post<{ success: boolean; message: string }>(`/submissions/${hackathonId}/access/grant`, {
+      .post<{ success: boolean; message: string; delegation?: any }>(`/submissions/${hackathonId}/access/grant`, {
         memberId,
         roundNumber,
+        ...(permissionScope ? { permissionScope } : {}),
       })
       .then((r) => r.data),
 
@@ -265,6 +294,7 @@ export const submissionsApi = {
       .get<{
         success: boolean;
         isLeader: boolean;
+        actorPermission?: SubmissionActorPermission;
         approvalSummary?: SubmissionApprovalSummary;
         requests: SubmissionApprovalRequestItem[];
       }>(`/submissions/${hackathonId}/approvals?roundNumber=${roundNumber}`)
