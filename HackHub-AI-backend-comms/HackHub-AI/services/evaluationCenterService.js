@@ -31,6 +31,7 @@ const pythonAiClient = require("./pythonAiClient");
 const aiEvaluationService = require("./aiEvaluationService");
 const { readSubmissionFileBuffer, sanitizeInternalFileMeta } = require("../utils/submissionFileStorage");
 const { normalizeServiceUrl } = require("../utils/serviceUrl");
+const { resolveTimeZone } = require("../utils/roundSchedule");
 const { round1ExtractionLimiter } = require("../utils/asyncConcurrencyLimiter");
 
 const MAX_EVAL_FILE_BYTES = 20 * 1024 * 1024; // 20 MB hard cap matching upload & Tigris policy
@@ -1878,9 +1879,15 @@ const getEvaluationReadiness = async (hackathonId, roundId, user, opts = {}) => 
   const totalWeight = criteria.reduce((s, c) => s + Number(c.weight ?? c.maxScore ?? 0), 0);
   const rubricReady = criteria.length > 0 && Math.abs(totalWeight - 100) <= 5;
   const now = new Date();
+  const effectiveEndAt = round.endAt || round.deadline || null;
+  const resolvedTz = resolveTimeZone(round.timezone || hackathon.timezone);
+  const scheduleConfigured = Boolean(round.startAt && effectiveEndAt);
   const submissionClosed =
     round.submissionStatus === "closed" ||
-    Boolean(round.endAt && now.getTime() > new Date(round.endAt).getTime());
+    Boolean(effectiveEndAt && now.getTime() > new Date(effectiveEndAt).getTime());
+  const scheduleWarnings = scheduleConfigured
+    ? []
+    : [`Round ${round.roundNumber} submission window schedule is not configured.`];
 
   const configuredAgentNames = isRound2Plus ? ROUND2_AGENT_NAMES : ROUND1_AGENT_NAMES;
   let executionWorkerStatus = null;
@@ -1916,10 +1923,30 @@ const getEvaluationReadiness = async (hackathonId, roundId, user, opts = {}) => 
       lifecycleState: round.lifecycleState || "draft",
       evaluationDomain: round.evaluationDomain || hackathon.hackathonType || "Full-stack Development",
       rubricVersion: round.rubricVersion || "rubric-v2.0",
-      endAt: round.endAt || round.deadline || null,
+      startAt: round.startAt ? new Date(round.startAt).toISOString() : null,
+      endAt: effectiveEndAt ? new Date(effectiveEndAt).toISOString() : null,
+      deadline: effectiveEndAt ? new Date(effectiveEndAt).toISOString() : null,
+      evaluationStartAt: round.evaluationStartAt ? new Date(round.evaluationStartAt).toISOString() : null,
+      evaluationEndAt: round.evaluationEndAt ? new Date(round.evaluationEndAt).toISOString() : null,
+      resultsAnnouncementAt: round.resultsAnnouncementAt ? new Date(round.resultsAnnouncementAt).toISOString() : null,
+      timezone: resolvedTz,
+      scheduleConfigured,
     },
     readiness: {
       roundNumber: round.roundNumber,
+      scheduleConfigured,
+      scheduleWarnings,
+      schedule: {
+        configured: scheduleConfigured,
+        startAt: round.startAt ? new Date(round.startAt).toISOString() : null,
+        endAt: effectiveEndAt ? new Date(effectiveEndAt).toISOString() : null,
+        deadline: effectiveEndAt ? new Date(effectiveEndAt).toISOString() : null,
+        evaluationStartAt: round.evaluationStartAt ? new Date(round.evaluationStartAt).toISOString() : null,
+        evaluationEndAt: round.evaluationEndAt ? new Date(round.evaluationEndAt).toISOString() : null,
+        resultsAnnouncementAt: round.resultsAnnouncementAt ? new Date(round.resultsAnnouncementAt).toISOString() : null,
+        timezone: resolvedTz,
+        submissionClosed,
+      },
       totalRegisteredTeams: teams.length,
       totalSubmissions: submittedCount,
       validSubmissions: validCount,

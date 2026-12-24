@@ -13,6 +13,7 @@ import { EmptyState } from "@/components/ui/EmptyState";
 import { StatusBadge } from "@/components/common/StatusBadge";
 import { useReviewRounds, useCreateReviewRound, useActivateReviewRound, useCompleteReviewRound } from "@/hooks/useReviewRounds";
 import { useToast } from "@/hooks/useToast";
+import { formatDate, fromLocalDateTimeInput, resolveHackathonTimezone, resolveRoundTimezone } from "@/lib/utils";
 import type { RoundType, SubmissionType } from "@/types";
 
 interface CriterionForm {
@@ -37,13 +38,16 @@ export function JudgeRoundsSection({
   hackathonId,
   maxRounds,
   createdRounds,
+  timezone,
   readOnly = true,
 }: {
   hackathonId: string;
   maxRounds: number;
   createdRounds: number;
+  timezone?: string;
   readOnly?: boolean;
 }) {
+  const effectiveTimezone = resolveHackathonTimezone(timezone);
   const { toast } = useToast();
   const { data, isLoading, refetch } = useReviewRounds(hackathonId);
   const activateMut = useActivateReviewRound(hackathonId);
@@ -79,7 +83,7 @@ export function JudgeRoundsSection({
         title: formData.title,
         roundType: formData.roundType,
         submissionType: formData.submissionType,
-        deadline: formData.deadline ? new Date(formData.deadline).toISOString() : undefined,
+        deadline: formData.deadline ? (fromLocalDateTimeInput(formData.deadline, effectiveTimezone) || undefined) : undefined,
         evaluationCriteria: formData.criteria.map((c) => ({
           ...c,
           maxScore: Number(c.maxScore),
@@ -251,6 +255,20 @@ export function JudgeRoundsSection({
                   <p className="mt-1 text-xs text-[var(--hackhub-ink)]/60 capitalize">
                     {round.roundType} round · Evaluates {round.submissionType} · {round.evaluationCriteria.length} criteria
                   </p>
+                  {(() => {
+                    const rAny = round as any;
+                    const rTz = resolveRoundTimezone(rAny.timezone, effectiveTimezone);
+                    const rStart = rAny.startAt;
+                    const rEnd = rAny.endAt || round.deadline;
+                    const isConfigured = Boolean(rStart && rEnd);
+                    return (
+                      <p className="mt-1 text-[11px] font-mono text-slate-600">
+                        {isConfigured
+                          ? `Window (${rTz}): ${formatDate(rStart, true, rTz)} – ${formatDate(rEnd, true, rTz)}`
+                          : "Schedule: Not Configured"}
+                      </p>
+                    );
+                  })()}
                 </div>
 
                 <div className="flex items-center gap-2">

@@ -41,6 +41,7 @@ const {
   getEffectiveRoundEvaluator,
   normalizeRoundDisplayTitle,
 } = require("../config/hackathonTemplates");
+const { resolveTimeZone } = require("../utils/roundSchedule");
 const { runInTransaction } = require("../utils/transactionHelper");
 
 // =============================================
@@ -129,6 +130,57 @@ function formatTimeInTimezone(d, timeZone = "UTC") {
     const pad = (n) => String(n).padStart(2, "0");
     return `${pad(dateObj.getUTCHours())}:${pad(dateObj.getUTCMinutes())}`;
   }
+}
+
+function toValidDateOrNull(val) {
+  if (!val) return null;
+  const d = val instanceof Date ? val : new Date(val);
+  return isNaN(d.getTime()) ? null : d;
+}
+
+/**
+ * Authoritatively synchronizes derived zoned date/time strings and aliases
+ * (`deadline`, `startDate`, `startTime`, `endDate`, `endTime`, evaluation & results strings)
+ * from the canonical UTC instants (`startAt`, `endAt`) + resolved IANA timezone.
+ */
+function syncDerivedScheduleFields(round, hackathon = null, explicitTz = null) {
+  if (!round) return round;
+  const tz = resolveTimeZone(explicitTz || round.timezone || hackathon?.timezone);
+  const startObj = toValidDateOrNull(round.startAt);
+  const endObj = toValidDateOrNull(round.endAt || round.deadline);
+  const evalStartObj = toValidDateOrNull(round.evaluationStartAt);
+  const evalEndObj = toValidDateOrNull(round.evaluationEndAt);
+  const resultsAnnObj = toValidDateOrNull(round.resultsAnnouncementAt);
+
+  round.timezone = tz;
+  round.startAt = startObj;
+  round.endAt = endObj;
+  round.deadline = endObj;
+  round.startDate = startObj ? formatDateInTimezone(startObj, tz) : "";
+  round.startTime = startObj ? formatTimeInTimezone(startObj, tz) : "";
+  round.endDate = endObj ? formatDateInTimezone(endObj, tz) : "";
+  round.endTime = endObj ? formatTimeInTimezone(endObj, tz) : "";
+
+  round.evaluationStartAt = evalStartObj;
+  round.evaluationStartDate = evalStartObj ? formatDateInTimezone(evalStartObj, tz) : "";
+  round.evaluationStartTime = evalStartObj ? formatTimeInTimezone(evalStartObj, tz) : "";
+
+  round.evaluationEndAt = evalEndObj;
+  round.evaluationEndDate = evalEndObj ? formatDateInTimezone(evalEndObj, tz) : "";
+  round.evaluationEndTime = evalEndObj ? formatTimeInTimezone(evalEndObj, tz) : "";
+
+  round.resultsAnnouncementAt = resultsAnnObj;
+  round.resultsAnnouncementDate = resultsAnnObj ? formatDateInTimezone(resultsAnnObj, tz) : "";
+  round.resultsAnnouncementTime = resultsAnnObj ? formatTimeInTimezone(resultsAnnObj, tz) : "";
+
+  if (startObj && endObj && endObj.getTime() > startObj.getTime()) {
+    const diffMin = Math.round((endObj.getTime() - startObj.getTime()) / 60000);
+    if (diffMin > 0) {
+      round.durationMinutes = diffMin;
+      round.durationHours = Number((diffMin / 60).toFixed(4));
+    }
+  }
+  return round;
 }
 
 
@@ -618,6 +670,11 @@ const reconcileRoundWindowState = async (round, hackathon, now = new Date(), pre
   const evalStartMs = round.evaluationStartAt ? new Date(round.evaluationStartAt).getTime() : null;
 
   let roundDirty = false;
+  if ((!startMs || !endMs) && round.autoOpenOnSchedule) {
+    round.autoOpenOnSchedule = false;
+    roundDirty = true;
+  }
+  syncDerivedScheduleFields(round, hackathon);
   let hackathonDirty = false;
 
   // Check prerequisite round completion for Round N > 1
@@ -638,8 +695,11 @@ const reconcileRoundWindowState = async (round, hackathon, now = new Date(), pre
       resolvedPrev.lifecycleState !== "completed"
   );
 
-  // 1. Auto-open scheduled rounds once opening time has arrived (only if prior round finished & not manually closed)
+  // 1. Auto-open scheduled rounds once opening time has arrived (only if lifecycle prerequisites & prior round finished & not manually closed)
+  const { canEnterEvaluationStage } = require("./lifecycleService");
+  const evalGate = canEnterEvaluationStage(hackathon, { isAuto: true });
   if (
+    evalGate.allowed &&
     !prevIncomplete &&
     round.autoOpenOnSchedule &&
     !round.manualClosedOverride &&
@@ -738,8 +798,16 @@ const activateReviewRound = async (roundId, hackathonId, organizerId, options = 
   const round = await verifyRoundBelongsToHackathon(roundId, hackathonId);
 
   // ──────────────────────────────────────────
-  // GUARDS 3–5: All activation pre-conditions
+  // GUARDS 3–5: All activation pre-conditions + lifecycle stage gate
   // ──────────────────────────────────────────
+  const { canEnterEvaluationStage } = require("./lifecycleService");
+  const evalGate = canEnterEvaluationStage(hackathon, { isAuto: false });
+  if (!evalGate.allowed) {
+    const err = new Error(evalGate.reason);
+    err.statusCode = 409;
+    err.code = evalGate.code;
+    throw err;
+  }
   await canActivateNextRound(hackathon, round);
 
   // ──────────────────────────────────────────
@@ -982,21 +1050,29 @@ const ensureHackathonRounds = async (hackathonId, userId = null, options = {}) =
     return [];
   }
 
+  // Do NOT invent synthetic default round timestamps when none were explicitly configured.
   const creatorId = userId || hackathon.organizer;
   const now = new Date();
-  const hackStart = hackathon.hackathonStart ? new Date(hackathon.hackathonStart) : now;
+  const explicitSchedules = options.roundSchedules || {};
+  const defaultTz = resolveTimeZone(hackathon && hackathon.timezone);
 
   for (let i = 0; i < canonicalRounds.length; i++) {
     const r = canonicalRounds[i];
-    const roundDurationHours = 48;
-    const roundStart = new Date(hackStart.getTime() + i * (roundDurationHours / 2) * 3600 * 1000);
-    const roundEnd = new Date(roundStart.getTime() + roundDurationHours * 3600 * 1000);
+    const explicitCfg = explicitSchedules[r.roundNumber] || explicitSchedules[String(r.roundNumber)] || null;
+    const roundStart = explicitCfg?.startAt ? toValidDateOrNull(explicitCfg.startAt) : null;
+    const roundEnd = explicitCfg?.endAt || explicitCfg?.deadline
+      ? toValidDateOrNull(explicitCfg.endAt || explicitCfg.deadline)
+      : null;
+    const hasExplicitSchedule = Boolean(roundStart && roundEnd && roundEnd.getTime() > roundStart.getTime());
+    const roundDurationMinutes = hasExplicitSchedule
+      ? Math.max(1, Math.round((roundEnd.getTime() - roundStart.getTime()) / 60000))
+      : 2880;
+    const roundDurationHours = Number((roundDurationMinutes / 60).toFixed(4));
 
-    const defaultTz = (hackathon && hackathon.timezone) || "Asia/Kolkata";
-    const startDateStr = formatDateInTimezone(roundStart, defaultTz);
-    const startTimeStr = formatTimeInTimezone(roundStart, defaultTz);
-    const endDateStr = formatDateInTimezone(roundEnd, defaultTz);
-    const endTimeStr = formatTimeInTimezone(roundEnd, defaultTz);
+    const startDateStr = hasExplicitSchedule ? formatDateInTimezone(roundStart, defaultTz) : "";
+    const startTimeStr = hasExplicitSchedule ? formatTimeInTimezone(roundStart, defaultTz) : "";
+    const endDateStr = hasExplicitSchedule ? formatDateInTimezone(roundEnd, defaultTz) : "";
+    const endTimeStr = hasExplicitSchedule ? formatTimeInTimezone(roundEnd, defaultTz) : "";
 
     await ReviewRound.findOneAndUpdate(
       { hackathon: hackathonId, roundNumber: r.roundNumber },
@@ -1016,17 +1092,23 @@ const ensureHackathonRounds = async (hackathonId, userId = null, options = {}) =
           evaluationCriteria: r.evaluationCriteria,
           status: "upcoming",
           submissionStatus: "closed",
-          scheduleState: roundStart.getTime() > now.getTime() ? "scheduled" : "draft",
-          lifecycleState: Number(r.roundNumber) > 1 ? "blocked" : roundStart.getTime() > now.getTime() ? "scheduled" : "draft",
+          scheduleState: hasExplicitSchedule
+            ? (roundStart.getTime() > now.getTime() ? "scheduled" : "draft")
+            : "draft",
+          lifecycleState: Number(r.roundNumber) > 1
+            ? "blocked"
+            : hasExplicitSchedule && roundStart.getTime() > now.getTime()
+              ? "scheduled"
+              : "draft",
           blockedReason: Number(r.roundNumber) > 1 ? `Blocked until Round ${Number(r.roundNumber) - 1} completes evaluation, qualification, and results publication.` : "",
-          autoOpenOnSchedule: false,
+          autoOpenOnSchedule: hasExplicitSchedule,
           isPublished: false,
           createdBy: creatorId,
-          startAt: roundStart,
-          endAt: roundEnd,
-          deadline: roundEnd,
+          startAt: hasExplicitSchedule ? roundStart : null,
+          endAt: hasExplicitSchedule ? roundEnd : null,
+          deadline: hasExplicitSchedule ? roundEnd : null,
           durationHours: roundDurationHours,
-          durationMinutes: roundDurationHours * 60,
+          durationMinutes: roundDurationMinutes,
           timezone: defaultTz,
           startDate: startDateStr,
           startTime: startTimeStr,
@@ -1077,6 +1159,7 @@ const getReviewRounds = async (hackathonId, userId) => {
   const now = new Date();
   let prevRound = null;
   for (const r of rounds) {
+    syncDerivedScheduleFields(r, hackathon);
     await reconcileRoundWindowState(r, hackathon, now, prevRound);
     const normalizedTitle = normalizeRoundDisplayTitle(r.title, r.roundNumber, hackathon.hackathonType);
     if (normalizedTitle && normalizedTitle !== r.title) {
@@ -1118,6 +1201,7 @@ const getCurrentReviewRound = async (hackathonId, userId) => {
   ).populate("createdBy", "name email");
 
   if (activeRound) {
+    syncDerivedScheduleFields(activeRound, hackathon);
     await reconcileRoundWindowState(activeRound, hackathon, new Date());
     const normalizedTitle = normalizeRoundDisplayTitle(activeRound.title, activeRound.roundNumber, hackathon.hackathonType);
     if (normalizedTitle && normalizedTitle !== activeRound.title) {
@@ -1141,8 +1225,15 @@ const updateRoundSchedule = async (roundId, hackathonId, organizerId, scheduleDa
   if (round.status === "completed" && !scheduleData?.force) {
     const err = new Error(`Cannot edit schedule: Round ${round.roundNumber} is already completed.`);
     err.statusCode = 400;
+    err.code = "ROUND_COMPLETED_LOCKED";
     throw err;
   }
+
+  const prevStartMs = toValidDateOrNull(round.startAt)?.getTime() ?? null;
+  const prevEndMs = toValidDateOrNull(round.endAt || round.deadline)?.getTime() ?? null;
+  const prevEvalStartMs = toValidDateOrNull(round.evaluationStartAt)?.getTime() ?? null;
+  const prevEvalEndMs = toValidDateOrNull(round.evaluationEndAt)?.getTime() ?? null;
+  const prevResultsMs = toValidDateOrNull(round.resultsAnnouncementAt)?.getTime() ?? null;
 
   // Stale edit conflict detection
   if (scheduleData?.lastUpdatedAt && round.updatedAt) {
@@ -1158,6 +1249,7 @@ const updateRoundSchedule = async (roundId, hackathonId, organizerId, scheduleDa
   let {
     startAt,
     endAt,
+    deadline: deadlineAlias,
     startDate,
     startTime,
     endDate,
@@ -1186,6 +1278,10 @@ const updateRoundSchedule = async (roundId, hackathonId, organizerId, scheduleDa
     shortlistQuotaPerJudge,
     perJudgeShortlist,
   } = scheduleData || {};
+
+  if (endAt === undefined && deadlineAlias !== undefined) {
+    endAt = deadlineAlias;
+  }
 
   // Validate and update round title if provided
   if (title !== undefined) {
@@ -1266,6 +1362,8 @@ const updateRoundSchedule = async (roundId, hackathonId, organizerId, scheduleDa
 
   // Validate duration if explicitly provided
   let effectiveDurationMinutes = null;
+  let candidateDurationMinutes = null;
+  let candidateDurationHours = null;
   if (durationMinutes !== undefined && durationMinutes !== null && durationMinutes !== "") {
     const parsedMin = Number(durationMinutes);
     if (!Number.isFinite(parsedMin) || parsedMin <= 0) {
@@ -1273,9 +1371,8 @@ const updateRoundSchedule = async (roundId, hackathonId, organizerId, scheduleDa
       err.statusCode = 400;
       throw err;
     }
-    effectiveDurationMinutes = parsedMin;
-    round.durationMinutes = parsedMin;
-    round.durationHours = Number((parsedMin / 60).toFixed(4));
+    candidateDurationMinutes = parsedMin;
+    candidateDurationHours = Number((parsedMin / 60).toFixed(4));
   } else if (durationHours !== undefined && durationHours !== null && durationHours !== "") {
     const parsedHours = Number(durationHours);
     if (!Number.isFinite(parsedHours) || parsedHours <= 0) {
@@ -1283,130 +1380,99 @@ const updateRoundSchedule = async (roundId, hackathonId, organizerId, scheduleDa
       err.statusCode = 400;
       throw err;
     }
-    round.durationHours = parsedHours;
-    effectiveDurationMinutes = Math.round(parsedHours * 60);
-    round.durationMinutes = effectiveDurationMinutes;
+    candidateDurationHours = parsedHours;
+    candidateDurationMinutes = Math.round(parsedHours * 60);
+  }
+  effectiveDurationMinutes = candidateDurationMinutes;
+
+  const effectiveTimezone = resolveTimeZone(timezone || round.timezone || (hackathon && hackathon.timezone));
+
+  const hasExplicitStart = Boolean(
+    scheduleData && (scheduleData.startAt !== undefined || scheduleData.startDate !== undefined)
+  );
+  const hasExplicitEnd = Boolean(
+    scheduleData &&
+      (scheduleData.endAt !== undefined ||
+        scheduleData.deadline !== undefined ||
+        scheduleData.endDate !== undefined)
+  );
+
+  // Authoritative resolution of candidate UTC startAt and endAt in local variables before mutating `round`
+  let startDateObj = null;
+  if (startDate !== undefined && startDate !== "") {
+    const timeStr = startTime !== undefined && startTime !== "" ? startTime : round.startTime || "00:00";
+    startDateObj = parseZonedDateTime(startDate, timeStr, effectiveTimezone);
+  } else if (startAt !== undefined && startAt !== null && startAt !== "") {
+    startDateObj = new Date(startAt);
+  } else if (round.startAt) {
+    startDateObj = new Date(round.startAt);
+  } else if (round.startDate) {
+    const timeStr = round.startTime || "00:00";
+    startDateObj = parseZonedDateTime(round.startDate, timeStr, effectiveTimezone);
   }
 
-  const effectiveTimezone = timezone || round.timezone || (hackathon && hackathon.timezone) || "Asia/Kolkata";
-  round.timezone = effectiveTimezone;
-
-  const hasExplicitEnd = (scheduleData && (scheduleData.endAt !== undefined || scheduleData.endDate !== undefined));
-
-  if (effectiveDurationMinutes && !hasExplicitEnd) {
-    // Duration was explicitly provided, and no explicit end date/time was sent:
-    // Compute endAt strictly from startAt + effectiveDurationMinutes
-    let startDateObj;
-    if (startDate) {
-      const timeStr = startTime || round.startTime || "00:00";
-      startDateObj = parseZonedDateTime(startDate, timeStr, effectiveTimezone);
-    } else if (startAt) {
-      startDateObj = new Date(startAt);
-    } else if (round.startDate) {
-      const timeStr = round.startTime || "00:00";
-      startDateObj = parseZonedDateTime(round.startDate, timeStr, effectiveTimezone);
-    } else if (round.startAt) {
-      startDateObj = new Date(round.startAt);
-    } else {
-      startDateObj = new Date();
-    }
-
-    if (!startDateObj || isNaN(startDateObj.getTime())) {
-      const err = new Error("Invalid start date format.");
-      err.statusCode = 400;
-      throw err;
-    }
-
-    const computedEnd = new Date(startDateObj.getTime() + effectiveDurationMinutes * 60000);
-    round.startAt = startDateObj;
-    round.endAt = computedEnd;
-    round.deadline = computedEnd;
-    round.startDate = formatDateInTimezone(startDateObj, effectiveTimezone);
-    round.startTime = formatTimeInTimezone(startDateObj, effectiveTimezone);
-    round.endDate = formatDateInTimezone(computedEnd, effectiveTimezone);
-    round.endTime = formatTimeInTimezone(computedEnd, effectiveTimezone);
-  } else {
-    // Explicit end date/time was provided or neither was provided
-    if (startDate !== undefined) round.startDate = startDate;
-    if (startTime !== undefined) round.startTime = startTime;
-    if (endDate !== undefined) round.endDate = endDate;
-    if (endTime !== undefined) round.endTime = endTime;
-
-    let startDateObj = null;
-    let endDateObj = null;
-
-    if (startDate) {
-      const timeStr = startTime || round.startTime || "00:00";
-      startDateObj = parseZonedDateTime(startDate, timeStr, effectiveTimezone);
-    } else if (startAt) {
-      startDateObj = new Date(startAt);
-    } else if (round.startDate) {
-      const timeStr = round.startTime ? round.startTime : "00:00";
-      startDateObj = parseZonedDateTime(round.startDate, timeStr, effectiveTimezone);
-    }
-
-    if (endDate) {
-      const timeStr = endTime || round.endTime || "23:59";
-      endDateObj = parseZonedDateTime(endDate, timeStr, effectiveTimezone);
-    } else if (endAt) {
-      endDateObj = new Date(endAt);
-    } else if (round.endDate) {
-      const timeStr = round.endTime ? round.endTime : "23:59";
-      endDateObj = parseZonedDateTime(round.endDate, timeStr, effectiveTimezone);
-    }
-
-    if (startDateObj && endDateObj) {
-      if (isNaN(startDateObj.getTime()) || isNaN(endDateObj.getTime())) {
-        const err = new Error("Invalid start or end date format.");
-        err.statusCode = 400;
-        throw err;
-      }
-      if (endDateObj <= startDateObj) {
-        const err = new Error("Round end time must be after start time.");
-        err.statusCode = 400;
-        throw err;
-      }
-      round.startAt = startDateObj;
-      round.endAt = endDateObj;
-      round.deadline = endDateObj;
-      round.startDate = formatDateInTimezone(startDateObj, effectiveTimezone);
-      round.startTime = formatTimeInTimezone(startDateObj, effectiveTimezone);
-      round.endDate = formatDateInTimezone(endDateObj, effectiveTimezone);
-      round.endTime = formatTimeInTimezone(endDateObj, effectiveTimezone);
-
-      if (!effectiveDurationMinutes) {
-        const diffMinutes = Math.round((endDateObj.getTime() - startDateObj.getTime()) / 60000);
-        if (diffMinutes > 0) {
-          round.durationMinutes = diffMinutes;
-          round.durationHours = Number((diffMinutes / 60).toFixed(4));
-        }
-      }
-    } else if (startDateObj) {
-      if (isNaN(startDateObj.getTime())) {
-        const err = new Error("Invalid start date format.");
-        err.statusCode = 400;
-        throw err;
-      }
+  let endDateObj = null;
+  if (effectiveDurationMinutes && !hasExplicitEnd && startDateObj && !isNaN(startDateObj.getTime())) {
+    endDateObj = new Date(startDateObj.getTime() + effectiveDurationMinutes * 60000);
+  } else if (endDate !== undefined && endDate !== "") {
+    const timeStr = endTime !== undefined && endTime !== "" ? endTime : round.endTime || "23:59";
+    endDateObj = parseZonedDateTime(endDate, timeStr, effectiveTimezone);
+  } else if (endAt !== undefined && endAt !== null && endAt !== "") {
+    endDateObj = new Date(endAt);
+  } else if (round.endAt || round.deadline) {
+    const existingEnd = new Date(round.endAt || round.deadline);
+    if (
+      hasExplicitStart &&
+      !hasExplicitEnd &&
+      startDateObj &&
+      !isNaN(startDateObj.getTime()) &&
+      existingEnd.getTime() <= startDateObj.getTime()
+    ) {
       const dur = round.durationMinutes || (round.durationHours ? round.durationHours * 60 : 2880);
-      const computedEnd = new Date(startDateObj.getTime() + dur * 60000);
-      round.startAt = startDateObj;
-      round.endAt = computedEnd;
-      round.deadline = computedEnd;
-      round.startDate = formatDateInTimezone(startDateObj, effectiveTimezone);
-      round.startTime = formatTimeInTimezone(startDateObj, effectiveTimezone);
-      round.endDate = formatDateInTimezone(computedEnd, effectiveTimezone);
-      round.endTime = formatTimeInTimezone(computedEnd, effectiveTimezone);
+      endDateObj = new Date(startDateObj.getTime() + dur * 60000);
+    } else {
+      endDateObj = existingEnd;
     }
+  } else if (round.endDate) {
+    const timeStr = round.endTime || "23:59";
+    endDateObj = parseZonedDateTime(round.endDate, timeStr, effectiveTimezone);
+  } else if (startDateObj && !isNaN(startDateObj.getTime()) && (hasExplicitStart || effectiveDurationMinutes)) {
+    const dur = effectiveDurationMinutes || round.durationMinutes || (round.durationHours ? round.durationHours * 60 : 2880);
+    endDateObj = new Date(startDateObj.getTime() + dur * 60000);
   }
+
+  if (startDateObj && isNaN(startDateObj.getTime())) {
+    const err = new Error("Invalid start date format.");
+    err.statusCode = 400;
+    throw err;
+  }
+  if (endDateObj && isNaN(endDateObj.getTime())) {
+    const err = new Error("Invalid end date format.");
+    err.statusCode = 400;
+    throw err;
+  }
+  if ((startDateObj && !endDateObj) || (!startDateObj && endDateObj)) {
+    const err = new Error("Both round start and end times are required to configure a round schedule.");
+    err.statusCode = 400;
+    throw err;
+  }
+  if (startDateObj && endDateObj && endDateObj <= startDateObj) {
+    const err = new Error("Round end time must be after start time.");
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const candidateStartAt = startDateObj && endDateObj ? startDateObj : toValidDateOrNull(round.startAt);
+  const candidateEndAt = startDateObj && endDateObj ? endDateObj : toValidDateOrNull(round.endAt || round.deadline);
 
   // Lifecycle ordering check relative to preceding round
-  if (round.roundNumber > 1 && round.startAt) {
+  if (round.roundNumber > 1 && candidateStartAt) {
     const prevRound = await ReviewRound.findOne({
       hackathon: hackathonId,
       roundNumber: round.roundNumber - 1,
     });
     if (prevRound && prevRound.startAt) {
-      if (new Date(round.startAt).getTime() < new Date(prevRound.startAt).getTime()) {
+      if (new Date(candidateStartAt).getTime() < new Date(prevRound.startAt).getTime()) {
         const err = new Error(`Round ${round.roundNumber} start time cannot be earlier than Round ${prevRound.roundNumber} start time.`);
         err.statusCode = 400;
         throw err;
@@ -1416,7 +1482,7 @@ const updateRoundSchedule = async (roundId, hackathonId, organizerId, scheduleDa
 
   // Parse optional Evaluation & Results schedule windows in hackathon timezone -> UTC
   const parseScheduleWindow = (isoVal, dateStr, timeStr, fallbackTime = "00:00", existingDate = null) => {
-    if (dateStr === "" && timeStr === "" && isoVal === null) return null;
+    if (isoVal === null || isoVal === "" || (dateStr === "" && timeStr === "")) return null;
     if (dateStr) {
       return parseZonedDateTime(dateStr, timeStr || fallbackTime, effectiveTimezone);
     }
@@ -1448,64 +1514,142 @@ const updateRoundSchedule = async (roundId, hackathonId, organizerId, scheduleDa
     round.resultsAnnouncementAt
   );
 
-  if (nextEvalStart !== undefined) {
-    if (nextEvalStart && isNaN(nextEvalStart.getTime())) {
-      const err = new Error("Invalid evaluation start date/time format.");
-      err.statusCode = 400;
-      throw err;
-    }
-    round.evaluationStartAt = nextEvalStart;
-    round.evaluationStartDate = nextEvalStart ? formatDateInTimezone(nextEvalStart, effectiveTimezone) : "";
-    round.evaluationStartTime = nextEvalStart ? formatTimeInTimezone(nextEvalStart, effectiveTimezone) : "";
+  if (nextEvalStart !== undefined && nextEvalStart && isNaN(nextEvalStart.getTime())) {
+    const err = new Error("Invalid evaluation start date/time format.");
+    err.statusCode = 400;
+    throw err;
   }
-  if (nextEvalEnd !== undefined) {
-    if (nextEvalEnd && isNaN(nextEvalEnd.getTime())) {
-      const err = new Error("Invalid evaluation end date/time format.");
-      err.statusCode = 400;
-      throw err;
-    }
-    round.evaluationEndAt = nextEvalEnd;
-    round.evaluationEndDate = nextEvalEnd ? formatDateInTimezone(nextEvalEnd, effectiveTimezone) : "";
-    round.evaluationEndTime = nextEvalEnd ? formatTimeInTimezone(nextEvalEnd, effectiveTimezone) : "";
+  if (nextEvalEnd !== undefined && nextEvalEnd && isNaN(nextEvalEnd.getTime())) {
+    const err = new Error("Invalid evaluation end date/time format.");
+    err.statusCode = 400;
+    throw err;
   }
-  if (nextResultsAt !== undefined) {
-    if (nextResultsAt && isNaN(nextResultsAt.getTime())) {
-      const err = new Error("Invalid results announcement date/time format.");
-      err.statusCode = 400;
-      throw err;
-    }
-    round.resultsAnnouncementAt = nextResultsAt;
-    round.resultsAnnouncementDate = nextResultsAt ? formatDateInTimezone(nextResultsAt, effectiveTimezone) : "";
-    round.resultsAnnouncementTime = nextResultsAt ? formatTimeInTimezone(nextResultsAt, effectiveTimezone) : "";
+  if (nextResultsAt !== undefined && nextResultsAt && isNaN(nextResultsAt.getTime())) {
+    const err = new Error("Invalid results announcement date/time format.");
+    err.statusCode = 400;
+    throw err;
   }
 
+  const candidateEvalStart = nextEvalStart !== undefined ? nextEvalStart : toValidDateOrNull(round.evaluationStartAt);
+  const candidateEvalEnd = nextEvalEnd !== undefined ? nextEvalEnd : toValidDateOrNull(round.evaluationEndAt);
+  const candidateResultsAt = nextResultsAt !== undefined ? nextResultsAt : toValidDateOrNull(round.resultsAnnouncementAt);
+
   // Validate chronological sequence across submission -> evaluation -> results
-  if (round.evaluationStartAt && round.evaluationEndAt) {
-    if (new Date(round.evaluationEndAt).getTime() <= new Date(round.evaluationStartAt).getTime()) {
+  if (candidateEvalStart && candidateEvalEnd) {
+    if (new Date(candidateEvalEnd).getTime() <= new Date(candidateEvalStart).getTime()) {
       const err = new Error("Evaluation end time must be after evaluation start time.");
       err.statusCode = 400;
       throw err;
     }
   }
-  if (round.evaluationStartAt && round.startAt) {
-    if (new Date(round.evaluationStartAt).getTime() < new Date(round.startAt).getTime()) {
+  if (candidateEvalStart && candidateStartAt) {
+    if (new Date(candidateEvalStart).getTime() < new Date(candidateStartAt).getTime()) {
       const err = new Error("Evaluation start time cannot be earlier than submission start time.");
       err.statusCode = 400;
       throw err;
     }
   }
-  if (round.resultsAnnouncementAt && round.evaluationStartAt) {
-    if (new Date(round.resultsAnnouncementAt).getTime() < new Date(round.evaluationStartAt).getTime()) {
+  if (candidateResultsAt && candidateEvalStart) {
+    if (new Date(candidateResultsAt).getTime() < new Date(candidateEvalStart).getTime()) {
       const err = new Error("Results announcement time cannot be earlier than evaluation start time.");
       err.statusCode = 400;
       throw err;
     }
   }
 
-  if (timezone) {
-    round.timezone = timezone;
-    if (hackathon && round.roundNumber === 1 && hackathon.timezone !== timezone) {
-      hackathon.timezone = timezone;
+  // Schedule change safety checks BEFORE mutating `round`
+  const nextStartMs = candidateStartAt?.getTime() ?? null;
+  const nextEndMs = candidateEndAt?.getTime() ?? null;
+  const nextEvalStartMs = candidateEvalStart?.getTime() ?? null;
+  const nextEvalEndMs = candidateEvalEnd?.getTime() ?? null;
+  const nextResultsMs = candidateResultsAt?.getTime() ?? null;
+
+  const sameScheduledTimestamp = (prevMs, nextMs, rawDateStr, rawTimeStr) => {
+    if (prevMs === null && nextMs === null) return true;
+    if (prevMs === null || nextMs === null) return false;
+    if (Math.abs(nextMs - prevMs) <= 1000) return true;
+    if (rawDateStr !== undefined && rawTimeStr !== undefined) {
+      return (
+        formatDateInTimezone(new Date(prevMs), effectiveTimezone) === rawDateStr &&
+        formatTimeInTimezone(new Date(prevMs), effectiveTimezone) === rawTimeStr
+      );
+    }
+    return false;
+  };
+
+  const submissionDatesChanged =
+    !sameScheduledTimestamp(prevStartMs, nextStartMs, startDate, startTime) ||
+    !sameScheduledTimestamp(prevEndMs, nextEndMs, endDate, endTime);
+  const evalOrResultsDatesChanged =
+    !sameScheduledTimestamp(prevEvalStartMs, nextEvalStartMs, evaluationStartDate, evaluationStartTime) ||
+    !sameScheduledTimestamp(prevEvalEndMs, nextEvalEndMs, evaluationEndDate, evaluationEndTime) ||
+    !sameScheduledTimestamp(prevResultsMs, nextResultsMs, resultsAnnouncementDate, resultsAnnouncementTime);
+
+  if ((round.isPublished || round.resultsPublished) && (submissionDatesChanged || evalOrResultsDatesChanged) && !scheduleData?.force) {
+    const err = new Error(
+      `Cannot modify schedule: Round ${round.roundNumber} results have already been published.`
+    );
+    err.statusCode = 400;
+    err.code = "SCHEDULE_EDIT_BLOCKED_AFTER_PUBLICATION";
+    throw err;
+  }
+
+  if (round.qualificationCompleted && submissionDatesChanged && !scheduleData?.force) {
+    const err = new Error(
+      `Cannot modify submission schedule: Round ${round.roundNumber} qualification decisions have already been finalized.`
+    );
+    err.statusCode = 400;
+    err.code = "SCHEDULE_EDIT_BLOCKED_AFTER_QUALIFICATION";
+    throw err;
+  }
+
+  const isClosedRound =
+    round.submissionStatus === "closed" &&
+    (round.status === "active" ||
+      round.manualClosedOverride ||
+      ["closed", "evaluating", "qualification_pending"].includes(round.lifecycleState));
+  if (isClosedRound && submissionDatesChanged && !scheduleData?.force) {
+    const err = new Error(
+      `Cannot modify submission window: submissions for Round ${round.roundNumber} are already closed.`
+    );
+    err.statusCode = 400;
+    err.code = "SUBMISSIONS_ALREADY_CLOSED";
+    throw err;
+  }
+
+  // Commit validated schedule values onto `round`
+  if (candidateDurationMinutes !== null) {
+    round.durationMinutes = candidateDurationMinutes;
+    round.durationHours = candidateDurationHours;
+  }
+  if (startDateObj && endDateObj) {
+    round.startAt = startDateObj;
+    round.endAt = endDateObj;
+    round.deadline = endDateObj;
+    if (!effectiveDurationMinutes) {
+      const diffMinutes = Math.round((endDateObj.getTime() - startDateObj.getTime()) / 60000);
+      if (diffMinutes > 0) {
+        round.durationMinutes = diffMinutes;
+        round.durationHours = Number((diffMinutes / 60).toFixed(4));
+      }
+    }
+  }
+  if (nextEvalStart !== undefined) {
+    round.evaluationStartAt = nextEvalStart;
+  }
+  if (nextEvalEnd !== undefined) {
+    round.evaluationEndAt = nextEvalEnd;
+  }
+  if (nextResultsAt !== undefined) {
+    round.resultsAnnouncementAt = nextResultsAt;
+  }
+
+  round.timezone = effectiveTimezone;
+  syncDerivedScheduleFields(round, hackathon, effectiveTimezone);
+
+  if (hackathon && hackathon.timezone !== effectiveTimezone) {
+    hackathon.timezone = effectiveTimezone;
+    if (typeof hackathon.save === "function") {
       await hackathon.save();
     }
   }
@@ -1516,16 +1660,11 @@ const updateRoundSchedule = async (roundId, hackathonId, organizerId, scheduleDa
     round.description = description;
   }
 
-  // Warnings when modifying an active or published round (existing submissions are NEVER silently invalidated)
+  // Warnings when modifying an active open round (existing submissions are NEVER silently invalidated)
   const warnings = [];
   if (round.status === "active" || round.submissionStatus === "open") {
     warnings.push(
       `Round ${round.roundNumber} is currently active. Updated schedule dates take effect immediately; all existing team submissions remain preserved.`
-    );
-  }
-  if (round.isPublished || round.resultsPublished) {
-    warnings.push(
-      `Round ${round.roundNumber} results were already published; schedule metadata was updated in audit history.`
     );
   }
 
@@ -1541,16 +1680,27 @@ const updateRoundSchedule = async (roundId, hackathonId, organizerId, scheduleDa
   if (round.status !== "completed" && round.startAt) {
     const startMs = new Date(round.startAt).getTime();
     const endMs = round.endAt || round.deadline ? new Date(round.endAt || round.deadline).getTime() : null;
-    if (startMs > now.getTime()) {
+    if (startMs > now.getTime() && !round.manualClosedOverride && round.status !== "active") {
       round.autoOpenOnSchedule = true;
       round.scheduleState = "scheduled";
       round.manualOpenOverride = false;
-      round.manualClosedOverride = false;
     } else if (endMs && now.getTime() > endMs) {
       round.scheduleState = "closed";
     } else if (round.status === "active" && round.submissionStatus === "open") {
       round.scheduleState = "open";
     }
+  }
+
+  if (prevEndMs !== nextEndMs && nextEndMs !== null) {
+    round.deadlineReminderSent = false;
+    round.deadlineReminderLastDeadline = null;
+    try {
+      const DeadlineReminderJob = require("../models/DeadlineReminderJob");
+      await DeadlineReminderJob.updateMany(
+        { round: round._id, status: "scheduled", targetDeadline: { $ne: new Date(nextEndMs) } },
+        { $set: { status: "cancelled" } }
+      );
+    } catch (_) {}
   }
 
   try {
@@ -1571,6 +1721,24 @@ const updateRoundSchedule = async (roundId, hackathonId, organizerId, scheduleDa
 
   await round.save();
   round._scheduleWarnings = warnings;
+
+  // Keep sibling rounds' timezone & derived local date/time strings aligned cleanly (without altering UTC instants)
+  if (typeof ReviewRound.find === "function") {
+    try {
+      const siblings = await ReviewRound.find({ hackathon: hackathonId, _id: { $ne: round._id } });
+      if (Array.isArray(siblings)) {
+        for (const sib of siblings) {
+          if (sib.timezone !== effectiveTimezone) {
+            sib.timezone = effectiveTimezone;
+            syncDerivedScheduleFields(sib, hackathon, effectiveTimezone);
+            if (typeof sib.save === "function") {
+              await sib.save();
+            }
+          }
+        }
+      }
+    } catch (_) {}
+  }
 
   // Dispatch schedule-change notifications to affected participants & judges cleanly
   if (round.status === "active" || round.scheduleState === "scheduled" || warnings.length > 0) {
@@ -1770,6 +1938,7 @@ module.exports = {
   updateRoundDeliveryMode,
   resetRoundToUpcoming,
   reconcileRoundWindowState,
+  syncDerivedScheduleFields,
   parseZonedDateTime,
   formatDateInTimezone,
   formatTimeInTimezone,

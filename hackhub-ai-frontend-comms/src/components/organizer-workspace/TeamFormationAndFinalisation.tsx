@@ -45,7 +45,7 @@ import {
 } from "@/hooks/useTeams";
 import { useHackathonRegistrations } from "@/hooks/useRegistrations";
 import { useOpenThread } from "@/hooks/useConversations";
-import { cn } from "@/lib/utils";
+import { cn, computeRegistrationStatus } from "@/lib/utils";
 import type { Hackathon } from "@/types";
 
 interface TeamPanelProps {
@@ -217,11 +217,18 @@ export function TeamFormationPanel({
     finalizationStatusData?.optionalSingleMemberCustomTeams?.length ??
     (!includeCustomSoloTeams ? clientEligiblePool.customSingleCount : 0);
 
+  const currentStage = h.lifecycleStage || "draft";
+  const liveRegStatus = computeRegistrationStatus(h);
+  const isRegOpenOrScheduled = liveRegStatus === "open" || liveRegStatus === "scheduled";
+  const isBeforeTeamFinalisation =
+    ["draft", "registration_open", "registration_closed"].includes(currentStage) || isRegOpenOrScheduled;
+  const isTeamFinalisationActive = currentStage === "team_finalization" && !isRegOpenOrScheduled;
+
   const isRosterFinalized = Boolean(
     (teams.length > 0 && finalizedTeams.length === teams.length) ||
-      h.lifecycleStage === "results" ||
-      h.lifecycleStage === "completed"
+      ["hackathon_active", "problem_allocation", "evaluation", "results", "completed"].includes(currentStage)
   );
+  const isFormationUnlocked = isTeamFinalisationActive && !isRosterFinalized;
 
   const filteredTeams = teams.filter((t) => {
     if (filterMode === "finalized" && !t.isFinalized) return false;
@@ -555,6 +562,40 @@ export function TeamFormationPanel({
         </div>
       </div>
 
+      {/* Stage Lock Notice */}
+      {!isTeamFinalisationActive && (
+        <div
+          className={cn(
+            "flex items-start gap-2.5 rounded-xl border-2 p-3.5 text-xs sm:text-sm",
+            isBeforeTeamFinalisation
+              ? "border-amber-300 bg-amber-50 text-amber-900"
+              : "border-slate-300 bg-slate-50 text-slate-800"
+          )}
+        >
+          <Lock className="h-4 w-4 shrink-0 mt-0.5" />
+          <span>
+            {isBeforeTeamFinalisation ? (
+              isRegOpenOrScheduled || ["draft", "registration_open"].includes(currentStage) ? (
+                <>
+                  <strong>Team Formation &amp; Finalisation is locked while registration is still open.</strong>{" "}
+                  Existing student teams are shown below. AI matching and roster finalisation unlock after registration closes and you advance to the <strong>Team Formation &amp; Finalisation</strong> stage.
+                </>
+              ) : (
+                <>
+                  <strong>Team Formation &amp; Finalisation stage is not active yet.</strong>{" "}
+                  Registration is closed. Transition the hackathon to <strong>Team Formation &amp; Finalisation</strong> in Hackathon Configuration → Schedule &amp; Lifecycle to activate matching and finalisation controls.
+                </>
+              )
+            ) : (
+              <>
+                <strong>Team Formation &amp; Finalisation is completed for this hackathon.</strong>{" "}
+                The hackathon is currently in <strong>{currentStage.replace(/_/g, " ")}</strong> stage; team formation mutations are locked.
+              </>
+            )}
+          </span>
+        </div>
+      )}
+
       {/* AI-Assisted Team Matching */}
       <Card className="p-5 border-2 border-indigo-200 bg-gradient-to-r from-indigo-50/50 via-white to-purple-50/40 shadow-sm">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
@@ -579,7 +620,7 @@ export function TeamFormationPanel({
               <span className="rounded bg-white px-2 py-0.5 border border-purple-200 text-purple-800">Proficiency Balance: 10%</span>
               <span className="rounded bg-white px-2 py-0.5 border border-slate-200 text-slate-700">Interests: 5%</span>
             </div>
-            {(optionalCustomSoloCount > 0 || includeCustomSoloTeams) && !isRosterFinalized && (
+            {(optionalCustomSoloCount > 0 || includeCustomSoloTeams) && isFormationUnlocked && (
               <label className="mt-2 inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer select-none pt-1">
                 <input
                   type="checkbox"
@@ -600,8 +641,9 @@ export function TeamFormationPanel({
             <Button
               onClick={() => handleGenerateAiProposals()}
               loading={generateProposalsMut.isPending}
-              disabled={isRosterFinalized || eligibleSoloCount === 0}
-              className="bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs gap-1.5 shadow-sm px-4 py-2"
+              disabled={!isFormationUnlocked || eligibleSoloCount === 0}
+              title={!isTeamFinalisationActive ? "Available only during the Team Formation & Finalisation stage" : undefined}
+              className="bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs gap-1.5 shadow-sm px-4 py-2 disabled:opacity-50"
             >
               <Sparkles className="h-4 w-4" />
               {aiProposals.length > 0 ? "Regenerate Suggestions" : "Generate AI Proposals"}
@@ -609,7 +651,7 @@ export function TeamFormationPanel({
           </div>
         </div>
 
-        {!isRosterFinalized && eligibleSoloCount > 0 && (
+        {isFormationUnlocked && eligibleSoloCount > 0 && (
           <div className="mt-3 rounded-lg bg-indigo-50/80 border border-indigo-200 p-2.5 text-xs text-indigo-900 flex items-center gap-2">
             <Info className="h-4 w-4 text-indigo-600 shrink-0" />
             <span>
@@ -627,7 +669,7 @@ export function TeamFormationPanel({
           </div>
         )}
 
-        {!isRosterFinalized && eligibleSoloCount === 0 && (
+        {isFormationUnlocked && eligibleSoloCount === 0 && (
           <div className="mt-3 rounded-lg bg-amber-50 border border-amber-200 p-2.5 text-xs text-amber-800 flex items-center gap-2">
             <Info className="h-4 w-4 text-amber-600 shrink-0" />
             <span>
@@ -692,7 +734,8 @@ export function TeamFormationPanel({
                   size="sm"
                   variant="outline"
                   onClick={handleApproveAllValidProposals}
-                  className="text-xs font-semibold gap-1 text-emerald-700 border-emerald-300 hover:bg-emerald-50"
+                  disabled={!isFormationUnlocked}
+                  className="text-xs font-semibold gap-1 text-emerald-700 border-emerald-300 hover:bg-emerald-50 disabled:opacity-50"
                 >
                   <Check className="h-3.5 w-3.5" /> Approve All Valid
                 </Button>
@@ -714,8 +757,8 @@ export function TeamFormationPanel({
                   size="sm"
                   onClick={handleApplyAiProposals}
                   loading={applyProposalsMut.isPending}
-                  disabled={acceptedProposalIndices.size === 0}
-                  className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs gap-1.5 shadow-[2px_2px_0_var(--hackhub-ink)] border-2 border-[var(--hackhub-ink)] px-3.5 py-1.5"
+                  disabled={!isFormationUnlocked || acceptedProposalIndices.size === 0}
+                  className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs gap-1.5 shadow-[2px_2px_0_var(--hackhub-ink)] border-2 border-[var(--hackhub-ink)] px-3.5 py-1.5 disabled:opacity-50"
                 >
                   <Check className="h-3.5 w-3.5" /> Commit Approved Teams ({acceptedProposalIndices.size})
                 </Button>
@@ -1057,8 +1100,8 @@ export function TeamFormationPanel({
               type="button"
               onClick={() => handleGenerateAiProposals()}
               loading={generateProposalsMut.isPending}
-              disabled={isRosterFinalized || eligibleSoloCount === 0}
-              className="bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs gap-1 shadow-sm py-1 h-7"
+              disabled={!isFormationUnlocked || eligibleSoloCount === 0}
+              className="bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs gap-1 shadow-sm py-1 h-7 disabled:opacity-50"
             >
               <Sparkles className="h-3 w-3" /> Match with AI
             </Button>
@@ -1448,11 +1491,18 @@ export function TeamFinalisationPanel({
   const finalizedTeams = teams.filter((t) => t.isFinalized === true);
   const totalAssignedParticipants = teams.reduce((acc, t) => acc + (t.members || []).length, 0);
 
+  const currentStage = h.lifecycleStage || "draft";
+  const liveRegStatus = computeRegistrationStatus(h);
+  const isRegOpenOrScheduled = liveRegStatus === "open" || liveRegStatus === "scheduled";
+  const isBeforeTeamFinalisation =
+    ["draft", "registration_open", "registration_closed"].includes(currentStage) || isRegOpenOrScheduled;
+  const isTeamFinalisationActive = currentStage === "team_finalization" && !isRegOpenOrScheduled;
+
   const isRosterFinalized = Boolean(
     (teams.length > 0 && finalizedTeams.length === teams.length) ||
-      h.lifecycleStage === "results" ||
-      h.lifecycleStage === "completed"
+      ["hackathon_active", "problem_allocation", "evaluation", "results", "completed"].includes(currentStage)
   );
+  const canModifyOrFinalize = isTeamFinalisationActive;
 
   const toggleSelectTeam = (id: string) => {
     setSelectedTeamIds((prev) =>
@@ -1562,6 +1612,39 @@ export function TeamFinalisationPanel({
   return (
     <div className="space-y-6">
       {/* Status & Bulk Actions Banner */}
+      {!isTeamFinalisationActive && (
+        <div
+          className={cn(
+            "flex items-start gap-2.5 rounded-xl border-2 p-3.5 text-xs sm:text-sm",
+            isBeforeTeamFinalisation
+              ? "border-amber-300 bg-amber-50 text-amber-900"
+              : "border-slate-300 bg-slate-50 text-slate-800"
+          )}
+        >
+          <Lock className="h-4 w-4 shrink-0 mt-0.5" />
+          <span>
+            {isBeforeTeamFinalisation ? (
+              isRegOpenOrScheduled || ["draft", "registration_open"].includes(currentStage) ? (
+                <>
+                  <strong>Team Finalisation is locked until Registration closes.</strong>{" "}
+                  You can preview forming teams below, while Finalise, Reassign, and Remove actions remain disabled until the <strong>Team Formation &amp; Finalisation</strong> stage begins.
+                </>
+              ) : (
+                <>
+                  <strong>Team Finalisation stage has not started yet.</strong>{" "}
+                  Advance the lifecycle from <strong>Registration Closed</strong> to <strong>Team Formation &amp; Finalisation</strong> to unlock finalisation actions.
+                </>
+              )
+            ) : (
+              <>
+                <strong>Team Finalisation is completed and locked.</strong>{" "}
+                Because the hackathon has moved to <strong>{currentStage.replace(/_/g, " ")}</strong>, team roster finalisation changes follow post-completion lock policy.
+              </>
+            )}
+          </span>
+        </div>
+      )}
+
       <Card className="border-2 border-[var(--hackhub-ink)] bg-white shadow-[3px_3px_0_var(--hackhub-ink)] rounded-2xl p-5">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
@@ -1569,8 +1652,14 @@ export function TeamFinalisationPanel({
               <h3 className="text-lg font-bold text-[#1F2937] font-[var(--font-display)]">
                 Team Roster Validation &amp; Finalisation
               </h3>
-              <Badge tone={isRosterFinalized ? "success" : invalidTeams.length > 0 ? "warning" : "primary"}>
-                {isRosterFinalized ? "Locked" : invalidTeams.length > 0 ? "Needs Attention" : "Ready to Finalise"}
+              <Badge tone={!isTeamFinalisationActive ? "warning" : isRosterFinalized ? "success" : invalidTeams.length > 0 ? "warning" : "primary"}>
+                {isBeforeTeamFinalisation
+                  ? "Stage Locked"
+                  : isRosterFinalized
+                  ? "Locked"
+                  : invalidTeams.length > 0
+                  ? "Needs Attention"
+                  : "Ready to Finalise"}
               </Badge>
             </div>
             <p className="text-xs text-[#64748B] mt-0.5">
@@ -1579,7 +1668,7 @@ export function TeamFinalisationPanel({
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
-            {selectedTeamIds.length > 0 && !isRosterFinalized && (
+            {selectedTeamIds.length > 0 && canModifyOrFinalize && !isRosterFinalized && (
               <Button
                 type="button"
                 size="sm"
@@ -1592,7 +1681,7 @@ export function TeamFinalisationPanel({
               </Button>
             )}
 
-            {isRosterFinalized ? (
+            {isRosterFinalized && !isBeforeTeamFinalisation ? (
               <div className="flex items-center gap-2 rounded-xl bg-emerald-50 border-2 border-emerald-300 px-3.5 py-1.5 text-xs text-emerald-800 font-bold">
                 <Lock className="h-4 w-4 text-emerald-600" />
                 <span>All Teams Finalised</span>
@@ -1602,8 +1691,9 @@ export function TeamFinalisationPanel({
                 type="button"
                 size="sm"
                 onClick={() => setFinalizeConfirmOpen(true)}
-                disabled={finalizeRosterMut.isPending || teams.length === 0 || invalidTeams.length > 0}
-                className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs gap-1.5 shadow-[2px_2px_0_var(--hackhub-ink)] border-2 border-[var(--hackhub-ink)]"
+                disabled={!canModifyOrFinalize || finalizeRosterMut.isPending || teams.length === 0 || invalidTeams.length > 0}
+                title={!canModifyOrFinalize ? "Finalisation controls unlock in Team Formation & Finalisation stage" : undefined}
+                className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs gap-1.5 shadow-[2px_2px_0_var(--hackhub-ink)] border-2 border-[var(--hackhub-ink)] disabled:opacity-50"
               >
                 <Lock className="h-3.5 w-3.5" /> Finalise All Teams
               </Button>
@@ -1724,10 +1814,10 @@ export function TeamFinalisationPanel({
                         <td className="py-3 px-3">
                           <input
                             type="checkbox"
-                            disabled={isFinalized}
+                            disabled={!canModifyOrFinalize || isFinalized}
                             checked={selectedTeamIds.includes(t._id)}
                             onChange={() => toggleSelectTeam(t._id)}
-                            className="h-4 w-4 rounded border-gray-300"
+                            className="h-4 w-4 rounded border-gray-300 disabled:opacity-50"
                           />
                         </td>
                         <td className="py-3 px-3">
@@ -1769,7 +1859,8 @@ export function TeamFinalisationPanel({
                               <Button
                                 size="sm"
                                 variant="danger"
-                                className="text-[10px] h-7 px-2 font-bold gap-1"
+                                className="text-[10px] h-7 px-2 font-bold gap-1 disabled:opacity-50"
+                                disabled={!canModifyOrFinalize}
                                 loading={deleteEmptyTeamMut.isPending}
                                 onClick={async () => {
                                   try {
@@ -1790,15 +1881,16 @@ export function TeamFinalisationPanel({
                                   <Button
                                     size="sm"
                                     variant="success"
-                                    disabled={!isValid}
+                                    disabled={!canModifyOrFinalize || !isValid}
+                                    title={!canModifyOrFinalize ? "Finalisation unlocks in Team Formation & Finalisation stage" : undefined}
                                     loading={finalizeTeamMut.isPending}
                                     onClick={() => handleFinalizeTeam(t._id, t.teamName)}
-                                    className="text-[10px] h-7 px-2 font-bold"
+                                    className="text-[10px] h-7 px-2 font-bold disabled:opacity-50"
                                   >
                                     <Check className="h-3 w-3 mr-1" /> Finalise
                                   </Button>
                                 ) : (
-                                  !["results", "completed"].includes(h.lifecycleStage || "") && (
+                                  canModifyOrFinalize && (
                                     <Button
                                       size="sm"
                                       variant="outline"
@@ -1855,7 +1947,7 @@ export function TeamFinalisationPanel({
                                         </div>
                                         <span className="text-[10px] text-gray-400 block truncate">{m.email}</span>
                                       </div>
-                                      {!isFinalized && (
+                                      {canModifyOrFinalize && !isFinalized && (
                                         <Button
                                           size="sm"
                                           variant="outline"

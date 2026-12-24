@@ -532,6 +532,7 @@ app.use((err, req, res, next) => {
         ? "An unexpected server error occurred"
         : err.message || "An unexpected server error occurred",
     ...(err.code ? { code: err.code } : {}),
+    ...(err.errorCode ? { errorCode: err.errorCode } : {}),
     ...(err.requiresConfirmation ? { requiresConfirmation: true } : {}),
     // Show stack trace in development, hide it in staging and production.
     // Set NODE_ENV=production (or staging) for deployment.

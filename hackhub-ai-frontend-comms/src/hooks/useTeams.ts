@@ -24,6 +24,8 @@ export function useFormTeams(hackathonId: string) {
     mutationFn: () => teamsApi.formTeams(hackathonId),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["teams", "hackathon", hackathonId] });
+      qc.invalidateQueries({ queryKey: ["lifecycleTimeline", hackathonId] });
+      qc.invalidateQueries({ queryKey: ["hackathons", hackathonId, "timer"] });
       qc.invalidateQueries({ queryKey: hackathonKeys.detail(hackathonId) });
     },
   });
@@ -39,6 +41,8 @@ export function useFinalizeTeam(hackathonId: string) {
       qc.invalidateQueries({ queryKey: ["teams", "my", hackathonId] });
       qc.invalidateQueries({ queryKey: ["student-workspace", hackathonId] });
       qc.invalidateQueries({ queryKey: ["registration-wizard", hackathonId] });
+      qc.invalidateQueries({ queryKey: ["lifecycleTimeline", hackathonId] });
+      qc.invalidateQueries({ queryKey: ["hackathons", hackathonId, "timer"] });
       qc.invalidateQueries({ queryKey: hackathonKeys.detail(hackathonId) });
     },
   });
@@ -54,6 +58,8 @@ export function useUnfinalizeTeam(hackathonId: string) {
       qc.invalidateQueries({ queryKey: ["teams", "my", hackathonId] });
       qc.invalidateQueries({ queryKey: ["student-workspace", hackathonId] });
       qc.invalidateQueries({ queryKey: ["registration-wizard", hackathonId] });
+      qc.invalidateQueries({ queryKey: ["lifecycleTimeline", hackathonId] });
+      qc.invalidateQueries({ queryKey: ["hackathons", hackathonId, "timer"] });
       qc.invalidateQueries({ queryKey: hackathonKeys.detail(hackathonId) });
     },
   });
@@ -69,6 +75,8 @@ export function useFinalizeTeams(hackathonId: string) {
       qc.invalidateQueries({ queryKey: ["teams", "my", hackathonId] });
       qc.invalidateQueries({ queryKey: ["student-workspace", hackathonId] });
       qc.invalidateQueries({ queryKey: ["registration-wizard", hackathonId] });
+      qc.invalidateQueries({ queryKey: ["lifecycleTimeline", hackathonId] });
+      qc.invalidateQueries({ queryKey: ["hackathons", hackathonId, "timer"] });
       qc.invalidateQueries({ queryKey: hackathonKeys.detail(hackathonId) });
     },
   });
@@ -209,6 +217,8 @@ export function useFinalizeRoster(hackathonId: string) {
       qc.invalidateQueries({ queryKey: ["teams", "my", hackathonId] });
       qc.invalidateQueries({ queryKey: ["student-workspace", hackathonId] });
       qc.invalidateQueries({ queryKey: ["registration-wizard", hackathonId] });
+      qc.invalidateQueries({ queryKey: ["lifecycleTimeline", hackathonId] });
+      qc.invalidateQueries({ queryKey: ["hackathons", hackathonId, "timer"] });
       qc.invalidateQueries({ queryKey: hackathonKeys.detail(hackathonId) });
     },
   });
@@ -227,6 +237,7 @@ export function useReassignMember(hackathonId: string) {
       qc.invalidateQueries({ queryKey: ["teams", "hackathon", hackathonId] });
       qc.invalidateQueries({ queryKey: ["teams", "finalization-status", hackathonId] });
       qc.invalidateQueries({ queryKey: ["registrations", "hackathon", hackathonId] });
+      qc.invalidateQueries({ queryKey: ["lifecycleTimeline", hackathonId] });
       qc.invalidateQueries({ queryKey: hackathonKeys.detail(hackathonId) });
     },
   });
@@ -239,6 +250,7 @@ export function useDeleteEmptyTeam(hackathonId: string) {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["teams", "hackathon", hackathonId] });
       qc.invalidateQueries({ queryKey: ["teams", "finalization-status", hackathonId] });
+      qc.invalidateQueries({ queryKey: ["lifecycleTimeline", hackathonId] });
       qc.invalidateQueries({ queryKey: hackathonKeys.detail(hackathonId) });
     },
   });

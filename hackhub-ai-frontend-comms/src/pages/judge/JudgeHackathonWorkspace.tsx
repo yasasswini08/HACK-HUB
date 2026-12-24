@@ -95,13 +95,18 @@ export function JudgeHackathonWorkspace() {
   const { data: teamsData } = useHackathonTeams(id);
   const { organizerJudge: messageOrgMut } = useOpenThread();
 
-  // Find round objects
+  // Find round objects — never pass Round 1 to navbar before evaluation stage begins
+  const isEvalPhase = ["evaluation", "results", "completed"].includes(
+    hackathonData?.hackathon?.lifecycleStage || ""
+  );
   const reviewRounds = roundsData?.reviewRounds || [];
   const roleContext = roleContextData?.roleContext;
   const activeRound =
     reviewRounds.find((r) => r.status === "active") ||
-    reviewRounds[0] ||
-    null;
+    (hackathonData?.hackathon?.currentReviewRound
+      ? reviewRounds.find((r) => r._id === hackathonData.hackathon.currentReviewRound)
+      : null) ||
+    (isEvalPhase ? reviewRounds[0] || null : null);
 
   const isInitialRoundResolved = Boolean(roundsData) && (!activeRound || hasSyncedActiveRound);
 
@@ -310,7 +315,7 @@ export function JudgeHackathonWorkspace() {
       {/* 1. Persistent Top Navbar */}
       <JudgeWorkspaceNavbar
         hackathon={hackathon}
-        activeRound={selectedRound || activeRound}
+        activeRound={isEvalPhase ? selectedRound || activeRound : activeRound}
         reviewRounds={reviewRounds}
         roundRole={roundRole}
         onOpenMobileMenu={() => setMobileMenuOpen(true)}
@@ -468,6 +473,7 @@ export function JudgeHackathonWorkspace() {
                   hackathonId={hackathon._id}
                   maxRounds={hackathon.numberOfRounds}
                   createdRounds={hackathon.reviewRoundsCreated}
+                  timezone={(hackathon as any)?.timezone}
                   readOnly={true}
                 />
               )}

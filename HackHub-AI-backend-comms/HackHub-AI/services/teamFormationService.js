@@ -30,6 +30,62 @@ const {
 } = require("./aiTeamMatchingService");
 const { formOptimalTeams } = require("./matchingEngine");
 
+/**
+ * Strict lifecycle guard for organizer Team Formation & Finalisation actions.
+ * Enforces that Team Formation & Finalisation only executes during the
+ * "team_finalization" stage after registration has closed.
+ */
+function assertTeamFormationStageActive(hackathon, { allowPostCompletionOverride = false } = {}) {
+  if (!hackathon) {
+    const err = new Error("Hackathon not found");
+    err.statusCode = 404;
+    throw err;
+  }
+
+  const stage = hackathon.lifecycleStage || "draft";
+  const liveRegStatus = computeRegistrationStatus(hackathon, new Date());
+
+  if (["draft", "registration_open", "registration_closed"].includes(stage)) {
+    const err = new Error(
+      stage === "registration_closed"
+        ? 'Registration is closed, but Team Formation & Finalisation has not been activated yet. Transition to "team_finalization" first.'
+        : 'Team Formation & Finalisation actions are locked until registration closes and the "team_finalization" stage becomes active.'
+    );
+    err.statusCode = 409;
+    err.code = "TEAM_FORMATION_STAGE_NOT_ACTIVE";
+    err.errorCode = "TEAM_FORMATION_STAGE_NOT_ACTIVE";
+    throw err;
+  }
+
+  if (stage === "team_finalization") {
+    const hasConfiguredOpenReg =
+      liveRegStatus === "scheduled" ||
+      (liveRegStatus === "open" && (Boolean(hackathon.registrationDeadline) || hackathon.status === "open"));
+    if (hasConfiguredOpenReg && hackathon.registrationOverride !== "closed_early") {
+      const err = new Error(
+        "Registration is still open. Close registration before performing Team Formation & Finalisation actions."
+      );
+      err.statusCode = 409;
+      err.code = "TEAM_FINALIZATION_PREREQUISITES_NOT_MET";
+      err.errorCode = "TEAM_FINALIZATION_PREREQUISITES_NOT_MET";
+      throw err;
+    }
+    return;
+  }
+
+  if (allowPostCompletionOverride && ["hackathon_active", "problem_allocation", "evaluation"].includes(stage)) {
+    return;
+  }
+
+  const err = new Error(
+    `Team Formation & Finalisation actions are locked because the hackathon is already in "${stage}" stage.`
+  );
+  err.statusCode = 409;
+  err.code = "TEAM_FORMATION_STAGE_NOT_ACTIVE";
+  err.errorCode = "TEAM_FORMATION_STAGE_NOT_ACTIVE";
+  throw err;
+}
+
 // =============================================
 // MAIN EXPORT: formTeams(hackathonId, options)
 // =============================================
@@ -43,29 +99,8 @@ const formTeams = async (hackathonId, options = {}) => {
     throw err;
   }
 
-  // STEP 2: Verify registration is closed
-  const liveRegStatus = computeRegistrationStatus(hackathon, new Date());
-  if (liveRegStatus === "open" || liveRegStatus === "scheduled") {
-    const err = new Error(
-      "Registration is still open. Close registration before forming teams."
-    );
-    err.statusCode = 400;
-    throw err;
-  }
-
-  // STEP 3: Verify hackathon lifecycle stage allows team formation
-  const isEligibleStage =
-    hackathon.lifecycleStage === "team_finalization" ||
-    hackathon.status === "ongoing" ||
-    hackathon.lifecycleStage === "registration_closed";
-  if (!isEligibleStage) {
-    const err = new Error(
-      `Team formation is only allowed during team finalization or when hackathon status is "ongoing". ` +
-      `Current status: "${hackathon.status}", lifecycle stage: "${hackathon.lifecycleStage}".`
-    );
-    err.statusCode = 400;
-    throw err;
-  }
+  // STEP 2 & 3: Strict lifecycle stage + closed-registration enforcement
+  assertTeamFormationStageActive(hackathon);
 
   // STEP 4: Resolve authoritative pool across all registered participants
   const poolData = await resolveMatchingPool(hackathonId, {
@@ -203,4 +238,4 @@ const formTeams = async (hackathonId, options = {}) => {
   };
 };
 
-module.exports = { formTeams };
+module.exports = { formTeams, assertTeamFormationStageActive };

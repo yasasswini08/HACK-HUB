@@ -45,6 +45,16 @@ async function checkAndDispatchDeadlineReminders() {
       const deadline = new Date(round.endAt || round.deadline);
       const remainingMs = deadline.getTime() - now.getTime();
 
+      // Cancel any stale scheduled reminder jobs that targeted an outdated deadline
+      await DeadlineReminderJob.updateMany(
+        {
+          round: round._id,
+          status: "scheduled",
+          targetDeadline: { $ne: deadline },
+        },
+        { $set: { status: "cancelled" } }
+      );
+
       // Case A: Deadline already passed — obsolete/expired
       if (remainingMs <= 0) {
         // Suppress any pending jobs as expired
@@ -117,7 +127,42 @@ async function checkAndDispatchDeadlineReminders() {
  * Suppresses notifications for teams that have already submitted.
  */
 async function executeDeadlineReminder(round, deadline) {
-  const roundName = round.title || `Round ${round.roundNumber}`;
+  // Re-fetch persisted round before sending to guarantee stale jobs never act on outdated deadlines
+  let freshRound = null;
+  try {
+    freshRound = await ReviewRound.findById(round._id);
+  } catch (_) {}
+
+  if (freshRound && String(freshRound._id) === String(round._id)) {
+    const latestDeadline =
+      freshRound.endAt || freshRound.deadline ? new Date(freshRound.endAt || freshRound.deadline) : null;
+    const isClosedOrInactive =
+      freshRound.status === "completed" ||
+      freshRound.submissionStatus === "closed" ||
+      (freshRound.status && freshRound.status !== "active");
+    const deadlineSuperseded =
+      Boolean(latestDeadline) &&
+      (latestDeadline.getTime() !== deadline.getTime() || latestDeadline.getTime() <= Date.now());
+
+    if (isClosedOrInactive || deadlineSuperseded) {
+      try {
+        await DeadlineReminderJob.updateMany(
+          { round: round._id, targetDeadline: deadline, status: { $in: ["scheduled", "processing"] } },
+          { $set: { status: "cancelled" } }
+        );
+      } catch (_) {}
+      return {
+        success: false,
+        cancelled: true,
+        reason: isClosedOrInactive
+          ? "Round is no longer open for submissions."
+          : "Target deadline was superseded or expired.",
+      };
+    }
+  }
+
+  const effectiveRound = freshRound && String(freshRound._id) === String(round._id) ? freshRound : round;
+  const roundName = effectiveRound.title || `Round ${effectiveRound.roundNumber}`;
   console.log(
     `[deadlineReminderService] Executing 10-minute deadline reminder for "${roundName}" (Deadline: ${deadline.toISOString()})...`
   );

@@ -25,12 +25,83 @@ const Team = require("../models/Team");
 const ProblemStatement = require("../models/ProblemStatement");
 const ProblemAllocation = require("../models/ProblemAllocation");
 const { notifyMany } = require("./notificationService");
+const { computeRegistrationStatus } = require("../utils/registrationTiming");
 
-const fail = (message, statusCode = 400, code = null) => {
+const fail = (message, statusCode = 400, code = null, errorCode = null) => {
   const err = new Error(message);
   err.statusCode = statusCode;
   if (code) err.code = code;
+  if (errorCode) err.errorCode = errorCode;
   return err;
+};
+
+// Per-hackathon in-process mutex to prevent concurrent/duplicate allocation runs
+const activeAllocationLocks = new Map();
+
+async function withHackathonAllocationLock(hackathonId, fn) {
+  const key = String(hackathonId);
+  const previous = activeAllocationLocks.get(key) || Promise.resolve();
+  let release;
+  const current = new Promise((resolve) => {
+    release = resolve;
+  });
+  const chained = previous.catch(() => {}).then(() => current);
+  activeAllocationLocks.set(key, chained);
+
+  try {
+    await previous.catch(() => {});
+    return await fn();
+  } finally {
+    release();
+    if (activeAllocationLocks.get(key) === chained) {
+      activeAllocationLocks.delete(key);
+    }
+  }
+}
+
+const assertProblemAllocationStage = (hackathon) => {
+  if (!hackathon) throw fail("Hackathon not found", 404);
+  if (hackathon.lifecycleStage !== "problem_allocation") {
+    throw fail(
+      `Problem allocation can only be performed during the 'problem_allocation' lifecycle stage. Current stage: '${hackathon.lifecycleStage}'.`,
+      400,
+      "LIFECYCLE_STAGE_INACTIVE",
+      "PROBLEM_ALLOCATION_STAGE_NOT_ACTIVE"
+    );
+  }
+};
+
+const assertTeamFinalizationPrerequisites = (hackathon, participatingTeams = []) => {
+  const liveReg = computeRegistrationStatus(hackathon, new Date());
+  if (["open", "scheduled"].includes(liveReg) && hackathon.registrationOverride !== "closed_early") {
+    throw fail(
+      "Registration must be closed before allocating problem statements.",
+      400,
+      "TEAM_FINALIZATION_PREREQUISITES_NOT_MET",
+      "TEAM_FINALIZATION_PREREQUISITES_NOT_MET"
+    );
+  }
+
+  const unfinalizedTeams = (participatingTeams || []).filter(
+    (t) => !t.isFinalized || t.status === "forming"
+  );
+  if (unfinalizedTeams.length > 0) {
+    throw fail(
+      `${unfinalizedTeams.length} eligible team(s) are not yet finalized. Complete Team Formation & Finalisation prerequisites before Problem Allocation.`,
+      400,
+      "TEAM_FINALIZATION_PREREQUISITES_NOT_MET",
+      "TEAM_FINALIZATION_PREREQUISITES_NOT_MET"
+    );
+  }
+
+  if (!hackathon.teamsFormed) {
+    throw fail(
+      "Team Formation & Finalisation prerequisites are not complete. Finalize teams before running Problem Allocation.",
+      400,
+      "TEAM_FINALIZATION_PREREQUISITES_NOT_MET",
+      "TEAM_FINALIZATION_PREREQUISITES_NOT_MET"
+    );
+  }
 };
 
 const FINALIZED_LIFECYCLE_STAGES = [
@@ -129,6 +200,7 @@ const scoreMatch = (teamProfile, problem, mode) => {
 // generatePreview
 // ---------------------------------------------
 const generatePreview = async (hackathonId, organizerId, strategyOverride) => {
+  return withHackathonAllocationLock(hackathonId, async () => {
   const hackathon = await Hackathon.findById(hackathonId);
   if (!hackathon) throw fail("Hackathon not found", 404);
   if (hackathon.organizer.toString() !== organizerId.toString()) {
@@ -136,24 +208,14 @@ const generatePreview = async (hackathonId, organizerId, strategyOverride) => {
   }
 
   // Server-side lifecycle enforcement
-  if (hackathon.lifecycleStage !== "problem_allocation") {
-    throw fail(
-      `Problem allocation can only be performed during the 'problem_allocation' lifecycle stage. Current stage: '${hackathon.lifecycleStage}'.`,
-      400,
-      "LIFECYCLE_STAGE_INACTIVE"
-    );
-  }
+  assertProblemAllocationStage(hackathon);
 
   const strategy = strategyOverride || hackathon.problemAllocationStrategy || "ai_powered";
   if (!["random", "skill_based", "preference_based", "ai_powered"].includes(strategy)) {
     throw fail("Invalid allocation strategy", 400);
   }
 
-  // 1. Auto-reconcile team finalization state if lifecycle stage indicates
-  // team finalization has occurred or is in progress
-  await reconcileTeamFinalization(hackathon);
-
-  // 2. Fetch all participating teams (excluding eliminated/disqualified)
+  // 1. Fetch all participating teams (excluding eliminated/disqualified)
   const participatingTeams = await Team.find({
     hackathon: hackathonId,
     status: { $nin: ["eliminated", "disqualified"] },
@@ -177,6 +239,9 @@ const generatePreview = async (hackathonId, organizerId, strategyOverride) => {
       "NO_ELIGIBLE_TEAMS"
     );
   }
+
+  // 2. Strictly enforce Team Formation & Finalisation prerequisites
+  assertTeamFinalizationPrerequisites(hackathon, participatingTeams);
 
   // 3. Check for active problem statements in Problem Statement Bank
   const problems = await ProblemStatement.find({ hackathons: hackathonId, status: "active" });
@@ -410,12 +475,14 @@ const generatePreview = async (hackathonId, organizerId, strategyOverride) => {
     },
     previewToken: `${previewDoc._id}:${previewDoc.updatedAt.getTime()}`,
   };
+  });
 };
 
 // ---------------------------------------------
 // confirmAllocation
 // ---------------------------------------------
 const confirmAllocation = async (hackathonId, organizerId, allocationId, options = {}) => {
+  return withHackathonAllocationLock(hackathonId, async () => {
   const hackathon = await Hackathon.findById(hackathonId);
   if (!hackathon) throw fail("Hackathon not found", 404);
   if (hackathon.organizer.toString() !== organizerId.toString()) {
@@ -423,13 +490,7 @@ const confirmAllocation = async (hackathonId, organizerId, allocationId, options
   }
 
   // 1. Strict Server-Side Lifecycle Enforcement
-  if (hackathon.lifecycleStage !== "problem_allocation") {
-    throw fail(
-      `Cannot confirm allocation: Hackathon is not in the 'problem_allocation' lifecycle stage. Current stage: '${hackathon.lifecycleStage}'.`,
-      400,
-      "LIFECYCLE_STAGE_INACTIVE"
-    );
-  }
+  assertProblemAllocationStage(hackathon);
 
   // 2. Fetch the preview allocation to confirm
   let allocation = null;
@@ -441,18 +502,49 @@ const confirmAllocation = async (hackathonId, organizerId, allocationId, options
   }
 
   if (!allocation || allocation.hackathon.toString() !== hackathonId.toString()) {
+    if (hackathon.problemAllocationStatus === "confirmed") {
+      throw fail(
+        "Problem allocation has already been completed for this hackathon.",
+        400,
+        "PROBLEM_ALLOCATION_ALREADY_COMPLETED",
+        "PROBLEM_ALLOCATION_ALREADY_COMPLETED"
+      );
+    }
     throw fail("Allocation proposal not found for this hackathon. Please generate a preview first.", 404, "ALLOCATION_NOT_FOUND");
+  }
+
+  if (allocation.status === "confirmed") {
+    throw fail(
+      "Problem allocation has already been completed for this proposal.",
+      400,
+      "PROBLEM_ALLOCATION_ALREADY_COMPLETED",
+      "PROBLEM_ALLOCATION_ALREADY_COMPLETED"
+    );
   }
 
   if (allocation.status !== "preview") {
     throw fail(`Cannot confirm an allocation in "${allocation.status}" status. Only previews can be confirmed.`, 400, "INVALID_STATUS");
   }
 
-  // 3. Stale preview & Concurrency protection: Revalidate teams and problems
+  // 3. Stale preview & Concurrency & Team Finalization Prerequisite protection
   const participatingTeams = await Team.find({
     hackathon: hackathonId,
     status: { $nin: ["eliminated", "disqualified"] },
   });
+  assertTeamFinalizationPrerequisites(hackathon, participatingTeams);
+
+  if (
+    hackathon.problemAllocationStatus === "confirmed" &&
+    participatingTeams.length > 0 &&
+    participatingTeams.every((t) => t.assignedProblem != null)
+  ) {
+    throw fail(
+      "Problem allocation is already completed for all eligible teams.",
+      400,
+      "PROBLEM_ALLOCATION_ALREADY_COMPLETED",
+      "PROBLEM_ALLOCATION_ALREADY_COMPLETED"
+    );
+  }
   const validTeamIds = new Set(participatingTeams.map((t) => t._id.toString()));
 
   const activeProblems = await ProblemStatement.find({
@@ -575,12 +667,14 @@ const confirmAllocation = async (hackathonId, organizerId, allocationId, options
     .populate("entries.problem", "title code domain difficulty");
 
   return populated;
+  });
 };
 
 // ---------------------------------------------
 // reassignProblem — manual reassignment by organizer
 // ---------------------------------------------
 const reassignProblem = async (hackathonId, organizerId, teamId, problemId, reason = "") => {
+  return withHackathonAllocationLock(hackathonId, async () => {
   const hackathon = await Hackathon.findById(hackathonId);
   if (!hackathon) throw fail("Hackathon not found", 404);
   if (hackathon.organizer.toString() !== organizerId.toString()) {
@@ -588,13 +682,8 @@ const reassignProblem = async (hackathonId, organizerId, teamId, problemId, reas
   }
 
   // Strict Server-Side Lifecycle Enforcement
-  if (hackathon.lifecycleStage !== "problem_allocation") {
-    throw fail(
-      `Cannot reassign problem statement: Problem Allocation is not the active lifecycle stage. Current stage: '${hackathon.lifecycleStage}'.`,
-      400,
-      "LIFECYCLE_STAGE_INACTIVE"
-    );
-  }
+  assertProblemAllocationStage(hackathon);
+  assertTeamFinalizationPrerequisites(hackathon, []);
 
   const team = await Team.findOne({
     _id: teamId,
@@ -602,6 +691,7 @@ const reassignProblem = async (hackathonId, organizerId, teamId, problemId, reas
     status: { $nin: ["eliminated", "disqualified"] },
   }).populate("members", "_id");
   if (!team) throw fail("Team not found or is not eligible for allocation in this hackathon", 404);
+  assertTeamFinalizationPrerequisites(hackathon, [team]);
 
   const problem = await ProblemStatement.findOne({
     _id: problemId,
@@ -673,6 +763,7 @@ const reassignProblem = async (hackathonId, organizerId, teamId, problemId, reas
 
   const updatedAlloc = await getActiveAllocation(hackathonId);
   return { success: true, team, problem, allocation: updatedAlloc };
+  });
 };
 
 // ---------------------------------------------

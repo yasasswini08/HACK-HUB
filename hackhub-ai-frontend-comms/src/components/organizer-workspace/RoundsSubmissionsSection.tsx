@@ -58,6 +58,8 @@ import {
   formatTimeByTimezone,
   parseDateTimeByTimezone,
   formatDateTimeWithTz,
+  resolveHackathonTimezone,
+  resolveRoundTimezone,
 } from "@/lib/utils";
 import { getTimezoneOptions, getTimezoneLabel } from "@/lib/timezones";
 import type {
@@ -254,24 +256,31 @@ export function RoundsSubmissionsSection({
 
       const start = parseSafeDate(currentRound.startAt);
       const end = parseSafeDate(currentRound.endAt || currentRound.deadline);
-      const defaultStart = start || new Date();
-      const detectedBrowserTz = typeof Intl !== "undefined" ? Intl.DateTimeFormat().resolvedOptions().timeZone : "UTC";
-      const roundTz = currentRound.timezone || (hackathon as any)?.timezone || detectedBrowserTz || "UTC";
-      const startDateStr = currentRound.startDate || formatDateByTimezone(defaultStart, roundTz);
-      const startTimeStr = currentRound.startTime || formatTimeByTimezone(defaultStart, roundTz);
+      const roundTz = resolveRoundTimezone(currentRound.timezone, (hackathon as any)?.timezone);
+
+      // Derive date/time strings strictly from authoritative persisted UTC timestamps without inventing defaults
+      const startDateStr = start
+        ? formatDateByTimezone(start, roundTz)
+        : currentRound.startDate || "";
+      const startTimeStr = start
+        ? formatTimeByTimezone(start, roundTz)
+        : currentRound.startTime || "";
 
       let totalMinutes = 2880;
-      if (typeof currentRound.durationMinutes === "number" && currentRound.durationMinutes > 0) {
+      if (start && end && end.getTime() > start.getTime()) {
+        totalMinutes = Math.round((end.getTime() - start.getTime()) / 60000);
+      } else if (typeof currentRound.durationMinutes === "number" && currentRound.durationMinutes > 0) {
         totalMinutes = currentRound.durationMinutes;
       } else if (typeof currentRound.durationHours === "number" && currentRound.durationHours > 0) {
         totalMinutes = Math.round(currentRound.durationHours * 60);
-      } else if (start && end && end.getTime() > start.getTime()) {
-        totalMinutes = Math.round((end.getTime() - start.getTime()) / 60000);
       }
 
-      const calculatedEnd = end || new Date(defaultStart.getTime() + totalMinutes * 60000);
-      const endDateStr = currentRound.endDate || formatDateByTimezone(calculatedEnd, roundTz);
-      const endTimeStr = currentRound.endTime || formatTimeByTimezone(calculatedEnd, roundTz);
+      const endDateStr = end
+        ? formatDateByTimezone(end, roundTz)
+        : currentRound.endDate || "";
+      const endTimeStr = end
+        ? formatTimeByTimezone(end, roundTz)
+        : currentRound.endTime || "";
 
       let unit: "minutes" | "hours" | "days" = "hours";
       let val = "48";
@@ -303,14 +312,14 @@ export function RoundsSubmissionsSection({
         startTime: startTimeStr,
         endDate: endDateStr,
         endTime: endTimeStr,
-        evaluationStartDate: crAny.evaluationStartDate || (evalStart ? formatDateByTimezone(evalStart, roundTz) : ""),
-        evaluationStartTime: crAny.evaluationStartTime || (evalStart ? formatTimeByTimezone(evalStart, roundTz) : ""),
-        evaluationEndDate: crAny.evaluationEndDate || (evalEnd ? formatDateByTimezone(evalEnd, roundTz) : ""),
-        evaluationEndTime: crAny.evaluationEndTime || (evalEnd ? formatTimeByTimezone(evalEnd, roundTz) : ""),
+        evaluationStartDate: evalStart ? formatDateByTimezone(evalStart, roundTz) : crAny.evaluationStartDate || "",
+        evaluationStartTime: evalStart ? formatTimeByTimezone(evalStart, roundTz) : crAny.evaluationStartTime || "",
+        evaluationEndDate: evalEnd ? formatDateByTimezone(evalEnd, roundTz) : crAny.evaluationEndDate || "",
+        evaluationEndTime: evalEnd ? formatTimeByTimezone(evalEnd, roundTz) : crAny.evaluationEndTime || "",
         resultsAnnouncementDate:
-          crAny.resultsAnnouncementDate || (resAnnounce ? formatDateByTimezone(resAnnounce, roundTz) : ""),
+          resAnnounce ? formatDateByTimezone(resAnnounce, roundTz) : crAny.resultsAnnouncementDate || "",
         resultsAnnouncementTime:
-          crAny.resultsAnnouncementTime || (resAnnounce ? formatTimeByTimezone(resAnnounce, roundTz) : ""),
+          resAnnounce ? formatTimeByTimezone(resAnnounce, roundTz) : crAny.resultsAnnouncementTime || "",
         durationMinutes: totalMinutes,
         durationHours: Number((totalMinutes / 60).toFixed(2)),
         timezone: roundTz,
@@ -1496,22 +1505,23 @@ export function RoundsSubmissionsSection({
                 <tbody className="divide-y divide-slate-100">
                   {rounds.map((r) => {
                     const rAny = r as any;
+                    const rowTz = resolveRoundTimezone(rAny.timezone, (hackathon as any)?.timezone);
                     return (
                     <tr key={r._id} className="hover:bg-slate-50/70">
                       <td className="py-2.5 px-4 font-bold text-[#1F2937]">
                         Round {r.roundNumber}: {r.title}
                       </td>
                       <td className="py-2.5 px-4 font-mono text-slate-600">
-                        {r.startAt ? formatDate(r.startAt, true) : "Not set"}
+                        {r.startAt ? formatDate(r.startAt, true, rowTz) : "Not Configured"}
                       </td>
                       <td className="py-2.5 px-4 font-mono text-slate-600">
-                        {r.endAt || r.deadline ? formatDate(r.endAt || r.deadline!, true) : "Not set"}
+                        {r.endAt || r.deadline ? formatDate(r.endAt || r.deadline!, true, rowTz) : "Not Configured"}
                       </td>
                       <td className="py-2.5 px-4 font-mono text-slate-600">
-                        {rAny.evaluationStartAt ? formatDate(rAny.evaluationStartAt, true) : "Auto / TBD"}
+                        {rAny.evaluationStartAt ? formatDate(rAny.evaluationStartAt, true, rowTz) : "After close"}
                       </td>
                       <td className="py-2.5 px-4 font-mono text-slate-600">
-                        {rAny.resultsAnnouncementAt ? formatDate(rAny.resultsAnnouncementAt, true) : r.isPublished ? "Published" : "TBD"}
+                        {rAny.resultsAnnouncementAt ? formatDate(rAny.resultsAnnouncementAt, true, rowTz) : r.isPublished ? "Published" : "TBD"}
                       </td>
                       <td className="py-2.5 px-4">
                         <StatusBadge status={rAny.lifecycleState || r.status} />

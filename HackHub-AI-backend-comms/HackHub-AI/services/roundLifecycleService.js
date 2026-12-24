@@ -149,8 +149,8 @@ function computeRoundLifecycleState(round, prevRound = null, hackathon = null, n
     return { lifecycleState: "open", blockedReason: "" };
   }
 
-  // Scheduled future window
-  if (startMs !== null || endMs !== null || round.scheduleState === "scheduled" || round.autoOpenOnSchedule) {
+  // Scheduled future window (only when persisted schedule timestamps actually exist)
+  if (startMs !== null || endMs !== null) {
     return { lifecycleState: "scheduled", blockedReason: "" };
   }
 
@@ -329,7 +329,7 @@ async function startRoundEvaluation(hackathonId, roundId, actorId = null, source
   if (hackathon) {
     hackathon.currentReviewRound = round._id;
     hackathon.submissionStatus = "closed";
-    if (["hackathon_active", "problem_allocation", "draft"].includes(hackathon.lifecycleStage)) {
+    if (hackathon.lifecycleStage === "problem_allocation" && hackathon.problemAllocationStatus === "confirmed") {
       hackathon.lifecycleStage = "evaluation";
     }
     await hackathon.save();
@@ -392,7 +392,7 @@ async function syncHackathonCompletionAfterRound(hackathonId, completedRound, ac
   if (allCompleted) {
     hackathon.lifecycleStage = "completed";
     hackathon.status = "completed";
-  } else if (hackathon.lifecycleStage === "hackathon_active") {
+  } else if (hackathon.lifecycleStage === "problem_allocation" && hackathon.problemAllocationStatus === "confirmed") {
     hackathon.lifecycleStage = "evaluation";
   }
   await hackathon.save();
@@ -492,27 +492,42 @@ function buildDynamicHackathonTimeline(hackathon, reviewRounds = [], now = new D
   const isRegOpenPast =
     currentHackStageIdx >= 3 ||
     liveRegStatus === "closed" ||
-    liveRegStatus === "full" ||
-    anyRoundActiveOrDone;
+    liveRegStatus === "full";
   const isRegOpenActive = !isRegOpenPast && liveRegStatus === "open";
 
-  const isRegClosedPast = currentHackStageIdx >= 3 || anyRoundActiveOrDone;
+  const isRegClosedPast = currentHackStageIdx >= 3;
   const isRegClosedActive =
     !isRegClosedPast && (liveRegStatus === "closed" || liveRegStatus === "full");
 
-  const isTeamFinPast = currentHackStageIdx >= 4 || anyRoundActiveOrDone;
+  const isTeamFinPast = currentHackStageIdx >= 4;
   const isTeamFinActive = !isTeamFinPast && stage === "team_finalization";
 
-  const isHackStartPast = currentHackStageIdx >= 5 || anyRoundActiveOrDone;
+  // Hackathon Start becomes completed ONLY after transitioning into problem_allocation or later
+  // (never merely because Round 1 auto-open fired at hackathonStart timestamp).
+  const isHackStartPast = currentHackStageIdx >= 5;
   const isHackStartActive = !isHackStartPast && stage === "hackathon_active";
 
-  const isProbAllocPast =
-    currentHackStageIdx >= 6 ||
-    anyRoundActiveOrDone ||
-    (isHackStartPast && hackathon?.problemAllocationStatus === "confirmed");
-  const isProbAllocActive = !isProbAllocPast && stage === "problem_allocation";
-
   const preMeta = roundMetadata.__preStages || {};
+  const eligibleTeamsCount = Number(preMeta.eligibleTeamsCount ?? 0);
+  const unfinalizedTeamsCount = Number(preMeta.unfinalizedTeamsCount ?? 0);
+  const allocatedTeamsCount = Number(preMeta.allocatedTeamsCount ?? 0);
+  const unassignedTeamsCount =
+    preMeta.unassignedTeamsCount !== undefined
+      ? Number(preMeta.unassignedTeamsCount)
+      : Math.max(0, eligibleTeamsCount - allocatedTeamsCount);
+  const hasTeamAllocationMeta = preMeta.eligibleTeamsCount !== undefined;
+  const isAllocationVerifiedOnTeams = hasTeamAllocationMeta
+    ? eligibleTeamsCount > 0 && unassignedTeamsCount === 0
+    : hackathon?.problemAllocationStatus === "confirmed";
+
+  // Problem Allocation NEVER becomes completed at Hackathon Start, team existence, or round state alone.
+  // It requires reaching problem_allocation (or later) AND confirmed allocation with zero unassigned eligible teams.
+  const isProbAllocVerifiedCompleted =
+    currentHackStageIdx >= 5 &&
+    hackathon?.problemAllocationStatus === "confirmed" &&
+    isAllocationVerifiedOnTeams;
+  const isProbAllocPast = isProbAllocVerifiedCompleted;
+  const isProbAllocActive = !isProbAllocPast && stage === "problem_allocation";
 
   // Six Canonical Pre-Round Stages
   const preStages = [
@@ -602,9 +617,14 @@ function buildDynamicHackathonTimeline(hackathon, reviewRounds = [], now = new D
         : isProbAllocActive
           ? hackathon?.problemAllocationStatus === "confirmed"
             ? "Confirmed"
-            : "Pending Allocation"
-          : "Not Started",
+            : hackathon?.problemAllocationStatus === "previewed"
+              ? "Preview Ready"
+              : "Pending Allocation"
+          : "Locked",
       description: "Problem statements allocated to finalized teams.",
+      allocatedTeamsCount,
+      unassignedTeamsCount,
+      eligibleTeamsCount,
       timezone,
     },
   ];
@@ -871,7 +891,11 @@ function buildDynamicHackathonTimeline(hackathon, reviewRounds = [], now = new D
       statusExplanation = "Configure schedule dates in Manage Lifecycle to schedule this round.";
     }
 
-    const roundNode = {
+    const effectiveRoundTz = resolveTimeZone(r.timezone || timezone);
+    const { formatDateInTimezone, formatTimeInTimezone } = require("./reviewRoundService");
+    const canonicalEndRaw = r.endAt || r.deadline || null;
+
+    roundNode = {
       _id: r._id,
       roundNumber: r.roundNumber,
       title: displayRoundTitle,
@@ -885,6 +909,7 @@ function buildDynamicHackathonTimeline(hackathon, reviewRounds = [], now = new D
       status: r.status,
       submissionStatus: r.submissionStatus,
       scheduleState: r.scheduleState,
+      scheduleConfigured: Boolean(r.startAt && canonicalEndRaw),
       lifecycleState: lState,
       blockedReason: computed.blockedReason || r.blockedReason || "",
       statusExplanation,
@@ -894,13 +919,26 @@ function buildDynamicHackathonTimeline(hackathon, reviewRounds = [], now = new D
       resultsPublicationStatus: resultsPubKey,
       resultsPublicationLabel: resultsPubLabel,
       resultsPublishedBy: meta.resultsPublishedBy || r.resultsPublishedBy || null,
-      startAt: r.startAt || null,
-      endAt: r.endAt || r.deadline || null,
-      evaluationStartAt: r.evaluationStartAt || null,
-      evaluationEndAt: r.evaluationEndAt || null,
-      resultsAnnouncementAt: r.resultsAnnouncementAt || null,
+      startAt: r.startAt ? new Date(r.startAt).toISOString() : null,
+      endAt: canonicalEndRaw ? new Date(canonicalEndRaw).toISOString() : null,
+      deadline: canonicalEndRaw ? new Date(canonicalEndRaw).toISOString() : null,
+      startDate: r.startAt ? formatDateInTimezone(r.startAt, effectiveRoundTz) : "",
+      startTime: r.startAt ? formatTimeInTimezone(r.startAt, effectiveRoundTz) : "",
+      endDate: canonicalEndRaw ? formatDateInTimezone(canonicalEndRaw, effectiveRoundTz) : "",
+      endTime: canonicalEndRaw ? formatTimeInTimezone(canonicalEndRaw, effectiveRoundTz) : "",
+      evaluationStartAt: r.evaluationStartAt ? new Date(r.evaluationStartAt).toISOString() : null,
+      evaluationStartDate: r.evaluationStartAt ? formatDateInTimezone(r.evaluationStartAt, effectiveRoundTz) : "",
+      evaluationStartTime: r.evaluationStartAt ? formatTimeInTimezone(r.evaluationStartAt, effectiveRoundTz) : "",
+      evaluationEndAt: r.evaluationEndAt ? new Date(r.evaluationEndAt).toISOString() : null,
+      evaluationEndDate: r.evaluationEndAt ? formatDateInTimezone(r.evaluationEndAt, effectiveRoundTz) : "",
+      evaluationEndTime: r.evaluationEndAt ? formatTimeInTimezone(r.evaluationEndAt, effectiveRoundTz) : "",
+      resultsAnnouncementAt: r.resultsAnnouncementAt ? new Date(r.resultsAnnouncementAt).toISOString() : null,
+      resultsAnnouncementDate: r.resultsAnnouncementAt ? formatDateInTimezone(r.resultsAnnouncementAt, effectiveRoundTz) : "",
+      resultsAnnouncementTime: r.resultsAnnouncementAt ? formatTimeInTimezone(r.resultsAnnouncementAt, effectiveRoundTz) : "",
       resultsPublishedAt: meta.resultsPublishedAt || r.resultsPublishedAt || null,
-      timezone: r.timezone || timezone,
+      durationHours: r.durationHours || null,
+      durationMinutes: r.durationMinutes || null,
+      timezone: effectiveRoundTz,
       submissionsMetrics: {
         totalEligible,
         submittedCount,
@@ -1117,7 +1155,10 @@ async function unlockNextRound(hackathonId, currentRoundId, actorId = null, opti
     }
   }
 
-  if (hackathon.lifecycleStage === "hackathon_active" || hackathon.lifecycleStage === "results") {
+  if (
+    hackathon.lifecycleStage === "results" ||
+    (hackathon.lifecycleStage === "problem_allocation" && hackathon.problemAllocationStatus === "confirmed")
+  ) {
     hackathon.lifecycleStage = "evaluation";
   }
   await Promise.all([nextRound.save(), hackathon.save()]);
@@ -1199,7 +1240,7 @@ async function getHackathonLifecycleTimeline(hackathonId) {
           .catch(() => [])
       : Promise.resolve([]),
     Team.find({ hackathon: hackathonId, status: { $nin: ["deleted"] } })
-      .select("status isFinalized currentQualifiedRound")
+      .select("status isFinalized currentQualifiedRound assignedProblem")
       .lean()
       .catch(() => []),
     Submission.find({ hackathon: hackathonId })
@@ -1255,6 +1296,9 @@ async function getHackathonLifecycleTimeline(hackathonId) {
     __preStages: {
       eligibleTeamsCount: activeTeams.length,
       unfinalizedTeamsCount: activeTeams.filter((t) => !t.isFinalized).length,
+      allocatedTeamsCount: activeTeams.filter((t) => Boolean(t.assignedProblem)).length,
+      unassignedTeamsCount: activeTeams.filter((t) => !t.assignedProblem).length,
+      problemAllocationStatus: hackathon.problemAllocationStatus || "not_started",
     },
   };
 

@@ -126,10 +126,20 @@ const autoOpenScheduledRound = async (roundId) => {
       return false;
     }
     if (!round.startAt) return false;
+    const hackathon = await Hackathon.findById(round.hackathon);
+    if (!hackathon) return false;
+    const { canEnterEvaluationStage } = require("./lifecycleService");
+    const evalGate = canEnterEvaluationStage(hackathon, { isAuto: true });
+    if (!evalGate.allowed) {
+      return false;
+    }
+    if (!round.startAt || !(round.endAt || round.deadline)) {
+      return false;
+    }
     const now = new Date();
     const startMs = new Date(round.startAt).getTime();
     const endMs = round.endAt || round.deadline ? new Date(round.endAt || round.deadline).getTime() : null;
-    if (now.getTime() < startMs || (endMs && now.getTime() > endMs)) {
+    if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || now.getTime() < startMs || now.getTime() > endMs) {
       return false;
     }
 

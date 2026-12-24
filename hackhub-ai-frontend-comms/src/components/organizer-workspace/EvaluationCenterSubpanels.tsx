@@ -24,7 +24,7 @@ import { Badge } from "@/components/ui/Badge";
 import { Input } from "@/components/ui/Input";
 import { Dialog } from "@/components/ui/Dialog";
 import { Spinner } from "@/components/ui/Spinner";
-import { cn } from "@/lib/utils";
+import { cn, formatDate, resolveHackathonTimezone, resolveRoundTimezone } from "@/lib/utils";
 import {
   useRubricTemplates,
   useConfigureRound1Rubric,
@@ -643,6 +643,38 @@ export function EvaluationCenterAndExceptionsPanel({
         {/* Readiness Checklist */}
         {readiness && (
           <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-xs">
+            <div className="rounded-xl border border-slate-200 bg-white p-3 space-y-1">
+              <span className="text-[10px] font-bold uppercase text-slate-500">Round Schedule</span>
+              {(() => {
+                const sched = readiness.schedule;
+                const schedConfigured = Boolean(sched?.configured ?? readiness.scheduleConfigured);
+                const schedTz = resolveRoundTimezone(
+                  sched?.timezone || overviewData?.round?.timezone,
+                  (hackathon as any)?.timezone
+                );
+                return (
+                  <>
+                    <div className="flex items-center gap-1.5 font-bold text-[#1F2937]">
+                      {schedConfigured ? (
+                        <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
+                      ) : (
+                        <AlertTriangle className="h-3.5 w-3.5 text-amber-600 shrink-0" />
+                      )}
+                      <span>{schedConfigured ? `Configured (${schedTz})` : "Not Configured"}</span>
+                    </div>
+                    {schedConfigured && sched?.startAt && sched?.endAt ? (
+                      <p className="text-[10px] font-mono text-slate-600 leading-tight">
+                        {formatDate(sched.startAt, true, schedTz)} → {formatDate(sched.endAt, true, schedTz)}
+                      </p>
+                    ) : (
+                      <p className="text-[10px] text-amber-700">
+                        Configure round opening &amp; closing times in Schedule or Rounds &amp; Submissions.
+                      </p>
+                    )}
+                  </>
+                );
+              })()}
+            </div>
             <div className="rounded-xl border border-slate-200 bg-white p-3 space-y-1">
               <span className="text-[10px] font-bold uppercase text-slate-500">Submission Window</span>
               <div className="flex items-center gap-1.5 font-bold text-[#1F2937]">

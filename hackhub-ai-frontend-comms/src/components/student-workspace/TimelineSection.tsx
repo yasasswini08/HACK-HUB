@@ -11,6 +11,7 @@ import {
 import { Card } from "@/components/ui/Card";
 import { Button } from "@/components/ui/Button";
 import { Badge } from "@/components/ui/Badge";
+import { formatDate, resolveHackathonTimezone, resolveRoundTimezone } from "@/lib/utils";
 import type { StudentWorkspaceData } from "@/api/studentWorkspace";
 import type { WorkspaceSection } from "./WorkspaceSidebar";
 
@@ -23,6 +24,10 @@ export function TimelineSection({ data, onNavigateSection }: TimelineSectionProp
   const lifecycleStages = data?.lifecycleStages || [];
   const hackathon = data?.hackathon || ({} as any);
   const deadline = data?.deadline;
+  const effectiveTz = resolveRoundTimezone(
+    (deadline as any)?.activeStageTimer?.timezone,
+    (hackathon as any)?.timezone || resolveHackathonTimezone(undefined)
+  );
 
   const currentStage = lifecycleStages.find((s) => s.status === "current");
 
@@ -44,7 +49,7 @@ export function TimelineSection({ data, onNavigateSection }: TimelineSectionProp
               </h2>
               {deadline?.deadline ? (
                 <p className="text-sm font-semibold text-[var(--hackhub-ink-muted)]">
-                  Deadline: {new Date(deadline.deadline).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}
+                  Deadline: {formatDate(deadline.deadline, true, effectiveTz)}
                   <span className="ml-2 text-xs font-bold text-[var(--hackhub-orange)]">
                     ({deadline.timeRemainingText || "Active"})
                   </span>
@@ -211,7 +216,7 @@ export function TimelineSection({ data, onNavigateSection }: TimelineSectionProp
                       <div className="flex items-center gap-1.5">
                         <Calendar className="h-3.5 w-3.5" />
                         <span>
-                          Starts: {new Date(sStart).toLocaleString([], { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" })}
+                          Starts: {formatDate(sStart, true, effectiveTz)}
                         </span>
                       </div>
                     )}
@@ -219,7 +224,7 @@ export function TimelineSection({ data, onNavigateSection }: TimelineSectionProp
                       <div className="flex items-center gap-1.5">
                         <Calendar className="h-3.5 w-3.5" />
                         <span>
-                          Ends: {new Date(sEnd).toLocaleString([], { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" })}
+                          Ends: {formatDate(sEnd, true, effectiveTz)}
                         </span>
                       </div>
                     )}
@@ -227,13 +232,13 @@ export function TimelineSection({ data, onNavigateSection }: TimelineSectionProp
                       <div className="flex items-center gap-1.5 font-semibold text-[var(--hackhub-ink)]">
                         <Clock className="h-3.5 w-3.5 text-[var(--hackhub-orange)]" />
                         <span>
-                          Deadline: {new Date(stage.deadline).toLocaleDateString([], { month: "short", day: "numeric" })} • {new Date(stage.deadline).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}
+                          Deadline: {formatDate(stage.deadline, true, effectiveTz)}
                         </span>
                       </div>
                     )}
                     {!sStart && !sEnd && !stage.deadline && (
                       <span className="text-slate-400 italic">
-                        Schedule dates managed by organizer.
+                        Schedule: Not Configured
                       </span>
                     )}
                   </div>

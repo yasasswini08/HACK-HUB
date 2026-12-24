@@ -60,7 +60,6 @@ export function ProblemBankAllocationPanel({
     "team_finalization",
     "hackathon_active",
   ].includes(lifecycleStage);
-  const isProblemAllocationCompleted = ["evaluation", "results", "completed"].includes(lifecycleStage);
 
   const { data: problemsData, isLoading: problemsLoading, refetch: refetchProblems } = useHackathonProblems(hackathonId, true);
   const createMut = useCreateProblem(hackathonId);
@@ -99,8 +98,15 @@ export function ProblemBankAllocationPanel({
   const confirmedAllocation = allocationData?.allocation ?? null;
   const teams = teamsData?.teams ?? [];
   const participatingTeams = teams.filter((t) => t.status !== "eliminated" && (t.status as string) !== "disqualified");
+  const unfinalizedTeamsCount = participatingTeams.filter((t) => !t.isFinalized || t.status === "forming").length;
+  const areTeamFinalizationPrereqsMet = Boolean(currentHackathon?.teamsFormed) && unfinalizedTeamsCount === 0;
   const assignedTeamsCount = participatingTeams.filter((t) => !!t.assignedProblem).length;
   const unassignedTeamsCount = participatingTeams.length - assignedTeamsCount;
+  const isProblemAllocationCompleted = Boolean(
+    ["problem_allocation", "evaluation", "results", "completed"].includes(lifecycleStage) &&
+      currentHackathon?.problemAllocationStatus === "confirmed" &&
+      (participatingTeams.length === 0 || unassignedTeamsCount === 0)
+  );
   const activeProblems = problems.filter((p) => p.status === "active");
 
   const invalidatePreviewIfActive = () => {
@@ -556,13 +562,25 @@ export function ProblemBankAllocationPanel({
             </div>
           )}
 
+          {isProblemAllocationActive && !areTeamFinalizationPrereqsMet && (
+            <div className="flex items-center gap-2.5 rounded-xl bg-amber-50 border border-amber-200 p-3.5 text-xs sm:text-sm text-amber-900">
+              <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0" />
+              <span>
+                <strong>Team finalisation prerequisites incomplete.</strong>{" "}
+                {unfinalizedTeamsCount > 0
+                  ? `${unfinalizedTeamsCount} eligible team(s) must be finalized in Team Formation & Finalisation before allocating problems.`
+                  : "Complete Team Formation & Finalisation before running Problem Allocation."}
+              </span>
+            </div>
+          )}
+
           <div className="flex flex-wrap items-end gap-3">
             <div className="w-56">
               <Label>Strategy</Label>
               <Select
                 value={strategy}
                 onChange={(e) => setStrategy(e.target.value as AllocationStrategy)}
-                disabled={!isProblemAllocationActive || previewMut.isPending}
+                disabled={!isProblemAllocationActive || !areTeamFinalizationPrereqsMet || previewMut.isPending}
               >
                 <option value="ai_powered">AI-powered (skills + domain)</option>
                 <option value="skill_based">Skill-based</option>
@@ -573,7 +591,13 @@ export function ProblemBankAllocationPanel({
             <Button
               onClick={handlePreview}
               loading={previewMut.isPending}
-              disabled={!isProblemAllocationActive || activeProblems.length === 0 || participatingTeams.length === 0}
+              disabled={
+                !isProblemAllocationActive ||
+                !areTeamFinalizationPrereqsMet ||
+                isProblemAllocationCompleted ||
+                activeProblems.length === 0 ||
+                participatingTeams.length === 0
+              }
             >
               <Sparkles className="h-4 w-4" /> Generate preview
             </Button>

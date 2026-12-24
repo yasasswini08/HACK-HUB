@@ -1,68 +1,43 @@
 // =============================================
 // HackHub AI — Server-Authoritative Countdown Timer
 // =============================================
-// Spec Part G: "Use server timestamps... must survive
-// refresh... never reset because the browser refreshed."
-//
-// How this stays honest:
-//   1. On each fetch of /hackathons/:id/timer, the server
-//      sends its own current time (serverTime) alongside
-//      the target timestamp.
-//   2. We compute `offset = serverTime - Date.now()` once
-//      per fetch — this is the browser's clock skew vs the
-//      server.
-//   3. Every tick, the displayed remaining time is
-//      `target - (Date.now() + offset)`, NOT anything
-//      cached client-side. A refresh just re-fetches and
-//      recomputes offset — nothing about the countdown
-//      lives in localStorage or component state that
-//      would let it silently drift or reset.
-//   4. Polling the endpoint every 30s (see
-//      useHackathonTimer) also picks up organizer deadline
-//      extensions automatically, without the user doing
-//      anything.
+// Delegates stage mapping and countdown calculation to the
+// single shared `resolveNavbarStageTimer` helper so card and
+// navbar timers always display identical stage-aware state.
 // =============================================
 import { useEffect, useState } from "react";
 import { Clock } from "lucide-react";
 import { useHackathonTimer } from "@/hooks/useHackathons";
+import { resolveNavbarStageTimer } from "@/lib/lifecycleTimer";
 
-function formatDuration(ms: number) {
-  if (ms <= 0) return "Expired";
-  const totalSeconds = Math.floor(ms / 1000);
-  const days = Math.floor(totalSeconds / 86400);
-  const hours = Math.floor((totalSeconds % 86400) / 3600);
-  const minutes = Math.floor((totalSeconds % 3600) / 60);
-  const seconds = totalSeconds % 60;
-  if (days > 0) return `${days}d ${hours}h ${minutes}m`;
-  if (hours > 0) return `${hours}h ${minutes}m ${seconds}s`;
-  if (minutes > 0) return `${minutes}m ${seconds}s`;
-  return `${seconds}s`;
-}
-
-export function HackathonTimer({ hackathonId, variant = "hackathon" }: { hackathonId: string; variant?: "registration" | "hackathon" }) {
+export function HackathonTimer({
+  hackathonId,
+  variant = "hackathon",
+}: {
+  hackathonId: string;
+  variant?: "registration" | "hackathon";
+}) {
   const { data, isLoading } = useHackathonTimer(hackathonId);
-  const [offsetMs, setOffsetMs] = useState<number | null>(null);
+  const [offsetMs, setOffsetMs] = useState<number>(0);
   const [now, setNow] = useState(Date.now());
 
   const timer = data?.timer;
-  const segment = variant === "registration" ? timer?.registration : timer?.hackathon;
 
-  // Recompute clock-skew offset every time fresh server
-  // data arrives (including the 30s poll).
   useEffect(() => {
     if (timer?.serverTime) {
-      setOffsetMs(new Date(timer.serverTime).getTime() - Date.now());
+      const parsed = new Date(timer.serverTime).getTime();
+      if (!Number.isNaN(parsed)) {
+        setOffsetMs(parsed - Date.now());
+      }
     }
   }, [timer?.serverTime]);
 
-  // Local 1-second tick for smooth countdown between polls
-  // — purely cosmetic, never the source of truth.
   useEffect(() => {
     const interval = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(interval);
   }, []);
 
-  if (isLoading || !segment || offsetMs === null) {
+  if (isLoading || !timer) {
     return (
       <div className="flex items-center gap-1.5 text-sm text-[--color-muted]">
         <Clock className="h-3.5 w-3.5" /> Loading timer...
@@ -70,19 +45,43 @@ export function HackathonTimer({ hackathonId, variant = "hackathon" }: { hackath
     );
   }
 
-  if (!segment.target || !segment.label) {
-    return null;
+  const serverNowMs = now + offsetMs;
+
+  if (variant === "registration" && timer.registration?.label && timer.registration?.target) {
+    const diff = Math.max(0, new Date(timer.registration.target).getTime() - serverNowMs);
+    if (diff > 0) {
+      const totalSeconds = Math.floor(diff / 1000);
+      const d = Math.floor(totalSeconds / 86400);
+      const h = Math.floor((totalSeconds % 86400) / 3600);
+      const m = Math.floor((totalSeconds % 3600) / 60);
+      const s = totalSeconds % 60;
+      const text = d > 0 ? `${d}d ${h}h ${m}m` : h > 0 ? `${h}h ${m}m ${s}s` : m > 0 ? `${m}m ${s}s` : `${s}s`;
+      return (
+        <div className="flex items-center gap-2 rounded-xl border border-[--color-border] bg-white px-3 py-2">
+          <Clock className="h-4 w-4 text-[--color-primary]" />
+          <div>
+            <p className="text-xs text-[--color-muted]">{timer.registration.label}</p>
+            <p className="font-mono text-sm font-semibold text-[--color-text]">{text}</p>
+          </div>
+        </div>
+      );
+    }
   }
 
-  const serverNow = now + offsetMs;
-  const remaining = new Date(segment.target).getTime() - serverNow;
+  const resolved = resolveNavbarStageTimer({
+    hackathon: { lifecycleStage: timer.lifecycleStage, timezone: timer.timezone },
+    serverTimer: timer,
+    serverNowMs,
+  });
 
   return (
     <div className="flex items-center gap-2 rounded-xl border border-[--color-border] bg-white px-3 py-2">
       <Clock className="h-4 w-4 text-[--color-primary]" />
       <div>
-        <p className="text-xs text-[--color-muted]">{segment.label}</p>
-        <p className="font-mono text-sm font-semibold text-[--color-text]">{formatDuration(remaining)}</p>
+        <p className="text-xs text-[--color-muted]">{resolved.label}</p>
+        <p className="font-mono text-sm font-semibold text-[--color-text]">
+          {resolved.mode === "countdown" ? resolved.countdownText : resolved.statusText}
+        </p>
       </div>
     </div>
   );

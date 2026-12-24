@@ -28,6 +28,19 @@ export function resolveHackathonTimezone(tz?: string | null): string {
   return DEFAULT_TIMEZONE;
 }
 
+/**
+ * Resolves the authoritative display/editing timezone for a ReviewRound.
+ * ReviewRound documents never defaulted to legacy "UTC", so explicit
+ * "UTC" configured on a round is always preserved.
+ */
+export function resolveRoundTimezone(
+  roundTz?: string | null,
+  hackathonTz?: string | null
+): string {
+  if (roundTz && isValidTimeZone(roundTz)) return roundTz;
+  return resolveHackathonTimezone(hackathonTz);
+}
+
 export type ComputedRegistrationStatus = "scheduled" | "open" | "closed" | "full";
 
 export interface RegistrationWindowSource {
@@ -446,4 +459,69 @@ export function normalizeRoundTitleForDisplay(
     if (num === 3) return "Deployment & Technical Presentation";
   }
   return raw;
+}
+
+export interface CanonicalRoundScheduleSummary {
+  configured: boolean;
+  timezone: string;
+  startAt: string | null;
+  endAt: string | null;
+  deadline: string | null;
+  evaluationStartAt: string | null;
+  evaluationEndAt: string | null;
+  resultsAnnouncementAt: string | null;
+  startDisplay: string;
+  endDisplay: string;
+  windowDisplay: string;
+}
+
+/**
+ * Resolves an authoritative round schedule summary across all Organizer,
+ * Lifecycle, Judge, and Student views without inventing synthetic defaults.
+ */
+export function resolveRoundScheduleSummary(
+  round?: {
+    startAt?: string | null;
+    endAt?: string | null;
+    deadline?: string | null;
+    evaluationStartAt?: string | null;
+    evaluationEndAt?: string | null;
+    resultsAnnouncementAt?: string | null;
+    timezone?: string | null;
+  } | null,
+  fallbackTimezone?: string | null
+): CanonicalRoundScheduleSummary {
+  const timezone = resolveRoundTimezone(round?.timezone, fallbackTimezone);
+  const startRaw = round?.startAt || null;
+  const endRaw = round?.endAt || round?.deadline || null;
+  const startValid = Boolean(startRaw && !Number.isNaN(new Date(startRaw).getTime()));
+  const endValid = Boolean(endRaw && !Number.isNaN(new Date(endRaw).getTime()));
+  const configured = Boolean(startValid && endValid);
+
+  const startAt = startValid ? new Date(startRaw!).toISOString() : null;
+  const endAt = endValid ? new Date(endRaw!).toISOString() : null;
+  const startDisplay = startAt ? formatDate(startAt, true, timezone) : "Not Configured";
+  const endDisplay = endAt ? formatDate(endAt, true, timezone) : "Not Configured";
+  const windowDisplay =
+    startAt && endAt
+      ? `${startDisplay} – ${endDisplay}`
+      : startAt
+        ? `${startDisplay} – Not Configured`
+        : endAt
+          ? `Not Configured – ${endDisplay}`
+          : "Not Configured";
+
+  return {
+    configured,
+    timezone,
+    startAt,
+    endAt,
+    deadline: endAt,
+    evaluationStartAt: round?.evaluationStartAt || null,
+    evaluationEndAt: round?.evaluationEndAt || null,
+    resultsAnnouncementAt: round?.resultsAnnouncementAt || null,
+    startDisplay,
+    endDisplay,
+    windowDisplay,
+  };
 }

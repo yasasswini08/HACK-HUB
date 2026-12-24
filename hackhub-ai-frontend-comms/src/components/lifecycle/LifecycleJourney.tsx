@@ -2,7 +2,7 @@ import {
   FileText, UserPlus, UserX, Users, Puzzle, Rocket,
   CheckCircle2, ArrowRight, Lock, Layers, Trophy, Flag
 } from "lucide-react";
-import { cn } from "@/lib/utils";
+import { cn, formatDate, resolveHackathonTimezone, resolveRoundTimezone } from "@/lib/utils";
 import { useMotion } from "@/components/motion/MotionConfig";
 import type { DynamicLifecycleTimeline } from "@/api/reviewRounds";
 
@@ -78,7 +78,7 @@ export function LifecycleJourney({ timeline, onTransition, className }: Lifecycl
             ? `Round ${r.roundNumber} — Final Results Publication`
             : `Round ${r.roundNumber} — Results Publication`,
           description: `State: ${r.resultsPublicationLabel || "Not Ready"}${
-            r.resultsPublishedAt ? ` · Published ${new Date(r.resultsPublishedAt).toLocaleString()}` : ""
+            r.resultsPublishedAt ? ` · Published ${formatDate(r.resultsPublishedAt, true, resolveRoundTimezone(r.timezone, timeline?.timezone))}` : ""
           }`,
           status: (r.resultsPublicationStatus === "completed" || r.resultsPublicationStatus === "published"
             ? "completed"

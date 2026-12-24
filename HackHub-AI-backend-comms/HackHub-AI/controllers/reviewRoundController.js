@@ -285,6 +285,19 @@ const updateRoundSubmissionStatus = async (req, res) => {
       });
     }
 
+    // Lifecycle stage prerequisite gate: cannot open evaluation rounds before pre-round stages complete
+    if (status === "open") {
+      const { canEnterEvaluationStage } = require("../services/lifecycleService");
+      const evalGate = canEnterEvaluationStage(hackathon, { isAuto: false });
+      if (!evalGate.allowed) {
+        return res.status(409).json({
+          success: false,
+          code: evalGate.code,
+          message: evalGate.reason,
+        });
+      }
+    }
+
     // Sequential prerequisite guard: Round N > 1 cannot open until Round N-1 finishes
     if (status === "open" && Number(round.roundNumber || 1) > 1) {
       const prevRound = await ReviewRound.findOne({

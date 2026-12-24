@@ -90,20 +90,16 @@ export function StageScheduleEditorModal({
       setAdvancementPolicy(rawRound.advancementPolicy || "ai_recommendation_organizer_approval");
       setFinalistCount(rawRound.finalistCount || 10);
 
-      // Start date resolution
+      // Start date resolution — read authoritative persisted values only (do not invent synthetic fallback dates)
       let startVal = "";
       if (rawRound.startAt) {
         startVal = toLocalDateTimeInput(rawRound.startAt, initialTz);
       } else if (rawRound.startDate) {
         startVal = `${rawRound.startDate}T${rawRound.startTime || "09:00"}`;
-      } else if (stage.startDate) {
-        startVal = toLocalDateTimeInput(stage.startDate, initialTz);
-      } else if (h.hackathonStart) {
-        startVal = toLocalDateTimeInput(h.hackathonStart, initialTz);
       }
       setStartInput(startVal);
 
-      // End date resolution
+      // End date resolution — read authoritative persisted values only
       let endVal = "";
       if (rawRound.endAt) {
         endVal = toLocalDateTimeInput(rawRound.endAt, initialTz);
@@ -111,17 +107,6 @@ export function StageScheduleEditorModal({
         endVal = toLocalDateTimeInput(rawRound.deadline, initialTz);
       } else if (rawRound.endDate) {
         endVal = `${rawRound.endDate}T${rawRound.endTime || "18:00"}`;
-      } else if (stage.endDate) {
-        endVal = toLocalDateTimeInput(stage.endDate, initialTz);
-      } else if (startVal) {
-        // Default to startVal + 48 hours
-        try {
-          const s = new Date(fromLocalDateTimeInput(startVal, initialTz) || "");
-          if (!isNaN(s.getTime())) {
-            const e = new Date(s.getTime() + 48 * 3600 * 1000);
-            endVal = toLocalDateTimeInput(e.toISOString(), initialTz);
-          }
-        } catch (_) {}
       }
       setEndInput(endVal);
       setEvalStartInput(
@@ -304,21 +289,21 @@ export function StageScheduleEditorModal({
                 evaluationStartDate: formatDateByTimezone(evalStartIso, timezone),
                 evaluationStartTime: formatTimeByTimezone(evalStartIso, timezone),
               }
-            : {}),
+            : { evaluationStartAt: "", evaluationStartDate: "", evaluationStartTime: "" }),
           ...(evalEndIso
             ? {
                 evaluationEndAt: evalEndIso,
                 evaluationEndDate: formatDateByTimezone(evalEndIso, timezone),
                 evaluationEndTime: formatTimeByTimezone(evalEndIso, timezone),
               }
-            : {}),
+            : { evaluationEndAt: "", evaluationEndDate: "", evaluationEndTime: "" }),
           ...(resAnnounceIso
             ? {
                 resultsAnnouncementAt: resAnnounceIso,
                 resultsAnnouncementDate: formatDateByTimezone(resAnnounceIso, timezone),
                 resultsAnnouncementTime: formatTimeByTimezone(resAnnounceIso, timezone),
               }
-            : {}),
+            : { resultsAnnouncementAt: "", resultsAnnouncementDate: "", resultsAnnouncementTime: "" }),
           reason: scheduleReason.trim() || undefined,
           title: title.trim(),
           purpose: description.trim(),

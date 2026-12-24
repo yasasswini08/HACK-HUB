@@ -40,7 +40,7 @@ const {
 const { getFrontendUrl } = require("../utils/frontendUrl");
 
 // The service contains legacy team formation logic.
-const { formTeams: runFormTeams } = require("../services/teamFormationService");
+const { formTeams: runFormTeams, assertTeamFormationStageActive } = require("../services/teamFormationService");
 
 
 // =============================================
@@ -330,6 +330,8 @@ const finalizeTeam = async (req, res, next) => {
       });
     }
 
+    assertTeamFormationStageActive(hackathon);
+
     const team = await Team.findOne({ _id: teamId, hackathon: hackathonId }).populate(
       "members",
       "name email skills interests preferredDomain experienceLevel"
@@ -397,6 +399,8 @@ const finalizeTeams = async (req, res, next) => {
         message: "Not authorized. Only the organizer can finalize teams.",
       });
     }
+
+    assertTeamFormationStageActive(hackathon);
 
     const query = { hackathon: hackathonId };
     if (Array.isArray(teamIds) && teamIds.length > 0) {
@@ -1726,6 +1730,8 @@ const generateAiProposals = async (req, res, next) => {
       return res.status(403).json({ success: false, message: "Not authorized. Only the organizer can generate team proposals." });
     }
 
+    assertTeamFormationStageActive(hackathon);
+
     const result = await generateAiTeamProposals(hackathonId, {
       excludedMemberIds,
       includeSingleMemberCreatedTeams: Boolean(includeSingleMemberCreatedTeams),
@@ -1754,6 +1760,8 @@ const recalculateAiProposal = async (req, res, next) => {
       return res.status(403).json({ success: false, message: "Not authorized. Only the organizer can recalculate proposals." });
     }
 
+    assertTeamFormationStageActive(hackathon);
+
     const result = await recalculateProposedTeam(hackathonId, memberIds, teamName);
     res.status(200).json(result);
   } catch (error) {
@@ -1777,6 +1785,8 @@ const applyAiProposals = async (req, res, next) => {
     if (hackathon.organizer.toString() !== req.user._id.toString() && req.user.role !== "admin") {
       return res.status(403).json({ success: false, message: "Not authorized. Only the organizer can apply team proposals." });
     }
+
+    assertTeamFormationStageActive(hackathon);
 
     const result = await applyAcceptedProposals(hackathonId, acceptedProposals, req.user._id, {
       includeSingleMemberCreatedTeams: Boolean(includeSingleMemberCreatedTeams),
@@ -1803,21 +1813,29 @@ const finalizeRoster = async (req, res, next) => {
       return res.status(403).json({ success: false, message: "Not authorized. Only the organizer can finalize the roster." });
     }
 
+    assertTeamFormationStageActive(hackathon);
+
     const minTeamSize = Number(hackathon.minTeamSize) >= 1 ? Number(hackathon.minTeamSize) : 2;
     const maxTeamSize = Math.max(minTeamSize, Number(hackathon.maxTeamSize) || 4);
-    const teams = await Team.find({ hackathon: hackathonId });
+    const teams = await Team.find({
+      hackathon: hackathonId,
+      status: { $nin: ["eliminated", "disqualified"] },
+    });
 
     if (teams.length === 0) {
       return res.status(400).json({
         success: false,
-        message: "No teams exist to finalize for this hackathon.",
+        message: "No eligible teams exist to finalize for this hackathon.",
       });
     }
 
     // Repeated finalization check (safe idempotent response)
     const pendingTeams = teams.filter((t) => !t.isFinalized);
     if (pendingTeams.length === 0) {
-      const populated = await Team.find({ hackathon: hackathonId })
+      const populated = await Team.find({
+        hackathon: hackathonId,
+        status: { $nin: ["eliminated", "disqualified"] },
+      })
         .populate("members", "name email skills")
         .populate("leader", "name email")
         .sort({ teamNumber: 1 });
@@ -1873,21 +1891,16 @@ const finalizeRoster = async (req, res, next) => {
       const opts = session ? { session } : {};
 
       const updateRes = await Team.updateMany(
-        { hackathon: hackathonId },
+        {
+          hackathon: hackathonId,
+          status: { $nin: ["eliminated", "disqualified"] },
+        },
         { $set: { isFinalized: true, status: "active", finalizedAt: new Date() } },
         opts
       );
       modifiedCount = updateRes.modifiedCount;
 
       hackathon.teamsFormed = true;
-      if (
-        hackathon.lifecycleStage === "registration_closed" ||
-        hackathon.lifecycleStage === "draft" ||
-        hackathon.lifecycleStage === "registration_open"
-      ) {
-        hackathon.lifecycleStage = "team_finalization";
-        hackathon.lifecycleStageEnteredAt = new Date();
-      }
       await hackathon.save(opts);
 
       // Audit Log
@@ -1975,6 +1988,8 @@ const reassignTeamMember = async (req, res, next) => {
         message: "Team membership is locked. Completed hackathons cannot reassign members.",
       });
     }
+
+    assertTeamFormationStageActive(hackathon);
 
     const sourceTeam = await Team.findOne({ _id: sourceTeamId, hackathon: hackathonId });
     if (!sourceTeam) {
@@ -2155,6 +2170,8 @@ const deleteEmptyTeam = async (req, res, next) => {
       });
     }
 
+    assertTeamFormationStageActive(hackathon);
+
     const team = await Team.findOne({ _id: teamId, hackathon: hackathonId });
     if (!team) {
       return res.status(404).json({ success: false, message: "Team not found." });
@@ -2231,6 +2248,8 @@ const unfinalizeTeam = async (req, res, next) => {
         message: "Cannot reopen teams after results have been published or hackathon completed.",
       });
     }
+
+    assertTeamFormationStageActive(hackathon);
 
     const team = await Team.findOne({ _id: teamId, hackathon: hackathonId });
     if (!team) return res.status(404).json({ success: false, message: "Team not found" });

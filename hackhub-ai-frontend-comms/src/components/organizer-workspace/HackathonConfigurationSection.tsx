@@ -53,7 +53,7 @@ import {
   useUnlockNextRound,
 } from "@/hooks/useReviewRounds";
 import type { TimelineRoundNode } from "@/api/reviewRounds";
-import { formatDate, cn, computeRegistrationStatus, resolveHackathonTimezone } from "@/lib/utils";
+import { formatDate, cn, computeRegistrationStatus, resolveHackathonTimezone, resolveRoundTimezone } from "@/lib/utils";
 import type {
   Hackathon,
   LifecycleStage,
@@ -888,19 +888,11 @@ function ScheduleLifecycleConfig({
     });
   };
 
-  const formatStamp = (val?: string | null, tz = "Asia/Kolkata") => {
+  const formatStamp = (val?: string | null, tz?: string | null) => {
     if (!val) return null;
     const d = new Date(val);
     if (isNaN(d.getTime())) return null;
-    return new Intl.DateTimeFormat("en-GB", {
-      timeZone: tz,
-      day: "2-digit",
-      month: "short",
-      year: "numeric",
-      hour: "2-digit",
-      minute: "2-digit",
-      hour12: true,
-    }).format(d);
+    return formatDate(val, true, resolveRoundTimezone(tz, (h as any)?.timezone));
   };
 
   const wf = timeline?.workflowSummary;
@@ -1202,7 +1194,7 @@ function ScheduleLifecycleConfig({
                             Submission Opens
                           </span>
                           <span className="font-mono font-semibold text-[#1F2937]">
-                            {formatStamp(r.startAt, roundTz) || "Not scheduled"}
+                            {formatStamp(r.startAt, roundTz) || "Not Configured"}
                           </span>
                         </div>
                         <div>
@@ -1210,7 +1202,7 @@ function ScheduleLifecycleConfig({
                             Submission Deadline
                           </span>
                           <span className="font-mono font-semibold text-[#1F2937]">
-                            {formatStamp(r.endAt, roundTz) || "Not scheduled"}
+                            {formatStamp(r.endAt || r.deadline, roundTz) || "Not Configured"}
                           </span>
                         </div>
                         <div>

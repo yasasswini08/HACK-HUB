@@ -42,8 +42,8 @@ export function StudentProgressJourney({
           },
           {
             label: "Problem Allocated",
-            completed: hasProblem || isAtLeast(lifecycleStage, "evaluation"),
-            active: lifecycleStage === "problem_allocation",
+            completed: hasProblem,
+            active: !hasProblem && lifecycleStage === "problem_allocation",
           },
           ...sortedRounds.flatMap((r) => {
             const isRoundDone = r.status === "completed" || (r as any).lifecycleState === "completed";

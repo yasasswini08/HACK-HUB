@@ -42,7 +42,7 @@ import { useJudgeAccounts } from "@/hooks/useJudgeAccounts";
 import { useOrganizerGithubChangeRequests } from "@/hooks/useGithubChangeRequests";
 import { useHackathonProblems } from "@/hooks/useProblemsAndAllocation";
 import { useToast } from "@/hooks/useToast";
-import { formatDate, cn, computeRegistrationStatus, resolveHackathonTimezone } from "@/lib/utils";
+import { formatDate, cn, computeRegistrationStatus, resolveHackathonTimezone, resolveRoundTimezone } from "@/lib/utils";
 import type { Hackathon, LifecycleStage } from "@/types";
 import type { OrganizerWorkspaceSection } from "./OrganizerWorkspaceSidebar";
 
@@ -214,7 +214,7 @@ export function OverviewSection({ hackathon: h, onNavigate }: OverviewSectionPro
     });
   }
 
-  if (unfinalizedTeamsCount > 0 && currentStage !== "draft" && currentStage !== "registration_open") {
+  if (unfinalizedTeamsCount > 0 && currentStage === "team_finalization") {
     pendingActions.push({
       id: "team-finalisation",
       title: `${unfinalizedTeamsCount} team${unfinalizedTeamsCount > 1 ? "s" : ""} pending finalisation`,
@@ -681,19 +681,15 @@ export function OverviewSection({ hackathon: h, onNavigate }: OverviewSectionPro
                       if (!val) return null;
                       const d = new Date(val);
                       if (isNaN(d.getTime())) return null;
-                      return new Intl.DateTimeFormat("en-GB", {
-                        timeZone: r.timezone || timeline.timezone || "Asia/Kolkata",
-                        day: "2-digit",
-                        month: "short",
-                        year: "numeric",
-                        hour: "2-digit",
-                        minute: "2-digit",
-                        hour12: true,
-                      }).format(d);
+                      const rowTz = resolveRoundTimezone(
+                        r.timezone,
+                        timeline.timezone || (h as any)?.timezone
+                      );
+                      return formatDate(val, true, rowTz);
                     };
 
                     const subStartStr = formatScheduleStamp(r.startAt);
-                    const subEndStr = formatScheduleStamp(r.endAt);
+                    const subEndStr = formatScheduleStamp(r.endAt || (r as any).deadline);
                     const evalStartStr = formatScheduleStamp(r.evaluationStartAt);
                     const evalEndStr = formatScheduleStamp(r.evaluationEndAt);
                     const resAnnounceStr = formatScheduleStamp(r.resultsAnnouncementAt || r.resultsPublishedAt);
@@ -889,11 +885,11 @@ export function OverviewSection({ hackathon: h, onNavigate }: OverviewSectionPro
                                 <span className="font-bold text-[#1F2937]">Submissions: </span>
                                 {subStartStr || subEndStr ? (
                                   <span className="text-slate-600">
-                                    {subStartStr || "Not set"}
+                                    {subStartStr || "Not Configured"}
                                     {subEndStr ? ` → ${subEndStr}` : ""}
                                   </span>
                                 ) : (
-                                  <span className="text-slate-400 italic">Not configured</span>
+                                  <span className="text-slate-400 italic">Not Configured</span>
                                 )}
                               </div>
                             </div>

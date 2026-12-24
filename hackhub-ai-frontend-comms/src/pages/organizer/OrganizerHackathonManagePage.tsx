@@ -212,10 +212,13 @@ export function OrganizerHackathonManagePage() {
     );
   }
 
+  const isEvalPhase = ["evaluation", "results", "completed"].includes(h.lifecycleStage || "");
   const activeRound =
     (roundsData?.reviewRounds || []).find((r) => r.status === "active") ||
-    roundsData?.reviewRounds?.[0] ||
-    null;
+    (h.currentReviewRound
+      ? (roundsData?.reviewRounds || []).find((r) => r._id === h.currentReviewRound)
+      : null) ||
+    (isEvalPhase ? roundsData?.reviewRounds?.[0] || null : null);
 
   const counts = {
     totalRegistrations: h.registrationCount || registrationsData?.registrations?.length || 0,

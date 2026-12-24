@@ -94,6 +94,15 @@ const isForwardMove = (from, to) => {
 // ---------------------------------------------
 const GUARDS = {
   team_finalization: async (h) => {
+    const liveReg = computeRegistrationStatus(h, new Date());
+    if (["open", "scheduled"].includes(liveReg) && h.registrationOverride !== "closed_early") {
+      const err = fail(
+        "Registration must be closed before entering Team Formation & Finalisation.",
+        400
+      );
+      err.code = "TEAM_FINALIZATION_PREREQUISITES_NOT_MET";
+      throw err;
+    }
     const regCount = await Registration.countDocuments({
       hackathon: h._id,
       status: "registered",
@@ -110,13 +119,63 @@ const GUARDS = {
       await Hackathon.findByIdAndUpdate(h._id, { registrationCount: regCount });
     }
   },
+
+  problem_allocation: async (h) => {
+    const liveReg = computeRegistrationStatus(h, new Date());
+    if (["open", "scheduled"].includes(liveReg) && h.registrationOverride !== "closed_early") {
+      const err = fail(
+        "Registration must be closed before entering Problem Allocation.",
+        400
+      );
+      err.code = "TEAM_FINALIZATION_PREREQUISITES_NOT_MET";
+      throw err;
+    }
+    const activeTeams = await Team.find({
+      hackathon: h._id,
+      status: { $nin: ["eliminated", "disqualified"] },
+    })
+      .select("status isFinalized")
+      .lean();
+    const unfinalized = activeTeams.filter((t) => !t.isFinalized || t.status === "forming");
+    if (unfinalized.length > 0) {
+      const err = fail(
+        `${unfinalized.length} eligible team(s) are not yet finalized. Complete Team Formation & Finalisation before moving to Problem Allocation.`,
+        400
+      );
+      err.code = "TEAM_FINALIZATION_PREREQUISITES_NOT_MET";
+      throw err;
+    }
+    if (!h.teamsFormed && activeTeams.length === 0 && (h.registrationCount || 0) === 0) {
+      const err = fail("Complete Team Formation & Finalisation before moving to Problem Allocation.", 400);
+      err.code = "TEAM_FINALIZATION_PREREQUISITES_NOT_MET";
+      throw err;
+    }
+  },
+
   hackathon_active: async (h) => {
-    // When activating hackathon, ensure teams exist
-    if (!h.teamsFormed) {
-      const teamCount = await Team.countDocuments({ hackathon: h._id });
-      if (teamCount === 0 && (h.registrationCount || 0) === 0) {
-        throw fail("Cannot activate hackathon before teams are formed.", 400);
-      }
+    const liveReg = computeRegistrationStatus(h, new Date());
+    if (["open", "scheduled"].includes(liveReg)) {
+      const err = fail("Cannot start hackathon while registration is still open.", 400);
+      err.code = "TEAM_FINALIZATION_PREREQUISITES_NOT_MET";
+      throw err;
+    }
+    const activeTeams = await Team.find({
+      hackathon: h._id,
+      status: { $nin: ["eliminated", "disqualified"] },
+    })
+      .select("status isFinalized")
+      .lean();
+    const unfinalized = activeTeams.filter((t) => !t.isFinalized || t.status === "forming");
+    if (unfinalized.length > 0) {
+      const err = fail(
+        `${unfinalized.length} eligible team(s) are not yet finalized. Complete Team Formation & Finalisation before starting the hackathon.`,
+        400
+      );
+      err.code = "TEAM_FINALIZATION_PREREQUISITES_NOT_MET";
+      throw err;
+    }
+    if (!h.teamsFormed && activeTeams.length === 0 && (h.registrationCount || 0) === 0) {
+      throw fail("Cannot activate hackathon before teams are formed.", 400);
     }
   },
   evaluation: async (h) => {
@@ -277,24 +336,16 @@ const transitionLifecycle = async (hackathonId, organizerId, targetStage, reason
       await hackathon.save();
     }
     if (["hackathon_active", "problem_allocation"].includes(resolvedTarget)) {
-      if (!hackathon.teamsFormed) {
+      await GUARDS[resolvedTarget](hackathon);
+      const unfinalizedCount = await Team.countDocuments({
+        hackathon: hackathon._id,
+        status: { $nin: ["eliminated", "disqualified"] },
+        $or: [{ status: { $ne: "active" } }, { isFinalized: { $ne: true } }],
+      });
+      if (unfinalizedCount === 0 && !hackathon.teamsFormed) {
         hackathon.teamsFormed = true;
         await Hackathon.findByIdAndUpdate(hackathon._id, { teamsFormed: true });
       }
-      await Team.updateMany(
-        {
-          hackathon: hackathon._id,
-          status: { $nin: ["eliminated", "disqualified"] },
-          $or: [{ status: { $ne: "active" } }, { isFinalized: { $ne: true } }],
-        },
-        {
-          $set: {
-            status: "active",
-            isFinalized: true,
-            finalizedAt: new Date(),
-          },
-        }
-      );
     }
     return {
       hackathon,
@@ -319,8 +370,19 @@ const transitionLifecycle = async (hackathonId, organizerId, targetStage, reason
     );
   }
 
+  // Backward moves ("undo") always require a reason, so
+  // the audit trail explains why the organizer stepped
+  // back — forward moves are self-explanatory from the
+  // stage name alone and don't need one.
+  if (!isForwardMove(currentStage, resolvedTarget) && !reason) {
+    throw fail(`A reason is required to move backward from "${currentStage}" to "${resolvedTarget}".`, 400);
+  }
+
+  const guard = GUARDS[resolvedTarget];
+  if (guard) await guard(hackathon);
+
   // Schedule guard: If activating hackathon before scheduled start time,
-  // require explicit confirmation via allowEarlyStart: true
+  // require explicit confirmation via allowEarlyStart: true (only after prerequisites pass)
   let isEarlyStart = false;
   if (resolvedTarget === "hackathon_active") {
     if (hackathon.hackathonStart && Date.now() < new Date(hackathon.hackathonStart).getTime()) {
@@ -338,17 +400,6 @@ const transitionLifecycle = async (hackathonId, organizerId, targetStage, reason
       }
     }
   }
-
-  // Backward moves ("undo") always require a reason, so
-  // the audit trail explains why the organizer stepped
-  // back — forward moves are self-explanatory from the
-  // stage name alone and don't need one.
-  if (!isForwardMove(currentStage, resolvedTarget) && !reason) {
-    throw fail(`A reason is required to move backward from "${currentStage}" to "${resolvedTarget}".`, 400);
-  }
-
-  const guard = GUARDS[resolvedTarget];
-  if (guard) await guard(hackathon);
 
   const STAGE_STATUS_MAP = {
     draft: "upcoming",
@@ -386,23 +437,16 @@ const transitionLifecycle = async (hackathonId, organizerId, targetStage, reason
     hackathon.actualStartedAt = new Date();
   }
 
-  // Reconcile teams and teamsFormed when entering hackathon_active or problem_allocation
+  // Confirm teamsFormed only when no unfinalized active teams remain
   if (["hackathon_active", "problem_allocation"].includes(resolvedTarget)) {
-    await Team.updateMany(
-      {
-        hackathon: hackathon._id,
-        status: { $nin: ["eliminated", "disqualified"] },
-        $or: [{ status: { $ne: "active" } }, { isFinalized: { $ne: true } }],
-      },
-      {
-        $set: {
-          status: "active",
-          isFinalized: true,
-          finalizedAt: new Date(),
-        },
-      }
-    );
-    hackathon.teamsFormed = true;
+    const unfinalizedCount = await Team.countDocuments({
+      hackathon: hackathon._id,
+      status: { $nin: ["eliminated", "disqualified"] },
+      $or: [{ status: { $ne: "active" } }, { isFinalized: { $ne: true } }],
+    });
+    if (unfinalizedCount === 0 && !hackathon.teamsFormed) {
+      hackathon.teamsFormed = true;
+    }
   }
 
   // When entering evaluation phase, ensure review rounds exist and activate Round 1 if no round is active
@@ -419,22 +463,22 @@ const transitionLifecycle = async (hackathonId, organizerId, targetStage, reason
       }
       // If Round 1 has not been explicitly closed manually by the organizer, ensure manual transition opens submissions now
       if (!activeRound.manualClosedOverride) {
-        if (!activeRound.startAt || new Date(activeRound.startAt).getTime() > now.getTime()) {
+        const hadConfiguredStart = Boolean(activeRound.startAt);
+        const hadConfiguredEnd = Boolean(activeRound.endAt || activeRound.deadline);
+        if (hadConfiguredStart && new Date(activeRound.startAt).getTime() > now.getTime()) {
           activeRound.startAt = now;
           activeRound.startDate = formatDateInTimezone(now, tz);
           activeRound.startTime = formatTimeInTimezone(now, tz);
         }
-        const durMin = Number(activeRound.durationMinutes) || (Number(activeRound.durationHours) ? Math.round(Number(activeRound.durationHours) * 60) : 2880);
-        const existingEndMs = (activeRound.endAt || activeRound.deadline) ? new Date(activeRound.endAt || activeRound.deadline).getTime() : 0;
-        if (!existingEndMs || existingEndMs <= new Date(activeRound.startAt).getTime()) {
-          const computedEnd = new Date(now.getTime() + durMin * 60000);
-          activeRound.endAt = computedEnd;
-          activeRound.deadline = computedEnd;
-          activeRound.endDate = formatDateInTimezone(computedEnd, tz);
-          activeRound.endTime = formatTimeInTimezone(computedEnd, tz);
+        // Preserve unconfigured rounds as open-without-synthetic-deadline rather than inventing a 48h fake deadline
+        if (!hadConfiguredStart && !hadConfiguredEnd) {
+          activeRound.startAt = now;
+          activeRound.startDate = formatDateInTimezone(now, tz);
+          activeRound.startTime = formatTimeInTimezone(now, tz);
         }
         activeRound.submissionStatus = "open";
         activeRound.scheduleState = "open";
+        activeRound.lifecycleState = "open";
         activeRound.manualOpenOverride = true;
         activeRound.autoOpenOnSchedule = false;
         hackathon.submissionStatus = "open";
@@ -510,7 +554,330 @@ const getHistory = async (hackathonId) => {
 // (Date.now() + offset), instead of trusting the local
 // clock outright.
 // ---------------------------------------------
-const getTimer = (hackathon, now = new Date()) => {
+const toValidMs = (val) => {
+  if (!val) return null;
+  const ms = new Date(val).getTime();
+  return Number.isFinite(ms) ? ms : null;
+};
+
+/**
+ * Single authoritative predicate checking whether a hackathon has completed
+ * pre-round lifecycle prerequisites and may activate / auto-open evaluation rounds.
+ * Preserves minimal unit mocks where lifecycleStage is unset (undefined).
+ */
+const canEnterEvaluationStage = (hackathon, { isAuto = false } = {}) => {
+  if (!hackathon || !hackathon.lifecycleStage) {
+    return { allowed: true, code: null, reason: null };
+  }
+  const stage = String(hackathon.lifecycleStage);
+  if (stage === "evaluation" || stage === "results" || stage.startsWith("round_")) {
+    return { allowed: true, code: null, reason: null };
+  }
+  if (["draft", "registration_open", "registration_closed", "team_finalization", "hackathon_active"].includes(stage)) {
+    return {
+      allowed: false,
+      code: "PRE_ROUND_STAGE_INCOMPLETE",
+      reason: `Cannot start or auto-open evaluation rounds while hackathon is in "${stage}" stage. Complete Team Formation & Finalisation, Hackathon Start, and Problem Allocation first.`,
+    };
+  }
+  if (stage === "problem_allocation") {
+    if (hackathon.problemAllocationStatus !== "confirmed") {
+      return {
+        allowed: false,
+        code: isAuto ? "PROBLEM_ALLOCATION_NOT_CONFIRMED" : "PROBLEM_ALLOCATION_REQUIRED",
+        reason: "Complete and confirm Problem Allocation before opening Round 1.",
+      };
+    }
+    return { allowed: true, code: null, reason: null };
+  }
+  return {
+    allowed: false,
+    code: "LIFECYCLE_STAGE_NOT_READY",
+    reason: `Cannot open evaluation rounds from "${stage}" stage.`,
+  };
+};
+
+const isRoundSubmissionCurrentlyOpen = (round, nowMs) => {
+  if (!round || round.manualClosedOverride) return false;
+  const startMs = toValidMs(round.startAt);
+  const endMs = toValidMs(round.endAt || round.deadline);
+  if (round.manualOpenOverride) {
+    return endMs === null || nowMs < endMs;
+  }
+  if (round.submissionStatus !== "open") return false;
+  if (startMs !== null && nowMs < startMs) return false;
+  if (endMs !== null && nowMs >= endMs) return false;
+  return true;
+};
+
+const buildActiveStageTimer = (hackathon, reviewRounds = [], now = new Date()) => {
+  const nowDate = now instanceof Date ? now : new Date(now);
+  const nowMs = nowDate.getTime();
+  const timezone = resolveTimeZone(hackathon?.timezone);
+  const stage = String(hackathon?.lifecycleStage || "draft");
+  const regWindow = getRegistrationWindowState(hackathon, nowDate);
+  const liveRegStatus = regWindow.status;
+  const sortedRounds = Array.isArray(reviewRounds)
+    ? [...reviewRounds].sort((a, b) => (a.roundNumber || 0) - (b.roundNumber || 0))
+    : [];
+
+  const base = {
+    timezone,
+    serverTime: nowDate.toISOString(),
+    remainingMs: 0,
+    isExpired: false,
+    roundNumber: null,
+    roundTitle: null,
+  };
+
+  if (stage === "completed" || hackathon?.status === "completed") {
+    return {
+      ...base,
+      stageKey: "completed",
+      badgeLabel: "Completed",
+      label: "Hackathon Completed",
+      mode: "status",
+      target: null,
+      statusText: "Hackathon Completed",
+    };
+  }
+
+  if (stage === "results") {
+    return {
+      ...base,
+      stageKey: "results",
+      badgeLabel: "Results",
+      label: "Results Published",
+      mode: "status",
+      target: null,
+      statusText: "Results Published",
+    };
+  }
+
+  if (stage === "evaluation" || stage.startsWith("round_")) {
+    let targetRound = null;
+    if (hackathon?.currentReviewRound) {
+      targetRound = sortedRounds.find((r) => String(r._id) === String(hackathon.currentReviewRound)) || null;
+    }
+    if (!targetRound) {
+      targetRound = sortedRounds.find((r) => r.status === "active") || null;
+    }
+    if (!targetRound && stage.startsWith("round_")) {
+      const num = parseInt(stage.replace("round_", ""), 10);
+      if (Number.isFinite(num)) {
+        targetRound = sortedRounds.find((r) => r.roundNumber === num) || null;
+      }
+    }
+    if (!targetRound) {
+      targetRound = sortedRounds.find((r) => r.status !== "completed") || sortedRounds[sortedRounds.length - 1] || null;
+    }
+
+    if (!targetRound) {
+      return {
+        ...base,
+        stageKey: "evaluation",
+        badgeLabel: "Evaluation",
+        label: "Evaluation Phase",
+        mode: "status",
+        target: null,
+        statusText: "Awaiting Round Activation",
+      };
+    }
+
+    const rn = targetRound.roundNumber || 1;
+    const roundTimezone = resolveTimeZone(targetRound.timezone || timezone);
+    const roundTitle = targetRound.title || `Round ${rn}`;
+    const startMs = toValidMs(targetRound.startAt);
+    const endMs = toValidMs(targetRound.endAt || targetRound.deadline);
+    const isOpenNow = isRoundSubmissionCurrentlyOpen(targetRound, nowMs);
+
+    if (isOpenNow && endMs !== null && endMs > nowMs) {
+      return {
+        ...base,
+        timezone: roundTimezone,
+        stageKey: `round_${rn}`,
+        badgeLabel: `Round ${rn}`,
+        label: `Round ${rn} Closes In`,
+        mode: "countdown",
+        target: new Date(endMs).toISOString(),
+        remainingMs: Math.max(0, endMs - nowMs),
+        statusText: "Submissions Open",
+        roundNumber: rn,
+        roundTitle,
+      };
+    }
+
+    if (isOpenNow) {
+      return {
+        ...base,
+        timezone: roundTimezone,
+        stageKey: `round_${rn}`,
+        badgeLabel: `Round ${rn}`,
+        label: `Round ${rn} Open`,
+        mode: "status",
+        target: null,
+        statusText: "Submissions Open",
+        roundNumber: rn,
+        roundTitle,
+      };
+    }
+
+    if (
+      targetRound.status === "upcoming" &&
+      !targetRound.manualClosedOverride &&
+      startMs !== null &&
+      startMs > nowMs
+    ) {
+      return {
+        ...base,
+        timezone: roundTimezone,
+        stageKey: `round_${rn}`,
+        badgeLabel: `Round ${rn}`,
+        label: `Round ${rn} Opens In`,
+        mode: "countdown",
+        target: new Date(startMs).toISOString(),
+        remainingMs: Math.max(0, startMs - nowMs),
+        statusText: "Scheduled",
+        roundNumber: rn,
+        roundTitle,
+      };
+    }
+
+    const roundStatusText =
+      targetRound.resultsPublished || targetRound.isPublished
+        ? "Results Published"
+        : targetRound.status === "completed"
+          ? "Round Completed"
+          : targetRound.lifecycleState === "evaluating" || targetRound.submissionStatus === "closed"
+            ? "Submissions Closed — Evaluating"
+            : "Awaiting Submissions Opening";
+
+    return {
+      ...base,
+      stageKey: `round_${rn}`,
+      badgeLabel: `Round ${rn}`,
+      label: `Round ${rn}`,
+      mode: "status",
+      target: null,
+      statusText: roundStatusText,
+      roundNumber: rn,
+      roundTitle,
+    };
+  }
+
+  if (stage === "problem_allocation") {
+    const allocStatus = hackathon?.problemAllocationStatus || "not_started";
+    const statusText =
+      allocStatus === "confirmed"
+        ? "Confirmed — Ready for Round 1"
+        : allocStatus === "previewed"
+          ? "Preview Ready"
+          : "Pending Allocation";
+    return {
+      ...base,
+      stageKey: "problem_allocation",
+      badgeLabel: "Problem Allocation",
+      label: "Problem Allocation",
+      mode: "status",
+      target: null,
+      statusText,
+    };
+  }
+
+  if (stage === "hackathon_active") {
+    return {
+      ...base,
+      stageKey: "hackathon_active",
+      badgeLabel: "Hackathon Started",
+      label: "Hackathon Started",
+      mode: "status",
+      target: null,
+      statusText: "Awaiting Problem Allocation",
+    };
+  }
+
+  if (stage === "team_finalization") {
+    const hackStartMs = toValidMs(hackathon?.hackathonStart);
+    if (hackStartMs !== null && hackStartMs > nowMs) {
+      return {
+        ...base,
+        stageKey: "team_finalization",
+        badgeLabel: "Team Formation & Finalisation",
+        label: "Hackathon Starts In",
+        mode: "countdown",
+        target: new Date(hackStartMs).toISOString(),
+        remainingMs: Math.max(0, hackStartMs - nowMs),
+        statusText: hackathon?.teamsFormed ? "Teams Finalised" : "Finalising Teams",
+      };
+    }
+    return {
+      ...base,
+      stageKey: "team_finalization",
+      badgeLabel: "Team Formation & Finalisation",
+      label: "Team Formation & Finalisation",
+      mode: "status",
+      target: null,
+      statusText: hackStartMs ? "Ready for Hackathon Start" : "Awaiting Hackathon Start",
+    };
+  }
+
+  // Pre-team-finalization (draft, registration_open, registration_closed) driven by live registration window
+  if (liveRegStatus === "open") {
+    const regEndMs = toValidMs(regWindow.target);
+    if (regEndMs !== null && regEndMs > nowMs) {
+      return {
+        ...base,
+        stageKey: "registration_open",
+        badgeLabel: "Registration Open",
+        label: "Registration Closes In",
+        mode: "countdown",
+        target: new Date(regEndMs).toISOString(),
+        remainingMs: Math.max(0, regEndMs - nowMs),
+        statusText: "Registration Open",
+      };
+    }
+  }
+
+  if (liveRegStatus === "scheduled") {
+    const regStartMs = toValidMs(regWindow.target);
+    if (regStartMs !== null && regStartMs > nowMs) {
+      return {
+        ...base,
+        stageKey: "draft",
+        badgeLabel: "Registration Scheduled",
+        label: "Registration Opens In",
+        mode: "countdown",
+        target: new Date(regStartMs).toISOString(),
+        remainingMs: Math.max(0, regStartMs - nowMs),
+        statusText: "Registration Scheduled",
+      };
+    }
+  }
+
+  if (liveRegStatus === "closed" || liveRegStatus === "full" || stage === "registration_closed") {
+    return {
+      ...base,
+      stageKey: "registration_closed",
+      badgeLabel: liveRegStatus === "full" ? "Registration Full" : "Registration Closed",
+      label: liveRegStatus === "full" ? "Registration Full" : "Registration Closed",
+      mode: "status",
+      target: null,
+      statusText: "Awaiting Team Finalisation",
+    };
+  }
+
+  return {
+    ...base,
+    stageKey: "draft",
+    badgeLabel: "Draft",
+    label: "Registration Not Scheduled",
+    mode: "status",
+    target: null,
+    statusText: "Schedule Pending",
+  };
+};
+
+const getTimer = (hackathon, now = new Date(), reviewRounds = []) => {
   const nowDate = now instanceof Date ? now : new Date(now);
   const nowMs = nowDate.getTime();
   const regWindow = getRegistrationWindowState(hackathon, nowDate);
@@ -565,12 +932,15 @@ const getTimer = (hackathon, now = new Date()) => {
     }
   }
 
+  const activeStageTimer = buildActiveStageTimer(hackathon, reviewRounds, nowDate);
+
   return {
     serverTime: nowDate.toISOString(),
     timezone,
     lifecycleStage: hackathon.lifecycleStage,
     registration,
     hackathon: hackathonTimer,
+    activeStageTimer,
   };
 };
 
@@ -586,4 +956,6 @@ module.exports = {
   transitionLifecycle,
   getHistory,
   getTimer,
+  buildActiveStageTimer,
+  canEnterEvaluationStage,
 };

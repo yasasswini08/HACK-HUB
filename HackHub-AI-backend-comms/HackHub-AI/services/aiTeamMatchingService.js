@@ -339,6 +339,9 @@ async function generateAiTeamProposals(hackathonId, options = {}) {
     eligibleBreakdown,
   } = poolData;
 
+  const { assertTeamFormationStageActive } = require("./teamFormationService");
+  assertTeamFormationStageActive(hackathon);
+
   const minTeamSize = Math.max(1, hackathon.minTeamSize || 2);
   const maxTeamSize = Math.max(minTeamSize, hackathon.maxTeamSize || 4);
   const effectiveMinTeamSize = maxTeamSize >= 2 ? Math.max(2, minTeamSize) : 1;
@@ -497,6 +500,9 @@ async function recalculateProposedTeam(hackathonId, memberIds, teamName = "") {
     throw err;
   }
 
+  const { assertTeamFormationStageActive } = require("./teamFormationService");
+  assertTeamFormationStageActive(hackathon);
+
   const minTeamSize = Math.max(1, hackathon.minTeamSize || 2);
   const maxTeamSize = Math.max(minTeamSize, hackathon.maxTeamSize || 4);
 
@@ -569,6 +575,9 @@ async function applyAcceptedProposals(hackathonId, acceptedProposals, actorId, o
       err.statusCode = 404;
       throw err;
     }
+
+    const { assertTeamFormationStageActive } = require("./teamFormationService");
+    assertTeamFormationStageActive(hackathon);
 
     if (hackathon.isRosterFinalized || ["results", "completed"].includes(hackathon.lifecycleStage)) {
       const err = new Error("Roster is finalized or hackathon is completed. New teams cannot be created.");

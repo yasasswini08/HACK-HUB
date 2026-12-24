@@ -516,6 +516,17 @@ const updateHackathon = async (req, res, next) => {
       .populate("organizer", "name email")
       .populate("assignedJudges", "name email");
 
+    // Propagate authoritative hackathon timezone to all ReviewRound documents without altering UTC instants
+    if (req.body.timezone !== undefined && updatedHackathon) {
+      const { syncDerivedScheduleFields } = require("../services/reviewRoundService");
+      const roundsToSync = await ReviewRound.find({ hackathon: updatedHackathon._id });
+      for (const rnd of roundsToSync) {
+        rnd.timezone = updatedHackathon.timezone;
+        syncDerivedScheduleFields(rnd, updatedHackathon, updatedHackathon.timezone);
+        await rnd.save();
+      }
+    }
+
     if (changedDeadlineFields.length > 0) {
       const LifecycleEvent = require("../models/LifecycleEvent");
       await Promise.all(
@@ -1032,6 +1043,15 @@ const updateSubmissionStatus = async (req, res, next) => {
             `Hackathon must be in "ongoing" or "reviewing" status.`,
         });
       }
+
+      const evalGate = lifecycleService.canEnterEvaluationStage(hackathon, { isAuto: false });
+      if (!evalGate.allowed) {
+        return res.status(409).json({
+          success: false,
+          code: evalGate.code,
+          message: evalGate.reason,
+        });
+      }
     }
 
     // ------------------------------------------
@@ -1141,8 +1161,14 @@ const getTimer = async (req, res, next) => {
 
     await syncRegistrationStatus(hackathon);
     await lifecycleService.autoSyncLifecycleStage(hackathon);
+    const reviewRounds = await ReviewRound.find({ hackathon: hackathon._id })
+      .sort({ roundNumber: 1 })
+      .lean();
 
-    res.status(200).json({ success: true, timer: lifecycleService.getTimer(hackathon) });
+    res.status(200).json({
+      success: true,
+      timer: lifecycleService.getTimer(hackathon, new Date(), reviewRounds),
+    });
   } catch (error) {
     next(error);
   }

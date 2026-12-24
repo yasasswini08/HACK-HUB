@@ -144,11 +144,28 @@ export interface Hackathon {
   updatedAt: string;
 }
 
+export interface ActiveStageTimer {
+  stageKey: string;
+  badgeLabel: string;
+  label: string;
+  mode: "countdown" | "status";
+  target: string | null;
+  statusText: string;
+  remainingMs: number;
+  isExpired: boolean;
+  roundNumber?: number | null;
+  roundTitle?: string | null;
+  timezone?: string;
+  serverTime?: string;
+}
+
 export interface HackathonTimer {
   serverTime: string;
+  timezone?: string;
   lifecycleStage: LifecycleStage;
-  registration: { phase: string; label: string | null; target: string | null };
-  hackathon: { phase: string; label: string | null; target: string | null };
+  registration: { phase: string; status?: string; label: string | null; target: string | null; remainingMs?: number; isExpired?: boolean };
+  hackathon: { phase: string; label: string | null; target: string | null; remainingMs?: number; isExpired?: boolean };
+  activeStageTimer?: ActiveStageTimer;
 }
 
 export interface LifecycleEvent {
@@ -708,6 +725,9 @@ export interface ReviewRound {
   isPublished?: boolean;
   evaluationCriteria: EvaluationCriterion[];
   status: RoundStatus;
+  scheduleConfigured?: boolean;
+  scheduleState?: string;
+  lifecycleState?: string;
   startAt?: string | null;
   endAt?: string | null;
   deadline: string | null;
@@ -718,6 +738,15 @@ export interface ReviewRound {
   startTime?: string;
   endDate?: string;
   endTime?: string;
+  evaluationStartAt?: string | null;
+  evaluationStartDate?: string;
+  evaluationStartTime?: string;
+  evaluationEndAt?: string | null;
+  evaluationEndDate?: string;
+  evaluationEndTime?: string;
+  resultsAnnouncementAt?: string | null;
+  resultsAnnouncementDate?: string;
+  resultsAnnouncementTime?: string;
   submissionRequirements?: {
     github: boolean;
     demo: boolean;

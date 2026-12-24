@@ -13,7 +13,7 @@ import {
   AlertCircle,
 } from "lucide-react";
 import { Badge } from "@/components/ui/Badge";
-import { cn } from "@/lib/utils";
+import { cn, formatDate, resolveHackathonTimezone, resolveRoundTimezone } from "@/lib/utils";
 import type { ReviewRound, Team, Submission } from "@/types";
 
 interface RoundStatusInfo {
@@ -381,6 +381,19 @@ export function StudentRoundProgressCard({
                       )}
                       <span>
                         Submission {isSubOpen ? "Open" : isPendingOpen ? "Scheduled" : "Closed"}
+                      </span>
+                    </div>
+
+                    <div className="flex items-start gap-1.5 text-[10px] text-slate-500 font-mono">
+                      <Clock className="h-3 w-3 shrink-0 mt-0.5 text-slate-400" />
+                      <span>
+                        {round.startAt && (round.endAt || round.deadline)
+                          ? `${formatDate(round.startAt, true, resolveRoundTimezone(round.timezone))} – ${formatDate(
+                              round.endAt || round.deadline!,
+                              true,
+                              resolveRoundTimezone(round.timezone)
+                            )}`
+                          : "Schedule: Not Configured"}
                       </span>
                     </div>
 

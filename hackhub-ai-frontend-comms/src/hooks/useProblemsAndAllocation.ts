@@ -108,7 +108,12 @@ export function useConfirmAllocation(hackathonId: string) {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: allocationKey(hackathonId) });
       qc.invalidateQueries({ queryKey: ["teams", hackathonId] });
+      qc.invalidateQueries({ queryKey: ["teams", "hackathon", hackathonId] });
       qc.invalidateQueries({ queryKey: ["hackathons", hackathonId] });
+      qc.invalidateQueries({ queryKey: ["hackathons", hackathonId, "timer"] });
+      qc.invalidateQueries({ queryKey: ["lifecycleTimeline", hackathonId] });
+      qc.invalidateQueries({ queryKey: ["student-workspace", hackathonId] });
+      qc.invalidateQueries({ queryKey: ["reviewRounds", hackathonId] });
     },
   });
 }
@@ -121,7 +126,10 @@ export function useReassignProblemAllocation(hackathonId: string) {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: allocationKey(hackathonId) });
       qc.invalidateQueries({ queryKey: ["teams", hackathonId] });
+      qc.invalidateQueries({ queryKey: ["teams", "hackathon", hackathonId] });
       qc.invalidateQueries({ queryKey: problemsKey(hackathonId) });
+      qc.invalidateQueries({ queryKey: ["lifecycleTimeline", hackathonId] });
+      qc.invalidateQueries({ queryKey: ["student-workspace", hackathonId] });
     },
   });
 }

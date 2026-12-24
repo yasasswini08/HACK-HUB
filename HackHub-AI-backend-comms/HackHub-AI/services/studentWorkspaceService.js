@@ -607,59 +607,22 @@ const getWorkspaceData = async (hackathonId, studentId, options = {}) => {
     reviewRounds.find((r) => hackathon.currentReviewRound && r._id.toString() === hackathon.currentReviewRound.toString()) ||
     reviewRounds.find((r) => r.autoOpenOnSchedule && r.startAt && now.getTime() < new Date(r.startAt).getTime());
 
-  let activeDeadline = null;
-  let deadlinePhase = stage;
-  let deadlineLabel = "No active deadline";
+  const { buildActiveStageTimer } = require("./lifecycleService");
+  const activeStageTimer = buildActiveStageTimer(hackathon, reviewRounds, now);
 
-  if (regStatus === "open" && ["draft", "registration_open", "registration_closed"].includes(stage)) {
-    activeDeadline = hackathon.registrationDeadline;
-    deadlinePhase = "registration";
-    deadlineLabel = "Registration closes in";
-  } else if (regStatus === "scheduled" && hackathon.registrationStartAt && ["draft", "registration_open"].includes(stage)) {
-    activeDeadline = hackathon.registrationStartAt;
-    deadlinePhase = "registration_scheduled";
-    deadlineLabel = "Registration opens in";
-  } else if (stage === "registration_closed" || stage === "team_finalization" || stage === "problem_allocation") {
-    activeDeadline = hackathon.hackathonStart;
-    deadlinePhase = "countdown_to_start";
-    deadlineLabel = "Hackathon starts in";
-  } else if (activeRound) {
-    const avail = evaluateSubmissionAvailability(activeRound, hackathon, now);
-    if (avail.reason === "WINDOW_NOT_OPEN" && activeRound.startAt) {
-      activeDeadline = activeRound.startAt;
-      deadlinePhase = "round_scheduled";
-      deadlineLabel = `${activeRound.title || `Round ${activeRound.roundNumber}`} opens in`;
-    } else {
-      activeDeadline = activeRound.endAt || activeRound.deadline || hackathon.hackathonEnd;
-      if (avail.isOpen || activeRound.submissionStatus === "open") {
-        deadlinePhase = "submission";
-        deadlineLabel = `${activeRound.title || `Round ${activeRound.roundNumber}`} submissions close in`;
-      } else {
-        deadlinePhase = "evaluation";
-        deadlineLabel = `${activeRound.title || `Round ${activeRound.roundNumber}`} evaluation ends in`;
-      }
-    }
-  } else if (stage === "hackathon_active") {
-    activeDeadline = hackathon.hackathonEnd || hackathon.submissionDeadline;
-    deadlinePhase = "submission";
-    deadlineLabel = "Submission closes in";
-  } else if (stage === "evaluation") {
-    activeDeadline = hackathon.hackathonEnd;
-    deadlinePhase = "evaluation";
-    deadlineLabel = "Evaluation ends in";
-  } else if (stage === "results" || stage === "completed") {
-    activeDeadline = null;
-    deadlinePhase = "completed";
-    deadlineLabel = "Results published";
-  }
+  const activeDeadline = activeStageTimer.target ? new Date(activeStageTimer.target) : null;
+  const deadlinePhase = activeStageTimer.stageKey || stage;
+  const deadlineLabel = activeStageTimer.label || "No active deadline";
 
   const duration = formatDuration(activeDeadline, now);
   const deadlineInfo = {
     serverTime: now.toISOString(),
     lifecycleStage: stage,
     phase: deadlinePhase,
-    targetDate: activeDeadline ? new Date(activeDeadline).toISOString() : null,
+    targetDate: activeDeadline ? activeDeadline.toISOString() : null,
     label: deadlineLabel,
+    statusText: activeStageTimer.statusText || "",
+    activeStageTimer,
     countdown: duration,
     isNearDeadline: duration && !duration.passed && duration.days === 0 && duration.hours < 6,
   };
@@ -1152,7 +1115,8 @@ const getWorkspaceData = async (hackathonId, studentId, options = {}) => {
           qualificationCompleted: Boolean(r.qualificationCompleted),
           evaluationStartedAt: r.evaluationStartedAt ? new Date(r.evaluationStartedAt).toISOString() : null,
           evaluationCompletedAt: r.evaluationCompletedAt ? new Date(r.evaluationCompletedAt).toISOString() : null,
-          deadline: r.deadline || r.endAt || null,
+          deadline: (r.deadline || r.endAt) ? new Date(r.deadline || r.endAt).toISOString() : null,
+          scheduleConfigured: Boolean(r.startAt && (r.endAt || r.deadline)),
           durationHours: r.durationHours || 48,
           timezone: r.timezone || hackathon.timezone || "Asia/Kolkata",
           startDate: r.startDate || "",
@@ -1160,7 +1124,7 @@ const getWorkspaceData = async (hackathonId, studentId, options = {}) => {
           endDate: r.endDate || "",
           endTime: r.endTime || "",
           startAt: r.startAt ? new Date(r.startAt).toISOString() : null,
-          endAt: r.endAt ? new Date(r.endAt).toISOString() : null,
+          endAt: (r.endAt || r.deadline) ? new Date(r.endAt || r.deadline).toISOString() : null,
           evaluationStartDate: r.evaluationStartDate || "",
           evaluationStartTime: r.evaluationStartTime || "",
           evaluationEndDate: r.evaluationEndDate || "",

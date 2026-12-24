@@ -47,6 +47,7 @@ export interface TimelineRoundNode {
   status: string;
   submissionStatus: "open" | "closed";
   scheduleState?: string;
+  scheduleConfigured?: boolean;
   lifecycleState: RoundLifecycleState;
   blockedReason?: string;
   statusExplanation?: string;
@@ -58,10 +59,23 @@ export interface TimelineRoundNode {
   resultsPublishedBy?: string | { _id?: string; name?: string; email?: string } | null;
   startAt?: string | null;
   endAt?: string | null;
+  deadline?: string | null;
+  startDate?: string;
+  startTime?: string;
+  endDate?: string;
+  endTime?: string;
   evaluationStartAt?: string | null;
+  evaluationStartDate?: string;
+  evaluationStartTime?: string;
   evaluationEndAt?: string | null;
+  evaluationEndDate?: string;
+  evaluationEndTime?: string;
   resultsAnnouncementAt?: string | null;
+  resultsAnnouncementDate?: string;
+  resultsAnnouncementTime?: string;
   resultsPublishedAt?: string | null;
+  durationHours?: number | null;
+  durationMinutes?: number | null;
   timezone?: string;
   submissionsMetrics?: {
     totalEligible: number;

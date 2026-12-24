@@ -5,15 +5,23 @@
 // start/pause/resume/stop state transitions, and deadline enforcement.
 // =============================================
 
+const mongoose = require("mongoose");
 const ReviewRound = require("../models/ReviewRound");
 const Hackathon = require("../models/Hackathon");
 const AuditLog = require("../models/AuditLog");
 const { notifyMany } = require("./notificationService");
 const User = require("../models/User");
+const { resolveTimeZone } = require("../utils/roundSchedule");
+const { formatDateInTimezone, formatTimeInTimezone } = require("./reviewRoundService");
 
 async function assertHackathonOwnerOrAdmin(hackathonOrId, actorOrId) {
+  const isRawId =
+    !hackathonOrId ||
+    typeof hackathonOrId === "string" ||
+    hackathonOrId instanceof mongoose.Types.ObjectId ||
+    Boolean(hackathonOrId._bsontype);
   const hackathon =
-    hackathonOrId && hackathonOrId._id
+    !isRawId && hackathonOrId._id
       ? hackathonOrId
       : await Hackathon.findById(hackathonOrId);
   if (!hackathon) {
@@ -118,6 +126,13 @@ async function createRound(hackathonId, organizerId, roundData) {
   const existingCount = await ReviewRound.countDocuments({ hackathon: hackathonId });
   const roundNumber = existingCount + 1;
 
+  const roundTz = resolveTimeZone(roundData.timezone || hackathon.timezone);
+  const startAtDate = roundData.startAt ? new Date(roundData.startAt) : null;
+  const endAtDate = roundData.endAt ? new Date(roundData.endAt) : roundData.deadline ? new Date(roundData.deadline) : null;
+  const hasSchedule = Boolean(
+    startAtDate && endAtDate && !isNaN(startAtDate.getTime()) && !isNaN(endAtDate.getTime()) && endAtDate > startAtDate
+  );
+
   const round = new ReviewRound({
     hackathon: hackathonId,
     roundNumber,
@@ -129,9 +144,16 @@ async function createRound(hackathonId, organizerId, roundData) {
     submissionType: roundData.submissionType || "github",
     status: "upcoming",
     submissionStatus: "closed",
-    startAt: roundData.startAt ? new Date(roundData.startAt) : null,
-    endAt: roundData.endAt ? new Date(roundData.endAt) : roundData.deadline ? new Date(roundData.deadline) : null,
-    deadline: roundData.endAt ? new Date(roundData.endAt) : roundData.deadline ? new Date(roundData.deadline) : null,
+    startAt: hasSchedule ? startAtDate : null,
+    endAt: hasSchedule ? endAtDate : null,
+    deadline: hasSchedule ? endAtDate : null,
+    startDate: hasSchedule ? formatDateInTimezone(startAtDate, roundTz) : "",
+    startTime: hasSchedule ? formatTimeInTimezone(startAtDate, roundTz) : "",
+    endDate: hasSchedule ? formatDateInTimezone(endAtDate, roundTz) : "",
+    endTime: hasSchedule ? formatTimeInTimezone(endAtDate, roundTz) : "",
+    timezone: roundTz,
+    scheduleState: hasSchedule ? (startAtDate.getTime() > Date.now() ? "scheduled" : "draft") : "draft",
+    autoOpenOnSchedule: hasSchedule,
     submissionRequirements: roundData.submissionRequirements || {
       github: true,
       demo: false,
@@ -202,6 +224,15 @@ async function createRound(hackathonId, organizerId, roundData) {
 async function startRound(hackathonId, roundId, organizerId) {
   const { hackathon, actorId } = await assertHackathonOwnerOrAdmin(hackathonId, organizerId);
 
+  const { canEnterEvaluationStage } = require("./lifecycleService");
+  const evalGate = canEnterEvaluationStage(hackathon, { isAuto: false });
+  if (!evalGate.allowed) {
+    const err = new Error(evalGate.reason);
+    err.statusCode = 409;
+    err.code = evalGate.code;
+    throw err;
+  }
+
   const round = await ReviewRound.findOne({ _id: roundId, hackathon: hackathonId });
   if (!round) {
     const err = new Error("Round not found");
@@ -211,9 +242,16 @@ async function startRound(hackathonId, roundId, organizerId) {
 
   round.status = "active";
   round.submissionStatus = "open";
+  round.scheduleState = "open";
+  round.lifecycleState = "open";
+  round.blockedReason = "";
   round.activatedAt = new Date();
   if (!round.startAt) {
     round.startAt = new Date();
+    const tz = resolveTimeZone(round.timezone || hackathon?.timezone);
+    round.timezone = tz;
+    round.startDate = formatDateInTimezone(round.startAt, tz);
+    round.startTime = formatTimeInTimezone(round.startAt, tz);
   }
   await round.save();
 

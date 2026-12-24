@@ -18,6 +18,7 @@ import {
   fromLocalDateTimeInput,
   computeRegistrationStatus,
   resolveHackathonTimezone,
+  resolveRoundTimezone,
   formatDurationCompact,
 } from "@/lib/utils";
 import { ScheduleConfirmationModal } from "./ScheduleConfirmationModal";
@@ -113,26 +114,10 @@ export function LifecycleCommandCenter({
   const liveRegStatus = computeRegistrationStatus(h);
 
   const formatDateTime = (dateStr?: string | null, includeTime = true) => {
-    if (!dateStr) return "—";
-    try {
-      const d = new Date(dateStr);
-      if (isNaN(d.getTime())) return "—";
-      const options: Intl.DateTimeFormatOptions = {
-        timeZone: effectiveTz,
-        month: "short",
-        day: "numeric",
-        year: "numeric",
-      };
-      if (includeTime) {
-        options.hour = "2-digit";
-        options.minute = "2-digit";
-        options.hour12 = true;
-        options.timeZoneName = "short";
-      }
-      return d.toLocaleDateString("en-US", options);
-    } catch {
-      return "—";
-    }
+    if (!dateStr) return "Not Configured";
+    const d = new Date(dateStr);
+    if (isNaN(d.getTime())) return "Not Configured";
+    return formatDate(dateStr, includeTime, effectiveTz);
   };
 
   const calculateDuration = (startStr?: string | null, endStr?: string | null) => {
@@ -340,10 +325,34 @@ export function LifecycleCommandCenter({
     autoTransitionText: "Manual start confirmation",
   });
 
-  // Stage 6: Problem Allocation
-  const problemAllocStatus = getPreRoundStatus("problem_allocation");
+  // Stage 6: Problem Allocation (completed ONLY after verified allocation to finalized eligible teams)
+  const timelineProbAlloc = timelineData?.timeline?.preStages?.find((s) => s.key === "problem_allocation");
+  const eligibleAllocTeams = teams.filter(
+    (t) => t.status !== "eliminated" && (t.status as string) !== "disqualified"
+  );
+  const allocUnassignedCount = eligibleAllocTeams.filter((t) => !t.assignedProblem).length;
+  const isProbAllocStageOrLater =
+    currentBackendStage === "problem_allocation" ||
+    isEvalPhaseActive;
+  const isProbAllocVerified = timelineProbAlloc
+    ? timelineProbAlloc.status === "completed"
+    : Boolean(
+        isProbAllocStageOrLater &&
+          h.problemAllocationStatus === "confirmed" &&
+          (eligibleAllocTeams.length === 0 || allocUnassignedCount === 0)
+      );
+  const problemAllocStatus: "completed" | "current" | "upcoming" = isProbAllocVerified
+    ? "completed"
+    : currentBackendStage === "problem_allocation"
+      ? "current"
+      : "upcoming";
+
   let problemAllocBadgeText: string =
-    problemAllocStatus === "completed" ? "Completed" : problemAllocStatus === "current" ? "Current" : "Upcoming";
+    problemAllocStatus === "completed"
+      ? "Completed"
+      : problemAllocStatus === "current"
+        ? "Current"
+        : "Locked";
 
   if (problemAllocStatus === "current") {
     if (h.problemAllocationStatus === "confirmed") {
@@ -422,13 +431,16 @@ export function LifecycleCommandCenter({
       }
 
       const rIcon = round.roundType === "presentation" ? Presentation : Code2;
-      const rStart = round.startAt || (round.startDate ? new Date(round.startDate).toISOString() : null);
-      const rEnd = round.endAt || round.deadline || (round.endDate ? new Date(round.endDate).toISOString() : null);
+      const rStart = round.startAt || null;
+      const rEnd = round.endAt || round.deadline || null;
+      const rTz = resolveRoundTimezone((round as any).timezone, effectiveTz);
       const rDateDisplay = rStart && rEnd
-        ? `${formatDate(rStart, false, effectiveTz)} – ${formatDate(rEnd, false, effectiveTz)}`
-        : rStart || rEnd
-        ? formatDateTime((rStart || rEnd) as string, false)
-        : "As per schedule";
+        ? `${formatDate(rStart, true, rTz)} – ${formatDate(rEnd, true, rTz)}`
+        : rStart
+          ? `${formatDate(rStart, true, rTz)} – Not Configured`
+          : rEnd
+            ? `Not Configured – ${formatDate(rEnd, true, rTz)}`
+            : "Not Configured";
 
       const submissionTypeLabel =
         round.submissionType === "github"
@@ -928,7 +940,7 @@ export function LifecycleCommandCenter({
                   <div>
                     <p className="text-[10px] uppercase font-bold text-gray-400 font-mono">End Date / Deadline</p>
                     <p className="font-semibold text-gray-800">
-                      {currentStage.endDate ? formatDateTime(currentStage.endDate, true) : "—"}
+                      {currentStage.endDate ? formatDateTime(currentStage.endDate, true) : "Not Configured"}
                     </p>
                   </div>
                 </div>
@@ -1102,11 +1114,24 @@ export function LifecycleCommandCenter({
 
                   <button
                     type="button"
+                    disabled={
+                      currentBackendStage !== "team_finalization" ||
+                      liveRegStatus === "open" ||
+                      liveRegStatus === "scheduled"
+                    }
+                    title={
+                      currentBackendStage === "team_finalization"
+                        ? "Manage Team Formation & Finalisation"
+                        : "Available only during the Team Formation & Finalisation stage after registration closes"
+                    }
                     onClick={() => onNavigateSection && onNavigateSection("teams")}
-                    className="w-full flex items-center justify-between px-3 py-2 rounded-lg border border-gray-200 bg-white hover:bg-gray-50 text-xs font-semibold text-gray-800 transition-colors shadow-2xs"
+                    className="w-full flex items-center justify-between px-3 py-2 rounded-lg border border-gray-200 bg-white hover:bg-gray-50 disabled:opacity-50 disabled:cursor-not-allowed text-xs font-semibold text-gray-800 transition-colors shadow-2xs"
                   >
                     <span className="flex items-center gap-2">
                       <FileCheck className="h-3.5 w-3.5 text-gray-500" /> Finalize Teams
+                      {currentBackendStage !== "team_finalization" && (
+                        <span className="text-[10px] font-mono text-gray-400">(Stage Locked)</span>
+                      )}
                     </span>
                     <ChevronRight className="h-3.5 w-3.5 text-gray-400" />
                   </button>
@@ -1196,7 +1221,7 @@ export function LifecycleCommandCenter({
                     <div>
                       <p className="text-[10px] uppercase font-bold text-gray-400 font-mono">End Date / Deadline</p>
                       <p className="font-semibold text-gray-800">
-                        {nextStage.endDate ? formatDateTime(nextStage.endDate, true) : "—"}
+                        {nextStage.endDate ? formatDateTime(nextStage.endDate, true) : "Not Configured"}
                       </p>
                     </div>
                   </div>
@@ -1566,7 +1591,7 @@ export function LifecycleCommandCenter({
                         : evt.eventType.replace(/_/g, " ")}
                     </span>
                     <span className="text-[10px] text-gray-400">
-                      {new Date(evt.createdAt).toLocaleString()}
+                      {formatDate(evt.createdAt, true, effectiveTz)}
                     </span>
                   </div>
                   {evt.reason && <p className="text-gray-600">{evt.reason}</p>}

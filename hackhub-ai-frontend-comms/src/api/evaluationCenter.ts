@@ -561,7 +561,22 @@ export const evaluationCenterApi = {
     apiClient
       .get<{
         success: boolean;
-        round: { _id: string; roundNumber: number; title: string; status: string; submissionStatus: string; evaluationMethod?: string } | null;
+        round: {
+          _id: string;
+          roundNumber: number;
+          title: string;
+          status: string;
+          submissionStatus: string;
+          evaluationMethod?: string;
+          startAt?: string | null;
+          endAt?: string | null;
+          deadline?: string | null;
+          evaluationStartAt?: string | null;
+          evaluationEndAt?: string | null;
+          resultsAnnouncementAt?: string | null;
+          timezone?: string;
+          scheduleConfigured?: boolean;
+        } | null;
         readiness: {
           totalRegisteredTeams: number;
           totalSubmissions: number;
@@ -572,6 +587,19 @@ export const evaluationCenterApi = {
           extractionFailures: number;
           eligibleForEvaluation: number;
           submissionClosed: boolean;
+          scheduleConfigured?: boolean;
+          scheduleWarnings?: string[];
+          schedule?: {
+            configured: boolean;
+            startAt: string | null;
+            endAt: string | null;
+            deadline: string | null;
+            evaluationStartAt: string | null;
+            evaluationEndAt: string | null;
+            resultsAnnouncementAt: string | null;
+            timezone: string;
+            submissionClosed: boolean;
+          };
           rubricReady: boolean;
           criteriaCount: number;
           totalWeight: number;
