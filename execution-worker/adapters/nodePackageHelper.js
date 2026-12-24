@@ -160,6 +160,56 @@ async function runNodeInstall(projectDir, options = {}) {
     onLog({ level: "info", stage: "INSTALLING_DEPENDENCIES", message: `Running: ${cmd} ${args.join(" ")}` });
   }
 
+async function verifyDeclaredDepsInstalled(projectDir, pkg, workspaceRoot = "") {
+  const requiredDeps = {
+    ...(pkg?.dependencies || {}),
+    ...(pkg?.devDependencies || {}),
+  };
+  const depEntries = Object.entries(requiredDeps).filter(
+    ([name, spec]) => Boolean(name) && !String(spec || "").trim().startsWith("npm:")
+  );
+  if (depEntries.length === 0 || pkg?.workspaces) {
+    return { ok: true };
+  }
+
+  const realRoot = workspaceRoot
+    ? await fs.realpath(path.resolve(workspaceRoot)).catch(() => path.resolve(workspaceRoot))
+    : "";
+  let curDir = await fs.realpath(path.resolve(projectDir)).catch(() => path.resolve(projectDir));
+  const candidateNmDirs = [];
+  while (curDir) {
+    candidateNmDirs.push(path.join(curDir, "node_modules"));
+    if (!realRoot || curDir === realRoot) break;
+    const parent = path.dirname(curDir);
+    if (parent === curDir) break;
+    curDir = parent;
+  }
+
+  const missing = [];
+  for (const [depName] of depEntries) {
+    let found = false;
+    for (const nmDir of candidateNmDirs) {
+      const manifestPath = path.join(nmDir, depName, "package.json");
+      const exists = await fs.access(manifestPath).then(() => true).catch(() => false);
+      if (exists) {
+        found = true;
+        break;
+      }
+    }
+    if (!found) {
+      missing.push(depName);
+    }
+  }
+
+  if (missing.length > 0) {
+    return {
+      ok: false,
+      error: `Installed node_modules is missing ${missing.length} declared package(s): ${missing.slice(0, 6).join(", ")}${missing.length > 6 ? "..." : ""}`,
+    };
+  }
+  return { ok: true };
+}
+
   const res = await runCommand(cmd, args, {
     cwd: projectDir,
     timeoutMs: 120000,
@@ -172,21 +222,59 @@ async function runNodeInstall(projectDir, options = {}) {
   });
 
   const combinedErr = `${res.stderr || ""}\n${res.stdout || ""}`;
-  const isPermissionErr = res.exitCode !== 0 && /\b(?:EACCES|EPERM)\b|permission denied/i.test(combinedErr);
-  const isMissingPkgErr = res.exitCode !== 0 && /\b(?:E404|ETARGET|notarget)\b|404 Not Found/i.test(combinedErr);
-  const isResolveConflictErr = res.exitCode !== 0 && /\bERESOLVE\b|unable to resolve dependency tree/i.test(combinedErr);
+  const isNpmInternalCrash = /Exit handler never called!|This is an error with npm itself/i.test(combinedErr);
+  let effectiveExitCode = res.exitCode === 0 && isNpmInternalCrash ? 1 : res.exitCode;
+  let missingPkgVerificationMsg = "";
+
+  const isMockedRunner = Boolean(
+    options._spawn ||
+    options._execFile ||
+    sandboxEnv?.__DOCKER_CONFIG__?._spawn ||
+    sandboxEnv?.__DOCKER_CONFIG__?._execFile
+  );
+  if (effectiveExitCode === 0 && !isMockedRunner && !hasWorkspaces) {
+    const diskCheck = await verifyDeclaredDepsInstalled(
+      projectDir,
+      pkg,
+      sandboxEnv?.__DOCKER_CONFIG__?.workspaceDir || ""
+    );
+    if (!diskCheck.ok) {
+      effectiveExitCode = 1;
+      missingPkgVerificationMsg = diskCheck.error;
+    }
+  }
+
+  const isPermissionErr = effectiveExitCode !== 0 && /\b(?:EACCES|EPERM)\b|permission denied/i.test(combinedErr);
+  const isMissingPkgErr = effectiveExitCode !== 0 && /\b(?:E404|ETARGET|notarget)\b|404 Not Found/i.test(combinedErr);
+  const isResolveConflictErr = effectiveExitCode !== 0 && /\bERESOLVE\b|unable to resolve dependency tree/i.test(combinedErr);
   const isLockSyncErr =
-    res.exitCode !== 0 &&
+    effectiveExitCode !== 0 &&
     /can only install packages when your package\.json and package-lock\.json/i.test(combinedErr);
   const offlineRegistryErr =
-    res.exitCode !== 0 &&
+    effectiveExitCode !== 0 &&
     !isPermissionErr &&
     !isMissingPkgErr &&
     !isResolveConflictErr &&
     !isLockSyncErr &&
-    /ENETUNREACH|EAI_AGAIN|ENOTFOUND|EHOSTUNREACH|ECONNREFUSED|getaddrinfo|network request to .* failed|request to https?:\/\/.* failed|FetchError|ERR_PNPM_FETCH/i.test(
+    /ENETUNREACH|EAI_AGAIN|ENOTFOUND|EHOSTUNREACH|ECONNREFUSED|getaddrinfo|network request to .* failed|request to https?:\/\/.* failed|FetchError|ERR_PNPM_FETCH|ENOTCACHED/i.test(
       combinedErr
     );
+  const isOfflineInternalCrash = Boolean(
+    effectiveExitCode !== 0 &&
+    isOfflineNetwork &&
+    isNpmInternalCrash &&
+    !isPermissionErr &&
+    !isMissingPkgErr &&
+    !isResolveConflictErr &&
+    !isLockSyncErr
+  );
+  const retryEligibleOfflineFailure = Boolean(
+    effectiveExitCode !== 0 &&
+    isOfflineNetwork &&
+    (offlineRegistryErr ||
+      isOfflineInternalCrash ||
+      (missingPkgVerificationMsg && !isPermissionErr && !isMissingPkgErr && !isResolveConflictErr && !isLockSyncErr))
+  );
 
   const diagnosticPrefix = isPermissionErr
     ? `Filesystem permission error during ${cmd} install (EACCES/EPERM)`
@@ -196,21 +284,31 @@ async function runNodeInstall(projectDir, options = {}) {
         ? `Dependency version resolution conflict (ERESOLVE) during ${cmd} install`
         : isLockSyncErr
           ? `package.json and package-lock.json are out of sync for ${cmd} ci`
-          : "";
-  const rawErr = res.stderr || res.stdout || `${cmd} install failed`;
+          : isNpmInternalCrash
+            ? `${cmd} exited abnormally with internal exit-handler error ('Exit handler never called!')`
+            : missingPkgVerificationMsg
+              ? `Dependency verification failed after ${cmd} install`
+              : "";
+  const rawErr = missingPkgVerificationMsg || res.stderr || res.stdout || `${cmd} install failed`;
 
   return {
-    exitCode: res.exitCode,
+    exitCode: effectiveExitCode,
     durationMs: res.durationMs,
     packageManager: cmd,
     output: res.stderr ? `${res.stdout ? `${res.stdout}\n` : ""}${res.stderr}`.trim() : res.stdout || "",
+    ...(retryEligibleOfflineFailure ? { retryEligibleOfflineFailure: true } : {}),
     ...(offlineRegistryErr
       ? {
           environmentLimitation:
             "Dependency registry download was blocked under strict --network=none sandbox isolation. Vendor dependencies cleanly or enable EXECUTION_ALLOW_INSTALL_NETWORK=true for isolated install.",
         }
-      : {}),
-    errors: res.exitCode !== 0 ? [diagnosticPrefix ? `${diagnosticPrefix}: ${rawErr}` : rawErr] : [],
+      : isOfflineInternalCrash
+        ? {
+            environmentLimitation:
+              "npm terminated abnormally ('Exit handler never called!') during offline (--network=none) preflight before dependencies were installed. Enable EXECUTION_ALLOW_INSTALL_NETWORK=true or update sandbox npm.",
+          }
+        : {}),
+    errors: effectiveExitCode !== 0 ? [diagnosticPrefix ? `${diagnosticPrefix}: ${rawErr}` : rawErr] : [],
   };
 }
 

@@ -426,9 +426,16 @@ async function executeSandboxJob(jobData, onProgress = null) {
 
     if (!adapter) {
       status = "UNSUPPORTED";
-      failureReason = "Unsupported executable stack at workspace root: repository inspected statically, but no supported execution entrypoint/manifest was detected.";
+      errorCode = "UNSUPPORTED_STACK";
+      const langs = Array.isArray(repoIntel.languages)
+        ? repoIntel.languages.join(", ")
+        : Object.keys(repoIntel.languages || {}).join(", ");
+      const manifests = Array.isArray(repoIntel.manifests) ? repoIntel.manifests.join(", ") : "";
+      failureReason = `Unsupported executable stack at workspace root: repository inspected statically (${langs || "no code languages"}${manifests ? `; manifests: ${manifests}` : ""}), but no supported execution entrypoint/manifest was detected.`;
       addLog({ stage: "DETECTING_RUNTIME", level: "warn", message: failureReason });
       limitations.push("Executable runtime not matched for automated launch; static code intelligence preserved.");
+      report.runtimeResult.status = "unsupported";
+      report.runtimeResult.healthCheckStatus = "skipped";
       return finalizeReport(status, failureReason);
     }
 
@@ -466,8 +473,11 @@ async function executeSandboxJob(jobData, onProgress = null) {
       !diskQuotaExceeded &&
       !timedOut &&
       !isAborted() &&
-      /network|--network=none|ENETUNREACH|EAI_AGAIN|ENOTFOUND|EHOSTUNREACH|ECONNREFUSED|getaddrinfo|request to https?:\/\/.* failed|FetchError|ERR_PNPM_FETCH|Temporary failure|Could not transfer|Unknown host|No plugin found for prefix|Could not resolve/i.test(
-        `${installRes.environmentLimitation || ""} ${installRes.output || ""} ${(installRes.errors || []).join(" ")}`
+      (
+        Boolean(installRes?.retryEligibleOfflineFailure) ||
+        /network|--network=none|ENETUNREACH|EAI_AGAIN|ENOTFOUND|EHOSTUNREACH|ECONNREFUSED|getaddrinfo|request to https?:\/\/.* failed|FetchError|ERR_PNPM_FETCH|Temporary failure|Could not transfer|Unknown host|No plugin found for prefix|Could not resolve/i.test(
+          `${installRes.environmentLimitation || ""} ${installRes.output || ""} ${(installRes.errors || []).join(" ")}`
+        )
       )
     ) {
       const hasRequirementsTxt =
@@ -476,6 +486,7 @@ async function executeSandboxJob(jobData, onProgress = null) {
       const isNodeSingleAdapter =
         adapter.name === "NodeJsViteAdapter" ||
         adapter.name === "NextJsAdapter" ||
+        adapter.name === "FrontendSpaAdapter" ||
         adapter.name === "NodeJsExpressAdapter";
       let nodeManager = "npm";
       if (isNodeSingleAdapter) {

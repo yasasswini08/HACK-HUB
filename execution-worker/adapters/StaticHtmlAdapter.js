@@ -13,7 +13,7 @@ const IN_CONTAINER_STATIC_SERVER_SCRIPT = [
   "const path = require('path');",
   "const rootResolved = path.resolve(process.argv[1] || '/workspace');",
   "const port = Number(process.argv[2]) || Number(process.env.PORT) || 3000;",
-  "const mime = { '.html': 'text/html', '.css': 'text/css', '.js': 'application/javascript', '.png': 'image/png', '.jpg': 'image/jpeg', '.svg': 'image/svg+xml' };",
+  "const mime = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'application/javascript; charset=utf-8', '.mjs': 'application/javascript; charset=utf-8', '.json': 'application/json', '.png': 'image/png', '.jpg': 'image/jpeg', '.svg': 'image/svg+xml', '.ico': 'image/x-icon', '.webp': 'image/webp', '.woff2': 'font/woff2' };",
   "const server = http.createServer(async (req, res) => {",
   "  try {",
   "    let reqPath = req.url === '/' ? '/index.html' : String(req.url || '/');",
@@ -149,12 +149,17 @@ class StaticHtmlAdapter extends BaseAdapter {
           const content = await fs.readFile(realTarget);
           const ext = path.extname(realTarget).toLowerCase();
           const mimeTypes = {
-            ".html": "text/html",
-            ".css": "text/css",
-            ".js": "application/javascript",
+            ".html": "text/html; charset=utf-8",
+            ".css": "text/css; charset=utf-8",
+            ".js": "application/javascript; charset=utf-8",
+            ".mjs": "application/javascript; charset=utf-8",
+            ".json": "application/json",
             ".png": "image/png",
             ".jpg": "image/jpeg",
             ".svg": "image/svg+xml",
+            ".ico": "image/x-icon",
+            ".webp": "image/webp",
+            ".woff2": "font/woff2",
           };
           res.writeHead(200, { "Content-Type": mimeTypes[ext] || "text/plain" });
           res.end(content);

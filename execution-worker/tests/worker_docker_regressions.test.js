@@ -382,6 +382,7 @@ async function main() {
       MAX_CONCURRENT_JOBS: process.env.MAX_CONCURRENT_JOBS,
       DISABLE_RATE_LIMIT: process.env.DISABLE_RATE_LIMIT,
       CANCEL_CLEANUP_TIMEOUT_MS: process.env.CANCEL_CLEANUP_TIMEOUT_MS,
+      DOCKER_BIN: process.env.DOCKER_BIN,
     };
 
     const serverPath = require.resolve("../server");
@@ -403,6 +404,7 @@ async function main() {
     process.env.MAX_CONCURRENT_JOBS = "2";
     process.env.DISABLE_RATE_LIMIT = "true";
     process.env.CANCEL_CLEANUP_TIMEOUT_MS = "80";
+    process.env.DOCKER_BIN = path.join(os.tmpdir(), `hh-nonexistent-docker-bin-${process.pid}`);
     clearCapabilityCache();
 
     // Delay validateCallbackUrl deterministically to expose any TOCTOU window if unfixed
@@ -542,11 +544,11 @@ async function main() {
       realSsrf.validateCallbackUrl = origValidateCb;
       httpMod.request = origHttpRequest;
       delete require.cache[serverPath];
-      clearCapabilityCache();
       for (const [k, v] of Object.entries(prevEnvState)) {
         if (v !== undefined) process.env[k] = v;
         else delete process.env[k];
       }
+      clearCapabilityCache();
     }
   });
 

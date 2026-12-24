@@ -65,18 +65,19 @@ class FrontendSpaAdapter extends BaseAdapter {
         pkg = JSON.parse(await fs.readFile(path.join(projectDir, "package.json"), "utf-8"));
       }
       const allDeps = { ...(pkg.dependencies || {}), ...(pkg.devDependencies || {}) };
+      const buildScript = String(pkg.scripts?.build || "");
       if (allDeps.next || allDeps.vite) return false;
-      if (hasAngularJson || allDeps["@angular/core"] || allDeps["@angular/cli"]) {
+      if (hasAngularJson || allDeps["@angular/core"] || allDeps["@angular/cli"] || /\bng build\b/i.test(buildScript)) {
         this.detectedSpa = "Angular";
         this.framework = "Angular";
         return true;
       }
-      if (allDeps["react-scripts"]) {
+      if (allDeps["react-scripts"] || /\breact-scripts build\b/i.test(buildScript)) {
         this.detectedSpa = "Create React App";
         this.framework = "React (CRA)";
         return true;
       }
-      if (allDeps["@vue/cli-service"]) {
+      if (allDeps["@vue/cli-service"] || /\bvue-cli-service build\b/i.test(buildScript)) {
         this.detectedSpa = "Vue CLI";
         this.framework = "Vue CLI";
         return true;
@@ -233,7 +234,8 @@ class FrontendSpaAdapter extends BaseAdapter {
       throw new Error("Could not find built SPA output directory (expected index.html in build/ or dist/).");
     }
 
-    const proc = spawnLongRunning("node", ["-e", IN_CONTAINER_SPA_SERVER_SCRIPT, distDir, String(port)], {
+    const relDistDir = path.relative(projectDir, distDir).split(path.sep).join("/") || ".";
+    const proc = spawnLongRunning("node", ["-e", IN_CONTAINER_SPA_SERVER_SCRIPT, relDistDir, String(port)], {
       cwd: projectDir,
       env: { ...sandboxEnv, PORT: port },
       jobId,
@@ -256,7 +258,7 @@ class FrontendSpaAdapter extends BaseAdapter {
       ...proc,
       port,
       reachabilityUrl: `http://127.0.0.1:${port}`,
-      entryPoint: `${path.relative(projectDir, distDir) || "dist"}/index.html`,
+      entryPoint: `${relDistDir}/index.html`,
     };
   }
 }

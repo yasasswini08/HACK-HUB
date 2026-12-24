@@ -747,11 +747,19 @@ async function dispatchJobToWorker(job, metadata = {}, dispatchOpts = {}) {
       try {
         errBody = await res.json();
       } catch (_) {}
+      const isGatewayOrTunnelError = [502, 503, 504, 520, 521, 522, 523, 524, 530].includes(res.status);
+      const isEnvUnavailable =
+        res.status === 503 ||
+        errBody.errorCode === "ENVIRONMENT_UNAVAILABLE" ||
+        (isGatewayOrTunnelError && !errBody.errorCode);
       const reason =
         errBody.error ||
         errBody.message ||
-        `Execution worker rejected job with HTTP ${res.status}`;
-      const isEnvUnavailable = res.status === 503 || errBody.errorCode === "ENVIRONMENT_UNAVAILABLE";
+        (res.status === 530
+          ? "Execution worker tunnel returned HTTP 530 (Cloudflare Tunnel unreachable or EXECUTION_WORKER_URL stale after tunnel restart)."
+          : isGatewayOrTunnelError
+          ? `Execution worker gateway is unreachable (HTTP ${res.status}).`
+          : `Execution worker rejected job with HTTP ${res.status}`);
       const terminalStatus = isEnvUnavailable ? "UNSUPPORTED" : "FAILED";
       await ExecutionJob.updateOne(
         { jobId: job.jobId, status: { $in: ACTIVE_STATUSES } },
@@ -1612,7 +1620,31 @@ async function proxyPreviewRequest(jobIdOrId, authContext = {}, reqDetails = {})
       }),
       signal: ctrl.signal,
     });
-    workerResp = await res.json();
+    const parseError = () => {
+      const gwErr = new Error(
+        res.status === 530
+          ? "Execution worker preview tunnel unavailable (HTTP 530)."
+          : `Execution worker preview returned non-JSON response (HTTP ${res.status}).`
+      );
+      gwErr.statusCode = [502, 503, 504, 520, 521, 522, 523, 524, 530].includes(res.status) ? 503 : 502;
+      return gwErr;
+    };
+    if (typeof res.text === "function") {
+      const rawText = await res.text();
+      try {
+        workerResp = rawText ? JSON.parse(rawText) : {};
+      } catch (_) {
+        throw parseError();
+      }
+    } else if (typeof res.json === "function") {
+      try {
+        workerResp = await res.json();
+      } catch (_) {
+        throw parseError();
+      }
+    } else {
+      workerResp = {};
+    }
   } finally {
     clearTimeout(timer);
   }

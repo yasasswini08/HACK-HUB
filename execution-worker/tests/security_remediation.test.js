@@ -6,6 +6,7 @@ const { execFileSync } = require("child_process");
 
 const {
   getIsolationCapabilities,
+  clearCapabilityCache,
   buildHardenedDockerArgs,
   getDockerCommand,
   getDockerCliEnv,
@@ -44,20 +45,31 @@ async function runAll() {
     const prevEnv = process.env.NODE_ENV;
     const prevMode = process.env.EXECUTION_ISOLATION_MODE;
     const prevVer = process.env.CONTAINER_ISOLATION_VERIFIED;
+    const prevDockerVer = process.env.DOCKER_EXECUTION_VERIFIED;
     const prevLocal = process.env.ALLOW_UNISOLATED_LOCAL_EXECUTION;
     try {
       process.env.NODE_ENV = "production";
       delete process.env.EXECUTION_ISOLATION_MODE;
       delete process.env.CONTAINER_ISOLATION_VERIFIED;
+      delete process.env.DOCKER_EXECUTION_VERIFIED;
       process.env.ALLOW_UNISOLATED_LOCAL_EXECUTION = "true";
-      const cap = getIsolationCapabilities();
+      clearCapabilityCache();
+
+      const cap = getIsolationCapabilities({ forceRefresh: true });
       assert.strictEqual(cap.canExecuteUntrustedCode, false);
-      assert.strictEqual(cap.mode, "unavailable");
+      assert.strictEqual(cap.isolated, false);
+      assert.strictEqual(cap.realDockerVerified, false);
+      assert.ok(
+        cap.mode === "unavailable" || cap.mode === "docker_detected_not_verified",
+        `Unexpected mode: ${cap.mode}`
+      );
     } finally {
-      process.env.NODE_ENV = prevEnv;
+      if (prevEnv !== undefined) process.env.NODE_ENV = prevEnv; else delete process.env.NODE_ENV;
       if (prevMode !== undefined) process.env.EXECUTION_ISOLATION_MODE = prevMode; else delete process.env.EXECUTION_ISOLATION_MODE;
       if (prevVer !== undefined) process.env.CONTAINER_ISOLATION_VERIFIED = prevVer; else delete process.env.CONTAINER_ISOLATION_VERIFIED;
+      if (prevDockerVer !== undefined) process.env.DOCKER_EXECUTION_VERIFIED = prevDockerVer; else delete process.env.DOCKER_EXECUTION_VERIFIED;
       if (prevLocal !== undefined) process.env.ALLOW_UNISOLATED_LOCAL_EXECUTION = prevLocal; else delete process.env.ALLOW_UNISOLATED_LOCAL_EXECUTION;
+      clearCapabilityCache();
     }
   });
 

@@ -18,7 +18,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     unzip \
   && rm -rf /var/lib/apt/lists/*
 
-RUN npm install -g pnpm@9.15.4 \
+RUN npm install -g npm@11.21.3 pnpm@9.15.4 \
   && npm cache clean --force \
   && curl -fsSL "https://services.gradle.org/distributions/gradle-${GRADLE_VERSION}-bin.zip" -o /tmp/gradle.zip \
   && echo "${GRADLE_SHA256}  /tmp/gradle.zip" | sha256sum -c - \

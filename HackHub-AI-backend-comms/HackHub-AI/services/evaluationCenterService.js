@@ -1905,7 +1905,13 @@ const getEvaluationReadiness = async (hackathonId, roundId, user, opts = {}) => 
           reachable: wRes.ok,
           canExecuteUntrustedCode: Boolean(wJson?.isolation?.canExecuteUntrustedCode ?? false),
           mode: wJson?.isolation?.mode || (wRes.ok ? "unknown" : "http_error"),
-          reason: wJson?.isolation?.reason || (!wRes.ok ? `Worker health HTTP ${wRes.status}` : ""),
+          reason:
+            wJson?.isolation?.reason ||
+            (!wRes.ok
+              ? wRes.status === 530
+                ? "Worker Cloudflare Tunnel returned HTTP 530 (tunnel offline or EXECUTION_WORKER_URL stale)."
+                : `Worker health HTTP ${wRes.status}`
+              : ""),
         };
       } catch (wErr) {
         executionWorkerStatus = { reachable: false, canExecuteUntrustedCode: false, mode: "unreachable", reason: wErr.message };

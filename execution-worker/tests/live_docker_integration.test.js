@@ -193,6 +193,9 @@ async function runLiveSuite() {
       assert.ok(out.includes("ok"), "/workspace must be writable");
       assert.ok(out.includes("TMP_NOEXEC_OK"), "/tmp must enforce noexec");
       assert.ok(out.includes("HOME_NOEXEC_OK"), "/home/hackhub must enforce noexec");
+      const npmLine = out.split(/\r?\n/).find((l) => l.startsWith("NPM=")) || "";
+      const npmMajor = Number((npmLine.split("=")[1] || "0").split(".")[0]);
+      assert.ok(npmMajor >= 11, `Expected npm >= 11 in hackhub-sandbox:latest to prevent Exit handler never called bug, got ${npmLine}`);
       assert.ok(/NET_BLOCKED=(ENETUNREACH|EHOSTUNREACH|EACCES|ETIMEDOUT|EINVAL)/.test(out), `Outbound TCP must fail under --network=none (got: ${out})`);
       assert.ok(out.includes("NODE=v20."));
       assert.ok(out.includes("VENV_OK=/workspace/.venv_probe"));
@@ -1359,6 +1362,206 @@ async function runLiveSuite() {
     } finally {
       if (prevAllowNet !== undefined) process.env.EXECUTION_ALLOW_INSTALL_NETWORK = prevAllowNet; else delete process.env.EXECUTION_ALLOW_INSTALL_NETWORK;
     }
+  });
+
+  // 23. Live Docker: Strict lockfile npm ci (--network=none fail-closed vs SSRF proxy full monorepo install + vite build + startup)
+  await test("23. Live Docker (npm 11 + lockfile): offline --network=none exits non-zero cleanly and SSRF proxy npm ci builds & boots monorepo", async () => {
+    const lockBe = {
+      name: "lock-be",
+      version: "1.0.0",
+      lockfileVersion: 3,
+      requires: true,
+      packages: {
+        "": { name: "lock-be", version: "1.0.0", dependencies: { ms: "2.1.3" } },
+        "node_modules/ms": {
+          version: "2.1.3",
+          resolved: "https://registry.npmjs.org/ms/-/ms-2.1.3.tgz",
+          integrity: "sha512-6FlzubTLZG3J2a/NVCAleEhjzq5oxgHyaCU9yYXvcLsvoVaHJq/s5xXI6/XXP6tz7R9xAOtHnSO/tXtF3WRTlA==",
+        },
+      },
+    };
+    const lockFe = {
+      name: "lock-fe",
+      version: "1.0.0",
+      lockfileVersion: 3,
+      requires: true,
+      packages: {
+        "": { name: "lock-fe", version: "1.0.0", dependencies: { picocolors: "1.1.1" } },
+        "node_modules/picocolors": {
+          version: "1.1.1",
+          resolved: "https://registry.npmjs.org/picocolors/-/picocolors-1.1.1.tgz",
+          integrity: "sha512-xceH2snhtb5M9liqDsmEw56le376mTZkEX/jEb/RxNFyegNul7eNslCXP9FDj/Lcu0X8KEyMceP2ntpaHrDEVA==",
+        },
+      },
+    };
+    const monoFiles = [
+      { path: "backend/package.json", content: JSON.stringify({ name: "lock-be", version: "1.0.0", dependencies: { ms: "2.1.3" }, scripts: { start: "node server.js" } }) },
+      { path: "backend/package-lock.json", content: JSON.stringify(lockBe) },
+      {
+        path: "backend/server.js",
+        content: "const http=require('http'),ms=require('ms');http.createServer((q,r)=>{r.writeHead(200,{'Content-Type':'application/json'});r.end(JSON.stringify({ok:true,ttl:ms('1m')}));}).listen(Number(process.env.PORT)||4200,'127.0.0.1');",
+      },
+      { path: "frontend/angular.json", content: "{}" },
+      { path: "frontend/package.json", content: JSON.stringify({ name: "lock-fe", version: "1.0.0", type: "module", dependencies: { picocolors: "1.1.1" }, scripts: { build: "node -e \"import('picocolors').then(m=>console.log(m.default.green('ok')))\" && mkdir -p dist && cp index.html dist/index.html" } }) },
+      { path: "frontend/package-lock.json", content: JSON.stringify(lockFe) },
+      { path: "frontend/index.html", content: "<html><body>Lockfile Monorepo Ready</body></html>" },
+    ];
+
+    const prevAllowNet = process.env.EXECUTION_ALLOW_INSTALL_NETWORK;
+    delete process.env.EXECUTION_ALLOW_INSTALL_NETWORK;
+    const jobOff = `live_lock_off_${Date.now()}`;
+    try {
+      const repOff = await executeSandboxJob({
+        jobId: jobOff,
+        sourceType: "files",
+        files: monoFiles,
+        _isolation: { mode: "docker_container", isolated: true, canExecuteUntrustedCode: true, sandboxImage: "hackhub-sandbox:latest" },
+      });
+      assert.strictEqual(repOff.status, "UNSUPPORTED");
+      assert.strictEqual(repOff.installResult.status, "environment_limitation");
+      assert.ok(!/Exit handler never called/i.test(repOff.installResult.outputSummary || ""), "npm 11 must emit network error cleanly instead of Exit handler crash");
+      assert.strictEqual(repOff.buildResult.status, "skipped");
+      await assertNoLeakedTempJob(jobOff);
+
+      process.env.EXECUTION_ALLOW_INSTALL_NETWORK = "true";
+      const jobOn = `live_lock_on_${Date.now()}`;
+      const repOn = await executeSandboxJob({
+        jobId: jobOn,
+        sourceType: "files",
+        files: monoFiles,
+        _isolation: { mode: "docker_container", isolated: true, canExecuteUntrustedCode: true, sandboxImage: "hackhub-sandbox:latest" },
+      });
+      assert.strictEqual(repOn.status, "COMPLETED");
+      assert.strictEqual(repOn.installResult.status, "passed");
+      assert.strictEqual(repOn.buildResult.status, "passed");
+      assert.strictEqual(repOn.runtimeResult.healthCheckStatus, "passed");
+      assert.strictEqual(dockerExec(["ps", "-a", "-q", "--filter", `name=hh_`]), "");
+      await assertNoLeakedTempJob(jobOn);
+    } finally {
+      if (prevAllowNet !== undefined) process.env.EXECUTION_ALLOW_INSTALL_NETWORK = prevAllowNet; else delete process.env.EXECUTION_ALLOW_INSTALL_NETWORK;
+    }
+  });
+
+  // 24. Live Docker: React/SPA + FastAPI (src/main.py) polyglot monorepo via PyPI + npm SSRF proxy -> --network=none
+  await test("24. Live Docker (Universal Polyglot): React/SPA + FastAPI (src/main.py) installs via SSRF proxy & passes dual-port health check", async () => {
+    const prevAllowNet = process.env.EXECUTION_ALLOW_INSTALL_NETWORK;
+    process.env.EXECUTION_ALLOW_INSTALL_NETWORK = "true";
+    const jobPoly = `live_polyglot_${Date.now()}`;
+    try {
+      const polyFiles = [
+        { path: "backend/requirements.txt", content: "fastapi==0.115.6\nuvicorn==0.34.0\n" },
+        {
+          path: "backend/src/main.py",
+          content:
+            "from fastapi import FastAPI\n" +
+            "api = FastAPI()\n" +
+            "@api.get('/api/health')\n" +
+            "def health():\n" +
+            "    return {'ok': True, 'stack': 'fastapi'}\n",
+        },
+        {
+          path: "frontend/package.json",
+          content: JSON.stringify({
+            name: "spa-ui",
+            version: "1.0.0",
+            dependencies: { ms: "2.1.3" },
+            scripts: { build: "node build.js # react-scripts build" },
+          }),
+        },
+        {
+          path: "frontend/build.js",
+          content:
+            "const fs = require('fs');\n" +
+            "fs.mkdirSync('build', { recursive: true });\n" +
+            "fs.copyFileSync('index.html', 'build/index.html');\n",
+        },
+        { path: "frontend/index.html", content: "<!doctype html><html><body><h1>Polyglot Ready</h1></body></html>" },
+      ];
+
+      const rep = await executeSandboxJob({
+        jobId: jobPoly,
+        sourceType: "files",
+        files: polyFiles,
+        _isolation: { mode: "docker_container", isolated: true, canExecuteUntrustedCode: true, sandboxImage: "hackhub-sandbox:latest" },
+      });
+      assert.strictEqual(rep.status, "COMPLETED", `Expected COMPLETED, got ${rep.status}: ${rep.failureReason}`);
+      assert.strictEqual(rep.detectedRuntime.runtimeAdapter, "MultiServiceAdapter");
+      assert.strictEqual(rep.installResult.status, "passed");
+      assert.strictEqual(rep.buildResult.status, "passed");
+      assert.strictEqual(rep.runtimeResult.healthCheckStatus, "passed");
+      assert.strictEqual(dockerExec(["ps", "-a", "-q", "--filter", "name=hh_"]), "");
+      await assertNoLeakedTempJob(jobPoly);
+    } finally {
+      if (prevAllowNet !== undefined) process.env.EXECUTION_ALLOW_INSTALL_NETWORK = prevAllowNet; else delete process.env.EXECUTION_ALLOW_INSTALL_NETWORK;
+    }
+  });
+
+  // 25. Live Docker: Standalone Java (javac -> Main.java HTTP server), Static HTML (.mjs/.json), & Unsupported Go (go.mod)
+  await test("25. Live Docker (Universal Single & Unsupported): Standalone javac server, Static HTML .mjs/.json, and Go UNSUPPORTED cleanup", async () => {
+    const jobJava = `live_javac_${Date.now()}`;
+    const javaSrc = [
+      "package app;",
+      "import com.sun.net.httpserver.HttpServer;",
+      "import java.io.OutputStream;",
+      "import java.net.InetSocketAddress;",
+      "import java.nio.charset.StandardCharsets;",
+      "public class Main {",
+      "  public static void main(String[] args) throws Exception {",
+      "    int port = Integer.parseInt(System.getenv().getOrDefault(\"PORT\", \"4200\"));",
+      "    HttpServer srv = HttpServer.create(new InetSocketAddress(\"127.0.0.1\", port), 0);",
+      "    srv.createContext(\"/\", ex -> {",
+      "      byte[] b = \"Java Standalone OK\".getBytes(StandardCharsets.UTF_8);",
+      "      ex.sendResponseHeaders(200, b.length);",
+      "      try (OutputStream os = ex.getResponseBody()) { os.write(b); }",
+      "    });",
+      "    srv.start();",
+      "    Thread.sleep(60000);",
+      "  }",
+      "}",
+    ].join("\n");
+    const javaRep = await executeSandboxJob({
+      jobId: jobJava,
+      sourceType: "files",
+      files: [{ path: "src/app/Main.java", content: javaSrc }],
+      _isolation: { mode: "docker_container", isolated: true, canExecuteUntrustedCode: true, sandboxImage: "hackhub-sandbox:latest" },
+    });
+    assert.strictEqual(javaRep.status, "COMPLETED", `Expected Java javac COMPLETED, got ${javaRep.status}: ${javaRep.failureReason}`);
+    assert.strictEqual(javaRep.detectedRuntime.runtimeAdapter, "JavaAdapter");
+    assert.strictEqual(javaRep.buildResult.status, "passed");
+    assert.strictEqual(javaRep.runtimeResult.healthCheckStatus, "passed");
+    await assertNoLeakedTempJob(jobJava);
+
+    const jobStatic = `live_static_mjs_${Date.now()}`;
+    const staticRep = await executeSandboxJob({
+      jobId: jobStatic,
+      sourceType: "files",
+      files: [
+        { path: "index.html", content: "<!doctype html><html><body>Static MJS</body></html>" },
+        { path: "app.mjs", content: "export const v = 1;" },
+        { path: "api/health", content: JSON.stringify({ ok: true }) },
+      ],
+      _isolation: { mode: "docker_container", isolated: true, canExecuteUntrustedCode: true, sandboxImage: "hackhub-sandbox:latest" },
+    });
+    assert.strictEqual(staticRep.status, "COMPLETED");
+    assert.strictEqual(staticRep.detectedRuntime.runtimeAdapter, "StaticHtmlAdapter");
+    assert.strictEqual(staticRep.runtimeResult.healthCheckStatus, "passed");
+    await assertNoLeakedTempJob(jobStatic);
+
+    const jobGo = `live_go_${Date.now()}`;
+    const goRep = await executeSandboxJob({
+      jobId: jobGo,
+      sourceType: "files",
+      files: [
+        { path: "go.mod", content: "module example.com/srv\ngo 1.22\n" },
+        { path: "main.go", content: "package main\nfunc main() {}\n" },
+      ],
+      _isolation: { mode: "docker_container", isolated: true, canExecuteUntrustedCode: true, sandboxImage: "hackhub-sandbox:latest" },
+    });
+    assert.strictEqual(goRep.status, "UNSUPPORTED");
+    assert.strictEqual(goRep.errorCode, "UNSUPPORTED_STACK");
+    assert.ok(goRep.failureReason.includes("Go") && goRep.failureReason.includes("go.mod"));
+    await assertNoLeakedTempJob(jobGo);
+    assert.strictEqual(dockerExec(["ps", "-a", "-q", "--filter", "name=hh_"]), "");
   });
 
   console.log(`\nLIVE RESULTS: ${passed} passed, ${failed} failed out of ${passed + failed}`);

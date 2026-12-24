@@ -37,14 +37,52 @@ class JavaAdapter extends BaseAdapter {
     return `-Dmaven.repo.local=${repoDir}`;
   }
 
+  async _findPlainJavaFiles(projectDir) {
+    let rootReal;
+    try {
+      rootReal = await fs.realpath(projectDir);
+    } catch (_) {
+      return [];
+    }
+
+    const ignored = new Set([".git", "target", "build", ".gradle", ".gradle-cache", ".m2", ".hh_java_out", "node_modules"]);
+    const results = [];
+
+    const walk = async (dir, depth) => {
+      if (depth > 8) return;
+      const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => []);
+      for (const e of entries) {
+        if (e.isSymbolicLink()) continue;
+        const full = path.join(dir, e.name);
+        if (e.isDirectory()) {
+          if (ignored.has(e.name)) continue;
+          const real = await fs.realpath(full).catch(() => null);
+          if (!real || !real.startsWith(rootReal + path.sep)) continue;
+          await walk(full, depth + 1);
+        } else if (e.isFile() && e.name.endsWith(".java")) {
+          const real = await fs.realpath(full).catch(() => null);
+          if (!real || !real.startsWith(rootReal + path.sep)) continue;
+          results.push(path.relative(projectDir, full).replace(/\\/g, "/"));
+        }
+      }
+    };
+
+    await walk(projectDir, 0);
+    return results.sort();
+  }
+
   async detect(projectDir) {
     try {
       const files = await fs.readdir(projectDir);
-      return (
+      if (
         files.includes("pom.xml") ||
         files.includes("build.gradle") ||
         files.includes("build.gradle.kts")
-      );
+      ) {
+        return true;
+      }
+      const javaFiles = await this._findPlainJavaFiles(projectDir);
+      return javaFiles.length > 0;
     } catch (_) {
       return false;
     }
@@ -68,24 +106,39 @@ class JavaAdapter extends BaseAdapter {
         wrapper: hasWrapper,
       };
     }
-    const gradleCacheDir = path.join(projectDir, ".gradle-cache");
-    const gradleTmpDir = path.join(gradleCacheDir, "tmp");
-    await fs.mkdir(gradleTmpDir, { recursive: true });
-    await fs.chmod(gradleCacheDir, 0o2770);
-    await fs.chmod(gradleTmpDir, 0o2770);
-    const hasWrapper = files.includes("gradlew");
-    const probe = await runCommand("gradle", ["-version"], {
+    if (files.includes("build.gradle") || files.includes("build.gradle.kts")) {
+      const gradleCacheDir = path.join(projectDir, ".gradle-cache");
+      const gradleTmpDir = path.join(gradleCacheDir, "tmp");
+      await fs.mkdir(gradleTmpDir, { recursive: true });
+      await fs.chmod(gradleCacheDir, 0o2770);
+      await fs.chmod(gradleTmpDir, 0o2770);
+      const hasWrapper = files.includes("gradlew");
+      const probe = await runCommand("gradle", ["-version"], {
+        cwd: projectDir,
+        timeoutMs: 15000,
+        env: sandboxEnv,
+        _spawn: options._spawn,
+        _execFile: options._execFile,
+      });
+      return {
+        tool: "gradle",
+        cmd: probe.exitCode === 0 ? "gradle" : (hasWrapper ? "./gradlew" : "gradle"),
+        available: probe.exitCode === 0,
+        wrapper: hasWrapper,
+      };
+    }
+    const probe = await runCommand("javac", ["-version"], {
       cwd: projectDir,
-      timeoutMs: 15000,
+      timeoutMs: 5000,
       env: sandboxEnv,
       _spawn: options._spawn,
       _execFile: options._execFile,
     });
     return {
-      tool: "gradle",
-      cmd: probe.exitCode === 0 ? "gradle" : (hasWrapper ? "./gradlew" : "gradle"),
+      tool: "javac",
+      cmd: "javac",
       available: probe.exitCode === 0,
-      wrapper: hasWrapper,
+      wrapper: false,
     };
   }
 
@@ -94,6 +147,20 @@ class JavaAdapter extends BaseAdapter {
       ? "/workspace/.gradle-cache/project-cache"
       : path.join(projectDir, ".gradle-cache", "project-cache");
     return ["--project-cache-dir", cacheDir];
+  }
+
+  async _findMainJavaClass(projectDir) {
+    const javaFiles = await this._findPlainJavaFiles(projectDir);
+    for (const rel of javaFiles) {
+      const content = await fs.readFile(path.join(projectDir, rel), "utf-8").catch(() => "");
+      if (/public\s+static\s+void\s+main\s*\(/.test(content)) {
+        const pkgMatch = content.match(/^\s*package\s+([A-Za-z_][A-Za-z0-9_.]*)\s*;/m);
+        const classMatch = content.match(/public\s+class\s+([A-Za-z_][A-Za-z0-9_]*)/);
+        const simpleName = classMatch ? classMatch[1] : path.basename(rel, ".java");
+        return pkgMatch ? `${pkgMatch[1]}.${simpleName}` : simpleName;
+      }
+    }
+    return null;
   }
 
   async install(projectDir, options = {}) {
@@ -106,6 +173,20 @@ class JavaAdapter extends BaseAdapter {
         output: "",
         environmentLimitation: manifestCheck.error,
         errors: [manifestCheck.error],
+      };
+    }
+    const rootFiles = await fs.readdir(projectDir).catch(() => []);
+    const usesBuildTool =
+      rootFiles.includes("pom.xml") ||
+      rootFiles.includes("build.gradle") ||
+      rootFiles.includes("build.gradle.kts");
+    if (!usesBuildTool) {
+      return {
+        exitCode: 0,
+        durationMs: 0,
+        packageManager: "javac",
+        output: "No external dependencies to install for standalone Java project.",
+        errors: [],
       };
     }
     if (sandboxEnv?.__DOCKER_CONFIG__?.installNetwork) {
@@ -194,6 +275,43 @@ class JavaAdapter extends BaseAdapter {
         warnings: [`Missing ${info.tool} runtime in execution environment`],
       };
     }
+    if (info.tool === "javac") {
+      const javaFiles = await this._findPlainJavaFiles(projectDir);
+      if (javaFiles.length === 0) {
+        return {
+          status: "failed",
+          command: "javac",
+          durationMs: 0,
+          exitCode: 1,
+          outputSummary: "No Java source files found to compile.",
+          errors: ["No .java source files found"],
+          warnings: [],
+        };
+      }
+      const outDir = path.join(projectDir, ".hh_java_out");
+      await fs.mkdir(outDir, { recursive: true });
+      await fs.chmod(outDir, 0o2770);
+      const args = ["-d", ".hh_java_out", ...javaFiles];
+      const res = await runCommand("javac", args, {
+        cwd: projectDir,
+        timeoutMs: 90000,
+        jobId,
+        onLog,
+        stage: "BUILDING",
+        env: sandboxEnv,
+        _spawn: options._spawn,
+        _execFile: options._execFile,
+      });
+      return {
+        status: res.exitCode === 0 ? "passed" : "failed",
+        command: `javac ${args.join(" ")}`,
+        durationMs: res.durationMs,
+        exitCode: res.exitCode,
+        outputSummary: res.exitCode === 0 ? "Standalone Java compilation succeeded." : "Standalone Java compilation failed.",
+        errors: res.exitCode === 0 ? [] : [cleanCommandError(res, "javac compilation failed")],
+        warnings: [],
+      };
+    }
     const cmd = info.tool === "maven" ? "mvn" : "gradle";
     const mavenRepoArg = this._mavenRepoArg(projectDir, sandboxEnv);
     const args = info.tool === "maven" ? ["-B", mavenRepoArg, "-DskipTests", "package"] : ["--no-daemon", ...this._gradleProjectCacheArgs(projectDir, sandboxEnv), "assemble"];
@@ -225,6 +343,20 @@ class JavaAdapter extends BaseAdapter {
       return {
         status: "unsupported",
         framework: info.tool,
+        command: "",
+        totalTests: 0,
+        passedTests: 0,
+        failedTests: 0,
+        skippedTests: 0,
+        durationMs: 0,
+        exitCode: null,
+        failures: [],
+      };
+    }
+    if (info.tool === "javac") {
+      return {
+        status: "no_tests_found",
+        framework: "javac",
         command: "",
         totalTests: 0,
         passedTests: 0,
@@ -321,7 +453,34 @@ class JavaAdapter extends BaseAdapter {
         break;
       }
     }
-    if (!jarPath) return null;
+    if (!jarPath) {
+      const outDir = path.join(projectDir, ".hh_java_out");
+      const outExists = await fs.lstat(outDir).then((s) => !s.isSymbolicLink() && s.isDirectory()).catch(() => false);
+      if (outExists) {
+        const mainClass = await this._findMainJavaClass(projectDir);
+        if (mainClass) {
+          const args = ["-cp", ".hh_java_out", mainClass];
+          const proc = spawnLongRunning("java", args, {
+            cwd: projectDir,
+            env: { ...sandboxEnv, SERVER_PORT: port, PORT: port },
+            jobId,
+            onLog,
+            stage: "STARTING_APPLICATION",
+            timeoutMs: options.timeoutMs || 120000,
+            _spawn: options._spawn,
+            _execFile: options._execFile,
+          });
+          if (onLog) onLog({ level: "info", stage: "STARTING_APPLICATION", message: `Started standalone Java main class ${mainClass} on port ${port}` });
+          return {
+            ...proc,
+            port,
+            reachabilityUrl: `http://127.0.0.1:${port}`,
+            entryPoint: mainClass,
+          };
+        }
+      }
+      return null;
+    }
 
     const relJarPath = path.relative(projectDir, jarPath).split(path.sep).join("/") || path.basename(jarPath);
     const args = ["-jar", relJarPath, `--server.port=${port}`, "--server.address=127.0.0.1"];

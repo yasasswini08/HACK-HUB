@@ -1021,6 +1021,37 @@ function createGithubApiFetchStub({ repoPayload, contributors = [], tree = [], e
       assert.strictEqual(recordedUpdate.$set.status, "UNSUPPORTED");
       assert.strictEqual(recordedUpdate.$set.progressStage, "UNSUPPORTED");
       assert.ok(String(recordedUpdate.$set.failureReason || "").includes("ENVIRONMENT_UNAVAILABLE"));
+
+      // E) Cloudflare tunnel HTTP 530 HTML response marks execution UNSUPPORTED + ENVIRONMENT_UNAVAILABLE with accurate tunnel message
+      global.fetch = async (url) => {
+        if (String(url).includes("/execute")) {
+          return {
+            ok: false,
+            status: 530,
+            json: async () => { throw new SyntaxError("Unexpected token '<'"); },
+          };
+        }
+        return {
+          ok: false,
+          status: 530,
+          text: async () => "<html><body>error code: 1033</body></html>",
+        };
+      };
+      let cfUpdate = null;
+      ExecutionJob.updateOne = async (_f, u) => { cfUpdate = u; return {}; };
+      const started530 = await executionService.startExecution(oid(), { _id: judgeId, role: "judge" }, { roundNumber: 2 });
+      assert.strictEqual(started530.status, "QUEUED");
+      await new Promise((r) => setTimeout(r, 40));
+      assert.ok(cfUpdate && cfUpdate.$set, "Expected async 530 update");
+      assert.strictEqual(cfUpdate.$set.status, "UNSUPPORTED");
+      assert.strictEqual(cfUpdate.$set.errorCode, "ENVIRONMENT_UNAVAILABLE");
+      assert.match(cfUpdate.$set.failureReason, /530|tunnel/i);
+
+      ExecutionJob.findOne = () => makeQuery({ _id: oid(), jobId, hackathon: hackId, round: round2Id, roundNumber: 2, team: teamId, submission: oid(), status: "COMPLETED" });
+      await assert.rejects(
+        () => executionService.proxyPreviewRequest(jobId, { previewToken: pt }, { method: "GET", forwardPath: "/" }),
+        (err) => err.statusCode === 503 && /530|tunnel/i.test(err.message)
+      );
     } finally {
       restore();
       global.fetch = origFetch;

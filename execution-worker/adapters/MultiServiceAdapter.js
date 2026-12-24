@@ -77,12 +77,44 @@ class MultiServiceAdapter extends BaseAdapter {
       const entries = await fs.readdir(projectDir, { withFileTypes: true });
       const dirNames = new Set(entries.filter((e) => e.isDirectory()).map((e) => e.name.toLowerCase()));
 
-      // Only trigger if root doesn't already declare a single cohesive app manifest
+      // Only trigger if root doesn't already declare a single cohesive framework/app manifest
       let rootPkg = null;
-      const rootHasPkg = entries.some((e) => e.isFile() && (e.name === "package.json" || e.name === "requirements.txt" || e.name === "main.py"));
-      if (entries.some((e) => e.isFile() && e.name === "package.json")) {
+      const rootHasPkgJson = entries.some((e) => e.isFile() && e.name === "package.json");
+      if (rootHasPkgJson) {
         rootPkg = await fs.readFile(path.join(projectDir, "package.json"), "utf-8").then((s) => JSON.parse(s)).catch(() => null);
       }
+      const rootDeps = rootPkg ? { ...(rootPkg.dependencies || {}), ...(rootPkg.devDependencies || {}) } : {};
+      const rootBuildScript = String(rootPkg?.scripts?.build || "");
+      const hasFrameworkDep = Boolean(
+        rootDeps.next ||
+        rootDeps.vite ||
+        rootDeps["@angular/core"] ||
+        rootDeps["@angular/cli"] ||
+        rootDeps["react-scripts"] ||
+        rootDeps["@vue/cli-service"] ||
+        rootDeps.express ||
+        rootDeps.koa ||
+        rootDeps.fastify ||
+        rootDeps["@nestjs/core"] ||
+        rootDeps["@hapi/hapi"] ||
+        rootDeps.restify ||
+        /\b(?:next|vite|ng|react-scripts|vue-cli-service)\s+build\b/.test(rootBuildScript)
+      );
+      const hasRootServerOrStaticFile = entries.some(
+        (e) =>
+          e.isFile() &&
+          (e.name === "requirements.txt" ||
+            e.name === "main.py" ||
+            e.name === "app.py" ||
+            e.name === "pom.xml" ||
+            e.name === "build.gradle" ||
+            e.name === "build.gradle.kts" ||
+            e.name === "index.html" ||
+            e.name === "server.js" ||
+            e.name === "app.js" ||
+            e.name === "index.js")
+      );
+      const rootHasPkg = hasRootServerOrStaticFile || hasFrameworkDep;
       const backendNames = new Set(["backend", "server", "api"]);
       const frontendNames = new Set(["frontend", "client", "web", "ui"]);
 
@@ -209,6 +241,7 @@ class MultiServiceAdapter extends BaseAdapter {
     let finalExit = 0;
     let detectedPm = "";
     const envLimitationNotes = [];
+    let retryEligibleOfflineFailure = false;
 
     let rootWorkspaceCovered = new Set();
     if (this.hasRootWorkspaces && this.workspaceSubdirs.size > 0) {
@@ -219,6 +252,7 @@ class MultiServiceAdapter extends BaseAdapter {
       if (wsRes.packageManager) detectedPm = wsRes.packageManager;
       if (wsRes.output) outputs.push(`[workspace-root] ${wsRes.output}`);
       if (wsRes.environmentLimitation) envLimitationNotes.push(`[workspace-root] ${String(wsRes.environmentLimitation)}`);
+      if (wsRes.retryEligibleOfflineFailure) retryEligibleOfflineFailure = true;
       if (wsRes.exitCode !== 0) {
         finalExit = wsRes.exitCode;
         errors.push(...(wsRes.errors || []).map((e) => `[workspace-root] ${e}`));
@@ -251,6 +285,9 @@ class MultiServiceAdapter extends BaseAdapter {
       if (res.environmentLimitation) {
         envLimitationNotes.push(`[${svc.name}] ${String(res.environmentLimitation)}`);
       }
+      if (res.retryEligibleOfflineFailure) {
+        retryEligibleOfflineFailure = true;
+      }
       serviceResults.push({
         name: svc.name,
         role: svc.role,
@@ -271,6 +308,7 @@ class MultiServiceAdapter extends BaseAdapter {
       output: outputs.join("\n"),
       errors,
       services: serviceResults,
+      ...(retryEligibleOfflineFailure ? { retryEligibleOfflineFailure: true } : {}),
       ...(envLimitationNotes.length > 0 ? { environmentLimitation: envLimitationNotes.join(" | ") } : {}),
     };
   }

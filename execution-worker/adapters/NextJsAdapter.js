@@ -44,6 +44,8 @@ class NextJsAdapter extends BaseAdapter {
       onLog,
       stage: "BUILDING",
       env: sandboxEnv,
+      _spawn: options._spawn,
+      _execFile: options._execFile,
     });
 
     const isSuccess = res.exitCode === 0;
@@ -90,6 +92,8 @@ class NextJsAdapter extends BaseAdapter {
         onLog,
         stage: "RUNNING_TESTS",
         env: sandboxEnv,
+        _spawn: options._spawn,
+        _execFile: options._execFile,
       });
 
       const parsed = parseNodeTestMetrics(`${res.stdout}\n${res.stderr}`, res.exitCode, "jest/playwright");

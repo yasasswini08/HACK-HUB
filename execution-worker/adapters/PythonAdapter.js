@@ -17,16 +17,64 @@ class PythonAdapter extends BaseAdapter {
     return this.venvPython || "python3";
   }
 
+  async _findEntrypoint(projectDir) {
+    const candidates = [
+      "manage.py",
+      "main.py",
+      "app.py",
+      "server.py",
+      "wsgi.py",
+      "run.py",
+      "src/main.py",
+      "src/app.py",
+    ];
+    let rootReal;
+    try {
+      rootReal = await fs.realpath(projectDir);
+    } catch (_) {
+      return null;
+    }
+
+    for (const rel of candidates) {
+      const full = path.join(projectDir, rel);
+      try {
+        const st = await fs.lstat(full);
+        if (st.isSymbolicLink() || !st.isFile()) continue;
+        // Also ensure parent dir (e.g. src/) is not a symlink escaping projectDir
+        const parentRel = path.dirname(rel);
+        if (parentRel && parentRel !== ".") {
+          const parentSt = await fs.lstat(path.join(projectDir, parentRel));
+          if (parentSt.isSymbolicLink() || !parentSt.isDirectory()) continue;
+        }
+        const real = await fs.realpath(full);
+        if (real === rootReal || !real.startsWith(rootReal + path.sep)) continue;
+        return { relEntry: rel, fullPath: full };
+      } catch (_) {}
+    }
+    return null;
+  }
+
   async detect(projectDir) {
     try {
       const files = await fs.readdir(projectDir);
-      return (
+      if (
         files.includes("requirements.txt") ||
         files.includes("pyproject.toml") ||
         files.includes("setup.py") ||
         files.includes("manage.py") ||
         files.some((f) => f.endsWith(".py"))
-      );
+      ) {
+        return true;
+      }
+      if (files.includes("src")) {
+        const srcDir = path.join(projectDir, "src");
+        const st = await fs.lstat(srcDir).catch(() => null);
+        if (st && !st.isSymbolicLink() && st.isDirectory()) {
+          const srcFiles = await fs.readdir(srcDir).catch(() => []);
+          if (srcFiles.some((f) => f.endsWith(".py"))) return true;
+        }
+      }
+      return false;
     } catch (e) {
       return false;
     }
@@ -317,30 +365,54 @@ class PythonAdapter extends BaseAdapter {
 
   async start(projectDir, port, options = {}) {
     const { onLog, jobId, sandboxEnv = {} } = options;
-    const files = await fs.readdir(projectDir);
-    const pyBin = this._getPythonBin();
+    const entry = await this._findEntrypoint(projectDir);
+    if (!entry) return null;
 
+    const pyBin = this._getPythonBin();
+    const modPath = entry.relEntry.replace(/\.py$/, "").replace(/\//g, ".");
+
+    let reqText = "";
+    try {
+      const reqPath = path.join(projectDir, "requirements.txt");
+      const reqStat = await fs.lstat(reqPath);
+      if (!reqStat.isSymbolicLink() && reqStat.isFile()) {
+        reqText = (await fs.readFile(reqPath, "utf-8")).toLowerCase();
+      }
+    } catch (_) {}
+
+    const content = await fs.readFile(entry.fullPath, "utf-8").catch(() => "");
     let cmd = pyBin;
     let args = [];
 
-    if (files.includes("main.py")) {
-      const content = await fs.readFile(path.join(projectDir, "main.py"), "utf-8");
-      if (content.includes("FastAPI(") || content.includes("from fastapi import")) {
-        args = ["-m", "uvicorn", "main:app", "--host", "127.0.0.1", "--port", String(port)];
-      } else {
-        args = ["main.py"];
-      }
-    } else if (files.includes("app.py")) {
-      const content = await fs.readFile(path.join(projectDir, "app.py"), "utf-8");
-      if (content.includes("FastAPI(") || content.includes("from fastapi import")) {
-        args = ["-m", "uvicorn", "app:app", "--host", "127.0.0.1", "--port", String(port)];
-      } else {
-        args = ["app.py"];
-      }
-    } else if (files.includes("manage.py")) {
-      args = ["manage.py", "runserver", `127.0.0.1:${port}`, "--noreload"];
+    if (entry.relEntry === "manage.py") {
+      args = [entry.relEntry, "runserver", `127.0.0.1:${port}`, "--noreload"];
+    } else if (
+      /^\s*(?:import|from)\s+streamlit\b/m.test(content) ||
+      (/(?:^|\n)\s*streamlit(?:[=<>!~\[]|\s|$)/im.test(reqText) && /\bst\./.test(content))
+    ) {
+      args = [
+        "-m",
+        "streamlit",
+        "run",
+        entry.relEntry,
+        "--server.address=127.0.0.1",
+        `--server.port=${port}`,
+        "--server.headless=true",
+        "--browser.gatherUsageStats=false",
+      ];
+    } else if (content.includes("FastAPI(") || /\bfrom\s+fastapi\s+import\b/.test(content)) {
+      const varMatch = content.match(/^([A-Za-z_][A-Za-z0-9_]*)\s*=\s*FastAPI\s*\(/m);
+      const varName = varMatch ? varMatch[1] : "app";
+      args = ["-m", "uvicorn", `${modPath}:${varName}`, "--host", "127.0.0.1", "--port", String(port)];
+    } else if (
+      (content.includes("Flask(") || /\bfrom\s+flask\s+import\b/.test(content)) &&
+      !/os\.(?:environ|getenv)[^#\n]*\bPORT\b/.test(content)
+    ) {
+      const flaskVarMatch = content.match(/^([A-Za-z_][A-Za-z0-9_]*)\s*=\s*Flask\s*\(/m);
+      const flaskTarget = flaskVarMatch ? `${modPath}:${flaskVarMatch[1]}` : modPath;
+      args = ["-m", "flask", "--app", flaskTarget, "run", "--host", "127.0.0.1", "--port", String(port), "--no-reload"];
     } else {
-      return null;
+      args = [entry.relEntry];
     }
 
     const proc = spawnLongRunning(cmd, args, {

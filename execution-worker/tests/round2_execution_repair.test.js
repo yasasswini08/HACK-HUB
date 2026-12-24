@@ -37,6 +37,7 @@ function makeDockerMocks({
   onBuild = null,
   onStart = null,
   onHealthProbe = null,
+  onExecFile = null,
   captureCalls = [],
 } = {}) {
   const mockSpawn = (cmd, args) => {
@@ -103,11 +104,20 @@ function makeDockerMocks({
   const mockExecFile = (cmd, args, opts, cb) => {
     const callback = typeof opts === "function" ? opts : cb;
     const joined = (args || []).join(" ");
+    if (onExecFile) {
+      const handled = onExecFile(cmd, args, callback);
+      if (handled === true) return;
+    }
+    if (args[0] === "network") {
+      captureCalls.push({ cmd, args: [...(args || [])] });
+      if (callback) callback(null, "net_id\n", "");
+      return;
+    }
     if (args[0] === "inspect") {
       if (callback) callback(null, "172.18.0.99\n", "");
       return;
     }
-    if (args[0] === "rm" || (args[0] === "network" && args[1] === "rm")) {
+    if (args[0] === "rm") {
       captureCalls.push({ cmd, args: [...(args || [])] });
       if (callback) callback(null, "", "");
       return;
@@ -470,6 +480,166 @@ async function main() {
       assert.match(res.error, /traversal|escapes/i);
     } finally {
       await fs.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  await runTest("9. npm Exit handler never called! (false exitCode 0) triggers safe proxy retry/fail-closed and skeleton node_modules fails verification", async () => {
+    const prevAllowNet = process.env.EXECUTION_ALLOW_INSTALL_NETWORK;
+    const monoFiles = [
+      {
+        path: "backend/package.json",
+        content: JSON.stringify({ name: "be", dependencies: { express: "^4.18.2" }, scripts: { start: "node server.js" } }),
+      },
+      {
+        path: "backend/package-lock.json",
+        content: JSON.stringify({ name: "be", lockfileVersion: 3, packages: {} }),
+      },
+      {
+        path: "backend/server.js",
+        content: "require('http').createServer((q,s)=>s.end('ok')).listen(Number(process.env.PORT)||4200,'127.0.0.1');",
+      },
+      {
+        path: "frontend/package.json",
+        content: JSON.stringify({ name: "fe", dependencies: { react: "^18.3.1" }, devDependencies: { vite: "^5.0.11" }, scripts: { build: "vite build" } }),
+      },
+      {
+        path: "frontend/package-lock.json",
+        content: JSON.stringify({ name: "fe", lockfileVersion: 3, packages: {} }),
+      },
+      { path: "frontend/vite.config.js", content: "export default {};" },
+    ];
+
+    try {
+      // A. EXECUTION_ALLOW_INSTALL_NETWORK=false: npm@10.8.2 Exit handler never called! + false exit code 0 MUST fail & skip build (never vite: not found)
+      delete process.env.EXECUTION_ALLOW_INSTALL_NETWORK;
+      const callsA = [];
+      const mocksA = makeDockerMocks({
+        captureCalls: callsA,
+        onInstall: ({ ev }) => {
+          ev.stderr.emit("data", Buffer.from("npm error Exit handler never called!\nnpm error This is an error with npm itself.\n"));
+          ev.emit("close", 0);
+        },
+      });
+      const repA = await executeSandboxJob({
+        jobId: `npm_crash_off_${Date.now()}`,
+        sourceType: "files",
+        files: monoFiles,
+        _isolation: { mode: "docker_container", isolated: true, canExecuteUntrustedCode: true },
+        _dockerSpawn: mocksA.mockSpawn,
+        _dockerExecFile: mocksA.mockExecFile,
+      });
+      assert.strictEqual(repA.status, "UNSUPPORTED");
+      assert.strictEqual(repA.installResult.status, "environment_limitation");
+      assert.strictEqual(repA.buildResult.status, "skipped");
+      assert.ok(!callsA.some((c) => c.args.join(" ").includes("npm run build")), "Must NOT run build when npm crashed with Exit handler never called");
+      assert.ok(!callsA.some((c) => c.args[0] === "network"), "Must NOT create install network when EXECUTION_ALLOW_INSTALL_NETWORK=false");
+
+      // B. EXECUTION_ALLOW_INSTALL_NETWORK=true: offline Exit handler crash retries inside ephemeral --internal proxy -> build -> healthy
+      process.env.EXECUTION_ALLOW_INSTALL_NETWORK = "true";
+      const callsB = [];
+      const mocksB = makeDockerMocks({
+        captureCalls: callsB,
+        onInstall: ({ args, ev }) => {
+          const joined = args.join(" ");
+          if (joined.includes("--network=hh_int_")) {
+            ev.stdout.emit("data", Buffer.from("added 160 packages in 2s\n"));
+            ev.emit("close", 0);
+          } else {
+            ev.stderr.emit("data", Buffer.from("npm error Exit handler never called!\nnpm error This is an error with npm itself.\n"));
+            ev.emit("close", 0);
+          }
+        },
+      });
+      const repB = await executeSandboxJob({
+        jobId: `npm_crash_proxy_ok_${Date.now()}`,
+        sourceType: "files",
+        files: monoFiles,
+        _isolation: { mode: "docker_container", isolated: true, canExecuteUntrustedCode: true },
+        _dockerSpawn: mocksB.mockSpawn,
+        _dockerExecFile: mocksB.mockExecFile,
+      });
+      assert.strictEqual(repB.status, "COMPLETED");
+      assert.strictEqual(repB.installResult.status, "passed");
+      assert.strictEqual(repB.buildResult.status, "passed");
+      assert.ok(callsB.some((c) => c.args[0] === "network" && c.args[1] === "create" && c.args.includes("--internal")));
+      assert.ok(callsB.some((c) => c.args[0] === "network" && c.args[1] === "rm"));
+      assert.ok(!callsB.some((c) => c.args.includes("--network=bridge") && c.args.some((x) => String(x).includes("npm"))), "Install container must NEVER use --network=bridge");
+
+      // C. Proxy pass itself crashing with Exit handler never called! fails closed (INSTALLATION_FAILED + skipped_install_failed, 1 retry max)
+      const callsC = [];
+      let proxyInstallCalls = 0;
+      const mocksC = makeDockerMocks({
+        captureCalls: callsC,
+        onInstall: ({ args, ev }) => {
+          if (args.join(" ").includes("--network=hh_int_")) proxyInstallCalls++;
+          ev.stderr.emit("data", Buffer.from("npm error Exit handler never called!\nnpm error This is an error with npm itself.\n"));
+          ev.emit("close", 0);
+        },
+      });
+      const repC = await executeSandboxJob({
+        jobId: `npm_crash_proxy_fail_${Date.now()}`,
+        sourceType: "files",
+        files: monoFiles,
+        _isolation: { mode: "docker_container", isolated: true, canExecuteUntrustedCode: true },
+        _dockerSpawn: mocksC.mockSpawn,
+        _dockerExecFile: mocksC.mockExecFile,
+      });
+      assert.strictEqual(repC.status, "FAILED");
+      assert.strictEqual(repC.errorCode, "INSTALLATION_FAILED");
+      assert.strictEqual(repC.buildResult.status, "skipped_install_failed");
+      assert.strictEqual(proxyInstallCalls, 2, "Should run proxy install once per monorepo service without infinite retry loops");
+      assert.ok(!callsC.some((c) => c.args.join(" ").includes("npm run build")), "Must NOT run build after failed proxy install");
+      assert.ok(callsC.some((c) => c.args[0] === "network" && c.args[1] === "rm"), "Must clean up proxy network on failure");
+
+      // D. Install proxy creation failure fails closed (UNSUPPORTED) and never falls back to --network=bridge
+      const callsD = [];
+      const mocksD = makeDockerMocks({
+        captureCalls: callsD,
+        onInstall: ({ ev }) => {
+          ev.stderr.emit("data", Buffer.from("npm error code EAI_AGAIN\n"));
+          ev.emit("close", 1);
+        },
+        onExecFile: (cmd, args, cb) => {
+          if (args[0] === "network" && args[1] === "create") {
+            callsD.push({ cmd, args: [...args] });
+            cb(new Error("docker network create denied"), "", "denied");
+            return true;
+          }
+          return false;
+        },
+      });
+      const repD = await executeSandboxJob({
+        jobId: `npm_proxy_init_fail_${Date.now()}`,
+        sourceType: "files",
+        files: monoFiles,
+        _isolation: { mode: "docker_container", isolated: true, canExecuteUntrustedCode: true },
+        _dockerSpawn: mocksD.mockSpawn,
+        _dockerExecFile: mocksD.mockExecFile,
+      });
+      assert.strictEqual(repD.status, "UNSUPPORTED");
+      assert.match(repD.failureReason, /failing closed/i);
+      assert.strictEqual(repD.buildResult.status, "skipped");
+      assert.ok(!callsD.some((c) => c.args.includes("--network=bridge") && c.args.some((x) => String(x).includes("npm"))));
+
+      // E. Real-filesystem skeleton node_modules detection (empty directories without package.json rejected even if command exited 0)
+      const tmpSkel = await fs.mkdtemp(path.join(os.tmpdir(), "hh-skel-nm-"));
+      try {
+        await fs.writeFile(path.join(tmpSkel, "package.json"), JSON.stringify({ name: "fe", devDependencies: { vite: "^5.0.11" }, scripts: { build: "vite build" } }));
+        await fs.mkdir(path.join(tmpSkel, "node_modules/vite"), { recursive: true }); // skeleton dir with zero files (like failed reify)
+        // Fake `npm` CLI script placed first in temp PATH that exits 0 without touching disk
+        const fakeBin = path.join(tmpSkel, "bin");
+        await fs.mkdir(fakeBin, { recursive: true });
+        await fs.writeFile(path.join(fakeBin, "npm"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+        const skelRes = await runNodeInstall(tmpSkel, {
+          sandboxEnv: { PATH: `${fakeBin}:${process.env.PATH || "/usr/bin:/bin"}` },
+        });
+        assert.strictEqual(skelRes.exitCode, 1, "Skeleton node_modules without declared package.json must fail verification");
+        assert.match(skelRes.errors.join(" "), /missing 1 declared package\(s\): vite/i);
+      } finally {
+        await fs.rm(tmpSkel, { recursive: true, force: true });
+      }
+    } finally {
+      if (prevAllowNet !== undefined) process.env.EXECUTION_ALLOW_INSTALL_NETWORK = prevAllowNet; else delete process.env.EXECUTION_ALLOW_INSTALL_NETWORK;
     }
   });
 
