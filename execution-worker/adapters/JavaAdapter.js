@@ -6,6 +6,7 @@ const path = require("path");
 const BaseAdapter = require("./BaseAdapter");
 const { runCommand, spawnLongRunning } = require("../security/processManager");
 const { validateJavaManifests } = require("../security/packageManifestValidator");
+const { resolveMavenDependencies } = require("../services/dependencyResolver");
 
 function stripAnsi(text) {
   return String(text || "").replace(/\u001b\[[0-9;]*m/g, "");
@@ -190,6 +191,27 @@ class JavaAdapter extends BaseAdapter {
       };
     }
     if (sandboxEnv?.__DOCKER_CONFIG__?.installNetwork) {
+      if (rootFiles.includes("pom.xml") && process.env.EXECUTION_ALLOW_JAVA_MAVEN_INSTALL === "true") {
+        const resMvn = await resolveMavenDependencies(projectDir, { onLog });
+        if (resMvn.exitCode !== 0) {
+          return {
+            exitCode: 1,
+            durationMs: resMvn.durationMs || 0,
+            packageManager: "maven",
+            output: "",
+            errors: resMvn.errors || ["Maven declarative dependency resolution failed"],
+          };
+        }
+        return {
+          exitCode: 0,
+          durationMs: resMvn.durationMs || 0,
+          packageManager: "maven",
+          detectedManifest: "pom.xml",
+          cacheHit: Boolean(resMvn.cacheHit),
+          output: `Resolved ${resMvn.downloadedCount || 0} Maven artifact(s) with SHA-1 verification via SSRF-pinned HTTPS.`,
+          errors: [],
+        };
+      }
       const msg = "Isolated HTTP install proxy is not enabled for Maven/Gradle arbitrary plugin resolution (failing closed). Vendor dependencies or use an offline repository cache.";
       return {
         exitCode: 1,

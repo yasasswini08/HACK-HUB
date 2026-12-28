@@ -15,11 +15,22 @@ const FrontendSpaAdapter = require("../adapters/FrontendSpaAdapter");
 const NodeJsExpressAdapter = require("../adapters/NodeJsExpressAdapter");
 const PythonAdapter = require("../adapters/PythonAdapter");
 const JavaAdapter = require("../adapters/JavaAdapter");
+const GoAdapter = require("../adapters/GoAdapter");
+const RustAdapter = require("../adapters/RustAdapter");
+const RubyAdapter = require("../adapters/RubyAdapter");
+const PhpAdapter = require("../adapters/PhpAdapter");
 const StaticHtmlAdapter = require("../adapters/StaticHtmlAdapter");
 const MultiServiceAdapter = require("../adapters/MultiServiceAdapter");
 const { executeSandboxJob } = require("../services/sandboxRunner");
 const { getAvailablePort, releasePort } = require("../services/portManager");
-const { validatePythonConfigs, validateJavaManifests } = require("../security/packageManifestValidator");
+const {
+  validatePythonConfigs,
+  validateJavaManifests,
+  validateGoConfigs,
+  validateCargoConfigs,
+  validateRubyConfigs,
+  validateComposerConfigs,
+} = require("../security/packageManifestValidator");
 
 let passed = 0;
 let failed = 0;
@@ -218,6 +229,17 @@ async function runSuite() {
       });
       const nextBuild = await nextAd.build(nextDir, { _spawn: nextRunner.mockSpawn, _execFile: nextRunner.mockExecFile });
       assert.strictEqual(nextBuild.status, "passed");
+      const nextBuildCall = nextRunner.calls.find((c) => c.args.includes("next") && c.args.includes("build"));
+      assert.strictEqual(nextBuildCall.opts.env.UV_THREADPOOL_SIZE, "1");
+      assert.strictEqual(nextBuildCall.opts.env.RAYON_NUM_THREADS, "1");
+      assert.ok(String(nextBuildCall.opts.env.NODE_OPTIONS || "").includes("--v8-pool-size=1"));
+      const { DockerContainerProvider } = require("../security/isolationProvider");
+      const envTmp = path.join(tmp, "docker-env-check");
+      const prov = new DockerContainerProvider({ mode: "docker_container", isolated: true, canExecuteUntrustedCode: true });
+      const prep = await prov.prepareJob({ jobRoot: envTmp });
+      const containerEnvText = await fs.readFile(prep.envFilePath, "utf8");
+      assert.ok(containerEnvText.includes("NODE_OPTIONS=--v8-pool-size=1"), "container.env must cap V8 worker pool size inside --pids-limit=128");
+      assert.ok(containerEnvText.includes("UV_THREADPOOL_SIZE=1"), "container.env must cap libuv threads inside --pids-limit=128");
       const nextProc = await nextAd.start(nextDir, 4311, { _spawn: nextRunner.mockSpawn, _execFile: nextRunner.mockExecFile });
       assert.strictEqual(nextProc.entryPoint, "next start");
       const nextStartCall = nextRunner.calls.find((c) => c.args.includes("next") && c.args.includes("start"));
@@ -627,11 +649,11 @@ async function runSuite() {
     }
   });
 
-  // 7. Missing/Invalid manifests & Unsupported runtimes (Go, Rust, Empty)
-  await runTest("7. Failure Diagnostics: invalid manifests blocked fail-closed and Go/Rust/empty report clear UNSUPPORTED diagnostics", async () => {
+  // 7. Missing/Invalid manifests & Unsupported runtimes (Elixir, Zig, Empty) + Go/Rust/Ruby/PHP Adapter Contracts
+  await runTest("7. Failure Diagnostics & Native Runtimes: invalid manifests fail closed; Elixir/Zig/empty UNSUPPORTED; Go/Rust/Ruby/PHP contracts", async () => {
     const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "hh-univ-unsup-"));
     try {
-      // A. Unsafe Python index-url & unsafe Maven repository URL rejected
+      // A. Unsafe manifests rejected across Python, Java, Go, Rust, Ruby, PHP
       const badPy = path.join(tmp, "bad-py");
       await fs.mkdir(badPy, { recursive: true });
       await fs.writeFile(path.join(badPy, "requirements.txt"), "--index-url http://169.254.169.254/simple\nflask\n");
@@ -644,40 +666,85 @@ async function runSuite() {
       const javaCheck = await validateJavaManifests(badJava);
       assert.strictEqual(javaCheck.valid, false);
 
-      // B. Go module -> UNSUPPORTED with diagnostic message naming Go (go.mod)
+      const badGo = path.join(tmp, "bad-go");
+      await fs.mkdir(badGo, { recursive: true });
+      await fs.writeFile(path.join(badGo, "go.mod"), "module app\nreplace example.com/x => ../../secret\n");
+      assert.strictEqual((await validateGoConfigs(badGo)).valid, false);
+
+      const badRust = path.join(tmp, "bad-rust");
+      await fs.mkdir(badRust, { recursive: true });
+      await fs.writeFile(path.join(badRust, "Cargo.toml"), '[package]\nname="x"\nversion="0.1.0"\n[dependencies]\ny = { git = "https://example.com/y.git" }\n');
+      assert.strictEqual((await validateCargoConfigs(badRust)).valid, false);
+
+      const badRuby = path.join(tmp, "bad-ruby");
+      await fs.mkdir(badRuby, { recursive: true });
+      await fs.writeFile(path.join(badRuby, "Gemfile"), 'source "https://rubygems.org"\ngem "evil", git: "https://example.com/evil.git"\n');
+      assert.strictEqual((await validateRubyConfigs(badRuby)).valid, false);
+
+      const badPhp = path.join(tmp, "bad-php");
+      await fs.mkdir(badPhp, { recursive: true });
+      await fs.writeFile(path.join(badPhp, "composer.json"), JSON.stringify({ repositories: [{ type: "vcs", url: "https://example.com/r.git" }] }));
+      assert.strictEqual((await validateComposerConfigs(badPhp)).valid, false);
+
+      // B. Go module -> detected by GoAdapter cleanly
+      const goDir = path.join(tmp, "go-app");
+      await fs.mkdir(goDir, { recursive: true });
+      await fs.writeFile(path.join(goDir, "go.mod"), "module example.com/app\ngo 1.22\n");
+      await fs.writeFile(path.join(goDir, "main.go"), "package main\nfunc main() {}\n");
+      assert.ok((await detectAdapter(goDir)) instanceof GoAdapter);
+
+      // C. Rust crate -> detected by RustAdapter cleanly
+      const rustDir = path.join(tmp, "rust-app");
+      await fs.mkdir(rustDir, { recursive: true });
+      await fs.writeFile(path.join(rustDir, "Cargo.toml"), '[package]\nname = "app"\nversion = "0.1.0"\n');
+      assert.ok((await detectAdapter(rustDir)) instanceof RustAdapter);
+
+      // D. Ruby & PHP detection
+      const rubyDir = path.join(tmp, "ruby-app");
+      await fs.mkdir(rubyDir, { recursive: true });
+      await fs.writeFile(path.join(rubyDir, "app.rb"), "puts 'hi'\n");
+      assert.ok((await detectAdapter(rubyDir)) instanceof RubyAdapter);
+
+      const phpDir = path.join(tmp, "php-app");
+      await fs.mkdir(phpDir, { recursive: true });
+      await fs.writeFile(path.join(phpDir, "index.php"), "<?php echo 'ok';");
+      assert.ok((await detectAdapter(phpDir)) instanceof PhpAdapter);
+
+      // E. Elixir Mix -> UNSUPPORTED with diagnostic naming Elixir (mix.exs)
       const mocks = makeSandboxMocks();
-      const goRep = await executeSandboxJob({
-        jobId: `unsup_go_${Date.now()}`,
+      const elixirRep = await executeSandboxJob({
+        jobId: `unsup_elixir_${Date.now()}`,
         sourceType: "files",
         files: [
-          { path: "go.mod", content: "module example.com/app\ngo 1.22\n" },
-          { path: "main.go", content: "package main\nfunc main() {}\n" },
+          { path: "mix.exs", content: "defmodule App.MixProject do\nend\n" },
+          { path: "lib/app.ex", content: "defmodule App do\nend\n" },
         ],
         _isolation: { mode: "docker_container", isolated: true, canExecuteUntrustedCode: true },
         _dockerSpawn: mocks.mockSpawn,
         _dockerExecFile: mocks.mockExecFile,
       });
-      assert.strictEqual(goRep.status, "UNSUPPORTED");
-      assert.strictEqual(goRep.errorCode, "UNSUPPORTED_STACK");
-      assert.ok(goRep.failureReason.includes("Go") && goRep.failureReason.includes("go.mod"), `Expected Go diagnostic, got: ${goRep.failureReason}`);
+      assert.strictEqual(elixirRep.status, "UNSUPPORTED");
+      assert.strictEqual(elixirRep.errorCode, "UNSUPPORTED_STACK");
+      assert.strictEqual(elixirRep.structuredError.code, "UNSUPPORTED_STACK");
+      assert.ok(elixirRep.failureReason.includes("Elixir") && elixirRep.failureReason.includes("mix.exs"), `Expected Elixir diagnostic, got: ${elixirRep.failureReason}`);
 
-      // C. Rust crate -> UNSUPPORTED naming Rust (Cargo.toml)
-      const rustRep = await executeSandboxJob({
-        jobId: `unsup_rust_${Date.now()}`,
+      // F. Zig -> UNSUPPORTED naming Zig (build.zig)
+      const zigRep = await executeSandboxJob({
+        jobId: `unsup_zig_${Date.now()}`,
         sourceType: "files",
         files: [
-          { path: "Cargo.toml", content: "[package]\nname = \"app\"\nversion = \"0.1.0\"\n" },
-          { path: "src/main.rs", content: "fn main() {}\n" },
+          { path: "build.zig", content: "const std = @import(\"std\");\n" },
+          { path: "src/main.zig", content: "pub fn main() void {}\n" },
         ],
         _isolation: { mode: "docker_container", isolated: true, canExecuteUntrustedCode: true },
         _dockerSpawn: mocks.mockSpawn,
         _dockerExecFile: mocks.mockExecFile,
       });
-      assert.strictEqual(rustRep.status, "UNSUPPORTED");
-      assert.strictEqual(rustRep.errorCode, "UNSUPPORTED_STACK");
-      assert.ok(rustRep.failureReason.includes("Rust") && rustRep.failureReason.includes("Cargo.toml"), `Expected Rust diagnostic, got: ${rustRep.failureReason}`);
+      assert.strictEqual(zigRep.status, "UNSUPPORTED");
+      assert.strictEqual(zigRep.errorCode, "UNSUPPORTED_STACK");
+      assert.ok(zigRep.failureReason.includes("Zig") && zigRep.failureReason.includes("build.zig"), `Expected Zig diagnostic, got: ${zigRep.failureReason}`);
 
-      // D. Empty / unrecognized readme-only repo -> UNSUPPORTED cleanly
+      // G. Empty / unrecognized readme-only repo -> UNSUPPORTED cleanly
       const emptyRep = await executeSandboxJob({
         jobId: `unsup_empty_${Date.now()}`,
         sourceType: "files",

@@ -259,7 +259,7 @@ app.use("/api/internal/executions/complete", express.json({ limit: "25mb" }));
 // Support raw/text/form payloads cleanly inside authenticated sandbox preview proxy routes
 app.use(
   PREVIEW_ROUTE_RE,
-  express.text({ limit: "2mb", type: ["text/plain", "application/*+json"] })
+  express.text({ limit: "2mb", type: ["text/plain", "application/*+json", "application/x-www-form-urlencoded"] })
 );
 
 // express.json() reads the request body and

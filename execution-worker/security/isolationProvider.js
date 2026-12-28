@@ -104,13 +104,18 @@ class DockerContainerProvider extends BaseIsolationProvider {
     super("docker_container", capabilities);
   }
 
-  async teardownJob({ jobRoot, envFilePath = "", sandboxDir = "", _execFile = null } = {}) {
-    if (sandboxDir) {
+  async teardownJob({ jobRoot, envFilePath = "", sandboxDir = "", scratchTmpDir = "", _execFile = null } = {}) {
+    if (sandboxDir || scratchTmpDir) {
       const image = process.env.SANDBOX_CONTAINER_IMAGE || "hackhub-sandbox:latest";
 
-      const cleanupScript =
-        "find /cleanup -mindepth 1 -depth -exec chmod -R u+rwx {} + 2>/dev/null; " +
-        "find /cleanup -mindepth 1 -delete";
+      const cleanupParts = [];
+      if (sandboxDir) {
+        cleanupParts.push("find /cleanup -mindepth 1 -depth -exec chmod -R u+rwx {} + 2>/dev/null; find /cleanup -mindepth 1 -delete");
+      }
+      if (scratchTmpDir) {
+        cleanupParts.push("find /cleanup_tmp -mindepth 1 -depth -exec chmod -R u+rwx {} + 2>/dev/null; find /cleanup_tmp -mindepth 1 -delete");
+      }
+      const cleanupScript = cleanupParts.join("; ");
 
       const execRunner = typeof _execFile === "function" ? (cmd, args, opts) => new Promise((resolve, reject) => {
         _execFile(cmd, args, opts, (err, stdout, stderr) => err ? reject(err) : resolve({ stdout, stderr }));
@@ -129,7 +134,8 @@ class DockerContainerProvider extends BaseIsolationProvider {
           "--pids-limit=64",
           "--memory=128m",
           "--user=0:0",
-          "-v", `${sandboxDir}:/cleanup:rw`,
+          ...(sandboxDir ? ["-v", `${sandboxDir}:/cleanup:rw`] : []),
+          ...(scratchTmpDir ? ["-v", `${scratchTmpDir}:/cleanup_tmp:rw`] : []),
           "--entrypoint", "sh",
           image,
           "-c", cleanupScript,
@@ -147,13 +153,19 @@ class DockerContainerProvider extends BaseIsolationProvider {
 
   async prepareJob(ctx) {
     const prep = await super.prepareJob(ctx);
-    // Container UID 10001 accesses this per-job workspace through the
-    // worker's supplementary group. Keep it private to owner and group.
+    // Container UID 10001 accesses per-job workspace and disk-backed scratch through
+    // the worker's supplementary group. Keep both private to owner and group.
     await fs.chmod(prep.sandboxDir, 0o2770);
+    await fs.chmod(prep.sandboxTmp, 0o2770);
+    for (const sub of ["tmp", "npm", "pip", "gocache", "composer"]) {
+      const p = path.join(prep.sandboxTmp, sub);
+      await fs.mkdir(p, { recursive: true, mode: 0o2770 });
+      await fs.chmod(p, 0o2770);
+    }
     const envFilePath = path.join(ctx.jobRoot, "container.env");
     await fs.writeFile(
       envFilePath,
-      "HOME=/home/hackhub\nTMPDIR=/tmp\nNPM_CONFIG_CACHE=/tmp/npm-cache\nPIP_CACHE_DIR=/tmp/pip-cache\nGRADLE_USER_HOME=/workspace/.gradle-cache\nGRADLE_OPTS=-Djava.io.tmpdir=/workspace/.gradle-cache/tmp\nCI=true\nGIT_TERMINAL_PROMPT=0\nPIP_NO_INPUT=1\n",
+      "HOME=/home/hackhub\nTMPDIR=/tmp\nNPM_CONFIG_CACHE=/var/cache/hh-job/npm\nPIP_CACHE_DIR=/var/cache/hh-job/pip\nGRADLE_USER_HOME=/workspace/.gradle-cache\nGRADLE_OPTS=-Djava.io.tmpdir=/workspace/.gradle-cache/tmp\nGOCACHE=/workspace/.hh_go_cache\nGOPATH=/workspace/.hh_gopath\nCARGO_HOME=/workspace/.hh_cargo\nCARGO_TARGET_DIR=/workspace/.hh_cargo_target\nCOMPOSER_CACHE_DIR=/workspace/.hh_composer_cache\nCI=true\nGIT_TERMINAL_PROMPT=0\nPIP_NO_INPUT=1\nNEXT_TELEMETRY_DISABLED=1\nUV_THREADPOOL_SIZE=1\nRAYON_NUM_THREADS=1\nTOKIO_WORKER_THREADS=1\nNODE_OPTIONS=--v8-pool-size=1\n",
       { mode: 0o600 }
     );
     return {

@@ -6,6 +6,15 @@ const path = require("path");
 const BaseAdapter = require("./BaseAdapter");
 const { runCommand, spawnLongRunning } = require("../security/processManager");
 const { validatePythonConfigs } = require("../security/packageManifestValidator");
+const { extractDeclarativePyprojectDeps, classifyInstallFailure } = require("../services/dependencyResolver");
+const {
+  buildCacheKey,
+  hydrateFromCache,
+  storeInCache,
+  getMaxCacheableEntryBytes,
+  isCacheEnabled,
+} = require("../services/dependencyCache");
+const { inspectManifestFootprint } = require("../services/resourcePlanner");
 
 class PythonAdapter extends BaseAdapter {
   constructor() {
@@ -85,7 +94,9 @@ class PythonAdapter extends BaseAdapter {
     const files = await fs.readdir(projectDir);
 
     const hasReqs = files.includes("requirements.txt");
-    const hasPyproject = files.includes("pyproject.toml") || files.includes("setup.py");
+    const hasSetupPy = files.includes("setup.py");
+    const hasPyprojectToml = files.includes("pyproject.toml");
+    const hasPyproject = hasPyprojectToml || hasSetupPy;
     if (!hasReqs && !hasPyproject) {
       return { exitCode: 0, durationMs: 0, output: "No Python dependency manifest found.", errors: [] };
     }
@@ -96,20 +107,33 @@ class PythonAdapter extends BaseAdapter {
         exitCode: 1,
         durationMs: 0,
         packageManager: "pip",
+        detectedManifest: hasReqs ? "requirements.txt" : "pyproject.toml",
         output: "",
         environmentLimitation: pyConfigCheck.error,
+        failureClassification: "malformed_manifest",
         errors: [pyConfigCheck.error],
       };
     }
 
-    if (!hasReqs && sandboxEnv?.__DOCKER_CONFIG__?.installNetwork) {
+    let declarativeDeps = null;
+    if (!hasReqs && hasPyprojectToml && !hasSetupPy) {
+      const tomlRaw = await fs.readFile(path.join(projectDir, "pyproject.toml"), "utf-8").catch(() => "");
+      const parsed = extractDeclarativePyprojectDeps(tomlRaw);
+      if (parsed.ok) {
+        declarativeDeps = parsed.deps;
+      }
+    }
+
+    if (!hasReqs && !declarativeDeps && sandboxEnv?.__DOCKER_CONFIG__?.installNetwork) {
       const setupErr = "Refusing networked install for pyproject.toml/setup.py (arbitrary build hooks forbidden with network access).";
       return {
         exitCode: 1,
         durationMs: 0,
         packageManager: "pip",
+        detectedManifest: hasSetupPy ? "setup.py" : "pyproject.toml",
         output: "",
         environmentLimitation: setupErr,
+        failureClassification: "network_blocked",
         errors: [setupErr],
       };
     }
@@ -139,18 +163,40 @@ class PythonAdapter extends BaseAdapter {
     this.venvPython = path.join(venvDir, process.platform === "win32" ? "Scripts" : "bin", "python");
     if (onLog) onLog({ level: "info", stage: "INSTALLING_DEPENDENCIES", message: "Created isolated Python virtualenv (.venv_sandbox)" });
 
+    const scratchTmp = sandboxEnv?.__DOCKER_CONFIG__?.scratchTmpDir || "";
+    const isInstallNet = Boolean(sandboxEnv?.__DOCKER_CONFIG__?.installNetwork);
+
     const pyBin = this._getPythonBin();
     let installArgs = [];
-    if (hasReqs) {
-      const reqContent = await fs.readFile(path.join(projectDir, "requirements.txt"), "utf-8").catch(() => "");
-      const logicalLines = reqContent.replace(/\\\r?\n/g, " ").split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#"));
-      if (logicalLines.length === 0) {
-        return { exitCode: 0, durationMs: 0, output: "requirements.txt has no active packages.", errors: [] };
+    let manifestContentForKey = "";
+    let detectedManifest = "requirements.txt";
+    let targetReqRel = "requirements.txt";
+    let shouldEvaluateCache = false;
+
+    if (hasReqs || declarativeDeps) {
+      shouldEvaluateCache = true;
+      if (hasReqs) {
+        manifestContentForKey = await fs.readFile(path.join(projectDir, "requirements.txt"), "utf-8").catch(() => "");
+        const logicalLines = manifestContentForKey.replace(/\\\r?\n/g, " ").split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#"));
+        if (logicalLines.length === 0) {
+          return { exitCode: 0, durationMs: 0, output: "requirements.txt has no active packages.", errors: [] };
+        }
+      } else {
+        detectedManifest = "pyproject.toml";
+        manifestContentForKey = `${declarativeDeps.join("\n")}\n`;
+        const genReqPath = path.join(venvDir, "hh_requirements.txt");
+        await fs.writeFile(genReqPath, manifestContentForKey, { mode: 0o660 });
+        await fs.chmod(genReqPath, 0o660).catch(() => {});
+        targetReqRel = ".venv_sandbox/hh_requirements.txt";
+        if (onLog) {
+          onLog({
+            level: "info",
+            stage: "INSTALLING_DEPENDENCIES",
+            message: `Extracted ${declarativeDeps.length} declarative PEP 621 dependency specs from pyproject.toml (--only-binary=:all:).`,
+          });
+        }
       }
-      installArgs = ["-m", "pip", "install", "-r", "requirements.txt", "--no-cache-dir", "--only-binary=:all:", "--index-url=https://pypi.org/simple"];
-    } else if (process.env.ALLOW_SETUP_PY_INSTALL === "true") {
-      installArgs = ["-m", "pip", "install", "-e", ".", "--no-cache-dir"];
-    } else {
+    } else if (process.env.ALLOW_SETUP_PY_INSTALL !== "true") {
       return {
         exitCode: 1,
         durationMs: 0,
@@ -158,6 +204,54 @@ class PythonAdapter extends BaseAdapter {
         environmentLimitation: "pyproject.toml/setup.py installs require verified container isolation (ALLOW_SETUP_PY_INSTALL=true).",
         errors: ["Blocked arbitrary setup.py execution outside verified container sandbox."],
       };
+    } else {
+      detectedManifest = hasSetupPy ? "setup.py" : "pyproject.toml";
+    }
+
+    const maxCacheEntryBytes = getMaxCacheableEntryBytes();
+    let estimatedArchiveBytes = 0;
+    if (shouldEvaluateCache && manifestContentForKey) {
+      const footprint = await inspectManifestFootprint(projectDir, {
+        manifests: [detectedManifest === "pyproject.toml" ? "pyproject.toml" : "requirements.txt"],
+      }).catch(() => null);
+      estimatedArchiveBytes = Number(footprint?.estimatedArchiveMb || 0) * 1024 * 1024;
+    }
+    const oversizedForCache =
+      !isCacheEnabled() ||
+      (maxCacheEntryBytes > 0 && estimatedArchiveBytes > maxCacheEntryBytes);
+    const usePipCache = Boolean(scratchTmp) && !oversizedForCache;
+    const pipCacheArgs = usePipCache ? ["--cache-dir", "/var/cache/hh-job/pip"] : ["--no-cache-dir"];
+
+    if (scratchTmp && oversizedForCache && isCacheEnabled() && onLog) {
+      onLog({
+        level: "info",
+        stage: "INSTALLING_DEPENDENCIES",
+        message: `Estimated Python wheels (~${Math.round(estimatedArchiveBytes / (1024 * 1024))} MB) exceed cache entry limit (${Math.round(maxCacheEntryBytes / (1024 * 1024))} MB); using --no-cache-dir to conserve scratch space.`,
+      });
+    }
+
+    if (hasReqs || declarativeDeps) {
+      installArgs = ["-m", "pip", "install", "-r", targetReqRel, ...pipCacheArgs, "--only-binary=:all:", "--index-url=https://pypi.org/simple"];
+    } else {
+      installArgs = ["-m", "pip", "install", "-e", ".", ...pipCacheArgs];
+    }
+
+    const isMockedRun = Boolean(options._spawn || options._execFile || sandboxEnv?.__DOCKER_CONFIG__?._spawn || sandboxEnv?.__DOCKER_CONFIG__?._execFile);
+    let pipCacheKey = "";
+    let pipCacheHit = false;
+    if (!isMockedRun && usePipCache && manifestContentForKey && (isInstallNet || process.env.EXECUTION_DEPENDENCY_CACHE_OFFLINE_HYDRATION === "true")) {
+      pipCacheKey = buildCacheKey({ ecosystem: "pip", lockfileContent: manifestContentForKey });
+      const hydrated = await hydrateFromCache(pipCacheKey, path.join(scratchTmp, "pip")).catch(() => ({ hit: false }));
+      if (hydrated.hit) {
+        pipCacheHit = true;
+        if (onLog) {
+          onLog({
+            level: "info",
+            stage: "INSTALLING_DEPENDENCIES",
+            message: `Hydrated content-addressed Python wheel cache (${Math.round(hydrated.bytes / 1024)} KB) for key ${pipCacheKey.slice(0, 16)}...`,
+          });
+        }
+      }
     }
 
     if (onLog) {
@@ -166,7 +260,7 @@ class PythonAdapter extends BaseAdapter {
 
     const res = await runCommand(pyBin, installArgs, {
       cwd: projectDir,
-      timeoutMs: 120000,
+      timeoutMs: options.timeoutMs || 180000,
       jobId,
       onLog,
       stage: "INSTALLING_DEPENDENCIES",
@@ -175,6 +269,10 @@ class PythonAdapter extends BaseAdapter {
       _execFile: options._execFile,
     });
 
+    if (!isMockedRun && res.exitCode === 0 && usePipCache && pipCacheKey && isInstallNet && !pipCacheHit && scratchTmp) {
+      await storeInCache(pipCacheKey, path.join(scratchTmp, "pip")).catch(() => {});
+    }
+
     const combinedErr = `${res.stderr || ""}\n${res.stdout || ""}`;
     const offlinePipErr =
       res.exitCode !== 0 &&
@@ -182,18 +280,24 @@ class PythonAdapter extends BaseAdapter {
         combinedErr
       ) &&
       Boolean(sandboxEnv?.__DOCKER_CONFIG__?.enabled && !sandboxEnv?.__DOCKER_CONFIG__?.installNetwork);
+    const pipLimitation = offlinePipErr
+      ? "PyPI package download blocked under strict --network=none sandbox isolation. Vendor wheels or enable EXECUTION_ALLOW_INSTALL_NETWORK=true for install stage."
+      : "";
 
     return {
       exitCode: res.exitCode,
       durationMs: res.durationMs,
       packageManager: "pip",
-      output: res.stdout || res.stderr,
-      ...(offlinePipErr
-        ? {
-            environmentLimitation:
-              "PyPI package download blocked under strict --network=none sandbox isolation. Vendor wheels or enable EXECUTION_ALLOW_INSTALL_NETWORK=true for install stage.",
-          }
-        : {}),
+      detectedManifest,
+      installCommand: `${pyBin} ${installArgs.join(" ")}`,
+      cacheHit: pipCacheHit,
+      output: combinedErr.trim(),
+      failureClassification: classifyInstallFailure({
+        exitCode: res.exitCode,
+        output: combinedErr,
+        environmentLimitation: pipLimitation,
+      }),
+      ...(pipLimitation ? { environmentLimitation: pipLimitation } : {}),
       errors: res.exitCode !== 0 ? [res.stderr || res.stdout || "pip install failed"] : [],
     };
   }
@@ -383,6 +487,7 @@ class PythonAdapter extends BaseAdapter {
     const content = await fs.readFile(entry.fullPath, "utf-8").catch(() => "");
     let cmd = pyBin;
     let args = [];
+    let extraRunEnv = {};
 
     if (entry.relEntry === "manage.py") {
       args = [entry.relEntry, "runserver", `127.0.0.1:${port}`, "--noreload"];
@@ -400,6 +505,11 @@ class PythonAdapter extends BaseAdapter {
         "--server.headless=true",
         "--browser.gatherUsageStats=false",
       ];
+    } else if (/^\s*(?:import|from)\s+gradio\b/m.test(content) || /\.launch\s*\(/.test(content)) {
+      extraRunEnv = { GRADIO_SERVER_NAME: "127.0.0.1", GRADIO_SERVER_PORT: String(port) };
+      args = [entry.relEntry];
+    } else if (/^\s*(?:import|from)\s+dash\b/m.test(content) || /\bDash\s*\(/.test(content)) {
+      args = [entry.relEntry];
     } else if (content.includes("FastAPI(") || /\bfrom\s+fastapi\s+import\b/.test(content)) {
       const varMatch = content.match(/^([A-Za-z_][A-Za-z0-9_]*)\s*=\s*FastAPI\s*\(/m);
       const varName = varMatch ? varMatch[1] : "app";
@@ -417,7 +527,7 @@ class PythonAdapter extends BaseAdapter {
 
     const proc = spawnLongRunning(cmd, args, {
       cwd: projectDir,
-      env: { ...sandboxEnv, PORT: port },
+      env: { ...sandboxEnv, ...extraRunEnv, PORT: port },
       jobId,
       onLog,
       stage: "STARTING_APPLICATION",

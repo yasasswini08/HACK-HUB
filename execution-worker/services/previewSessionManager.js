@@ -164,7 +164,26 @@ async function registerPreviewSession({
     jobId,
     frontendPort: session.port,
     backendPort: session.backendPort,
+    previewRouting: {
+      primaryPort: session.port,
+      backendPort: session.backendPort,
+      apiPrefixes: ["/api", "/graphql", "/health", "/trpc", "/__api"],
+      websocketSupported: false,
+      websocketLimitation:
+        "Preview bridge buffers HTTP request/response turns via isolated docker exec stdio; WebSocket Upgrade handshakes require direct tunneling.",
+    },
     expiresAt: expiresAt.toISOString(),
+  };
+}
+
+function buildPreviewRoutingMeta(session) {
+  return {
+    primaryPort: session.port,
+    backendPort: session.backendPort || null,
+    apiPrefixes: ["/api", "/graphql", "/health", "/trpc", "/__api"],
+    websocketSupported: false,
+    websocketLimitation:
+      "Preview bridge buffers HTTP request/response turns via isolated docker exec stdio; WebSocket Upgrade handshakes require direct tunneling.",
   };
 }
 
@@ -180,6 +199,7 @@ function getPreviewSessionStatus(jobId) {
     jobId,
     frontendPort: entry.port,
     backendPort: entry.backendPort || null,
+    previewRouting: buildPreviewRoutingMeta(entry),
     expiresAt: entry.expiresAt.toISOString(),
     provider: entry.provider,
   };
@@ -360,7 +380,7 @@ async function forwardHttpToPreviewSession(jobId, { method = "GET", forwardPath 
       return await sendToPort(session.backendPort, stripped.startsWith("/") ? stripped : `/${stripped}`);
     }
     // Standard backend API / health paths route directly to backend service port
-    if (/^\/(?:api|graphql|health)(?:\/|$|\?)/i.test(cleanPath)) {
+    if (/^\/(?:api|graphql|health|trpc)(?:\/|$|\?)/i.test(cleanPath)) {
       return await sendToPort(session.backendPort, cleanPath);
     }
   }

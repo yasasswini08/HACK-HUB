@@ -375,7 +375,7 @@ const getWorkspaceData = async (hackathonId, studentId, options = {}) => {
             const ex = await ExecutionJob.findOne({ submission: sub._id })
               .sort({ createdAt: -1 })
               .select(
-                "jobId roundNumber status progressStage progressPercent detectedRuntime.framework detectedRuntime.language installResult.status buildResult.status testResult.status testResult.totalTests testResult.passedTests testResult.failedTests runtimeResult.status failureReason errorCode evidence.limitations startedAt completedAt durationMs"
+                "jobId roundNumber status progressStage progressPercent detectedRuntime.framework detectedRuntime.language installResult.status buildResult.status testResult.status testResult.totalTests testResult.passedTests testResult.failedTests runtimeResult.status runtimeResult.previewRouting failureReason errorCode structuredError resourcePlan evidence.limitations startedAt completedAt durationMs"
               )
               .lean()
               .catch(() => null);
@@ -395,7 +395,10 @@ const getWorkspaceData = async (hackathonId, studentId, options = {}) => {
                 passedTests: ex.testResult?.passedTests || 0,
                 failedTests: ex.testResult?.failedTests || 0,
                 runtimeStatus: ex.runtimeResult?.status || "",
+                previewRouting: ex.runtimeResult?.previewRouting || null,
                 errorCode: ex.errorCode || "",
+                structuredError: ex.structuredError || null,
+                resourcePlan: ex.resourcePlan || null,
                 failureReason: ex.failureReason || "",
                 limitations: Array.isArray(ex.evidence?.limitations) ? ex.evidence.limitations.slice(0, 5) : [],
                 startedAt: ex.startedAt || null,

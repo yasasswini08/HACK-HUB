@@ -32,11 +32,20 @@ const EXT_LANGUAGE = {
   ".jsx": "JavaScript/React",
   ".ts": "TypeScript",
   ".tsx": "TypeScript/React",
+  ".vue": "Vue",
+  ".svelte": "Svelte",
+  ".astro": "Astro",
   ".py": "Python",
   ".java": "Java",
   ".kt": "Kotlin",
   ".go": "Go",
   ".rs": "Rust",
+  ".rb": "Ruby",
+  ".php": "PHP",
+  ".ex": "Elixir",
+  ".exs": "Elixir",
+  ".zig": "Zig",
+  ".dart": "Dart",
   ".html": "HTML",
   ".css": "CSS",
   ".scss": "SCSS",
@@ -54,11 +63,16 @@ const CODE_EXTS = new Set([
   ".jsx",
   ".ts",
   ".tsx",
+  ".vue",
+  ".svelte",
+  ".astro",
   ".py",
   ".java",
   ".kt",
   ".go",
   ".rs",
+  ".rb",
+  ".php",
   ".html",
   ".css",
   ".sql",
@@ -69,18 +83,36 @@ const MANIFEST_NAMES = new Set([
   "package.json",
   "package-lock.json",
   "pnpm-lock.yaml",
+  "pnpm-workspace.yaml",
   "yarn.lock",
+  "bun.lockb",
+  "bun.lock",
   "requirements.txt",
+  "requirements-dev.txt",
   "pyproject.toml",
   "setup.py",
+  "setup.cfg",
   "pipfile",
+  "pipfile.lock",
+  "poetry.lock",
+  "pdm.lock",
+  "uv.lock",
   "pom.xml",
   "build.gradle",
   "build.gradle.kts",
+  "settings.gradle",
+  "settings.gradle.kts",
   "go.mod",
+  "go.sum",
   "cargo.toml",
+  "cargo.lock",
   "composer.json",
+  "composer.lock",
   "gemfile",
+  "gemfile.lock",
+  "mix.exs",
+  "build.zig",
+  "pubspec.yaml",
   "dockerfile",
   "docker-compose.yml",
   "docker-compose.yaml",
@@ -337,37 +369,135 @@ async function inspectRepositoryWorkspace(projectDir, options = {}) {
     });
   }
 
-  // Extract package scripts and declared frameworks cleanly
+  // Extract package scripts, declared frameworks, confidence scores & workspace layouts cleanly
   const frameworks = new Set();
   const packageManagers = new Set();
   const scripts = {};
+  const confidenceMap = new Map();
+  const workspacePackages = [];
+  const dockerComposeServices = [];
+  const conflicts = [];
+
+  const recordFramework = (name, score, evidence) => {
+    frameworks.add(name);
+    const prev = confidenceMap.get(name);
+    if (!prev || prev.confidence < score) {
+      confidenceMap.set(name, { name, confidence: score, evidence });
+    }
+  };
+
   for (const mPath of manifests) {
     const base = path.basename(mPath).toLowerCase();
-    if (base === "pnpm-lock.yaml") packageManagers.add("pnpm");
+    if (base === "pnpm-lock.yaml" || base === "pnpm-workspace.yaml") packageManagers.add("pnpm");
     if (base === "yarn.lock") packageManagers.add("yarn");
     if (base === "package-lock.json") packageManagers.add("npm");
-    if (base === "requirements.txt" || base === "pyproject.toml") packageManagers.add("pip");
+    if (base === "bun.lockb" || base === "bun.lock") packageManagers.add("bun");
+    if (base === "requirements.txt" || base === "requirements-dev.txt") packageManagers.add("pip");
+    if (base === "uv.lock") packageManagers.add("uv");
+    if (base === "poetry.lock") packageManagers.add("poetry");
+    if (base === "pdm.lock") packageManagers.add("pdm");
+    if (base === "pipfile" || base === "pipfile.lock") packageManagers.add("pipenv");
     if (base === "pom.xml") {
       packageManagers.add("maven");
-      frameworks.add("Java/Maven");
+      recordFramework("Java/Maven", 0.9, mPath);
+      const pomRaw = await fs.readFile(path.join(projectDir, mPath), "utf-8").catch(() => "");
+      if (/spring-boot/i.test(pomRaw)) recordFramework("Spring Boot", 0.95, mPath);
     }
     if (base.startsWith("build.gradle")) {
       packageManagers.add("gradle");
-      frameworks.add("Java/Gradle");
+      recordFramework("Java/Gradle", 0.9, mPath);
+      const grRaw = await fs.readFile(path.join(projectDir, mPath), "utf-8").catch(() => "");
+      if (/org\.springframework\.boot/i.test(grRaw)) recordFramework("Spring Boot", 0.95, mPath);
+    }
+    if (base === "go.mod") {
+      packageManagers.add("go");
+      recordFramework("Go", 0.92, mPath);
+    }
+    if (base === "cargo.toml") {
+      packageManagers.add("cargo");
+      recordFramework("Rust", 0.92, mPath);
+    }
+    if (base === "gemfile" || base === "gemfile.lock") {
+      packageManagers.add("bundler");
+      const gemRaw = await fs.readFile(path.join(projectDir, mPath), "utf-8").catch(() => "");
+      if (/\brails\b/i.test(gemRaw)) recordFramework("Ruby on Rails", 0.9, mPath);
+      else if (/\bsinatra\b/i.test(gemRaw)) recordFramework("Sinatra", 0.9, mPath);
+      else recordFramework("Ruby", 0.85, mPath);
+    }
+    if (base === "composer.json" || base === "composer.lock") {
+      packageManagers.add("composer");
+      const compRaw = await fs.readFile(path.join(projectDir, mPath), "utf-8").catch(() => "");
+      if (/laravel\/framework/i.test(compRaw)) recordFramework("Laravel", 0.92, mPath);
+      else recordFramework("PHP", 0.85, mPath);
+    }
+    if (base === "docker-compose.yml" || base === "docker-compose.yaml") {
+      const dcRaw = await fs.readFile(path.join(projectDir, mPath), "utf-8").catch(() => "");
+      const svcMatches = dcRaw.matchAll(/^ {2}([A-Za-z0-9_-]+):\s*$/gm);
+      for (const sm of svcMatches) {
+        if (!["version", "networks", "volumes", "secrets"].includes(sm[1].toLowerCase())) {
+          dockerComposeServices.push(sm[1]);
+        }
+      }
     }
     if (base === "package.json") {
       try {
         const pkg = JSON.parse(await fs.readFile(path.join(projectDir, mPath), "utf-8"));
         const deps = { ...(pkg.dependencies || {}), ...(pkg.devDependencies || {}) };
-        if (deps.next) frameworks.add("Next.js");
-        if (deps.react || deps.vite) frameworks.add("React/Vite");
-        if (deps.express) frameworks.add("Express");
-        if (deps.fastify) frameworks.add("Fastify");
-        if (deps["@nestjs/core"]) frameworks.add("NestJS");
+        if (pkg.workspaces) workspacePackages.push({ manifest: mPath, workspaces: pkg.workspaces });
+        if (deps.next) recordFramework("Next.js", 0.98, mPath);
+        if (deps.nuxt || deps.nuxt3) recordFramework("Nuxt", 0.96, mPath);
+        if (deps["@sveltejs/kit"]) recordFramework("SvelteKit", 0.96, mPath);
+        else if (deps.svelte) recordFramework("Svelte", 0.92, mPath);
+        if (deps.astro) recordFramework("Astro", 0.95, mPath);
+        if (deps["@remix-run/node"] || deps["@remix-run/react"]) recordFramework("Remix", 0.93, mPath);
+        if (deps["@angular/core"] || deps["@angular/cli"]) recordFramework("Angular", 0.95, mPath);
+        if (deps["react-scripts"]) recordFramework("React (CRA)", 0.95, mPath);
+        if (deps.react && deps.vite) recordFramework("React/Vite", 0.95, mPath);
+        else if (deps.vue && (deps.vite || deps["@vue/cli-service"])) recordFramework("Vue", 0.94, mPath);
+        else if (deps.vite) recordFramework("Vite", 0.9, mPath);
+        if (deps["@nestjs/core"]) recordFramework("NestJS", 0.96, mPath);
+        if (deps.express) recordFramework("Express", 0.95, mPath);
+        if (deps.fastify) recordFramework("Fastify", 0.94, mPath);
+        if (deps["bun-types"] || /\bbun\b/i.test(String(pkg.scripts?.start || ""))) recordFramework("Bun", 0.75, mPath);
         if (pkg.scripts) scripts[mPath] = pkg.scripts;
       } catch (_) {}
     }
+    if (base === "requirements.txt" || base === "pyproject.toml" || base === "setup.cfg" || base === "pipfile") {
+      const pyRaw = (await fs.readFile(path.join(projectDir, mPath), "utf-8").catch(() => "")).toLowerCase();
+      if (/\bfastapi\b/.test(pyRaw)) recordFramework("FastAPI", 0.95, mPath);
+      if (/\bflask\b/.test(pyRaw)) recordFramework("Flask", 0.95, mPath);
+      if (/\bdjango\b/.test(pyRaw)) recordFramework("Django", 0.95, mPath);
+      if (/\bstreamlit\b/.test(pyRaw)) recordFramework("Streamlit", 0.95, mPath);
+      if (/\bgradio\b/.test(pyRaw)) recordFramework("Gradio", 0.92, mPath);
+      if (/\bdash\b/.test(pyRaw)) recordFramework("Dash", 0.9, mPath);
+      if (/\b(torch|tensorflow|scikit-learn)\b/.test(pyRaw)) recordFramework("Python/ML", 0.9, mPath);
+      if (/\bopencv-python/.test(pyRaw)) recordFramework("Python/CV", 0.9, mPath);
+      if (/\b(numpy|pandas|scipy)\b/.test(pyRaw)) recordFramework("Python/DataScience", 0.88, mPath);
+    }
   }
+
+  // Detect lockfile / manifest conflicts at the same directory level cleanly
+  const dirsWithLocks = new Map();
+  for (const mPath of manifests) {
+    const dir = path.dirname(mPath);
+    const b = path.basename(mPath).toLowerCase();
+    if (["package-lock.json", "pnpm-lock.yaml", "yarn.lock"].includes(b)) {
+      if (!dirsWithLocks.has(dir)) dirsWithLocks.set(dir, []);
+      dirsWithLocks.get(dir).push(b);
+    }
+  }
+  for (const [dir, locks] of dirsWithLocks.entries()) {
+    if (locks.length > 1) {
+      conflicts.push(`Multiple JS lockfiles in '${dir}': ${locks.join(", ")} (preferring deterministic priority pnpm > yarn > npm)`);
+    }
+  }
+
+  const detectedStacks = Array.from(confidenceMap.values()).sort((a, b) => b.confidence - a.confidence);
+  const monorepoLayout = {
+    isMonorepo: workspacePackages.length > 0 || (frontendDirs.size > 0 && backendDirs.size > 0) || dockerComposeServices.length > 1,
+    workspaces: workspacePackages,
+    dockerComposeServices,
+  };
 
   return {
     totalFiles: tree.length,
@@ -375,12 +505,15 @@ async function inspectRepositoryWorkspace(projectDir, options = {}) {
     directoryTree: tree.slice(0, 250),
     languages,
     frameworks: Array.from(frameworks),
+    detectedStacks,
     packageManagers: Array.from(packageManagers),
     manifests,
     scripts,
     components: Array.from(detectedComponents),
     frontendDirs: Array.from(frontendDirs),
     backendDirs: Array.from(backendDirs),
+    monorepoLayout,
+    conflicts,
     routeFiles: routeFiles.slice(0, 40),
     modelFiles: modelFiles.slice(0, 40),
     testFiles: testFiles.slice(0, 40),

@@ -12,7 +12,15 @@ const { probeHealth } = require("../services/healthChecker");
 const { runNodeInstall } = require("./nodePackageHelper");
 const { resolveWorkspaceSubdirs } = require("../security/packageManifestValidator");
 
-const BACKEND_ADAPTER_NAMES = new Set(["NodeJsExpressAdapter", "PythonAdapter", "JavaAdapter"]);
+const BACKEND_ADAPTER_NAMES = new Set([
+  "NodeJsExpressAdapter",
+  "PythonAdapter",
+  "JavaAdapter",
+  "GoAdapter",
+  "RustAdapter",
+  "RubyAdapter",
+  "PhpAdapter",
+]);
 const FRONTEND_ADAPTER_NAMES = new Set(["NextJsAdapter", "NodeJsViteAdapter", "FrontendSpaAdapter", "StaticHtmlAdapter"]);
 const IGNORED_SUBDIR_NAMES = new Set([
   ".git",
@@ -98,17 +106,26 @@ class MultiServiceAdapter extends BaseAdapter {
         rootDeps["@nestjs/core"] ||
         rootDeps["@hapi/hapi"] ||
         rootDeps.restify ||
-        /\b(?:next|vite|ng|react-scripts|vue-cli-service)\s+build\b/.test(rootBuildScript)
+        rootDeps.nuxt ||
+        rootDeps.astro ||
+        rootDeps["@remix-run/node"] ||
+        /\b(?:next|vite|ng|react-scripts|vue-cli-service|nuxt|astro|remix)\s+build\b/.test(rootBuildScript)
       );
       const hasRootServerOrStaticFile = entries.some(
         (e) =>
           e.isFile() &&
           (e.name === "requirements.txt" ||
+            e.name === "pyproject.toml" ||
             e.name === "main.py" ||
             e.name === "app.py" ||
             e.name === "pom.xml" ||
             e.name === "build.gradle" ||
             e.name === "build.gradle.kts" ||
+            e.name === "go.mod" ||
+            e.name === "go.work" ||
+            e.name === "Cargo.toml" ||
+            e.name === "Gemfile" ||
+            e.name === "composer.json" ||
             e.name === "index.html" ||
             e.name === "server.js" ||
             e.name === "app.js" ||
@@ -240,6 +257,7 @@ class MultiServiceAdapter extends BaseAdapter {
     const serviceResults = [];
     let finalExit = 0;
     let detectedPm = "";
+    let failureClassification = "";
     const envLimitationNotes = [];
     let retryEligibleOfflineFailure = false;
 
@@ -255,6 +273,9 @@ class MultiServiceAdapter extends BaseAdapter {
       if (wsRes.retryEligibleOfflineFailure) retryEligibleOfflineFailure = true;
       if (wsRes.exitCode !== 0) {
         finalExit = wsRes.exitCode;
+        if (wsRes.failureClassification === "resource_limit_exceeded" || (!failureClassification && wsRes.failureClassification)) {
+          failureClassification = wsRes.failureClassification;
+        }
         errors.push(...(wsRes.errors || []).map((e) => `[workspace-root] ${e}`));
       } else {
         for (const wsReal of this.workspaceSubdirs) {
@@ -269,7 +290,11 @@ class MultiServiceAdapter extends BaseAdapter {
       const hasOwnLockfile = await fs
         .access(path.join(svc.dir, "package-lock.json"))
         .then(() => true)
-        .catch(() => false);
+        .catch(async () =>
+          fs.access(path.join(svc.dir, "pnpm-lock.yaml")).then(() => true).catch(async () =>
+            fs.access(path.join(svc.dir, "yarn.lock")).then(() => true).catch(() => false)
+          )
+        );
       if (isNodeService && rootWorkspaceCovered.has(svcReal) && !hasOwnLockfile) {
         outputs.push(`[${svc.name}] Dependencies installed via root npm workspaces.`);
         serviceResults.push({ name: svc.name, role: svc.role, exitCode: 0, status: "passed", packageManager: detectedPm || "npm" });
@@ -297,6 +322,9 @@ class MultiServiceAdapter extends BaseAdapter {
       });
       if (res.exitCode !== 0) {
         finalExit = res.exitCode;
+        if (res.failureClassification === "resource_limit_exceeded" || (!failureClassification && res.failureClassification)) {
+          failureClassification = res.failureClassification;
+        }
         errors.push(...(res.errors || []).map((e) => `[${svc.name}] ${e}`));
       }
     }
@@ -308,6 +336,7 @@ class MultiServiceAdapter extends BaseAdapter {
       output: outputs.join("\n"),
       errors,
       services: serviceResults,
+      ...(failureClassification ? { failureClassification } : {}),
       ...(retryEligibleOfflineFailure ? { retryEligibleOfflineFailure: true } : {}),
       ...(envLimitationNotes.length > 0 ? { environmentLimitation: envLimitationNotes.join(" | ") } : {}),
     };

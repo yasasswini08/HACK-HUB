@@ -264,6 +264,11 @@ function buildHardenedDockerArgs({
   envFilePath = "",
   containerName = "",
   detached = false,
+  scratchTmpDir = "",
+  cpus = "1.0",
+  memoryMb = 1024,
+  pidsLimit = 128,
+  tmpfsMb = 512,
 }) {
   if (!image || typeof image !== "string") {
     throw new Error("Container image is required for buildHardenedDockerArgs.");
@@ -271,6 +276,13 @@ function buildHardenedDockerArgs({
   if (!workspaceDir || typeof workspaceDir !== "string") {
     throw new Error("workspaceDir is required for buildHardenedDockerArgs.");
   }
+  const safeMemMb = Math.min(2048, Math.max(256, Math.round(Number(memoryMb) || 1024)));
+  const safeTmpfsMb = Math.min(512, Math.max(128, Math.round(Number(tmpfsMb) || 512)));
+  const safePids = Math.min(192, Math.max(64, Math.round(Number(pidsLimit) || 128)));
+  const safeCpusNum = Math.min(2.0, Math.max(0.5, Number(cpus) || 1.0));
+  const safeCpus = Number.isInteger(safeCpusNum) ? `${safeCpusNum}.0` : String(safeCpusNum);
+  const useDiskScratch = Boolean(scratchTmpDir && typeof scratchTmpDir === "string");
+
   const args = ["run"];
   if (detached) {
     args.push("-d");
@@ -284,20 +296,27 @@ function buildHardenedDockerArgs({
     "--security-opt=no-new-privileges",
     "--user=10001:10001",
     ...(typeof process.getgid === "function" ? ["--group-add", String(process.getgid())] : []),
-    "--cpus=1.0",
-    "--memory=1024m",
-    "--memory-swap=1024m",
-    "--pids-limit=128",
-    "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,mode=1777,size=512m",
+    `--cpus=${safeCpus}`,
+    `--memory=${safeMemMb}m`,
+    `--memory-swap=${safeMemMb}m`,
+    `--pids-limit=${safePids}`,
+    "--tmpfs", `/tmp:rw,noexec,nosuid,nodev,mode=1777,size=${safeTmpfsMb}m`,
     "--tmpfs", "/home/hackhub:rw,noexec,nosuid,nodev,uid=10001,gid=10001,mode=0755,size=128m",
     "-v", `${workspaceDir}:/workspace:rw`,
+    ...(useDiskScratch ? ["-v", `${scratchTmpDir}:/var/cache/hh-job:rw`] : []),
     "-w", workdir,
     "-e", "HOME=/home/hackhub",
     "-e", "TMPDIR=/tmp",
-    "-e", "NPM_CONFIG_CACHE=/tmp/npm-cache",
-    "-e", "PIP_CACHE_DIR=/tmp/pip-cache",
+    "-e", `NPM_CONFIG_CACHE=${useDiskScratch ? "/var/cache/hh-job/npm" : "/tmp/npm-cache"}`,
+    "-e", `PIP_CACHE_DIR=${useDiskScratch ? "/var/cache/hh-job/pip" : "/tmp/pip-cache"}`,
     "-e", "GRADLE_USER_HOME=/workspace/.gradle-cache",
     "-e", "GRADLE_OPTS=-Djava.io.tmpdir=/workspace/.gradle-cache/tmp",
+    "-e", `GOCACHE=${useDiskScratch ? "/var/cache/hh-job/gocache/build" : "/workspace/.hh_go_cache"}`,
+    "-e", `GOMODCACHE=${useDiskScratch ? "/var/cache/hh-job/gocache/mod" : "/workspace/.hh_gopath/pkg/mod"}`,
+    "-e", `GOPATH=${useDiskScratch ? "/var/cache/hh-job/gocache/gopath" : "/workspace/.hh_gopath"}`,
+    "-e", `CARGO_HOME=${useDiskScratch ? "/var/cache/hh-job/cargo" : "/workspace/.hh_cargo"}`,
+    "-e", "CARGO_TARGET_DIR=/workspace/.hh_cargo_target",
+    "-e", `COMPOSER_CACHE_DIR=${useDiskScratch ? "/var/cache/hh-job/composer" : "/workspace/.hh_composer_cache"}`,
     "-e", "CI=true",
     "-e", "GIT_TERMINAL_PROMPT=0",
     "-e", "PIP_NO_INPUT=1"
@@ -327,6 +346,11 @@ function buildInstallContainerArgs({
   detached = false,
   internalNetwork = "",
   proxyUrl = "",
+  scratchTmpDir = "",
+  cpus = "1.0",
+  memoryMb = 1024,
+  pidsLimit = 128,
+  tmpfsMb = 512,
 }) {
   if (!image || !workspaceDir) {
     throw new Error("Container image and workspaceDir are required.");
@@ -336,6 +360,13 @@ function buildInstallContainerArgs({
   if (!cleanNet || cleanNet === "bridge" || cleanNet === "host" || cleanNet.startsWith("container:") || !/^https?:\/\/[^/\s]+:\d+$/i.test(cleanProxy)) {
     throw new Error("Isolated --internal Docker network and SSRF proxyUrl are required for install containers (failing closed; bridge/host networks forbidden).");
   }
+  const safeMemMb = Math.min(2048, Math.max(256, Math.round(Number(memoryMb) || 1024)));
+  const safeTmpfsMb = Math.min(512, Math.max(128, Math.round(Number(tmpfsMb) || 512)));
+  const safePids = Math.min(192, Math.max(64, Math.round(Number(pidsLimit) || 128)));
+  const safeCpusNum = Math.min(2.0, Math.max(0.5, Number(cpus) || 1.0));
+  const safeCpus = Number.isInteger(safeCpusNum) ? `${safeCpusNum}.0` : String(safeCpusNum);
+  const useDiskScratch = Boolean(scratchTmpDir && typeof scratchTmpDir === "string");
+
   const args = ["run"];
   if (detached) args.push("-d");
   args.push(
@@ -347,18 +378,26 @@ function buildInstallContainerArgs({
     "--security-opt=no-new-privileges",
     "--user=10001:10001",
     ...(typeof process.getgid === "function" ? ["--group-add", String(process.getgid())] : []),
-    "--cpus=1.0",
-    "--memory=1024m",
-    "--memory-swap=1024m",
-    "--pids-limit=128",
-    "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,mode=1777,size=512m",
+    `--cpus=${safeCpus}`,
+    `--memory=${safeMemMb}m`,
+    `--memory-swap=${safeMemMb}m`,
+    `--pids-limit=${safePids}`,
+    "--tmpfs", `/tmp:rw,noexec,nosuid,nodev,mode=1777,size=${safeTmpfsMb}m`,
     "--tmpfs", "/home/hackhub:rw,noexec,nosuid,nodev,uid=10001,gid=10001,mode=0755,size=128m",
     "-v", `${workspaceDir}:/workspace:rw`,
+    ...(useDiskScratch ? ["-v", `${scratchTmpDir}:/var/cache/hh-job:rw`] : []),
     "-w", workdir,
     "-e", "HOME=/home/hackhub",
-    "-e", "TMPDIR=/tmp",
-    "-e", "NPM_CONFIG_CACHE=/tmp/npm-cache",
-    "-e", "PIP_CACHE_DIR=/tmp/pip-cache",
+    "-e", `TMPDIR=${useDiskScratch ? "/var/cache/hh-job/tmp" : "/tmp"}`,
+    "-e", `NPM_CONFIG_CACHE=${useDiskScratch ? "/var/cache/hh-job/npm" : "/tmp/npm-cache"}`,
+    "-e", `PIP_CACHE_DIR=${useDiskScratch ? "/var/cache/hh-job/pip" : "/tmp/pip-cache"}`,
+    "-e", `GOMODCACHE=${useDiskScratch ? "/var/cache/hh-job/gocache/mod" : "/workspace/.hh_gopath/pkg/mod"}`,
+    "-e", `GOCACHE=${useDiskScratch ? "/var/cache/hh-job/gocache/build" : "/workspace/.hh_go_cache"}`,
+    "-e", `GOPATH=${useDiskScratch ? "/var/cache/hh-job/gocache/gopath" : "/workspace/.hh_gopath"}`,
+    "-e", `CARGO_HOME=${useDiskScratch ? "/var/cache/hh-job/cargo" : "/workspace/.hh_cargo"}`,
+    "-e", "CARGO_TARGET_DIR=/workspace/.hh_cargo_target",
+    "-e", `COMPOSER_CACHE_DIR=${useDiskScratch ? "/var/cache/hh-job/composer" : "/tmp/composer-cache"}`,
+    "-e", `GOPROXY=https://proxy.golang.org`,
     "-e", "CI=true",
     "-e", `HTTP_PROXY=${cleanProxy}`,
     "-e", `HTTPS_PROXY=${cleanProxy}`,

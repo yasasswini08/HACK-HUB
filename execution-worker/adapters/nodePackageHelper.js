@@ -8,6 +8,8 @@ const fs = require("fs").promises;
 const path = require("path");
 const { runCommand } = require("../security/processManager");
 const { validateNodeManifestAndConfigs } = require("../security/packageManifestValidator");
+const { buildCacheKey, hydrateFromCache, storeInCache } = require("../services/dependencyCache");
+const { classifyInstallFailure } = require("../services/dependencyResolver");
 
 async function detectNodePackageManager(projectDir) {
   try {
@@ -112,7 +114,8 @@ async function runNodeInstall(projectDir, options = {}) {
 
   const detectedPm = await detectNodePackageManager(projectDir);
   const isInstallNetwork = Boolean(sandboxEnv?.__DOCKER_CONFIG__?.installNetwork);
-  if (isInstallNetwork && (detectedPm.manager === "pnpm" || detectedPm.manager === "yarn")) {
+  const allowPnpmYarnNetwork = process.env.EXECUTION_ALLOW_PNPM_YARN_NETWORK === "true";
+  if (isInstallNetwork && (detectedPm.manager === "pnpm" || detectedPm.manager === "yarn") && !allowPnpmYarnNetwork) {
     const unsupportedPmMsg = `SSRF-filtered network installation currently enforces registry and userconfig isolation only for npm (failing closed for '${detectedPm.manager}' under EXECUTION_ALLOW_INSTALL_NETWORK=true). Vendor dependencies offline or use package-lock.json / npm.`;
     if (onLog) {
       onLog({ level: "warn", stage: "INSTALLING_DEPENDENCIES", message: unsupportedPmMsg });
@@ -121,8 +124,10 @@ async function runNodeInstall(projectDir, options = {}) {
       exitCode: 1,
       durationMs: 0,
       packageManager: detectedPm.manager,
+      detectedManifest: detectedPm.lockfile || "package.json",
       output: "",
       environmentLimitation: unsupportedPmMsg,
+      failureClassification: "network_blocked",
       errors: [unsupportedPmMsg],
     };
   }
@@ -136,8 +141,10 @@ async function runNodeInstall(projectDir, options = {}) {
       exitCode: 1,
       durationMs: 0,
       packageManager: resolved.manager,
+      detectedManifest: resolved.lockfile || "package.json",
       output: "",
       environmentLimitation: resolved.environmentLimitation,
+      failureClassification: "tool_missing",
       errors: [resolved.environmentLimitation],
     };
   }
@@ -145,15 +152,49 @@ async function runNodeInstall(projectDir, options = {}) {
   const { cmd, manager, lockfile } = resolved;
   const isOfflineNetwork = Boolean(sandboxEnv?.__DOCKER_CONFIG__?.enabled && !isInstallNetwork);
   const netFlags = isOfflineNetwork ? ["--fetch-retries=0", "--fetch-timeout=4000"] : [];
-  const pnpmNetFlags = isOfflineNetwork ? ["--config.fetch-retries=0", "--config.fetch-timeout=4000"] : [];
+  const pnpmNetFlags = isOfflineNetwork
+    ? ["--config.fetch-retries=0", "--config.fetch-timeout=4000"]
+    : ["--registry=https://registry.npmjs.org"];
+  const yarnFlags = isOfflineNetwork
+    ? ["--frozen-lockfile", "--ignore-scripts", "--non-interactive", "--offline"]
+    : ["--frozen-lockfile", "--ignore-scripts", "--non-interactive", "--registry=https://registry.yarnpkg.com"];
   const npmRegistryFlags = ["--registry=https://registry.npmjs.org", "--userconfig=/dev/null"];
+
+  // Optional content-addressed host cache hydration into this job's isolated scratch/npm dir
+  const scratchTmp = sandboxEnv?.__DOCKER_CONFIG__?.scratchTmpDir || "";
+  const isMockedRun = Boolean(
+    options._spawn ||
+    options._execFile ||
+    sandboxEnv?.__DOCKER_CONFIG__?._spawn ||
+    sandboxEnv?.__DOCKER_CONFIG__?._execFile
+  );
+  let lockCacheKey = "";
+  let npmCacheHit = false;
+  if (!isMockedRun && manager === "npm" && lockfile === "package-lock.json" && scratchTmp && (isInstallNetwork || process.env.EXECUTION_DEPENDENCY_CACHE_OFFLINE_HYDRATION === "true")) {
+    const lockRaw = await fs.readFile(path.join(projectDir, lockfile), "utf-8").catch(() => "");
+    if (lockRaw) {
+      lockCacheKey = buildCacheKey({ ecosystem: "npm", lockfileContent: lockRaw });
+      const hydrated = await hydrateFromCache(lockCacheKey, path.join(scratchTmp, "npm")).catch(() => ({ hit: false }));
+      if (hydrated.hit) {
+        npmCacheHit = true;
+        if (onLog) {
+          onLog({
+            level: "info",
+            stage: "INSTALLING_DEPENDENCIES",
+            message: `Hydrated content-addressed npm tarball cache (${Math.round(hydrated.bytes / 1024)} KB) for lockfile key ${lockCacheKey.slice(0, 16)}...`,
+          });
+        }
+      }
+    }
+  }
+
   const args =
     manager === "pnpm"
       ? ["install", "--frozen-lockfile", "--ignore-scripts", ...pnpmNetFlags]
       : manager === "yarn"
-        ? ["install", "--frozen-lockfile", "--ignore-scripts", "--non-interactive"]
+        ? ["install", ...yarnFlags]
         : lockfile === "package-lock.json"
-          ? ["ci", "--ignore-scripts", "--no-audit", "--no-fund", ...npmRegistryFlags, ...netFlags]
+          ? ["ci", "--ignore-scripts", "--no-audit", "--no-fund", ...(npmCacheHit ? ["--prefer-offline"] : []), ...npmRegistryFlags, ...netFlags]
           : ["install", "--ignore-scripts", "--no-audit", "--no-fund", ...npmRegistryFlags, ...netFlags];
 
   if (onLog) {
@@ -256,7 +297,7 @@ async function verifyDeclaredDepsInstalled(projectDir, pkg, workspaceRoot = "") 
     !isMissingPkgErr &&
     !isResolveConflictErr &&
     !isLockSyncErr &&
-    /ENETUNREACH|EAI_AGAIN|ENOTFOUND|EHOSTUNREACH|ECONNREFUSED|getaddrinfo|network request to .* failed|request to https?:\/\/.* failed|FetchError|ERR_PNPM_FETCH|ENOTCACHED/i.test(
+    /ENETUNREACH|EAI_AGAIN|ENOTFOUND|EHOSTUNREACH|ECONNREFUSED|getaddrinfo|network request to .* failed|request to https?:\/\/.* failed|FetchError|ERR_PNPM_FETCH|ENOTCACHED|Can't make a request in offline mode/i.test(
       combinedErr
     );
   const isOfflineInternalCrash = Boolean(
@@ -291,23 +332,32 @@ async function verifyDeclaredDepsInstalled(projectDir, pkg, workspaceRoot = "") 
               : "";
   const rawErr = missingPkgVerificationMsg || res.stderr || res.stdout || `${cmd} install failed`;
 
+  if (!isMockedRun && effectiveExitCode === 0 && lockCacheKey && isInstallNetwork && !npmCacheHit && scratchTmp) {
+    await storeInCache(lockCacheKey, path.join(scratchTmp, "npm")).catch(() => {});
+  }
+
+  const normalizedEnvLimitation = offlineRegistryErr
+    ? "Dependency registry download was blocked under strict --network=none sandbox isolation. Vendor dependencies cleanly or enable EXECUTION_ALLOW_INSTALL_NETWORK=true for isolated install."
+    : isOfflineInternalCrash
+      ? "npm terminated abnormally ('Exit handler never called!') during offline (--network=none) preflight before dependencies were installed. Enable EXECUTION_ALLOW_INSTALL_NETWORK=true or update sandbox npm."
+      : "";
+  const combinedOutText = res.stderr ? `${res.stdout ? `${res.stdout}\n` : ""}${res.stderr}`.trim() : res.stdout || "";
+
   return {
     exitCode: effectiveExitCode,
     durationMs: res.durationMs,
     packageManager: cmd,
-    output: res.stderr ? `${res.stdout ? `${res.stdout}\n` : ""}${res.stderr}`.trim() : res.stdout || "",
+    detectedManifest: lockfile || "package.json",
+    installCommand: `${cmd} ${args.join(" ")}`,
+    cacheHit: npmCacheHit,
+    output: combinedOutText,
+    failureClassification: classifyInstallFailure({
+      exitCode: effectiveExitCode,
+      output: combinedOutText,
+      environmentLimitation: normalizedEnvLimitation,
+    }),
     ...(retryEligibleOfflineFailure ? { retryEligibleOfflineFailure: true } : {}),
-    ...(offlineRegistryErr
-      ? {
-          environmentLimitation:
-            "Dependency registry download was blocked under strict --network=none sandbox isolation. Vendor dependencies cleanly or enable EXECUTION_ALLOW_INSTALL_NETWORK=true for isolated install.",
-        }
-      : isOfflineInternalCrash
-        ? {
-            environmentLimitation:
-              "npm terminated abnormally ('Exit handler never called!') during offline (--network=none) preflight before dependencies were installed. Enable EXECUTION_ALLOW_INSTALL_NETWORK=true or update sandbox npm.",
-          }
-        : {}),
+    ...(normalizedEnvLimitation ? { environmentLimitation: normalizedEnvLimitation } : {}),
     errors: effectiveExitCode !== 0 ? [diagnosticPrefix ? `${diagnosticPrefix}: ${rawErr}` : rawErr] : [],
   };
 }

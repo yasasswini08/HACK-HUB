@@ -353,9 +353,21 @@ export function StudentExecutionPreviewCard({
           </div>
 
           {currentJob.failureReason && (
-            <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-[11px] text-rose-900 flex items-start gap-2">
-              <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5 text-rose-600" />
-              <span>{currentJob.failureReason}</span>
+            <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-[11px] text-rose-900 space-y-1">
+              <div className="flex items-start gap-2">
+                <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5 text-rose-600" />
+                <span>{currentJob.failureReason}</span>
+              </div>
+              {currentJob.structuredError?.likelyCause && (
+                <p className="pl-5 text-[10px] text-rose-800">
+                  <strong>Cause:</strong> {currentJob.structuredError.likelyCause}
+                </p>
+              )}
+              {currentJob.structuredError?.recommendedNextAction && (
+                <p className="pl-5 text-[10px] text-rose-800">
+                  <strong>Next step:</strong> {currentJob.structuredError.recommendedNextAction}
+                </p>
+              )}
             </div>
           )}
 

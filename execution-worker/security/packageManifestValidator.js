@@ -18,6 +18,14 @@ const BASE_ALLOWED_REGISTRY_HOSTS = [
   "files.pythonhosted.org",
   "repo.maven.apache.org",
   "repo1.maven.org",
+  "proxy.golang.org",
+  "sum.golang.org",
+  "crates.io",
+  "static.crates.io",
+  "index.crates.io",
+  "rubygems.org",
+  "index.rubygems.org",
+  "repo.packagist.org",
 ];
 
 function getAllowedRegistryHosts() {
@@ -435,6 +443,126 @@ async function validateJavaManifests(projectDir, options = {}) {
   return { valid: true };
 }
 
+async function isInsideWorkspaceRoot(projectDir, candidateRelPath) {
+  if (!candidateRelPath || path.isAbsolute(candidateRelPath) || candidateRelPath.includes("..")) {
+    return false;
+  }
+  try {
+    const rootReal = await fs.realpath(projectDir);
+    const resolved = path.resolve(projectDir, candidateRelPath);
+    const resolvedReal = await fs.realpath(resolved).catch(() => resolved);
+    return resolvedReal === rootReal || resolvedReal.startsWith(rootReal + path.sep);
+  } catch (_) {
+    return false;
+  }
+}
+
+async function validateGoConfigs(projectDir, options = {}) {
+  for (const manifest of ["go.mod", "go.work"]) {
+    const p = path.join(projectDir, manifest);
+    const st = await fs.lstat(p).catch(() => null);
+    if (!st || st.isSymbolicLink() || !st.isFile()) continue;
+    const raw = await fs.readFile(p, "utf-8").catch(() => "");
+    const urlCheck = await validateUrlStringsInText(raw, manifest, options);
+    if (!urlCheck.valid) return urlCheck;
+    const lines = raw.split(/\r?\n/);
+    for (const line of lines) {
+      const cleaned = line.replace(/\/\/.*$/, "").trim();
+      if (!cleaned) continue;
+      const repMatch = cleaned.match(/^(?:replace\s+)?\S+(?:\s+\S+)?\s*=>\s*(\S+)/);
+      if (repMatch) {
+        const target = repMatch[1];
+        if (target.startsWith("/") || target.startsWith("..") || target.startsWith("~")) {
+          return { valid: false, error: `Blocked external/absolute replace path '${target}' in ${manifest}.` };
+        }
+        if ((target.startsWith("./") || target.includes("/")) && !target.includes(".")) {
+          const ok = await isInsideWorkspaceRoot(projectDir, target);
+          if (!ok) {
+            return { valid: false, error: `Blocked escaping workspace replace path '${target}' in ${manifest}.` };
+          }
+        }
+      }
+    }
+  }
+  return { valid: true };
+}
+
+async function validateCargoConfigs(projectDir, options = {}) {
+  for (const cfgRel of [".cargo/config.toml", ".cargo/config"]) {
+    const st = await fs.lstat(path.join(projectDir, cfgRel)).catch(() => null);
+    if (st && (st.isFile() || st.isSymbolicLink())) {
+      const raw = await fs.readFile(path.join(projectDir, cfgRel), "utf-8").catch(() => "");
+      if (/\b(?:registry|replace-with|source)\b/i.test(raw)) {
+        return { valid: false, error: `Blocked custom Cargo config override in '${cfgRel}'.` };
+      }
+    }
+  }
+  const tomlPath = path.join(projectDir, "Cargo.toml");
+  const st = await fs.lstat(tomlPath).catch(() => null);
+  if (st && st.isFile()) {
+    const raw = await fs.readFile(tomlPath, "utf-8").catch(() => "");
+    const urlCheck = await validateUrlStringsInText(raw, "Cargo.toml", options);
+    if (!urlCheck.valid) return urlCheck;
+    if (/\bgit\s*=\s*["']/.test(raw)) {
+      return { valid: false, error: "Blocked external git dependency source in Cargo.toml." };
+    }
+    for (const m of raw.matchAll(/\bpath\s*=\s*["']([^"']+)["']/g)) {
+      if (!(await isInsideWorkspaceRoot(projectDir, m[1]))) {
+        return { valid: false, error: `Blocked external path dependency '${m[1]}' in Cargo.toml.` };
+      }
+    }
+  }
+  return { valid: true };
+}
+
+async function validateRubyConfigs(projectDir, options = {}) {
+  const gemPath = path.join(projectDir, "Gemfile");
+  const st = await fs.lstat(gemPath).catch(() => null);
+  if (st && st.isFile()) {
+    const raw = await fs.readFile(gemPath, "utf-8").catch(() => "");
+    const urlCheck = await validateUrlStringsInText(raw, "Gemfile", options);
+    if (!urlCheck.valid) return urlCheck;
+    if (/\b(?:git|github|gist|bitbucket)\s*:/i.test(raw)) {
+      return { valid: false, error: "Blocked arbitrary VCS/git gem source in Gemfile." };
+    }
+    for (const m of raw.matchAll(/\bpath\s*:\s*["']([^"']+)["']/g)) {
+      if (!(await isInsideWorkspaceRoot(projectDir, m[1]))) {
+        return { valid: false, error: `Blocked external local path gem '${m[1]}' in Gemfile.` };
+      }
+    }
+  }
+  return { valid: true };
+}
+
+async function validateComposerConfigs(projectDir, options = {}) {
+  const compPath = path.join(projectDir, "composer.json");
+  const st = await fs.lstat(compPath).catch(() => null);
+  if (st && st.isFile()) {
+    const raw = await fs.readFile(compPath, "utf-8").catch(() => "");
+    let parsed;
+    try {
+      parsed = JSON.parse(raw);
+    } catch (e) {
+      return { valid: false, malformedManifest: true, error: `Malformed composer.json rejected: ${e.message}` };
+    }
+    const urlCheck = await validateUrlStringsInText(raw, "composer.json", options);
+    if (!urlCheck.valid) return urlCheck;
+    if (Array.isArray(parsed.repositories)) {
+      for (const repo of parsed.repositories) {
+        if (!repo || typeof repo !== "object") continue;
+        const repoType = String(repo.type || "").toLowerCase();
+        if (repoType === "vcs" || repoType === "git" || repoType === "artifact") {
+          return { valid: false, error: `Blocked unsafe custom Composer repository type '${repoType}'.` };
+        }
+        if (repoType === "path" && !(await isInsideWorkspaceRoot(projectDir, String(repo.url || "")))) {
+          return { valid: false, error: `Blocked escaping Composer path repository '${repo.url}'.` };
+        }
+      }
+    }
+  }
+  return { valid: true };
+}
+
 module.exports = {
   BASE_ALLOWED_REGISTRY_HOSTS,
   getAllowedRegistryHosts,
@@ -444,5 +572,9 @@ module.exports = {
   validatePythonRequirementsContent,
   validatePythonConfigs,
   validateJavaManifests,
+  validateGoConfigs,
+  validateCargoConfigs,
+  validateRubyConfigs,
+  validateComposerConfigs,
   resolveWorkspaceSubdirs,
 };

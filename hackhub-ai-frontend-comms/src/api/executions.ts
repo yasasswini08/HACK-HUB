@@ -103,6 +103,13 @@ export interface PreviewSessionResponse {
   previewUrl?: string;
   apiPreviewUrl?: string;
   expiresAt?: string | null;
+  previewRouting?: {
+    primaryPort?: number | null;
+    backendPort?: number | null;
+    apiPrefixes?: string[];
+    websocketSupported?: boolean;
+    websocketLimitation?: string;
+  } | null;
   reason?: string;
 }
 
@@ -142,7 +149,10 @@ export function resolveFullPreviewUrl(previewPath?: string | null): string {
   if (!previewPath) return "";
   if (/^https?:\/\//i.test(previewPath)) return previewPath;
   const base = String(apiClient.defaults.baseURL || "").replace(/\/+$/, "");
-  const suffix = previewPath.startsWith("/") ? previewPath : `/${previewPath}`;
+  let suffix = previewPath.startsWith("/") ? previewPath : `/${previewPath}`;
+  if (base.endsWith("/api") && suffix.startsWith("/api/")) {
+    suffix = suffix.slice(4);
+  }
   return `${base}${suffix}`;
 }
 

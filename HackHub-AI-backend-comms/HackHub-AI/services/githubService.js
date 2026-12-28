@@ -35,6 +35,14 @@ const PROJECT_MANIFEST_FILES = new Set([
   "pom.xml",
   "build.gradle",
   "build.gradle.kts",
+  "go.mod",
+  "go.work",
+  "cargo.toml",
+  "cargo.lock",
+  "gemfile",
+  "gemfile.lock",
+  "composer.json",
+  "composer.lock",
   "dockerfile",
   "docker-compose.yml",
   "docker-compose.yaml",
@@ -139,6 +147,10 @@ function buildStaticInspectionPlan({
   const hasPyproject = hasFile("pyproject.toml") || hasFile("setup.py");
   const hasPom = hasFile("pom.xml");
   const hasGradle = hasFile("build.gradle") || hasFile("build.gradle.kts");
+  const hasGoMod = hasFile("go.mod") || hasFile("go.work");
+  const hasCargoToml = hasFile("cargo.toml");
+  const hasGemfile = hasFile("gemfile");
+  const hasComposer = hasFile("composer.json");
   const hasIndexHtml = hasFile("index.html");
 
   const packageManager = hasFile("pnpm-lock.yaml")
@@ -153,7 +165,15 @@ function buildStaticInspectionPlan({
             ? "maven"
             : hasGradle
               ? "gradle"
-              : "none";
+              : hasGoMod
+                ? "go"
+                : hasCargoToml
+                  ? "cargo"
+                  : hasGemfile
+                    ? "bundler"
+                    : hasComposer
+                      ? "composer"
+                      : "none";
 
   // Detect monorepo components from sub-paths
   const componentMap = new Map();
@@ -228,6 +248,34 @@ function buildStaticInspectionPlan({
     buildCommand = hasPom ? "mvn -B package -DskipTests" : "gradle --no-daemon build -x test";
     testCommand = hasPom ? "mvn -B test" : "gradle --no-daemon test";
     startCommand = "java -jar target/*.jar";
+  } else if (hasGoMod || lowerFiles.some((f) => f.endsWith(".go"))) {
+    language = "Go";
+    framework = "Go Web Service";
+    installCommand = hasGoMod ? "go mod download" : "none";
+    buildCommand = "go build -o .hh_go_bin .";
+    testCommand = "go test -v ./...";
+    startCommand = "./.hh_go_bin (PORT env)";
+  } else if (hasCargoToml) {
+    language = "Rust";
+    framework = "Rust / Cargo";
+    installCommand = "cargo fetch --locked";
+    buildCommand = "cargo build";
+    testCommand = "cargo test";
+    startCommand = "./.hh_cargo_target/debug/<bin>";
+  } else if (hasGemfile || lowerFiles.some((f) => f === "config.ru" || f === "app.rb")) {
+    language = "Ruby";
+    framework = hasFile("config.ru") ? "Ruby / Rack" : "Ruby Web App";
+    installCommand = hasGemfile ? "bundle install" : "none";
+    buildCommand = "ruby -c";
+    testCommand = "bundle exec rspec";
+    startCommand = "ruby app.rb / rackup";
+  } else if (hasComposer || hasFile("index.php")) {
+    language = "PHP";
+    framework = hasFile("artisan") ? "PHP / Laravel" : "PHP Application";
+    installCommand = hasComposer ? "composer install --no-scripts" : "none";
+    buildCommand = "php -l";
+    testCommand = "php vendor/bin/phpunit";
+    startCommand = "php -S 127.0.0.1:<PORT>";
   } else if (hasDockerfile) {
     framework = "Docker Containerized App";
     buildCommand = "docker build";
@@ -252,7 +300,7 @@ function buildStaticInspectionPlan({
   }
 
   const confidence = framework !== "Unknown" && (detectedProjectFiles || []).length > 0
-    ? (isMonorepo || components.length > 0 || hasPackageJson || hasRequirementsTxt || hasPom || hasGradle ? "high" : "medium")
+    ? (isMonorepo || components.length > 0 || hasPackageJson || hasRequirementsTxt || hasPom || hasGradle || hasGoMod || hasCargoToml || hasGemfile || hasComposer ? "high" : "medium")
     : "low";
 
   return {
@@ -583,9 +631,9 @@ const analyzeRepository = async (githubUrl, options = {}) => {
       .map((item) => item?.name || "")
       .filter((n) =>
         PROJECT_MANIFEST_FILES.has(String(n).toLowerCase()) ||
-        /^(?:vite|next)\.config\.(?:js|mjs|cjs|ts)$/i.test(n) ||
+        /^(?:vite|next|nuxt|svelte|astro)\.config\.(?:js|mjs|cjs|ts)$/i.test(n) ||
         /^tsconfig\.json$/i.test(n) ||
-        /\.(js|ts|py|java|go)$/i.test(n)
+        /\.(js|ts|py|java|go|rs|rb|php)$/i.test(n)
       );
 
     // Scan depth<=2 tree in full mode only (verify mode skips recursive tree to save API calls)
@@ -603,7 +651,7 @@ const analyzeRepository = async (githubUrl, options = {}) => {
             const base = e.path.split("/").pop().toLowerCase();
             return (
               PROJECT_MANIFEST_FILES.has(base) ||
-              /^(?:vite|next)\.config\.(?:js|mjs|cjs|ts)$/i.test(base) ||
+              /^(?:vite|next|nuxt|svelte|astro)\.config\.(?:js|mjs|cjs|ts)$/i.test(base) ||
               base === "tsconfig.json"
             );
           })

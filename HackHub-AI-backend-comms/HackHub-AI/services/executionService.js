@@ -884,12 +884,16 @@ async function handleJobCompletion(jobId, report) {
     "INVALID_SUBMISSION",
     "REPOSITORY_ACCESS_FAILED",
     "COMMIT_VERIFICATION_FAILED",
+    "UNSUPPORTED_STACK",
+    "RESOURCE_LIMIT_EXCEEDED",
+    "DISK_QUOTA_EXCEEDED",
     "INSTALLATION_FAILED",
     "BUILD_FAILED",
     "STARTUP_FAILED",
     "RUNTIME_UNHEALTHY",
     "TESTS_FAILED",
     "EXECUTION_TIMEOUT",
+    "JOB_CANCELLED",
     "AI_EVALUATION_FAILED",
     "PARTIAL_REVIEW",
   ]);
@@ -897,7 +901,11 @@ async function handleJobCompletion(jobId, report) {
     updateFields.errorCode = report.errorCode;
   } else if (finalStatus === "TIMED_OUT") {
     updateFields.errorCode = "EXECUTION_TIMEOUT";
+  } else if (finalStatus === "CANCELLED") {
+    updateFields.errorCode = "JOB_CANCELLED";
   }
+  if (report?.structuredError) updateFields.structuredError = report.structuredError;
+  if (report?.resourcePlan) updateFields.resourcePlan = report.resourcePlan;
   if (report?.sourceRevision) updateFields.sourceRevision = report.sourceRevision;
   if (report?.gitProvenance) updateFields.gitProvenance = report.gitProvenance;
   if (report?.installResult) updateFields.installResult = report.installResult;
@@ -1252,6 +1260,9 @@ async function getExecutionReport(jobIdOrId, requestingUser) {
     runtimeResult: job.runtimeResult,
     smokeTestResult: job.smokeTestResult || null,
     repoIntelligence: job.repoIntelligence || null,
+    resourcePlan: job.resourcePlan || null,
+    structuredError: job.structuredError || null,
+    errorCode: job.errorCode || "",
     isolation: job.isolation || null,
     evidence: job.evidence,
     aiAnalysis: job.aiAnalysis,
@@ -1354,7 +1365,7 @@ async function listSubmissionExecutions(submissionId, requestingUser) {
 
   const executions = await ExecutionJob.find({ submission: submissionId })
     .sort({ createdAt: -1 })
-    .select("jobId attemptNumber roundNumber status progressStage progressPercent sourceUrl sourceBranch targetCommitSha sourceRevision errorCode failureReason detectedRuntime installResult buildResult.status buildResult.outputSummary testResult.status testResult.totalTests testResult.passedTests testResult.failedTests runtimeResult previewSession evidence.limitations durationMs startedAt completedAt updatedAt createdAt");
+    .select("jobId attemptNumber roundNumber status progressStage progressPercent sourceUrl sourceBranch targetCommitSha sourceRevision errorCode structuredError resourcePlan failureReason detectedRuntime installResult buildResult.status buildResult.outputSummary testResult.status testResult.totalTests testResult.passedTests testResult.failedTests runtimeResult previewSession evidence.limitations durationMs startedAt completedAt updatedAt createdAt");
 
   if (Array.isArray(executions) && executions.some((ex) => ACTIVE_STATUSES.includes(ex?.status))) {
     const synced = await Promise.all(
@@ -1496,12 +1507,14 @@ async function issuePreviewSession(jobIdOrId, requestingUser) {
   const encodedJob = encodeURIComponent(job.jobId);
   const encodedPt = encodeURIComponent(pt);
   const routePrefix = requestingUser.role === "student" ? "submissions" : "judge";
+  const previewRouting = workerStatus.previewRouting || job.runtimeResult?.previewRouting || null;
   return {
     active: true,
     jobId: job.jobId,
     expiresAt: new Date(expiresAtMs).toISOString(),
     previewUrl: `/${routePrefix}/executions/${encodedJob}/preview/?pt=${encodedPt}`,
     apiPreviewUrl: `/api/${routePrefix}/executions/${encodedJob}/preview/?pt=${encodedPt}`,
+    ...(previewRouting ? { previewRouting } : {}),
   };
 }
 
@@ -1558,6 +1571,9 @@ async function proxyPreviewRequest(jobIdOrId, authContext = {}, reqDetails = {})
 
   if (parsedPt && parsedPt.userId) {
     actorUser = await User.findById(parsedPt.userId).select("_id role accountStatus").lean();
+    if (actorUser && parsedPt.role && String(actorUser.role) !== String(parsedPt.role)) {
+      actorUser = null;
+    }
   } else if (authContext.bearerToken) {
     try {
       const decoded = jwt.verify(authContext.bearerToken, String(process.env.JWT_SECRET || "").trim());

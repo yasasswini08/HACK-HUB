@@ -61,12 +61,37 @@ class FrontendSpaAdapter extends BaseAdapter {
       const files = await fs.readdir(projectDir);
       const hasAngularJson = files.includes("angular.json");
       let pkg = {};
+      if (files.some((f) => f.startsWith("nuxt.config."))) {
+        this.detectedSpa = "Nuxt";
+        this.framework = "Nuxt";
+        return true;
+      }
+      if (files.some((f) => f.startsWith("astro.config."))) {
+        this.detectedSpa = "Astro";
+        this.framework = "Astro";
+        return true;
+      }
       if (files.includes("package.json")) {
         pkg = JSON.parse(await fs.readFile(path.join(projectDir, "package.json"), "utf-8"));
       }
       const allDeps = { ...(pkg.dependencies || {}), ...(pkg.devDependencies || {}) };
       const buildScript = String(pkg.scripts?.build || "");
       if (allDeps.next || allDeps.vite) return false;
+      if (allDeps.nuxt || /\bnuxt\b/i.test(buildScript)) {
+        this.detectedSpa = "Nuxt";
+        this.framework = "Nuxt";
+        return true;
+      }
+      if (allDeps.astro || /\bastro build\b/i.test(buildScript)) {
+        this.detectedSpa = "Astro";
+        this.framework = "Astro";
+        return true;
+      }
+      if (allDeps["@remix-run/node"] || allDeps["@remix-run/serve"] || /\bremix (?:vite:)?build\b/i.test(buildScript)) {
+        this.detectedSpa = "Remix";
+        this.framework = "Remix";
+        return true;
+      }
       if (hasAngularJson || allDeps["@angular/core"] || allDeps["@angular/cli"] || /\bng build\b/i.test(buildScript)) {
         this.detectedSpa = "Angular";
         this.framework = "Angular";
@@ -204,7 +229,7 @@ class FrontendSpaAdapter extends BaseAdapter {
   }
 
   async _resolveBuiltOutputDir(projectDir) {
-    const directCandidates = ["build", "dist", "out"];
+    const directCandidates = ["build", "dist", "out", ".output/public"];
     for (const rel of directCandidates) {
       const p = path.join(projectDir, rel);
       const hasIdx = await fs.access(path.join(p, "index.html")).then(() => true).catch(() => false);
@@ -228,6 +253,48 @@ class FrontendSpaAdapter extends BaseAdapter {
 
   async start(projectDir, port, options = {}) {
     const { onLog, jobId, sandboxEnv = {} } = options;
+
+    // SSR output for Nuxt (.output/server/index.mjs) or Remix (remix-serve)
+    const nuxtServerEntry = path.join(projectDir, ".output", "server", "index.mjs");
+    if (await fs.access(nuxtServerEntry).then(() => true).catch(() => false)) {
+      const proc = spawnLongRunning("node", [".output/server/index.mjs"], {
+        cwd: projectDir,
+        env: { ...sandboxEnv, PORT: port, NITRO_PORT: String(port), NITRO_HOST: "127.0.0.1", HOST: "127.0.0.1" },
+        jobId,
+        onLog,
+        stage: "STARTING_APPLICATION",
+        timeoutMs: options.timeoutMs || 120000,
+        _spawn: options._spawn,
+        _execFile: options._execFile,
+      });
+      if (onLog) {
+        onLog({ level: "info", stage: "STARTING_APPLICATION", message: `Started Nuxt SSR server (PID: ${proc.pid}) on port ${port}` });
+      }
+      return { ...proc, port, reachabilityUrl: `http://127.0.0.1:${port}`, entryPoint: ".output/server/index.mjs" };
+    }
+
+    const remixBuild = ["build/server/index.js", "build/index.js"];
+    if (this.detectedSpa === "Remix") {
+      for (const rel of remixBuild) {
+        if (await fs.access(path.join(projectDir, rel)).then(() => true).catch(() => false)) {
+          const proc = spawnLongRunning("npx", ["--no-install", "remix-serve", rel], {
+            cwd: projectDir,
+            env: { ...sandboxEnv, PORT: port, HOST: "127.0.0.1" },
+            jobId,
+            onLog,
+            stage: "STARTING_APPLICATION",
+            timeoutMs: options.timeoutMs || 120000,
+            _spawn: options._spawn,
+            _execFile: options._execFile,
+          });
+          if (onLog) {
+            onLog({ level: "info", stage: "STARTING_APPLICATION", message: `Started Remix server (${rel}, PID: ${proc.pid}) on port ${port}` });
+          }
+          return { ...proc, port, reachabilityUrl: `http://127.0.0.1:${port}`, entryPoint: `remix-serve ${rel}` };
+        }
+      }
+    }
+
     const distDir = await this._resolveBuiltOutputDir(projectDir);
     const hasIndex = await fs.access(path.join(distDir, "index.html")).then(() => true).catch(() => false);
     if (!hasIndex) {

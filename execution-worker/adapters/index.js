@@ -7,6 +7,10 @@ const NextJsAdapter = require("./NextJsAdapter");
 const FrontendSpaAdapter = require("./FrontendSpaAdapter");
 const PythonAdapter = require("./PythonAdapter");
 const JavaAdapter = require("./JavaAdapter");
+const GoAdapter = require("./GoAdapter");
+const RustAdapter = require("./RustAdapter");
+const RubyAdapter = require("./RubyAdapter");
+const PhpAdapter = require("./PhpAdapter");
 const DockerAdapter = require("./DockerAdapter");
 const MultiServiceAdapter = require("./MultiServiceAdapter");
 const StaticHtmlAdapter = require("./StaticHtmlAdapter");
@@ -18,6 +22,10 @@ const singleAdapters = [
   new NodeJsExpressAdapter(),
   new PythonAdapter(),
   new JavaAdapter(),
+  new GoAdapter(),
+  new RustAdapter(),
+  new RubyAdapter(),
+  new PhpAdapter(),
   new StaticHtmlAdapter(),
 ];
 

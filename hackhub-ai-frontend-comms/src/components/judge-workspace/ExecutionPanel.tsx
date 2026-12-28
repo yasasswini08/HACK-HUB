@@ -512,7 +512,11 @@ export function ExecutionPanel({
               <div className="flex items-center gap-2 font-extrabold text-sm">
                 <AlertTriangle className="h-4 w-4 shrink-0" />
                 <span>
-                  {currentExecution.errorCode === "ENVIRONMENT_UNAVAILABLE" || currentExecution.status === "UNSUPPORTED"
+                  {currentExecution.errorCode === "RESOURCE_LIMIT_EXCEEDED"
+                    ? "Resource Limit Exceeded (Workspace / Memory Cap)"
+                    : currentExecution.errorCode === "UNSUPPORTED_STACK"
+                    ? "Unsupported Repository Stack"
+                    : currentExecution.errorCode === "ENVIRONMENT_UNAVAILABLE" || currentExecution.status === "UNSUPPORTED"
                     ? "Isolated Sandbox Runtime Unavailable / Unsupported Stack"
                     : currentExecution.status === "PARTIAL_SUCCESS"
                     ? "Execution Completed with Partial Warnings"
@@ -527,6 +531,20 @@ export function ExecutionPanel({
             </div>
             {currentExecution.failureReason && (
               <p className="leading-relaxed font-medium">{currentExecution.failureReason}</p>
+            )}
+            {currentExecution.structuredError && (
+              <div className="rounded-lg border border-current/20 bg-white/75 p-2.5 space-y-1 text-[11px]">
+                {currentExecution.structuredError.likelyCause && (
+                  <p>
+                    <strong>Likely Cause:</strong> {currentExecution.structuredError.likelyCause}
+                  </p>
+                )}
+                {currentExecution.structuredError.recommendedNextAction && (
+                  <p>
+                    <strong>Next Action:</strong> {currentExecution.structuredError.recommendedNextAction}
+                  </p>
+                )}
+              </div>
             )}
             {Array.isArray(currentExecution.evidence?.limitations) && currentExecution.evidence.limitations.length > 0 && (
               <ul className="list-disc pl-4 text-[11px] opacity-90 space-y-0.5">
@@ -678,6 +696,9 @@ export function ExecutionPanel({
                 Proxied securely inside the sandboxed container session with short-lived judge-only access.
                 {livePreviewExpiresAt
                   ? ` Active until ${new Date(livePreviewExpiresAt).toLocaleTimeString()}.`
+                  : ""}
+                {currentExecution.runtimeResult?.previewRouting?.websocketLimitation
+                  ? ` (${currentExecution.runtimeResult.previewRouting.websocketLimitation})`
                   : ""}
               </p>
             </div>

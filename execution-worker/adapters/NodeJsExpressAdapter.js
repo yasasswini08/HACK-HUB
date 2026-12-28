@@ -29,13 +29,22 @@ class NodeJsExpressAdapter extends BaseAdapter {
         ...(pkg.devDependencies || {}),
       };
 
-      if (allDeps.express || allDeps.koa || allDeps.fastify || allDeps["@nestjs/core"]) {
+      if (allDeps.express || allDeps.koa || allDeps.fastify || allDeps["@nestjs/core"] || allDeps["@hapi/hapi"] || allDeps.restify) {
+        if (allDeps["@nestjs/core"]) this.framework = "NestJS";
+        else if (allDeps.fastify) this.framework = "Fastify";
+        else if (allDeps.koa) this.framework = "Koa";
+        else if (allDeps["@hapi/hapi"]) this.framework = "Hapi";
+        else if (allDeps.restify) this.framework = "Restify";
+        else this.framework = "Node.js/Express";
         return true;
       }
 
       if (
         allDeps.vite ||
         allDeps.next ||
+        allDeps.nuxt ||
+        allDeps.astro ||
+        allDeps["@remix-run/node"] ||
         allDeps["@angular/core"] ||
         allDeps["@angular/cli"] ||
         allDeps["react-scripts"] ||
@@ -221,6 +230,8 @@ class NodeJsExpressAdapter extends BaseAdapter {
         }
       } else {
         const candidates = [
+          "dist/main.js",
+          "dist/src/main.js",
           "server.js",
           "src/server.js",
           "dist/server.js",

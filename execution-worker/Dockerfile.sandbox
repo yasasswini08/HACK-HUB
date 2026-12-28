@@ -15,6 +15,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     python3 \
     python3-pip \
     python3-venv \
+    golang-go \
+    rustc \
+    cargo \
+    ruby \
+    ruby-bundler \
+    php-cli \
+    php-mbstring \
+    php-xml \
+    composer \
     unzip \
   && rm -rf /var/lib/apt/lists/*
 
@@ -27,14 +36,14 @@ RUN npm install -g npm@11.21.3 pnpm@9.15.4 \
   && ln -s /opt/gradle/bin/gradle /usr/local/bin/gradle \
   && chmod -R a+rX "/opt/gradle-${GRADLE_VERSION}" \
   && rm -f /tmp/gradle.zip \
-  && apt-get purge -y --auto-remove curl unzip \
+  && apt-get purge -y --auto-remove curl \
   && rm -rf /var/lib/apt/lists/* /root/.npm
 
 # Create non-root unprivileged execution user matching --user=10001:10001
 RUN groupadd -g 10001 hackhub \
   && useradd -u 10001 -g hackhub -m -d /home/hackhub -s /usr/sbin/nologin hackhub \
-  && mkdir -p /workspace /home/hackhub /tmp \
-  && chown -R 10001:10001 /workspace /home/hackhub \
+  && mkdir -p /workspace /home/hackhub /tmp /var/cache/hh-job \
+  && chown -R 10001:10001 /workspace /home/hackhub /var/cache/hh-job \
   && chmod 1777 /tmp
 
 ENV HOME=/home/hackhub \

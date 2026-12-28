@@ -37,13 +37,21 @@ class NextJsAdapter extends BaseAdapter {
     const { onLog, jobId, sandboxEnv = {} } = options;
     if (onLog) onLog({ level: "info", stage: "BUILDING", message: "Running: npx --no-install next build" });
 
+    const boundedBuildEnv = {
+      ...sandboxEnv,
+      NEXT_TELEMETRY_DISABLED: "1",
+      UV_THREADPOOL_SIZE: sandboxEnv.UV_THREADPOOL_SIZE || "1",
+      RAYON_NUM_THREADS: sandboxEnv.RAYON_NUM_THREADS || "1",
+      NODE_OPTIONS: sandboxEnv.NODE_OPTIONS || "--v8-pool-size=1",
+    };
+
     const res = await runCommand("npx", ["--no-install", "next", "build"], {
       cwd: projectDir,
       timeoutMs: 120000,
       jobId,
       onLog,
       stage: "BUILDING",
-      env: sandboxEnv,
+      env: boundedBuildEnv,
       _spawn: options._spawn,
       _execFile: options._execFile,
     });
@@ -112,7 +120,14 @@ class NextJsAdapter extends BaseAdapter {
     const args = ["--no-install", "next", "start", "-H", "127.0.0.1", "-p", String(port)];
     const proc = spawnLongRunning("npx", args, {
       cwd: projectDir,
-      env: { ...sandboxEnv, PORT: port },
+      env: {
+        ...sandboxEnv,
+        PORT: port,
+        NEXT_TELEMETRY_DISABLED: "1",
+        UV_THREADPOOL_SIZE: sandboxEnv.UV_THREADPOOL_SIZE || "1",
+        RAYON_NUM_THREADS: sandboxEnv.RAYON_NUM_THREADS || "1",
+        NODE_OPTIONS: sandboxEnv.NODE_OPTIONS || "--v8-pool-size=1",
+      },
       jobId,
       onLog,
       stage: "STARTING_APPLICATION",

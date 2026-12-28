@@ -1551,7 +1551,7 @@ export interface DetectedRuntime {
 }
 
 export interface BuildResult {
-  status: "passed" | "failed" | "skipped" | "skipped_install_failed" | "not_applicable" | "pending";
+  status: "passed" | "failed" | "skipped" | "skipped_install_failed" | "unsupported" | "not_applicable" | "pending";
   command?: string;
   durationMs?: number;
   exitCode?: number | null;
@@ -1582,6 +1582,13 @@ export interface RuntimeResult {
   reachabilityUrl?: string;
   previewAvailable?: boolean;
   previewExpiresAt?: string | null;
+  previewRouting?: {
+    primaryPort?: number | null;
+    backendPort?: number | null;
+    apiPrefixes?: string[];
+    websocketSupported?: boolean;
+    websocketLimitation?: string;
+  } | null;
   exitCode?: number | null;
   errors?: string[];
   consoleErrors?: string[];
@@ -1654,10 +1661,32 @@ export interface ExecutionJob {
   targetCommitSha?: string;
   sourceRevision?: string;
   errorCode?: string;
+  structuredError?: {
+    code?: string;
+    diagnosticCode?: string;
+    legacyErrorCode?: string;
+    stage?: string;
+    explanation?: string;
+    likelyCause?: string;
+    recommendedNextAction?: string;
+    recentLogs?: string[];
+  } | null;
+  resourcePlan?: {
+    feasible?: boolean;
+    errorCode?: string;
+    profile?: string;
+    reason?: string;
+    estimates?: Record<string, any>;
+    limits?: Record<string, any>;
+    recommendations?: string[];
+  } | null;
   installResult?: {
     status?: string;
     command?: string;
     packageManager?: string;
+    detectedManifest?: string;
+    cacheHit?: boolean;
+    failureClassification?: string;
     outputSummary?: string;
     environmentLimitation?: string;
     errors?: string[];

@@ -82,7 +82,38 @@ function buildDockerCommandInvocation({ command, args = [], cwd = "", dockerConf
   if (dockerConfig.containerName) {
     const containerName = dockerConfig.containerName;
     const execEnv = {};
-    for (const key of ["PORT", "SERVER_PORT", "API_URL", "VITE_API_URL", "NEXT_PUBLIC_API_URL", "HOST"]) {
+    for (const key of [
+      "PORT",
+      "SERVER_PORT",
+      "API_URL",
+      "VITE_API_URL",
+      "NEXT_PUBLIC_API_URL",
+      "HOST",
+      "NEXT_TELEMETRY_DISABLED",
+      "NODE_OPTIONS",
+      "PYTHONUNBUFFERED",
+      "GRADIO_SERVER_NAME",
+      "GRADIO_SERVER_PORT",
+      "UV_THREADPOOL_SIZE",
+      "RAYON_NUM_THREADS",
+      "TOKIO_WORKER_THREADS",
+      "GRADLE_USER_HOME",
+      "GOENV",
+      "GOPATH",
+      "GOCACHE",
+      "GOMODCACHE",
+      "GOTMPDIR",
+      "GIN_MODE",
+      "CARGO_TARGET_DIR",
+      "CARGO_HOME",
+      "BUNDLE_PATH",
+      "BUNDLE_USER_HOME",
+      "RACK_ENV",
+      "COMPOSER_CACHE_DIR",
+      "COMPOSER_HOME",
+      "NITRO_PORT",
+      "NITRO_HOST",
+    ]) {
       if (env && env[key] !== undefined && env[key] !== null) {
         execEnv[key] = env[key];
       }
@@ -101,9 +132,14 @@ function buildDockerCommandInvocation({ command, args = [], cwd = "", dockerConf
   const dockerArgs = argsBuilder({
     image: dockerConfig.image || "hackhub-sandbox:latest",
     workspaceDir,
+    scratchTmpDir: dockerConfig.scratchTmpDir || "",
     workdir: containerWorkdir,
     envFilePath: dockerConfig.envFilePath || "",
     containerName,
+    cpus: dockerConfig.cpus,
+    memoryMb: dockerConfig.memoryMb,
+    pidsLimit: dockerConfig.pidsLimit,
+    tmpfsMb: dockerConfig.tmpfsMb,
     detached,
     internalNetwork: dockerConfig.internalNetwork || "",
     proxyUrl: dockerConfig.proxyUrl || "",
@@ -230,8 +266,13 @@ function assertExecutionEnvironmentSafe(dockerConfig, command) {
 async function startContainerSession({
   image,
   workspaceDir,
+  scratchTmpDir = "",
   envFilePath = "",
   jobId = "job",
+  cpus,
+  memoryMb,
+  pidsLimit,
+  tmpfsMb,
   initTimeoutMs = 20000,
   _spawn = spawn,
   _execFile = execFile,
@@ -240,9 +281,14 @@ async function startContainerSession({
   const args = buildHardenedDockerArgs({
     image: image || "hackhub-sandbox:latest",
     workspaceDir,
+    scratchTmpDir,
     workdir: "/workspace",
     envFilePath,
     containerName,
+    cpus,
+    memoryMb,
+    pidsLimit,
+    tmpfsMb,
     detached: true,
     cmd: ["sh", "-c", "trap 'exit 0' TERM INT; while true; do sleep 1; done"],
   });

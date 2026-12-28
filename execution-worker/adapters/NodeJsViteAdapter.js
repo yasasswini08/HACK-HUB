@@ -15,10 +15,10 @@ class NodeJsViteAdapter extends BaseAdapter {
   async detect(projectDir) {
     try {
       const files = await fs.readdir(projectDir);
-      if (files.some((f) => f.startsWith("vite.config."))) {
-        return true;
+      const hasViteConfig = files.some((f) => f.startsWith("vite.config."));
+      if (!files.includes("package.json")) {
+        return hasViteConfig;
       }
-      if (!files.includes("package.json")) return false;
       const pkgContent = await fs.readFile(path.join(projectDir, "package.json"), "utf-8");
       const pkg = JSON.parse(pkgContent);
 
@@ -27,7 +27,19 @@ class NodeJsViteAdapter extends BaseAdapter {
         ...(pkg.devDependencies || {}),
       };
 
-      if (allDeps.vite || allDeps["@vitejs/plugin-react"] || allDeps["@vitejs/plugin-vue"]) {
+      if (allDeps["@sveltejs/kit"]) {
+        this.framework = "SvelteKit";
+        return true;
+      }
+      if (allDeps["@vitejs/plugin-vue"]) {
+        this.framework = "Vue/Vite";
+        return true;
+      }
+      if (allDeps["@sveltejs/vite-plugin-svelte"] || (allDeps.svelte && (allDeps.vite || hasViteConfig))) {
+        this.framework = "Svelte/Vite";
+        return true;
+      }
+      if (hasViteConfig || allDeps.vite || allDeps["@vitejs/plugin-react"]) {
         return true;
       }
       return false;

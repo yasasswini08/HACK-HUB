@@ -23,6 +23,9 @@ const { startInstallProxySession } = require("../security/installProxy");
 const { redactSecretValues } = require("../security/envSanitizer");
 const { resolveIsolationProvider } = require("../security/isolationProvider");
 const { registerPreviewSession, stopPreviewSession } = require("./previewSessionManager");
+const { planExecutionResources } = require("./resourcePlanner");
+const { buildStructuredError } = require("./errorTaxonomy");
+const { extractDeclarativePyprojectDeps, classifyInstallFailure } = require("./dependencyResolver");
 
 /**
  * Executes a full code execution job in an isolated disposable sandbox.
@@ -195,6 +198,8 @@ async function executeSandboxJob(jobData, onProgress = null) {
     },
     isolation: _isolation || null,
     repoIntelligence: null,
+    resourcePlan: null,
+    structuredError: null,
     evidence: {
       screenshots: [],
       artifacts: [],
@@ -234,8 +239,13 @@ async function executeSandboxJob(jobData, onProgress = null) {
         enabled: true,
         image: prepared.image || process.env.SANDBOX_CONTAINER_IMAGE || "hackhub-sandbox:latest",
         workspaceDir: sandboxDir,
+        scratchTmpDir: prepared.scratchTmpDir || sandboxTmp,
         envFilePath,
         jobId,
+        cpus: prepared.limits?.cpus,
+        memoryMb: prepared.limits?.memoryMb,
+        pidsLimit: prepared.limits?.pidsLimit,
+        tmpfsMb: prepared.limits?.tmpfsMb,
         _spawn: _dockerSpawn,
         _execFile: _dockerExecFile,
       };
@@ -248,7 +258,7 @@ async function executeSandboxJob(jobData, onProgress = null) {
       limits: prepared.limits,
     };
 
-    const effectiveTimeoutMs =
+    let effectiveTimeoutMs =
       Number(_executionTimeoutMs) > 0
         ? Number(_executionTimeoutMs)
         : Number(prepared.limits?.executionTimeoutMs) || 180000;
@@ -281,9 +291,9 @@ async function executeSandboxJob(jobData, onProgress = null) {
 
     const defaultQuotaMb = Number(prepared.limits?.diskQuotaMb) || 250;
     const requestedQuotaMb = Number(process.env.SANDBOX_DISK_QUOTA_MB);
-    const effectiveQuotaMb =
+    let effectiveQuotaMb =
       requestedQuotaMb > 0 ? Math.min(requestedQuotaMb, defaultQuotaMb) : defaultQuotaMb;
-    const maxWorkspaceBytes = Math.max(1024, Math.floor(effectiveQuotaMb * 1024 * 1024));
+    let maxWorkspaceBytes = Math.max(1024, Math.floor(effectiveQuotaMb * 1024 * 1024));
 
     const stopInstallProxy = async () => {
       if (!activeInstallProxy) return;
@@ -294,7 +304,13 @@ async function executeSandboxJob(jobData, onProgress = null) {
 
     const enforceDiskQuota = async () => {
       if (diskQuotaExceeded || !sandboxDir) return true;
-      const usedBytes = await computeDirectorySize(sandboxDir, maxWorkspaceBytes);
+      const workspaceBytes = await computeDirectorySize(sandboxDir, maxWorkspaceBytes);
+      const remainingBytes = Math.max(0, maxWorkspaceBytes - workspaceBytes);
+      const scratchBytes =
+        sandboxTmp && workspaceBytes <= maxWorkspaceBytes
+          ? await computeDirectorySize(sandboxTmp, remainingBytes)
+          : 0;
+      const usedBytes = workspaceBytes + scratchBytes;
       if (usedBytes > maxWorkspaceBytes) {
         diskQuotaExceeded = true;
         status = "FAILED";
@@ -358,6 +374,72 @@ async function executeSandboxJob(jobData, onProgress = null) {
       return finalizeReport(status, failureReason);
     }
 
+    report.sourceRevision = acq.revision;
+    if (acq.gitProvenance) {
+      report.gitProvenance = { ...report.gitProvenance, ...acq.gitProvenance };
+    }
+    report.evidence.integrity.sourceFingerprint = crypto
+      .createHash("sha256")
+      .update(acq.revision || `${jobId}-${Date.now()}`)
+      .digest("hex");
+
+    // ----------------------------------------------------
+    // STAGE 2: STAGE A — REPOSITORY INTELLIGENCE & VALIDATION
+    // ----------------------------------------------------
+    updateStage("VALIDATING_SOURCE", 26);
+    addLog({ stage: "VALIDATING_SOURCE", message: "Scanning repository structure, manifests, components, and security hygiene..." });
+
+    const repoIntel = await inspectRepositoryWorkspace(sandboxDir);
+    report.repoIntelligence = repoIntel;
+    if (repoIntel.committedSecretFiles && repoIntel.committedSecretFiles.length > 0) {
+      limitations.push(`Committed secret file(s) detected and skipped: ${repoIntel.committedSecretFiles.join(", ")}`);
+    }
+
+    const resourcePlan = await planExecutionResources(sandboxDir, repoIntel);
+    report.resourcePlan = resourcePlan;
+    if (!resourcePlan.feasible) {
+      status = "UNSUPPORTED";
+      errorCode = resourcePlan.errorCode || "RESOURCE_LIMIT_EXCEEDED";
+      failureReason = resourcePlan.reason;
+      addLog({ stage: "VALIDATING_SOURCE", level: "error", message: failureReason });
+      limitations.push(failureReason);
+      report.runtimeResult.status = "unsupported";
+      report.runtimeResult.healthCheckStatus = "skipped";
+      return finalizeReport(status, failureReason);
+    }
+
+    const plannedCombinedQuotaMb =
+      (Number(resourcePlan.limits?.workspaceQuotaMb) || 0) +
+      (Number(resourcePlan.limits?.scratchQuotaMb) || 0);
+    if (!(requestedQuotaMb > 0) && plannedCombinedQuotaMb > 0) {
+      effectiveQuotaMb = Math.max(effectiveQuotaMb, plannedCombinedQuotaMb);
+      maxWorkspaceBytes = Math.max(1024, Math.floor(effectiveQuotaMb * 1024 * 1024));
+    }
+    if (!(Number(_executionTimeoutMs) > 0) && resourcePlan.limits?.executionTimeoutMs > effectiveTimeoutMs) {
+      effectiveTimeoutMs = Number(resourcePlan.limits.executionTimeoutMs);
+      const remainingTimeoutMs = Math.max(1000, effectiveTimeoutMs - (Date.now() - startTime));
+      if (deadlineTimer) clearTimeout(deadlineTimer);
+      deadlineTimer = setTimeout(triggerTimeout, remainingTimeoutMs);
+      if (typeof deadlineTimer.unref === "function") deadlineTimer.unref();
+    }
+    if (sandboxEnv.__DOCKER_CONFIG__ && resourcePlan.limits) {
+      sandboxEnv.__DOCKER_CONFIG__.cpus = resourcePlan.limits.cpus;
+      sandboxEnv.__DOCKER_CONFIG__.memoryMb = resourcePlan.limits.memoryMb;
+      sandboxEnv.__DOCKER_CONFIG__.pidsLimit = resourcePlan.limits.pidsLimit;
+      sandboxEnv.__DOCKER_CONFIG__.tmpfsMb = resourcePlan.limits.tmpfsMb;
+    }
+    report.isolation.limits = {
+      ...(report.isolation.limits || {}),
+      ...(resourcePlan.limits || {}),
+      diskQuotaMb: effectiveQuotaMb,
+      executionTimeoutMs: effectiveTimeoutMs,
+      resourceProfile: resourcePlan.profile,
+    };
+    addLog({
+      stage: "VALIDATING_SOURCE",
+      message: `Resource plan '${resourcePlan.profile}' allocated (${resourcePlan.limits.cpus} vCPU, ${resourcePlan.limits.memoryMb}MB RAM, pids=${resourcePlan.limits.pidsLimit}, tmpfs=${resourcePlan.limits.tmpfsMb}MB, scratch=/var/cache/hh-job).`,
+    });
+
     if (prepared.provider === "docker_container") {
       if (typeof provider.syncWorkspacePermissions === "function") {
         try {
@@ -374,8 +456,13 @@ async function executeSandboxJob(jobData, onProgress = null) {
         dockerSession = await startContainerSession({
           image: sandboxEnv.__DOCKER_CONFIG__.image,
           workspaceDir: sandboxDir,
+          scratchTmpDir: sandboxEnv.__DOCKER_CONFIG__.scratchTmpDir,
           envFilePath,
           jobId,
+          cpus: sandboxEnv.__DOCKER_CONFIG__.cpus,
+          memoryMb: sandboxEnv.__DOCKER_CONFIG__.memoryMb,
+          pidsLimit: sandboxEnv.__DOCKER_CONFIG__.pidsLimit,
+          tmpfsMb: sandboxEnv.__DOCKER_CONFIG__.tmpfsMb,
           _spawn: _dockerSpawn,
           _execFile: _dockerExecFile,
         });
@@ -398,27 +485,6 @@ async function executeSandboxJob(jobData, onProgress = null) {
         addLog({ stage: "PREPARING", level: "error", message: failureReason });
         return finalizeReport(status, failureReason);
       }
-    }
-
-    report.sourceRevision = acq.revision;
-    if (acq.gitProvenance) {
-      report.gitProvenance = { ...report.gitProvenance, ...acq.gitProvenance };
-    }
-    report.evidence.integrity.sourceFingerprint = crypto
-      .createHash("sha256")
-      .update(acq.revision || `${jobId}-${Date.now()}`)
-      .digest("hex");
-
-    // ----------------------------------------------------
-    // STAGE 2: STAGE A — REPOSITORY INTELLIGENCE & VALIDATION
-    // ----------------------------------------------------
-    updateStage("VALIDATING_SOURCE", 26);
-    addLog({ stage: "VALIDATING_SOURCE", message: "Scanning repository structure, manifests, components, and security hygiene..." });
-
-    const repoIntel = await inspectRepositoryWorkspace(sandboxDir);
-    report.repoIntelligence = repoIntel;
-    if (repoIntel.committedSecretFiles && repoIntel.committedSecretFiles.length > 0) {
-      limitations.push(`Committed secret file(s) detected and skipped: ${repoIntel.committedSecretFiles.join(", ")}`);
     }
 
     updateStage("DETECTING_RUNTIME", 36);
@@ -475,7 +541,7 @@ async function executeSandboxJob(jobData, onProgress = null) {
       !isAborted() &&
       (
         Boolean(installRes?.retryEligibleOfflineFailure) ||
-        /network|--network=none|ENETUNREACH|EAI_AGAIN|ENOTFOUND|EHOSTUNREACH|ECONNREFUSED|getaddrinfo|request to https?:\/\/.* failed|FetchError|ERR_PNPM_FETCH|Temporary failure|Could not transfer|Unknown host|No plugin found for prefix|Could not resolve/i.test(
+        /network|--network=none|ENETUNREACH|EAI_AGAIN|ENOTFOUND|EHOSTUNREACH|ECONNREFUSED|getaddrinfo|request to https?:\/\/.* failed|FetchError|ERR_PNPM_FETCH|Can't make a request in offline mode|Temporary failure|Could not transfer|Unknown host|No plugin found for prefix|Could not resolve/i.test(
           `${installRes.environmentLimitation || ""} ${installRes.output || ""} ${(installRes.errors || []).join(" ")}`
         )
       )
@@ -483,6 +549,16 @@ async function executeSandboxJob(jobData, onProgress = null) {
       const hasRequirementsTxt =
         adapter.name === "PythonAdapter" &&
         (await fs.access(path.join(sandboxDir, "requirements.txt")).then(() => true).catch(() => false));
+      let hasDeclarativePyproject = false;
+      if (adapter.name === "PythonAdapter" && !hasRequirementsTxt) {
+        const hasSetupPy = await fs.access(path.join(sandboxDir, "setup.py")).then(() => true).catch(() => false);
+        const pyprojRaw = !hasSetupPy
+          ? await fs.readFile(path.join(sandboxDir, "pyproject.toml"), "utf-8").catch(() => "")
+          : "";
+        if (pyprojRaw) {
+          hasDeclarativePyproject = extractDeclarativePyprojectDeps(pyprojRaw).ok;
+        }
+      }
       const isNodeSingleAdapter =
         adapter.name === "NodeJsViteAdapter" ||
         adapter.name === "NextJsAdapter" ||
@@ -492,12 +568,32 @@ async function executeSandboxJob(jobData, onProgress = null) {
       if (isNodeSingleAdapter) {
         nodeManager = (await detectNodePackageManager(sandboxDir)).manager;
       }
+      const allowPnpmYarn = process.env.EXECUTION_ALLOW_PNPM_YARN_NETWORK === "true";
+      const allowJavaHostFetch =
+        adapter.name === "JavaAdapter" &&
+        process.env.EXECUTION_ALLOW_JAVA_MAVEN_INSTALL === "true" &&
+        (await fs.access(path.join(sandboxDir, "pom.xml")).then(() => true).catch(() => false));
+      const isUniversalNativeAdapter =
+        adapter.name === "GoAdapter" ||
+        adapter.name === "RustAdapter" ||
+        adapter.name === "RubyAdapter" ||
+        adapter.name === "PhpAdapter";
       const isProxySupportedAdapter =
-        (isNodeSingleAdapter && nodeManager === "npm") ||
+        (isNodeSingleAdapter && (nodeManager === "npm" || allowPnpmYarn)) ||
         adapter.name === "MultiServiceAdapter" ||
-        (adapter.name === "PythonAdapter" && hasRequirementsTxt && process.env.ALLOW_SETUP_PY_INSTALL !== "true");
+        (adapter.name === "PythonAdapter" && (hasRequirementsTxt || hasDeclarativePyproject) && process.env.ALLOW_SETUP_PY_INSTALL !== "true") ||
+        isUniversalNativeAdapter;
 
-      if (!isProxySupportedAdapter) {
+      if (allowJavaHostFetch) {
+        const javaNetEnv = {
+          ...sandboxEnv,
+          __DOCKER_CONFIG__: {
+            ...sandboxEnv.__DOCKER_CONFIG__,
+            installNetwork: true,
+          },
+        };
+        installRes = await adapter.install(sandboxDir, { ...adapterOpts, sandboxEnv: javaNetEnv });
+      } else if (!isProxySupportedAdapter) {
         const reasonDetail = isNodeSingleAdapter && nodeManager !== "npm" ? `${adapter.name}/${nodeManager}` : adapter.name;
         const unsupportedProxyMsg = `SSRF-filtered install proxy currently supports npm and Python requirements.txt (--only-binary=:all:) only; failing closed for '${reasonDetail}'. Vendor dependencies offline or configure offline cache.`;
         installRes = {
@@ -553,8 +649,17 @@ async function executeSandboxJob(jobData, onProgress = null) {
         : installRes.exitCode === 0
         ? "passed"
         : "failed",
-      command: installRes.packageManager ? `${installRes.packageManager} install` : "",
+      command: installRes.installCommand || (installRes.packageManager ? `${installRes.packageManager} install` : ""),
       packageManager: installRes.packageManager || report.detectedRuntime.packageManager || "",
+      detectedManifest: installRes.detectedManifest || "",
+      cacheHit: Boolean(installRes.cacheHit),
+      failureClassification:
+        installRes.failureClassification ||
+        classifyInstallFailure({
+          exitCode: installRes.exitCode,
+          output: [installRes.output, ...(Array.isArray(installRes.errors) ? installRes.errors : [])].filter(Boolean).join("\n"),
+          environmentLimitation: installRes.environmentLimitation || "",
+        }),
       durationMs: installRes.durationMs || 0,
       exitCode: installRes.exitCode,
       outputSummary: redactSecretValues(String(installRes.output || "").slice(0, 600), secretList),
@@ -572,7 +677,9 @@ async function executeSandboxJob(jobData, onProgress = null) {
 
     if (installRes.exitCode !== 0) {
       status = installRes.environmentLimitation ? "UNSUPPORTED" : "FAILED";
-      if (!installRes.environmentLimitation) errorCode = errorCode || "INSTALLATION_FAILED";
+      if (!installRes.environmentLimitation) {
+        errorCode = errorCode || (report.installResult.failureClassification === "resource_limit_exceeded" ? "RESOURCE_LIMIT_EXCEEDED" : "INSTALLATION_FAILED");
+      }
       failureReason = redactSecretValues(
         installRes.environmentLimitation ||
           (report.installResult.errors && report.installResult.errors[0]) ||
@@ -872,6 +979,9 @@ async function executeSandboxJob(jobData, onProgress = null) {
         previewLeaseRegistered = true;
         report.runtimeResult.previewAvailable = true;
         report.runtimeResult.previewExpiresAt = lease.expiresAt;
+        if (lease.previewRouting) {
+          report.runtimeResult.previewRouting = lease.previewRouting;
+        }
         addLog({
           stage: "CAPTURING_EVIDENCE",
           message: `Live interactive preview lease active until ${lease.expiresAt} (isolated on 127.0.0.1:${appHandle.port}).`,
@@ -954,7 +1064,7 @@ async function executeSandboxJob(jobData, onProgress = null) {
       }
     }
     for (const p of portsToRelease) releasePort(p);
-    await provider.teardownJob({ jobRoot, envFilePath, sandboxDir, _execFile: _dockerExecFile });
+    await provider.teardownJob({ jobRoot, envFilePath, sandboxDir, scratchTmpDir: sandboxTmp, _execFile: _dockerExecFile });
   }
 
   function finalizeReport(finalStatus, reason) {
@@ -968,6 +1078,17 @@ async function executeSandboxJob(jobData, onProgress = null) {
     report.durationMs = durationMs;
     report.evidence.limitations = Array.from(new Set(limitations));
     report.evidence.integrity.verifiedAt = new Date();
+    if (enforcedStatus !== "COMPLETED") {
+      report.structuredError = buildStructuredError({
+        errorCode: report.errorCode || (enforcedStatus === "CANCELLED" ? "JOB_CANCELLED" : ""),
+        status: enforcedStatus,
+        stage: logs[logs.length - 1]?.stage || "GENERAL",
+        message: report.failureReason || report.buildResult?.outputSummary || report.installResult?.outputSummary || "",
+        logs,
+      });
+    } else {
+      report.structuredError = null;
+    }
     updateStage(enforcedStatus, 100);
     return report;
   }
