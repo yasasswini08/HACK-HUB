@@ -231,6 +231,102 @@ function getWorkerHardResourceCeiling() {
   };
 }
 
+const SHALLOW_MANIFEST_SKIP_DIRS = new Set([
+  ".git",
+  "node_modules",
+  ".next",
+  "dist",
+  "build",
+  "target",
+  ".venv",
+  ".venv_sandbox",
+  "venv",
+  "__pycache__",
+  ".pytest_cache",
+  ".turbo",
+  "coverage",
+  ".gradle",
+]);
+
+const SHALLOW_KNOWN_MANIFESTS = new Set([
+  "package.json",
+  "package-lock.json",
+  "requirements.txt",
+  "requirements-dev.txt",
+  "pyproject.toml",
+  "pom.xml",
+  "build.gradle",
+  "build.gradle.kts",
+  "go.mod",
+  "cargo.toml",
+  "gemfile",
+  "composer.json",
+]);
+
+/**
+ * Reads a dependency manifest as text, decoding UTF-16LE/UTF-16BE/UTF-8 BOMs
+ * and BOM-less UTF-16LE files cleanly before line-by-line parsing.
+ */
+async function readRequirementFileText(filePath) {
+  const buf = await fs.readFile(filePath).catch(() => null);
+  if (!buf || buf.length === 0) return "";
+  let text = "";
+  if (buf.length >= 2 && buf[0] === 0xff && buf[1] === 0xfe) {
+    text = buf.subarray(2).toString("utf16le");
+  } else if (buf.length >= 2 && buf[0] === 0xfe && buf[1] === 0xff) {
+    const swapped = Buffer.allocUnsafe(buf.length - 2 - ((buf.length - 2) % 2));
+    for (let i = 2; i + 1 < buf.length; i += 2) {
+      swapped[i - 2] = buf[i + 1];
+      swapped[i - 1] = buf[i];
+    }
+    text = swapped.toString("utf16le");
+  } else if (buf.length >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf) {
+    text = buf.subarray(3).toString("utf8");
+  } else {
+    let oddZeroCount = 0;
+    const samplePairs = Math.min(Math.floor(buf.length / 2), 32);
+    for (let i = 0; i < samplePairs; i += 1) {
+      if (buf[i * 2] !== 0x00 && buf[i * 2 + 1] === 0x00) oddZeroCount += 1;
+    }
+    text =
+      samplePairs >= 2 && oddZeroCount >= Math.ceil(samplePairs * 0.6)
+        ? buf.toString("utf16le")
+        : buf.toString("utf8");
+  }
+  return text.replace(/^\uFEFF/, "").replace(/\r\n/g, "\n");
+}
+
+/**
+ * Discovers manifests at directory depth <= 2 without following symlinks,
+ * supplementing repoIntel when full-tree walks hit maxWalkFiles limits.
+ */
+async function discoverShallowManifests(projectDir, maxDepth = 2) {
+  if (!projectDir) return [];
+  const discovered = [];
+  async function walk(dir, depth) {
+    const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => []);
+    for (const e of entries) {
+      if (e.isSymbolicLink()) continue;
+      const lower = e.name.toLowerCase();
+      const full = path.join(dir, e.name);
+      if (e.isFile()) {
+        if (SHALLOW_KNOWN_MANIFESTS.has(lower) || /^requirements.*\.txt$/.test(lower)) {
+          discovered.push(path.relative(projectDir, full).replace(/\\/g, "/"));
+        }
+      } else if (
+        e.isDirectory() &&
+        depth < maxDepth &&
+        !SHALLOW_MANIFEST_SKIP_DIRS.has(e.name) &&
+        !SHALLOW_MANIFEST_SKIP_DIRS.has(lower)
+      ) {
+        await walk(full, depth + 1);
+      }
+    }
+  }
+  await walk(projectDir, 0);
+  return discovered;
+}
+
 function parsePyRequirementName(line) {
   const clean = String(line || "")
     .replace(/#.*$/, "")
@@ -242,37 +338,78 @@ function parsePyRequirementName(line) {
   return m ? m[1].replace(/_/g, "-") : "";
 }
 
-async function inspectManifestFootprint(projectDir, repoIntel = {}) {
-  let manifests = Array.isArray(repoIntel.manifests) ? repoIntel.manifests : [];
-  if (manifests.length === 0 && projectDir) {
-    const known = new Set([
-      "package.json",
-      "package-lock.json",
-      "requirements.txt",
-      "pyproject.toml",
-      "pom.xml",
-      "build.gradle",
-      "build.gradle.kts",
-      "go.mod",
-      "cargo.toml",
-      "gemfile",
-      "composer.json",
-    ]);
-    const discovered = [];
-    const entries = await fs.readdir(projectDir, { withFileTypes: true }).catch(() => []);
-    for (const e of entries) {
-      if (e.isFile() && known.has(e.name.toLowerCase())) {
-        discovered.push(e.name);
-      } else if (e.isDirectory() && !e.isSymbolicLink() && !["node_modules", ".git", "dist", "build"].includes(e.name)) {
-        const sub = await fs.readdir(path.join(projectDir, e.name), { withFileTypes: true }).catch(() => []);
-        for (const se of sub) {
-          if (se.isFile() && known.has(se.name.toLowerCase())) {
-            discovered.push(path.join(e.name, se.name));
-          }
-        }
-      }
+async function resolveSafeManifestPath(projectDir, rawRelPath) {
+  if (!projectDir || !rawRelPath || typeof rawRelPath !== "string") return null;
+  const trimmed = rawRelPath.trim();
+  if (!trimmed || trimmed.includes("\0")) return null;
+  if (path.isAbsolute(trimmed) || /^[A-Za-z]:[\\/]/.test(trimmed) || trimmed.startsWith("\\\\")) {
+    return null;
+  }
+  const normalizedRel = path.posix.normalize(trimmed.replace(/\\/g, "/"));
+  if (
+    !normalizedRel ||
+    normalizedRel === "." ||
+    normalizedRel === ".." ||
+    normalizedRel.startsWith("../") ||
+    normalizedRel.includes("/../")
+  ) {
+    return null;
+  }
+  let rootReal;
+  try {
+    rootReal = await fs.realpath(projectDir);
+  } catch (_) {
+    return null;
+  }
+  const candidate = path.resolve(rootReal, normalizedRel.split("/").join(path.sep));
+  if (!candidate.startsWith(rootReal + path.sep)) {
+    return null;
+  }
+  const parts = path.relative(rootReal, candidate).split(path.sep).filter(Boolean);
+  if (parts.length === 0) return null;
+  let cur = rootReal;
+  let leafSize = 0;
+  for (let i = 0; i < parts.length; i += 1) {
+    cur = path.join(cur, parts[i]);
+    const lst = await fs.lstat(cur).catch(() => null);
+    if (!lst || lst.isSymbolicLink()) return null;
+    if (i < parts.length - 1) {
+      if (!lst.isDirectory()) return null;
+    } else {
+      if (!lst.isFile()) return null;
+      leafSize = lst.size || 0;
     }
-    manifests = discovered;
+  }
+  const targetReal = await fs.realpath(candidate).catch(() => null);
+  if (!targetReal || !targetReal.startsWith(rootReal + path.sep)) {
+    return null;
+  }
+  return {
+    relPath: path.relative(rootReal, candidate).replace(/\\/g, "/"),
+    fullPath: candidate,
+    size: leafSize,
+  };
+}
+
+async function inspectManifestFootprint(projectDir, repoIntel = {}) {
+  const initialManifests = Array.isArray(repoIntel.manifests) ? repoIntel.manifests : [];
+  const rawCandidates = [];
+  for (const m of initialManifests) {
+    if (typeof m === "string" && m.trim()) rawCandidates.push(m);
+  }
+  if (projectDir) {
+    const discovered = await discoverShallowManifests(projectDir, 2);
+    for (const rel of discovered) {
+      rawCandidates.push(rel);
+    }
+  }
+  const manifests = [];
+  const seenRelPaths = new Set();
+  for (const rawRel of rawCandidates) {
+    const safe = await resolveSafeManifestPath(projectDir, rawRel);
+    if (!safe || seenRelPaths.has(safe.relPath)) continue;
+    seenRelPaths.add(safe.relPath);
+    manifests.push(safe);
   }
   let manifestBytes = 0;
   let dependencyCount = 0;
@@ -290,11 +427,10 @@ async function inspectManifestFootprint(projectDir, repoIntel = {}) {
   let hasRuby = false;
   let hasPhp = false;
 
-  for (const rel of manifests) {
-    const full = path.join(projectDir, rel);
-    const st = await fs.stat(full).catch(() => null);
-    if (st && st.isFile()) manifestBytes += st.size;
-    const base = path.basename(rel).toLowerCase();
+  for (const entry of manifests) {
+    const full = entry.fullPath;
+    manifestBytes += entry.size;
+    const base = path.basename(entry.relPath).toLowerCase();
 
     if (base === "package.json") {
       try {
@@ -331,7 +467,7 @@ async function inspectManifestFootprint(projectDir, repoIntel = {}) {
         }
       } catch (_) {}
     } else if (base === "requirements.txt" || /^requirements.*\.txt$/.test(base)) {
-      const raw = await fs.readFile(full, "utf8").catch(() => "");
+      const raw = await readRequirementFileText(full);
       const lines = raw.replace(/\\\r?\n/g, " ").split("\n");
       for (const l of lines) {
         const pkgName = parsePyRequirementName(l);
@@ -349,7 +485,7 @@ async function inspectManifestFootprint(projectDir, repoIntel = {}) {
         }
       }
     } else if (base === "pyproject.toml") {
-      const raw = await fs.readFile(full, "utf8").catch(() => "");
+      const raw = await readRequirementFileText(full);
       const lowered = raw.toLowerCase();
       for (const pkgName of Object.keys(HEAVY_PY_PACKAGE_ESTIMATES_MB)) {
         if (new RegExp(`["']${pkgName}(?:[=<>!~\\s\\[]|["'])`).test(lowered)) {
@@ -522,7 +658,7 @@ async function planExecutionResources(projectDir, repoIntel = {}, options = {}) 
     exceedsCapacity = true;
     exceedingReason =
       `Estimated dependency storage (~${totalEstimatedWorkspaceMb} MB unpacked workspace + build) exceeds worker per-job cap (${effectiveWorkspaceCapMb} MB). Blocked pre-download package(s): ${heavyweightBlockers.join(", ")}.`;
-  } else if (!isSyntheticMicroQuota && est.estimatedTempMb > effectiveScratchCapMb + allocatedTmpfsMb) {
+  } else if (!isSyntheticMicroQuota && est.estimatedTempMb > effectiveScratchCapMb) {
     exceedsCapacity = true;
     exceedingReason =
       `Estimated temporary download storage (~${est.estimatedTempMb} MB) exceeds worker scratch limit (${effectiveScratchCapMb} MB).`;
@@ -571,6 +707,9 @@ module.exports = {
   LARGE_NODE_DEP_ESTIMATES_MB,
   getHeavyPythonPackageEstimate,
   isHeavyweightMlPackage,
+  readRequirementFileText,
+  discoverShallowManifests,
+  resolveSafeManifestPath,
   getWorkerHardResourceCeiling,
   inspectManifestFootprint,
   planExecutionResources,

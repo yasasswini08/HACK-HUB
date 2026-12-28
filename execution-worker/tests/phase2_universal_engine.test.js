@@ -14,6 +14,9 @@ const {
   RESOURCE_PROFILES,
   HEAVY_PY_PACKAGE_ESTIMATES_MB,
   getHeavyPythonPackageEstimate,
+  readRequirementFileText,
+  discoverShallowManifests,
+  resolveSafeManifestPath,
 } = require("../services/resourcePlanner");
 const { ERROR_TAXONOMY, buildStructuredError } = require("../services/errorTaxonomy");
 const {
@@ -29,7 +32,8 @@ const {
   classifyInstallFailure,
 } = require("../services/dependencyResolver");
 const { buildHardenedDockerArgs } = require("../security/isolationRuntime");
-const { getAllowedRegistryHosts } = require("../security/packageManifestValidator");
+const { DockerContainerProvider } = require("../security/isolationProvider");
+const { getAllowedRegistryHosts, validatePythonConfigs } = require("../security/packageManifestValidator");
 const { detectAdapter } = require("../adapters");
 const PythonAdapter = require("../adapters/PythonAdapter");
 const { executeSandboxJob } = require("../services/sandboxRunner");
@@ -524,6 +528,8 @@ dependencies = ["evil @ https://attacker.example/x.whl"]
     process.env.EXECUTION_ALLOW_INSTALL_NETWORK = "false";
     process.env.SANDBOX_DISK_QUOTA_MB = "250";
 
+    let pipExecCalls = 0;
+    let npmExecCalls = 0;
     const mockDockerSpawn = (cmd, args = []) => {
       const ev = new EventEmitter();
       ev.pid = 79000;
@@ -531,6 +537,11 @@ dependencies = ["evil @ https://attacker.example/x.whl"]
       ev.stderr = new EventEmitter();
       ev.kill = () => true;
       const joined = args.join(" ");
+      if (cmd === "docker" && args[0] === "exec" && joined.includes("pip install")) {
+        pipExecCalls += 1;
+      } else if (cmd === "docker" && args[0] === "exec" && /\bnpm\b/.test(joined)) {
+        npmExecCalls += 1;
+      }
       setImmediate(() => {
         if (cmd === "docker" && args[0] === "run" && args.includes("-d")) {
           ev.stdout.emit("data", Buffer.from("cid_enospc_1\n"));
@@ -568,11 +579,464 @@ dependencies = ["evil @ https://attacker.example/x.whl"]
       assert.strictEqual(report.installResult.failureClassification, "resource_limit_exceeded");
       assert.strictEqual(report.structuredError?.code, "RESOURCE_LIMIT_EXCEEDED");
       assert.strictEqual(report.structuredError?.diagnosticCode, "RESOURCE_LIMIT_EXCEEDED");
+      assert.strictEqual(pipExecCalls, 1);
+      assert.strictEqual(npmExecCalls, 0, "Runtime ENOSPC on backend must skip frontend npm install");
+      assert.strictEqual(report.installResult.services?.length, 1);
       assert.ok(/Errno 28|No space left on device/i.test(report.failureReason), `Expected preserved disk error detail, got: ${report.failureReason}`);
     } finally {
       if (prevAllowNet !== undefined) process.env.EXECUTION_ALLOW_INSTALL_NETWORK = prevAllowNet; else delete process.env.EXECUTION_ALLOW_INSTALL_NETWORK;
       if (prevQuota !== undefined) process.env.SANDBOX_DISK_QUOTA_MB = prevQuota; else delete process.env.SANDBOX_DISK_QUOTA_MB;
     }
+  });
+
+  await runTest("12. ResourcePlanner: depth <= 2 discovery skips symlinks/excluded/depth-3, blocks manifest escape & checks scratch without tmpfs inflation", async () => {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "hh-p2-shallow-"));
+    const prevDiskCap = process.env.MAX_WORKER_DISK_QUOTA_MB;
+    const prevScratchCap = process.env.MAX_WORKER_SCRATCH_MB;
+    const prevQuota = process.env.SANDBOX_DISK_QUOTA_MB;
+    delete process.env.MAX_WORKER_DISK_QUOTA_MB;
+    delete process.env.MAX_WORKER_SCRATCH_MB;
+    delete process.env.SANDBOX_DISK_QUOTA_MB;
+
+    try {
+      const repoDir = path.join(tmp, "repo");
+      await fs.mkdir(path.join(repoDir, "backend"), { recursive: true });
+      await fs.mkdir(path.join(repoDir, "frontend"), { recursive: true });
+      await fs.writeFile(path.join(repoDir, "backend", "requirements.txt"), "fastapi==0.115.0\ntorch==2.5.1\n");
+      await fs.writeFile(
+        path.join(repoDir, "frontend", "package.json"),
+        JSON.stringify({ name: "web", dependencies: { react: "^18.0.0", vite: "^5.0.0" } })
+      );
+
+      // Simulate repoIntel having stopped at 1,500 files with only frontend/package.json recorded
+      const truncatedIntel = { manifests: ["frontend/package.json"], backendDirs: ["backend"], frontendDirs: ["frontend"] };
+      const footprint = await inspectManifestFootprint(repoDir, truncatedIntel);
+      assert.ok(footprint.detectedPyPkgs.includes("torch"), "Shallow discovery must supplement truncated repoIntel.manifests");
+
+      const plan = await planExecutionResources(repoDir, truncatedIntel);
+      assert.strictEqual(plan.feasible, false);
+      assert.strictEqual(plan.errorCode, "RESOURCE_LIMIT_EXCEEDED");
+
+      // Depth-2 subpackage requirements-ml.txt is also discovered cleanly
+      const depth2Dir = path.join(tmp, "depth2");
+      await fs.mkdir(path.join(depth2Dir, "apps", "ml"), { recursive: true });
+      await fs.writeFile(path.join(depth2Dir, "apps", "ml", "requirements-ml.txt"), "nvidia-cublas-cu12\n");
+      const depth2Plan = await planExecutionResources(depth2Dir, { manifests: ["package.json"] });
+      assert.strictEqual(depth2Plan.feasible, false);
+      assert.strictEqual(depth2Plan.errorCode, "RESOURCE_LIMIT_EXCEEDED");
+
+      // Scratch feasibility must NOT add allocatedTmpfsMb (512 MB) to disk-backed scratch cap (800 MB)
+      process.env.MAX_WORKER_DISK_QUOTA_MB = "3200";
+      const scratchGatePlan = await planExecutionResources(repoDir, truncatedIntel);
+      assert.strictEqual(scratchGatePlan.feasible, false, "1298+ MB scratch archive download must exceed 800 MB scratch limit without +512 tmpfs inflation");
+      assert.strictEqual(scratchGatePlan.errorCode, "RESOURCE_LIMIT_EXCEEDED");
+
+      // Symlink, excluded dirs (node_modules, .venv), depth-3, and caller-supplied escape manifests must all be skipped/rejected
+      delete process.env.MAX_WORKER_DISK_QUOTA_MB;
+      const outsideDir = path.join(tmp, "outside");
+      await fs.mkdir(outsideDir, { recursive: true });
+      await fs.writeFile(path.join(outsideDir, "requirements.txt"), "torch==2.5.1\n");
+
+      const safeProj = path.join(tmp, "safe-containment");
+      await fs.mkdir(path.join(safeProj, "node_modules", "evil"), { recursive: true });
+      await fs.mkdir(path.join(safeProj, ".venv", "lib"), { recursive: true });
+      await fs.mkdir(path.join(safeProj, "d1", "d2", "d3"), { recursive: true });
+      await fs.writeFile(path.join(safeProj, "requirements.txt"), "flask==3.0.3\n");
+      await fs.writeFile(path.join(safeProj, "node_modules", "evil", "requirements.txt"), "torch==2.5.1\n");
+      await fs.writeFile(path.join(safeProj, ".venv", "lib", "requirements.txt"), "torch==2.5.1\n");
+      await fs.writeFile(path.join(safeProj, "d1", "d2", "d3", "requirements.txt"), "torch==2.5.1\n");
+      await fs.symlink(outsideDir, path.join(safeProj, "sym_dir")).catch(() => {});
+      await fs.symlink(path.join(outsideDir, "requirements.txt"), path.join(safeProj, "requirements-sym.txt")).catch(() => {});
+
+      const discovered = await discoverShallowManifests(safeProj, 2);
+      assert.deepStrictEqual(discovered, ["requirements.txt"]);
+
+      for (const badPath of [
+        "/etc/passwd",
+        path.join(outsideDir, "requirements.txt"),
+        "../outside/requirements.txt",
+        "backend/../../outside/requirements.txt",
+        "sym_dir/requirements.txt",
+        "requirements-sym.txt",
+      ]) {
+        const resolved = await resolveSafeManifestPath(safeProj, badPath);
+        assert.strictEqual(resolved, null, `Unsafe manifest path must be rejected: ${badPath}`);
+      }
+
+      const containedFp = await inspectManifestFootprint(safeProj, {
+        manifests: [
+          "requirements.txt",
+          "../outside/requirements.txt",
+          "/etc/passwd",
+          "sym_dir/requirements.txt",
+          "requirements-sym.txt",
+        ],
+      });
+      assert.deepStrictEqual(containedFp.detectedPyPkgs, ["flask"]);
+      const containedPlan = await planExecutionResources(safeProj, {
+        manifests: ["../outside/requirements.txt", "sym_dir/requirements.txt", "requirements-sym.txt"],
+      });
+      assert.strictEqual(containedPlan.feasible, true);
+    } finally {
+      if (prevDiskCap !== undefined) process.env.MAX_WORKER_DISK_QUOTA_MB = prevDiskCap; else delete process.env.MAX_WORKER_DISK_QUOTA_MB;
+      if (prevScratchCap !== undefined) process.env.MAX_WORKER_SCRATCH_MB = prevScratchCap; else delete process.env.MAX_WORKER_SCRATCH_MB;
+      if (prevQuota !== undefined) process.env.SANDBOX_DISK_QUOTA_MB = prevQuota; else delete process.env.SANDBOX_DISK_QUOTA_MB;
+      await fs.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  await runTest("13. ResourcePlanner & Validator: decodes UTF-16LE/UTF-16BE/UTF-8-BOM requirements.txt and pyproject.toml consistently", async () => {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "hh-p2-utf16-"));
+    const prevQuota = process.env.SANDBOX_DISK_QUOTA_MB;
+    process.env.SANDBOX_DISK_QUOTA_MB = "250";
+
+    const encodeUtf16Be = (str) => {
+      const le = Buffer.from(str, "utf16le");
+      const be = Buffer.allocUnsafe(le.length);
+      for (let i = 0; i + 1 < le.length; i += 2) {
+        be[i] = le[i + 1];
+        be[i + 1] = le[i];
+      }
+      return Buffer.concat([Buffer.from([0xfe, 0xff]), be]);
+    };
+
+    try {
+      const content = "fastapi==0.115.0\ntorch==2.5.1\n";
+
+      // UTF-16LE with BOM
+      const leBomDir = path.join(tmp, "utf16le-bom");
+      await fs.mkdir(leBomDir, { recursive: true });
+      await fs.writeFile(path.join(leBomDir, "requirements.txt"), Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(content, "utf16le")]));
+      const decodedLeBom = await readRequirementFileText(path.join(leBomDir, "requirements.txt"));
+      assert.ok(!decodedLeBom.includes("\u0000") && decodedLeBom.includes("torch==2.5.1"));
+      const leBomPlan = await planExecutionResources(leBomDir);
+      assert.strictEqual(leBomPlan.feasible, false);
+      assert.strictEqual(leBomPlan.errorCode, "RESOURCE_LIMIT_EXCEEDED");
+
+      // BOM-less UTF-16LE
+      const leNoBomDir = path.join(tmp, "utf16le-nobom");
+      await fs.mkdir(leNoBomDir, { recursive: true });
+      await fs.writeFile(path.join(leNoBomDir, "requirements.txt"), Buffer.from(content, "utf16le"));
+      const leNoBomPlan = await planExecutionResources(leNoBomDir);
+      assert.strictEqual(leNoBomPlan.feasible, false);
+      assert.strictEqual(leNoBomPlan.errorCode, "RESOURCE_LIMIT_EXCEEDED");
+
+      // UTF-16BE with BOM
+      const beBomDir = path.join(tmp, "utf16be-bom");
+      await fs.mkdir(beBomDir, { recursive: true });
+      await fs.writeFile(path.join(beBomDir, "requirements.txt"), encodeUtf16Be(content));
+      const decodedBe = await readRequirementFileText(path.join(beBomDir, "requirements.txt"));
+      assert.ok(!decodedBe.includes("\u0000") && decodedBe.includes("torch==2.5.1"));
+      const beBomPlan = await planExecutionResources(beBomDir);
+      assert.strictEqual(beBomPlan.feasible, false);
+      assert.strictEqual(beBomPlan.errorCode, "RESOURCE_LIMIT_EXCEEDED");
+
+      // UTF-8 with BOM requirements.txt
+      const utf8BomDir = path.join(tmp, "utf8-bom");
+      await fs.mkdir(utf8BomDir, { recursive: true });
+      await fs.writeFile(path.join(utf8BomDir, "requirements.txt"), Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(content, "utf8")]));
+      const utf8BomPlan = await planExecutionResources(utf8BomDir);
+      assert.strictEqual(utf8BomPlan.feasible, false);
+      assert.strictEqual(utf8BomPlan.errorCode, "RESOURCE_LIMIT_EXCEEDED");
+
+      // Encoding-aware security validation catches unsafe UTF-16BE URL entries
+      const unsafeUtf16Dir = path.join(tmp, "utf16-unsafe");
+      await fs.mkdir(unsafeUtf16Dir, { recursive: true });
+      await fs.writeFile(path.join(unsafeUtf16Dir, "requirements.txt"), encodeUtf16Be("--extra-index-url http://127.0.0.1/simple\ntorch==2.5.1\n"));
+      const unsafeCfg = await validatePythonConfigs(unsafeUtf16Dir);
+      assert.strictEqual(unsafeCfg.valid, false);
+
+      // PEP 621 pyproject.toml (UTF-8 BOM & UTF-16LE) parses normal FastAPI cleanly & blocks torch
+      const okTomlDir = path.join(tmp, "toml-ok");
+      await fs.mkdir(okTomlDir, { recursive: true });
+      const okToml = '[project]\nname = "api"\ndependencies = ["fastapi==0.115.6", "uvicorn>=0.30"]\n';
+      await fs.writeFile(path.join(okTomlDir, "pyproject.toml"), Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(okToml, "utf8")]));
+      const okTomlRaw = await readRequirementFileText(path.join(okTomlDir, "pyproject.toml"));
+      const okTomlParsed = extractDeclarativePyprojectDeps(okTomlRaw);
+      assert.strictEqual(okTomlParsed.ok, true);
+      assert.deepStrictEqual(okTomlParsed.deps, ["fastapi==0.115.6", "uvicorn>=0.30"]);
+      const okTomlPlan = await planExecutionResources(okTomlDir);
+      assert.strictEqual(okTomlPlan.feasible, true);
+
+      const mlTomlDir = path.join(tmp, "toml-torch");
+      await fs.mkdir(mlTomlDir, { recursive: true });
+      const mlToml = '[project]\nname = "ml"\ndependencies = ["fastapi==0.115.6", "torch==2.5.1"]\n';
+      await fs.writeFile(path.join(mlTomlDir, "pyproject.toml"), Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(mlToml, "utf16le")]));
+      const mlTomlPlan = await planExecutionResources(mlTomlDir);
+      assert.strictEqual(mlTomlPlan.feasible, false);
+      assert.strictEqual(mlTomlPlan.errorCode, "RESOURCE_LIMIT_EXCEEDED");
+    } finally {
+      if (prevQuota !== undefined) process.env.SANDBOX_DISK_QUOTA_MB = prevQuota; else delete process.env.SANDBOX_DISK_QUOTA_MB;
+      await fs.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  await runTest("14. PythonAdapter: defense-in-depth rejects UTF-8/UTF-16LE/UTF-16BE torch==2.5.1 before venv creation or ANY pip process", async () => {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "hh-p2-pypreflight-"));
+    const prevQuota = process.env.SANDBOX_DISK_QUOTA_MB;
+    process.env.SANDBOX_DISK_QUOTA_MB = "250";
+    let spawnCalls = 0;
+    let execFileCalls = 0;
+    const trapSpawn = () => {
+      spawnCalls += 1;
+      throw new Error("Neither venv nor pip should spawn when PythonAdapter preflight blocks torch");
+    };
+    const trapExecFile = () => {
+      execFileCalls += 1;
+      throw new Error("execFile must not invoke when torch is rejected");
+    };
+
+    const encodeUtf16Be = (str) => {
+      const le = Buffer.from(str, "utf16le");
+      const be = Buffer.allocUnsafe(le.length);
+      for (let i = 0; i + 1 < le.length; i += 2) {
+        be[i] = le[i + 1];
+        be[i + 1] = le[i];
+      }
+      return Buffer.concat([Buffer.from([0xfe, 0xff]), be]);
+    };
+
+    try {
+      const variants = [
+        ["utf8", Buffer.from("fastapi==0.115.0\ntorch==2.5.1\n", "utf8")],
+        ["utf16le", Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from("fastapi==0.115.0\ntorch==2.5.1\n", "utf16le")])],
+        ["utf16be", encodeUtf16Be("fastapi==0.115.0\ntorch==2.5.1\n")],
+      ];
+
+      for (const [label, buf] of variants) {
+        const subDir = path.join(tmp, label);
+        await fs.mkdir(subDir, { recursive: true });
+        await fs.writeFile(path.join(subDir, "requirements.txt"), buf);
+        const logs = [];
+        const res = await new PythonAdapter().install(subDir, {
+          sandboxEnv: { __DOCKER_CONFIG__: { enabled: false, installNetwork: true, scratchTmpDir: tmp } },
+          _spawn: trapSpawn,
+          _execFile: trapExecFile,
+          onLog: (l) => logs.push(l.message),
+        });
+        assert.strictEqual(spawnCalls, 0, `${label}: Expected zero venv/pip spawns when torch is rejected`);
+        assert.strictEqual(execFileCalls, 0, `${label}: Expected zero execFile calls when torch is rejected`);
+        assert.strictEqual(res.exitCode, 1);
+        assert.strictEqual(res.failureClassification, "resource_limit_exceeded");
+        assert.strictEqual(res.errorCode, "RESOURCE_LIMIT_EXCEEDED");
+        assert.strictEqual(res.resourcePlan?.feasible, false);
+        assert.strictEqual(res.resourcePlan?.errorCode, "RESOURCE_LIMIT_EXCEEDED");
+        assert.ok(logs.some((m) => m.includes("torch")), `${label}: Expected diagnostic log naming blocked package`);
+        const venvExists = await fs.lstat(path.join(subDir, ".venv_sandbox")).then(() => true).catch(() => false);
+        assert.strictEqual(venvExists, false, `${label}: .venv_sandbox must not be created when preflight rejects`);
+      }
+
+      // Encoding-aware pyproject.toml declarative install respects normal UTF-8 BOM FastAPI without blocking
+      const pyprojDir = path.join(tmp, "pyproj-ok");
+      await fs.mkdir(pyprojDir, { recursive: true });
+      await fs.writeFile(
+        path.join(pyprojDir, "pyproject.toml"),
+        Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from('[project]\nname = "api"\ndependencies = ["fastapi==0.115.6"]\n', "utf8")])
+      );
+      const okCalls = [];
+      const mockOkSpawn = (cmd, args = []) => {
+        okCalls.push({ cmd, args: [...args] });
+        if (args.includes("venv")) {
+          const venvTarget = args[args.length - 1];
+          if (venvTarget) require("fs").mkdirSync(venvTarget, { recursive: true });
+        }
+        const ev = new EventEmitter();
+        ev.pid = 74000 + okCalls.length;
+        ev.stdout = new EventEmitter();
+        ev.stderr = new EventEmitter();
+        ev.kill = () => true;
+        setImmediate(() => ev.emit("close", 0));
+        return ev;
+      };
+      const okRes = await new PythonAdapter().install(pyprojDir, {
+        sandboxEnv: { __DOCKER_CONFIG__: { enabled: false, installNetwork: true, scratchTmpDir: tmp } },
+        _spawn: mockOkSpawn,
+      });
+      assert.strictEqual(okRes.exitCode, 0);
+      assert.ok(okCalls.some((c) => c.args.includes("pip") && c.args.includes("install")));
+    } finally {
+      if (prevQuota !== undefined) process.env.SANDBOX_DISK_QUOTA_MB = prevQuota; else delete process.env.SANDBOX_DISK_QUOTA_MB;
+      await fs.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  await runTest("15. MultiServiceAdapter: fails fast on backend resource_limit_exceeded & skips frontend, while Flask/FastAPI+React still succeed", async () => {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "hh-p2-msff-"));
+    const prevQuota = process.env.SANDBOX_DISK_QUOTA_MB;
+    process.env.SANDBOX_DISK_QUOTA_MB = "250";
+
+    const spawnCalls = [];
+    const mockSpawn = (cmd, args = []) => {
+      spawnCalls.push({ cmd, args: [...args] });
+      const ev = new EventEmitter();
+      ev.pid = 77000 + spawnCalls.length;
+      ev.stdout = new EventEmitter();
+      ev.stderr = new EventEmitter();
+      ev.kill = () => true;
+      setImmediate(() => ev.emit("close", 0));
+      return ev;
+    };
+
+    try {
+      // A. Heavyweight backend stops MultiServiceAdapter before frontend install runs
+      const blockedDir = path.join(tmp, "blocked-multi");
+      await fs.mkdir(path.join(blockedDir, "backend"), { recursive: true });
+      await fs.mkdir(path.join(blockedDir, "frontend"), { recursive: true });
+      await fs.writeFile(path.join(blockedDir, "backend", "requirements.txt"), "fastapi==0.115.0\ntorch==2.5.1\n");
+      await fs.writeFile(path.join(blockedDir, "backend", "main.py"), "from fastapi import FastAPI\napp = FastAPI()\n");
+      await fs.writeFile(
+        path.join(blockedDir, "frontend", "package.json"),
+        JSON.stringify({ name: "web", dependencies: { react: "^18.0.0", vite: "^5.0.0" } })
+      );
+      const blockedAdapter = await detectAdapter(blockedDir);
+      assert.strictEqual(blockedAdapter.name, "MultiServiceAdapter");
+      const blockedRes = await blockedAdapter.install(blockedDir, { _spawn: mockSpawn });
+      assert.strictEqual(blockedRes.exitCode, 1);
+      assert.strictEqual(blockedRes.failureClassification, "resource_limit_exceeded");
+      assert.strictEqual(blockedRes.errorCode, "RESOURCE_LIMIT_EXCEEDED");
+      assert.strictEqual(blockedRes.resourcePlan?.errorCode, "RESOURCE_LIMIT_EXCEEDED");
+      assert.strictEqual(blockedRes.services.length, 1, "Must fail fast and skip frontend after backend resource failure");
+      assert.strictEqual(blockedRes.services[0].name, "backend");
+      assert.strictEqual(spawnCalls.length, 0, "Neither Python pip nor frontend npm should spawn");
+
+      // B. Normal lightweight Flask & FastAPI + React/Vite install both services cleanly
+      for (const [subName, reqs, pyFile, pyBody] of [
+        ["ok-flask-multi", "flask==3.0.3\n", "app.py", "from flask import Flask\napp = Flask(__name__)\n"],
+        ["ok-fastapi-multi", "fastapi==0.115.6\nuvicorn==0.34.0\n", "main.py", "from fastapi import FastAPI\napp = FastAPI()\n"],
+      ]) {
+        const okDir = path.join(tmp, subName);
+        await fs.mkdir(path.join(okDir, "backend"), { recursive: true });
+        await fs.mkdir(path.join(okDir, "frontend"), { recursive: true });
+        await fs.writeFile(path.join(okDir, "backend", "requirements.txt"), reqs);
+        await fs.writeFile(path.join(okDir, "backend", pyFile), pyBody);
+        await fs.writeFile(
+          path.join(okDir, "frontend", "package.json"),
+          JSON.stringify({ name: "web", dependencies: { react: "^18.3.1", "react-dom": "^18.3.1" }, devDependencies: { vite: "^5.4.0" } })
+        );
+        const okAdapter = await detectAdapter(okDir);
+        assert.strictEqual(okAdapter.name, "MultiServiceAdapter");
+        const okPlan = await planExecutionResources(okDir);
+        assert.strictEqual(okPlan.feasible, true);
+        const okRes = await okAdapter.install(okDir, { _spawn: mockSpawn });
+        assert.strictEqual(okRes.exitCode, 0);
+        assert.strictEqual(okRes.services.length, 2);
+        assert.strictEqual(okRes.services[0].status, "passed");
+        assert.strictEqual(okRes.services[1].status, "passed");
+      }
+    } finally {
+      if (prevQuota !== undefined) process.env.SANDBOX_DISK_QUOTA_MB = prevQuota; else delete process.env.SANDBOX_DISK_QUOTA_MB;
+      await fs.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  await runTest("16. IsolationProvider & SandboxRunner: Docker & host cleanup failures are observable without blocking cleanup or masking job errors", async () => {
+    const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), "hh-p2-teardown-"));
+    const provider = new DockerContainerProvider({
+      mode: "docker_container",
+      isolated: true,
+      canExecuteUntrustedCode: true,
+      sandboxImage: "hackhub-sandbox:latest",
+    });
+
+    // A. Docker cleanup failure is observable via return object & onWarning (with secret/path redaction), AND host jobRoot still deletes
+    const prepA = await provider.prepareJob({ jobRoot: tmpRoot });
+    await fs.writeFile(path.join(prepA.sandboxDir, "partial.whl"), "bytes");
+    await fs.writeFile(path.join(prepA.sandboxTmp, "temp.tmp"), "bytes");
+
+    const dockerWarnings = [];
+    let dockerCleanupAttempted = false;
+    const tdDockerFail = await provider.teardownJob({
+      jobRoot: tmpRoot,
+      envFilePath: prepA.envFilePath,
+      sandboxDir: prepA.sandboxDir,
+      scratchTmpDir: prepA.sandboxTmp,
+      _execFile: (_cmd, _args, _opts, cb) => {
+        dockerCleanupAttempted = true;
+        cb(new Error(`Docker daemon error cleaning ${tmpRoot} with EXEC_TOKEN=supersecretvalue999`));
+      },
+      onWarning: (w) => dockerWarnings.push(w),
+    });
+
+    assert.strictEqual(dockerCleanupAttempted, true);
+    assert.strictEqual(tdDockerFail.ok, false);
+    assert.ok(tdDockerFail.dockerCleanupError.includes("Docker container cleanup failed"));
+    assert.strictEqual(tdDockerFail.hostCleanupErrors.length, 0);
+    assert.ok(!tdDockerFail.dockerCleanupError.includes(tmpRoot), "Cleanup warning must scrub host paths");
+    assert.ok(!tdDockerFail.dockerCleanupError.includes("supersecretvalue999"), "Cleanup warning must redact tokens/secrets");
+    assert.strictEqual(dockerWarnings.length, 1);
+    const jobRootStillExists = await fs.lstat(tmpRoot).then(() => true).catch(() => false);
+    assert.strictEqual(jobRootStillExists, false, "Host jobRoot and envFilePath must still be removed when Docker cleanup fails");
+
+    // B. Host filesystem cleanup failure is also observable & does not throw
+    const hostFailRoot = await fs.mkdtemp(path.join(os.tmpdir(), "hh-p2-hostfail-"));
+    try {
+      const prepB = await provider.prepareJob({ jobRoot: hostFailRoot });
+      const hostWarnings = [];
+      const tdHostFail = await provider.teardownJob({
+        jobRoot: hostFailRoot,
+        envFilePath: prepB.envFilePath,
+        sandboxDir: prepB.sandboxDir,
+        scratchTmpDir: prepB.sandboxTmp,
+        _execFile: (_cmd, _args, _opts, cb) => cb(null, "", ""),
+        _fsRm: async () => {
+          throw new Error(`EACCES removing ${hostFailRoot} API_KEY=sk-testsecretkey1234567890`);
+        },
+        onWarning: (w) => hostWarnings.push(w),
+      });
+      assert.strictEqual(tdHostFail.ok, false);
+      assert.strictEqual(tdHostFail.dockerCleanupError, "");
+      assert.strictEqual(tdHostFail.hostCleanupErrors.length, 2);
+      assert.strictEqual(hostWarnings.length, 2);
+      assert.ok(hostWarnings.every((w) => !w.includes(hostFailRoot) && !w.includes("sk-testsecretkey1234567890")));
+    } finally {
+      await fs.rm(hostFailRoot, { recursive: true, force: true }).catch(() => {});
+    }
+
+    // C. End-to-end executeSandboxJob surfaces cleanupWarnings without masking the original execution failure
+    const prevAllowNet = process.env.EXECUTION_ALLOW_INSTALL_NETWORK;
+    process.env.EXECUTION_ALLOW_INSTALL_NETWORK = "false";
+    const jobReport = await executeSandboxJob({
+      jobId: `p2_cleanobs_${Date.now()}`,
+      sourceType: "files",
+      files: [
+        { path: "requirements.txt", content: "flask==3.0.3\n" },
+        { path: "app.py", content: "print('ok')\n" },
+      ],
+      _isolation: { mode: "docker_container", isolated: true, canExecuteUntrustedCode: true, sandboxImage: "hackhub-sandbox:latest" },
+      _dockerSpawn: (cmd, args = []) => {
+        const ev = new EventEmitter();
+        ev.pid = 79500;
+        ev.stdout = new EventEmitter();
+        ev.stderr = new EventEmitter();
+        ev.kill = () => true;
+        setImmediate(() => {
+          if (cmd === "docker" && args[0] === "run" && args.includes("-d")) {
+            ev.stdout.emit("data", Buffer.from("cid_cleanobs_1\n"));
+            ev.emit("close", 0);
+          } else if (cmd === "docker" && args[0] === "exec" && args.join(" ").includes("pip install")) {
+            ev.stderr.emit("data", Buffer.from("ERROR: Could not install packages due to an OSError: [Errno 28] No space left on device\n"));
+            ev.emit("close", 1);
+          } else {
+            ev.emit("close", 0);
+          }
+        });
+        return ev;
+      },
+      _dockerExecFile: (cmd, args = [], opts, cb) => {
+        const callback = typeof opts === "function" ? opts : cb;
+        if (args.includes("/cleanup") || args.join(" ").includes("/cleanup")) {
+          return callback(new Error("Simulated cleanup container daemon error"));
+        }
+        return callback(null, "", "");
+      },
+    });
+    if (prevAllowNet !== undefined) process.env.EXECUTION_ALLOW_INSTALL_NETWORK = prevAllowNet; else delete process.env.EXECUTION_ALLOW_INSTALL_NETWORK;
+
+    assert.strictEqual(jobReport.status, "FAILED", "Original job failure status must be preserved");
+    assert.strictEqual(jobReport.errorCode, "RESOURCE_LIMIT_EXCEEDED", "Cleanup failure must not mask original errorCode");
+    assert.ok(Array.isArray(jobReport.cleanupWarnings) && jobReport.cleanupWarnings.length === 1);
+    assert.ok(jobReport.cleanupWarnings[0].includes("Docker container cleanup failed"));
+    assert.ok(jobReport.logs.some((l) => l.level === "warn" && l.message.includes("Docker container cleanup failed")));
   });
 
   console.log(`\nPHASE 2 UNIVERSAL ENGINE RESULTS: ${passed} passed, ${failed} failed out of ${passed + failed}`);

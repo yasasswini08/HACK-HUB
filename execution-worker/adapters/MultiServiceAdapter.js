@@ -258,6 +258,8 @@ class MultiServiceAdapter extends BaseAdapter {
     let finalExit = 0;
     let detectedPm = "";
     let failureClassification = "";
+    let fatalErrorCode = "";
+    let fatalResourcePlan = null;
     const envLimitationNotes = [];
     let retryEligibleOfflineFailure = false;
 
@@ -277,6 +279,23 @@ class MultiServiceAdapter extends BaseAdapter {
           failureClassification = wsRes.failureClassification;
         }
         errors.push(...(wsRes.errors || []).map((e) => `[workspace-root] ${e}`));
+        if (wsRes.failureClassification === "resource_limit_exceeded" || wsRes.errorCode === "RESOURCE_LIMIT_EXCEEDED") {
+          failureClassification = "resource_limit_exceeded";
+          fatalErrorCode = "RESOURCE_LIMIT_EXCEEDED";
+          if (wsRes.resourcePlan) fatalResourcePlan = wsRes.resourcePlan;
+          return {
+            exitCode: finalExit,
+            durationMs: Date.now() - start,
+            packageManager: detectedPm,
+            output: outputs.join("\n"),
+            errors,
+            services: serviceResults,
+            failureClassification: "resource_limit_exceeded",
+            errorCode: fatalErrorCode,
+            ...(fatalResourcePlan ? { resourcePlan: fatalResourcePlan } : {}),
+            ...(envLimitationNotes.length > 0 ? { environmentLimitation: envLimitationNotes.join(" | ") } : {}),
+          };
+        }
       } else {
         for (const wsReal of this.workspaceSubdirs) {
           rootWorkspaceCovered.add(wsReal);
@@ -326,6 +345,19 @@ class MultiServiceAdapter extends BaseAdapter {
           failureClassification = res.failureClassification;
         }
         errors.push(...(res.errors || []).map((e) => `[${svc.name}] ${e}`));
+        if (res.failureClassification === "resource_limit_exceeded" || res.errorCode === "RESOURCE_LIMIT_EXCEEDED") {
+          failureClassification = "resource_limit_exceeded";
+          fatalErrorCode = "RESOURCE_LIMIT_EXCEEDED";
+          if (res.resourcePlan) fatalResourcePlan = res.resourcePlan;
+          if (options.onLog) {
+            options.onLog({
+              level: "error",
+              stage: "INSTALLING_DEPENDENCIES",
+              message: `[${svc.name}] Resource limit exceeded; skipping remaining services.`,
+            });
+          }
+          break;
+        }
       }
     }
 
@@ -337,6 +369,8 @@ class MultiServiceAdapter extends BaseAdapter {
       errors,
       services: serviceResults,
       ...(failureClassification ? { failureClassification } : {}),
+      ...(fatalErrorCode ? { errorCode: fatalErrorCode } : {}),
+      ...(fatalResourcePlan ? { resourcePlan: fatalResourcePlan } : {}),
       ...(retryEligibleOfflineFailure ? { retryEligibleOfflineFailure: true } : {}),
       ...(envLimitationNotes.length > 0 ? { environmentLimitation: envLimitationNotes.join(" | ") } : {}),
     };

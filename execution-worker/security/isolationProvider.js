@@ -16,6 +16,27 @@ const {
   getDockerCommand,
   getDockerCliEnv,
 } = require("./isolationRuntime");
+const { redactSecretValues } = require("./envSanitizer");
+
+function formatCleanupWarning(prefix, err, sensitivePaths = []) {
+  const rawMsg = err && err.message ? err.message : String(err || "unknown error");
+  let sanitized = rawMsg;
+  const sortedPaths = sensitivePaths
+    .filter((p) => Boolean(p && typeof p === "string"))
+    .sort((a, b) => b.length - a.length);
+  for (const p of sortedPaths) {
+    sanitized = sanitized
+      .split(`/private${p}`)
+      .join("[SANDBOX_PATH]")
+      .split(p)
+      .join("[SANDBOX_PATH]");
+  }
+  sanitized = sanitized
+    .replace(/(?:\/private)?\/(?:var\/folders|tmp)\/[^\s'":]+/g, "[TEMP_PATH]")
+    .replace(/\b([A-Z0-9_]*(?:SECRET|TOKEN|KEY|PASSWORD|PASSWD|CREDENTIAL|AUTH)[A-Z0-9_]*)=([^\s'"]+)/gi, "$1=[REDACTED]");
+  sanitized = redactSecretValues(sanitized, []);
+  return `${prefix}: ${sanitized.slice(0, 240)}`;
+}
 
 const DEFAULT_LIMITS = Object.freeze({
   cpus: "1.0",
@@ -76,14 +97,35 @@ class BaseIsolationProvider {
     return buildHardenedDockerArgs({ image, workspaceDir, cmd, envFilePath, containerName, detached });
   }
 
-  async teardownJob({ jobRoot, envFilePath = "" }) {
+  async teardownJob({ jobRoot, envFilePath = "", onWarning = null, _fsRm = fs.rm } = {}) {
+    const hostCleanupErrors = [];
     if (envFilePath) {
       await fs.writeFile(envFilePath, "", { mode: 0o600 }).catch(() => {});
-      await fs.rm(envFilePath, { force: true }).catch(() => {});
+      try {
+        await _fsRm(envFilePath, { force: true });
+      } catch (envRmErr) {
+        const msg = formatCleanupWarning("Host env-file cleanup failed", envRmErr, [envFilePath, jobRoot]);
+        hostCleanupErrors.push(msg);
+      }
     }
     if (jobRoot) {
-      await fs.rm(jobRoot, { recursive: true, force: true }).catch(() => {});
+      try {
+        await _fsRm(jobRoot, { recursive: true, force: true });
+      } catch (jobRmErr) {
+        const msg = formatCleanupWarning("Host workspace cleanup failed", jobRmErr, [jobRoot, envFilePath]);
+        hostCleanupErrors.push(msg);
+      }
     }
+    for (const msg of hostCleanupErrors) {
+      console.warn(`[IsolationProvider] ${msg}`);
+      if (typeof onWarning === "function") onWarning(msg);
+    }
+    return {
+      ok: hostCleanupErrors.length === 0,
+      dockerCleanupError: "",
+      hostCleanupErrors,
+      errors: [...hostCleanupErrors],
+    };
   }
 }
 
@@ -104,7 +146,8 @@ class DockerContainerProvider extends BaseIsolationProvider {
     super("docker_container", capabilities);
   }
 
-  async teardownJob({ jobRoot, envFilePath = "", sandboxDir = "", scratchTmpDir = "", _execFile = null } = {}) {
+  async teardownJob({ jobRoot, envFilePath = "", sandboxDir = "", scratchTmpDir = "", _execFile = null, _fsRm = fs.rm, onWarning = null } = {}) {
+    let dockerCleanupError = "";
     if (sandboxDir || scratchTmpDir) {
       const image = process.env.SANDBOX_CONTAINER_IMAGE || "hackhub-sandbox:latest";
 
@@ -121,34 +164,54 @@ class DockerContainerProvider extends BaseIsolationProvider {
         _execFile(cmd, args, opts, (err, stdout, stderr) => err ? reject(err) : resolve({ stdout, stderr }));
       }) : execFileAsync;
 
-      await execRunner(
-        getDockerCommand(),
-        [
-          "run", "--rm",
-          "--network=none",
-          "--read-only",
-          "--cap-drop=ALL",
-          "--cap-add=DAC_OVERRIDE",
-          "--cap-add=DAC_READ_SEARCH",
-          "--security-opt=no-new-privileges",
-          "--pids-limit=64",
-          "--memory=128m",
-          "--user=0:0",
-          ...(sandboxDir ? ["-v", `${sandboxDir}:/cleanup:rw`] : []),
-          ...(scratchTmpDir ? ["-v", `${scratchTmpDir}:/cleanup_tmp:rw`] : []),
-          "--entrypoint", "sh",
-          image,
-          "-c", cleanupScript,
-        ],
-        {
-          env: getDockerCliEnv(),
-          timeout: 30000,
-          maxBuffer: 1024 * 1024,
-        }
-      );
+      try {
+        await execRunner(
+          getDockerCommand(),
+          [
+            "run", "--rm",
+            "--network=none",
+            "--read-only",
+            "--cap-drop=ALL",
+            "--cap-add=DAC_OVERRIDE",
+            "--cap-add=DAC_READ_SEARCH",
+            "--security-opt=no-new-privileges",
+            "--pids-limit=64",
+            "--memory=128m",
+            "--user=0:0",
+            ...(sandboxDir ? ["-v", `${sandboxDir}:/cleanup:rw`] : []),
+            ...(scratchTmpDir ? ["-v", `${scratchTmpDir}:/cleanup_tmp:rw`] : []),
+            "--entrypoint", "sh",
+            image,
+            "-c", cleanupScript,
+          ],
+          {
+            env: getDockerCliEnv(),
+            timeout: 30000,
+            maxBuffer: 1024 * 1024,
+          }
+        );
+      } catch (dockerErr) {
+        dockerCleanupError = formatCleanupWarning(
+          "Docker container cleanup failed (proceeding to host cleanup)",
+          dockerErr,
+          [jobRoot, envFilePath, sandboxDir, scratchTmpDir]
+        );
+        console.warn(`[IsolationProvider] ${dockerCleanupError}`);
+        if (typeof onWarning === "function") onWarning(dockerCleanupError);
+      }
     }
 
-    await super.teardownJob({ jobRoot, envFilePath });
+    const hostResult = await super.teardownJob({ jobRoot, envFilePath, onWarning, _fsRm });
+    const errors = [
+      ...(dockerCleanupError ? [dockerCleanupError] : []),
+      ...(Array.isArray(hostResult?.hostCleanupErrors) ? hostResult.hostCleanupErrors : []),
+    ];
+    return {
+      ok: errors.length === 0,
+      dockerCleanupError,
+      hostCleanupErrors: hostResult?.hostCleanupErrors || [],
+      errors,
+    };
   }
 
   async prepareJob(ctx) {

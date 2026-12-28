@@ -10,6 +10,7 @@ const path = require("path");
 const os = require("os");
 const net = require("net");
 const { validateUrl, isPrivateIp } = require("./ssrfValidator");
+const { readRequirementFileText } = require("../services/resourcePlanner");
 
 const BASE_ALLOWED_REGISTRY_HOSTS = [
   "registry.npmjs.org",
@@ -409,7 +410,7 @@ async function validatePythonConfigs(projectDir, options = {}) {
   const reqPath = path.join(projectDir, "requirements.txt");
   const hasReqs = await fs.lstat(reqPath).then((s) => s.isFile()).catch(() => false);
   if (hasReqs) {
-    const content = await fs.readFile(reqPath, "utf-8").catch(() => "");
+    const content = await readRequirementFileText(reqPath);
     return validatePythonRequirementsContent(content);
   }
   return { valid: true };

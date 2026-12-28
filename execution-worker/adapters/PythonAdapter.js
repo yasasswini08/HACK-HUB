@@ -14,7 +14,11 @@ const {
   getMaxCacheableEntryBytes,
   isCacheEnabled,
 } = require("../services/dependencyCache");
-const { inspectManifestFootprint } = require("../services/resourcePlanner");
+const {
+  inspectManifestFootprint,
+  planExecutionResources,
+  readRequirementFileText,
+} = require("../services/resourcePlanner");
 
 class PythonAdapter extends BaseAdapter {
   constructor() {
@@ -117,7 +121,7 @@ class PythonAdapter extends BaseAdapter {
 
     let declarativeDeps = null;
     if (!hasReqs && hasPyprojectToml && !hasSetupPy) {
-      const tomlRaw = await fs.readFile(path.join(projectDir, "pyproject.toml"), "utf-8").catch(() => "");
+      const tomlRaw = await readRequirementFileText(path.join(projectDir, "pyproject.toml"));
       const parsed = extractDeclarativePyprojectDeps(tomlRaw);
       if (parsed.ok) {
         declarativeDeps = parsed.deps;
@@ -135,6 +139,29 @@ class PythonAdapter extends BaseAdapter {
         environmentLimitation: setupErr,
         failureClassification: "network_blocked",
         errors: [setupErr],
+      };
+    }
+
+    // Defense-in-depth resource preflight before venv creation or pip downloads
+    const repoIntel = options.repoIntel && typeof options.repoIntel === "object" ? options.repoIntel : {};
+    const resourcePlan = await planExecutionResources(projectDir, repoIntel);
+    if (!resourcePlan.feasible) {
+      const limitMsg =
+        resourcePlan.reason ||
+        "Python dependencies exceed worker sandbox resource limits and cannot be installed.";
+      if (onLog) {
+        onLog({ level: "error", stage: "INSTALLING_DEPENDENCIES", message: limitMsg });
+      }
+      return {
+        exitCode: 1,
+        durationMs: 0,
+        packageManager: "pip",
+        detectedManifest: hasReqs ? "requirements.txt" : hasSetupPy ? "setup.py" : "pyproject.toml",
+        output: limitMsg,
+        failureClassification: "resource_limit_exceeded",
+        errorCode: resourcePlan.errorCode || "RESOURCE_LIMIT_EXCEEDED",
+        resourcePlan,
+        errors: [limitMsg],
       };
     }
 
@@ -176,7 +203,7 @@ class PythonAdapter extends BaseAdapter {
     if (hasReqs || declarativeDeps) {
       shouldEvaluateCache = true;
       if (hasReqs) {
-        manifestContentForKey = await fs.readFile(path.join(projectDir, "requirements.txt"), "utf-8").catch(() => "");
+        manifestContentForKey = await readRequirementFileText(path.join(projectDir, "requirements.txt"));
         const logicalLines = manifestContentForKey.replace(/\\\r?\n/g, " ").split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#"));
         if (logicalLines.length === 0) {
           return { exitCode: 0, durationMs: 0, output: "requirements.txt has no active packages.", errors: [] };

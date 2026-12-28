@@ -23,7 +23,7 @@ const { startInstallProxySession } = require("../security/installProxy");
 const { redactSecretValues } = require("../security/envSanitizer");
 const { resolveIsolationProvider } = require("../security/isolationProvider");
 const { registerPreviewSession, stopPreviewSession } = require("./previewSessionManager");
-const { planExecutionResources } = require("./resourcePlanner");
+const { planExecutionResources, readRequirementFileText } = require("./resourcePlanner");
 const { buildStructuredError } = require("./errorTaxonomy");
 const { extractDeclarativePyprojectDeps, classifyInstallFailure } = require("./dependencyResolver");
 
@@ -553,7 +553,7 @@ async function executeSandboxJob(jobData, onProgress = null) {
       if (adapter.name === "PythonAdapter" && !hasRequirementsTxt) {
         const hasSetupPy = await fs.access(path.join(sandboxDir, "setup.py")).then(() => true).catch(() => false);
         const pyprojRaw = !hasSetupPy
-          ? await fs.readFile(path.join(sandboxDir, "pyproject.toml"), "utf-8").catch(() => "")
+          ? await readRequirementFileText(path.join(sandboxDir, "pyproject.toml"))
           : "";
         if (pyprojRaw) {
           hasDeclarativePyproject = extractDeclarativePyprojectDeps(pyprojRaw).ok;
@@ -1064,7 +1064,32 @@ async function executeSandboxJob(jobData, onProgress = null) {
       }
     }
     for (const p of portsToRelease) releasePort(p);
-    await provider.teardownJob({ jobRoot, envFilePath, sandboxDir, scratchTmpDir: sandboxTmp, _execFile: _dockerExecFile });
+    const cleanupWarnings = [];
+    const cleanupRes = await provider.teardownJob({
+      jobRoot,
+      envFilePath,
+      sandboxDir,
+      scratchTmpDir: sandboxTmp,
+      _execFile: _dockerExecFile,
+      onWarning: (msg) => {
+        const cleanMsg = redactSecretValues(String(msg || ""), secretList);
+        cleanupWarnings.push(cleanMsg);
+        addLog({ stage: "GENERAL", level: "warn", message: cleanMsg });
+      },
+    });
+    if (cleanupRes && Array.isArray(cleanupRes.errors) && cleanupRes.errors.length > 0) {
+      const mergedWarnings = Array.from(
+        new Set([...cleanupWarnings, ...cleanupRes.errors.map((e) => redactSecretValues(String(e || ""), secretList))])
+      ).filter(Boolean);
+      report.cleanupWarnings = mergedWarnings;
+      if (report.evidence && Array.isArray(report.evidence.limitations)) {
+        for (const w of mergedWarnings) {
+          if (!report.evidence.limitations.includes(w)) {
+            report.evidence.limitations.push(w);
+          }
+        }
+      }
+    }
   }
 
   function finalizeReport(finalStatus, reason) {
