@@ -322,6 +322,62 @@ const proxyExecutionPreview = async (req, res, next) => {
   }
 };
 
+/**
+ * GET /api/judge/executions/worker/health
+ * Returns non-sensitive execution worker connectivity, isolation mode, and capacity status.
+ */
+const getWorkerHealth = async (req, res, next) => {
+  try {
+    const worker = await executionService.getExecutionWorkerHealthStatus();
+    res.status(200).json({ success: true, worker });
+  } catch (err) {
+    next(err);
+  }
+};
+
+/**
+ * GET /api/judge/executions/pools
+ * Returns available execution worker pools, verified capabilities, and slot headroom.
+ */
+const getWorkerPools = async (req, res, next) => {
+  try {
+    const summary = await executionService.listWorkerPoolsStatus();
+    res.status(200).json({ success: true, ...summary });
+  } catch (err) {
+    next(err);
+  }
+};
+
+/**
+ * POST /api/internal/executions/workers/register
+ */
+const handleWorkerRegister = async (req, res, next) => {
+  try {
+    const worker = executionService.registerExecutionWorker(req.body || {});
+    res.status(200).json({ success: true, worker });
+  } catch (err) {
+    if (err.statusCode) {
+      return res.status(err.statusCode).json({ success: false, error: err.message });
+    }
+    next(err);
+  }
+};
+
+/**
+ * POST /api/internal/executions/workers/heartbeat
+ */
+const handleWorkerHeartbeat = async (req, res, next) => {
+  try {
+    const worker = executionService.recordExecutionWorkerHeartbeat(req.body || {});
+    res.status(200).json({ success: true, worker });
+  } catch (err) {
+    if (err.statusCode) {
+      return res.status(err.statusCode).json({ success: false, error: err.message });
+    }
+    next(err);
+  }
+};
+
 module.exports = {
   startExecution,
   getExecutionStatus,
@@ -335,4 +391,8 @@ module.exports = {
   getExecutionPreviewSession,
   stopExecutionPreview,
   proxyExecutionPreview,
+  getWorkerHealth,
+  getWorkerPools,
+  handleWorkerRegister,
+  handleWorkerHeartbeat,
 };

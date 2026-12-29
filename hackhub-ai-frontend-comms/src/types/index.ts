@@ -1661,11 +1661,43 @@ export interface ExecutionJob {
   targetCommitSha?: string;
   sourceRevision?: string;
   errorCode?: string;
+  retryable?: boolean;
+  selectedWorkerPool?: string;
+  projectProfile?: {
+    projectType?: string;
+    languages?: string[];
+    frameworks?: string[];
+    buildSystems?: string[];
+    systemLibraries?: string[];
+    databases?: string[];
+    backgroundWorkers?: string[];
+    requiresGPU?: boolean;
+    gpuReasons?: string[];
+    mlExecutionMode?: string;
+    recommendedWorkerPool?: string;
+  } | null;
+  routingDecision?: {
+    selectedPool?: string;
+    reason?: string;
+    matchedCapabilities?: string[];
+    missingCapabilities?: string[];
+    suggestedPool?: string;
+  } | null;
+  executionEvents?: Array<{
+    eventType: string;
+    timestamp: string;
+    selectedPool?: string;
+    stage?: string;
+    durationMs?: number;
+    errorCode?: string;
+    detail?: string;
+  }>;
   structuredError?: {
     code?: string;
     diagnosticCode?: string;
     legacyErrorCode?: string;
     stage?: string;
+    retryable?: boolean;
     explanation?: string;
     likelyCause?: string;
     recommendedNextAction?: string;

@@ -10,7 +10,7 @@ const path = require("path");
 const os = require("os");
 const net = require("net");
 const { validateUrl, isPrivateIp } = require("./ssrfValidator");
-const { readRequirementFileText } = require("../services/resourcePlanner");
+const { readRequirementFileText, parsePyprojectManifest } = require("../services/resourcePlanner");
 
 const BASE_ALLOWED_REGISTRY_HOSTS = [
   "registry.npmjs.org",
@@ -367,6 +367,60 @@ async function validateNodeManifestAndConfigs(projectDir, options = {}) {
   return { valid: true };
 }
 
+const PEP508_MARKER_VARS = new Set([
+  "python_version",
+  "python_full_version",
+  "os_name",
+  "sys_platform",
+  "platform_release",
+  "platform_system",
+  "platform_version",
+  "platform_machine",
+  "platform_python_implementation",
+  "implementation_name",
+  "implementation_version",
+  "extra",
+]);
+
+function isValidPep508Marker(markerExpr) {
+  const s = String(markerExpr || "").trim();
+  if (!s || s.length > 200 || /[;`${}\\]/.test(s)) return false;
+  // Tokenize quoted literals, parens, comparators, or bare marker identifiers/ops cleanly
+  const tokenRe = /"[^"\r\n]*"|'[^'\r\n]*'|===|==|!=|<=|>=|<|>|\(|\)|[a-zA-Z_][a-zA-Z0-9_]*|\S+/g;
+  const tokens = s.match(tokenRe);
+  if (!tokens || tokens.length === 0) return false;
+  let hasVar = false;
+  let parenDepth = 0;
+  for (const tok of tokens) {
+    if (tok === "(") {
+      parenDepth += 1;
+      continue;
+    }
+    if (tok === ")") {
+      parenDepth -= 1;
+      if (parenDepth < 0) return false;
+      continue;
+    }
+    if (
+      (tok.startsWith('"') && tok.endsWith('"')) ||
+      (tok.startsWith("'") && tok.endsWith("'"))
+    ) {
+      const inner = tok.slice(1, -1);
+      if (!/^[a-zA-Z0-9._+\-\s]+$/.test(inner)) return false;
+      continue;
+    }
+    if (/^(?:===?|!=|<=|>=|<|>|and|or|not|in)$/.test(tok)) {
+      continue;
+    }
+    if (PEP508_MARKER_VARS.has(tok)) {
+      hasVar = true;
+      continue;
+    }
+    return false;
+  }
+  return parenDepth === 0 && hasVar;
+}
+
 function validatePythonRequirementsContent(reqContent) {
   const normalized = String(reqContent || "")
     .replace(/\r\n/g, "\n")
@@ -380,13 +434,25 @@ function validatePythonRequirementsContent(reqContent) {
     const withoutHashes = cleaned.replace(/(?:^|\s)--hash=(?:sha256|sha384|sha512):[a-fA-F0-9]+(?=\s|$)/g, " ").trim();
     if (!withoutHashes) continue;
 
+    const firstSemi = withoutHashes.indexOf(";");
+    const specPart = firstSemi === -1 ? withoutHashes : withoutHashes.slice(0, firstSemi).trim();
+    const markerPart = firstSemi === -1 ? "" : withoutHashes.slice(firstSemi + 1).trim();
+
+    if (firstSemi !== -1 && (withoutHashes.indexOf(";", firstSemi + 1) !== -1 || !isValidPep508Marker(markerPart))) {
+      return {
+        valid: false,
+        error: `Unsafe requirements.txt entry rejected: ${cleaned.slice(0, 80)}`,
+      };
+    }
+
     if (
-      /(?:^|\s)-/.test(withoutHashes) ||
-      /(?:git|hg|svn|bzr)\+/i.test(withoutHashes) ||
-      /@\s*(?:https?|ftp|ssh|file):/i.test(withoutHashes) ||
-      /(?:https?|ftp|ssh|file):\/\//i.test(withoutHashes) ||
-      /(?:^|\s)(?:\.\.?\/|\/|~\/|\.$)/.test(withoutHashes) ||
-      /[;`$]/.test(withoutHashes)
+      !specPart ||
+      /(?:^|\s)-/.test(specPart) ||
+      /(?:git|hg|svn|bzr)\+/i.test(specPart) ||
+      /@\s*(?:https?|ftp|ssh|file):/i.test(specPart) ||
+      /(?:https?|ftp|ssh|file):\/\//i.test(specPart) ||
+      /(?:^|\s)(?:\.\.?\/|\/|~\/|\.$)/.test(specPart) ||
+      /[;`$]/.test(specPart)
     ) {
       return {
         valid: false,
@@ -405,6 +471,15 @@ async function validatePythonConfigs(projectDir, options = {}) {
       if (exists) {
         return { valid: false, error: `Blocked custom pip configuration file '${pipCfg}' in workspace.` };
       }
+    }
+  }
+  const pyprojPath = path.join(projectDir, "pyproject.toml");
+  const hasPyproj = await fs.lstat(pyprojPath).then((s) => s.isFile()).catch(() => false);
+  if (hasPyproj) {
+    const pyprojRaw = await readRequirementFileText(pyprojPath);
+    const parsedToml = parsePyprojectManifest(pyprojRaw);
+    if (parsedToml.unsafeCustomIndexReason) {
+      return { valid: false, error: parsedToml.unsafeCustomIndexReason };
     }
   }
   const reqPath = path.join(projectDir, "requirements.txt");

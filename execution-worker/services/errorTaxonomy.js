@@ -71,15 +71,90 @@ const ERROR_TAXONOMY = Object.freeze({
   },
 });
 
+const EXTENDED_ERROR_TAXONOMY = Object.freeze({
+  UNSUPPORTED_FRAMEWORK: {
+    retryable: false,
+    likelyCause: "Detected project framework is unsupported by the sandbox execution adapters.",
+    recommendedNextAction: "Submit a project built on a supported runtime/framework stack.",
+  },
+  MISSING_WORKER_CAPABILITY: {
+    retryable: false,
+    likelyCause: "No online execution worker provides the native system libraries or runtime capabilities required by this project.",
+    recommendedNextAction: "Ensure a compatible worker pool (e.g. scientific pool with GDAL/GEOS/PROJ) is connected and retry.",
+  },
+  GPU_UNAVAILABLE: {
+    retryable: false,
+    likelyCause: "Project requires CUDA/NVIDIA GPU acceleration, and no GPU worker pool is currently available.",
+    recommendedNextAction: "Route this repository to an enabled GPU worker pool or configure CPU-compatible dependencies.",
+  },
+  INSUFFICIENT_RAM: {
+    retryable: true,
+    likelyCause: "Available worker RAM is below the project's estimated memory requirement.",
+    recommendedNextAction: "Retry when worker memory frees up or allocate a higher-memory worker pool.",
+  },
+  INSUFFICIENT_DISK: {
+    retryable: true,
+    likelyCause: "Available worker workspace/scratch disk space is insufficient for dependencies and build artifacts.",
+    recommendedNextAction: "Trim heavy unused packages or schedule on a worker pool with sufficient disk capacity.",
+  },
+  NATIVE_LIBRARY_FAILURE: {
+    retryable: false,
+    likelyCause: "A required OS shared library (e.g. libgdal, libgeos, libproj, libGL, HDF5, NetCDF) is missing or incompatible.",
+    recommendedNextAction: "Run on a scientific worker image providing compatible system libraries.",
+  },
+  CACHE_FAILURE: {
+    retryable: true,
+    likelyCause: "Dependency cache verification failed (checksum mismatch or expired entry); fallback install required.",
+    recommendedNextAction: "Clear or bypass corrupted cache entry and reinstall dependencies cleanly.",
+  },
+  WORKER_UNAVAILABLE: {
+    retryable: true,
+    likelyCause: "Isolated execution worker is unreachable, unconfigured, or temporarily saturated.",
+    recommendedNextAction: "Verify worker health and connectivity, then retry execution.",
+  },
+  QUEUE_TIMEOUT: {
+    retryable: true,
+    likelyCause: "Job waited too long in the execution queue without acquiring a healthy worker slot.",
+    recommendedNextAction: "Retry when cluster execution slots become available.",
+  },
+  RESOURCE_RESERVATION_FAILURE: {
+    retryable: true,
+    likelyCause: "Atomic worker capacity reservation failed or conflicted with a duplicate dispatch.",
+    recommendedNextAction: "Check existing job status before retrying.",
+  },
+  ISOLATION_FAILURE: {
+    retryable: false,
+    likelyCause: "Worker container isolation verification failed closed (no untrusted execution allowed without Docker/sandbox attestation).",
+    recommendedNextAction: "Verify Docker daemon and hardened sandbox image availability on the execution worker.",
+  },
+  WORKER_HEARTBEAT_TIMEOUT: {
+    retryable: true,
+    likelyCause: "Assigned execution worker stopped sending healthy heartbeats before completion.",
+    recommendedNextAction: "Check worker process health and reschedule onto a healthy worker.",
+  },
+  MULTI_SERVICE_STARTUP_FAILURE: {
+    retryable: false,
+    likelyCause: "One or more dependent services (backend, worker, backing service, or frontend) failed during startup or health verification.",
+    recommendedNextAction: "Inspect per-service logs in runtimeResult.serviceHealth and verify service startup scripts and ports.",
+  },
+});
+
+const DIAGNOSTIC_ERROR_CATALOG = Object.freeze({
+  ...ERROR_TAXONOMY,
+  ...EXTENDED_ERROR_TAXONOMY,
+});
+
 function mapLegacyToDiagnosticCode({ errorCode = "", status = "", stage = "", message = "" } = {}) {
   const ec = String(errorCode || "").toUpperCase();
   const st = String(status || "").toUpperCase();
   const msg = String(message || "");
-  if (ERROR_TAXONOMY[ec]) return ec;
+  if (DIAGNOSTIC_ERROR_CATALOG[ec]) return ec;
   if (ec === "DISK_QUOTA_EXCEEDED" || ec === "RESOURCE_LIMIT_EXCEEDED") return "RESOURCE_LIMIT_EXCEEDED";
   if (/ENOSPC|\bErrno\s*28\b|No space left on device|disk quota exceeded/i.test(msg)) return "RESOURCE_LIMIT_EXCEEDED";
+  if (/ENOMEM|Cannot allocate memory|OOMKilled/i.test(msg)) return "INSUFFICIENT_RAM";
+  if (/cannot open shared object file|libgdal|libgeos|libproj|libhdf5|libnetcdf|libGL\.so/i.test(msg)) return "NATIVE_LIBRARY_FAILURE";
   if (ec === "COMMIT_VERIFICATION_FAILED" || ec === "REPOSITORY_ACCESS_FAILED") return "SOURCE_CLONE_FAILED";
-  if (ec === "SANDBOX_INITIALIZATION_FAILED") return "STARTUP_FAILED";
+  if (ec === "SANDBOX_INITIALIZATION_FAILED") return "ISOLATION_FAILURE";
   if (ec === "EXECUTION_TIMEOUT" || st === "TIMED_OUT") return "EXECUTION_TIMEOUT";
   if (st === "CANCELLED") return "JOB_CANCELLED";
   if (ec === "SECURITY_BLOCKED") return "SECURITY_BLOCKED";
@@ -90,12 +165,14 @@ function mapLegacyToDiagnosticCode({ errorCode = "", status = "", stage = "", me
     return "DEPENDENCY_INSTALL_FAILED";
   }
   if (ec === "ENVIRONMENT_UNAVAILABLE" || (st === "UNSUPPORTED" && /network|offline|proxy|unavailable/i.test(msg))) {
+    if (/tunnel|unreachable|stale|not configured/i.test(msg)) return "WORKER_UNAVAILABLE";
     return /network|offline|proxy|registry/i.test(msg) ? "REGISTRY_UNAVAILABLE" : "UNSUPPORTED_STACK";
   }
   if (ec === "UNSUPPORTED_STACK" || st === "UNSUPPORTED") return "UNSUPPORTED_STACK";
   if (ec === "BUILD_FAILED") return "BUILD_FAILED";
   if (ec === "STARTUP_FAILED") return "STARTUP_FAILED";
   if (ec === "RUNTIME_UNHEALTHY") {
+    if (/multi-service|partial health|dependent service/i.test(msg)) return "MULTI_SERVICE_STARTUP_FAILURE";
     if (/listen|port/i.test(msg)) return "PORT_DETECTION_FAILED";
     return "HEALTH_CHECK_FAILED";
   }
@@ -114,12 +191,17 @@ function buildStructuredError({
   stage = "GENERAL",
   message = "",
   logs = [],
+  internalContext = null,
 } = {}) {
   const effectiveLegacy = errorCode || legacyCode || "";
-  const code = diagnosticCode && ERROR_TAXONOMY[diagnosticCode]
+  const code = diagnosticCode && DIAGNOSTIC_ERROR_CATALOG[diagnosticCode]
     ? diagnosticCode
     : mapLegacyToDiagnosticCode({ errorCode: effectiveLegacy, status, stage, message });
-  const meta = ERROR_TAXONOMY[code] || ERROR_TAXONOMY.UNSUPPORTED_STACK;
+  const meta = DIAGNOSTIC_ERROR_CATALOG[code] || ERROR_TAXONOMY.UNSUPPORTED_STACK;
+  const retryable =
+    typeof meta.retryable === "boolean"
+      ? meta.retryable
+      : ["REGISTRY_UNAVAILABLE", "DEPENDENCY_TIMEOUT", "PREVIEW_FAILED", "EXECUTION_TIMEOUT"].includes(code);
   const recentLogs = Array.isArray(logs)
     ? logs.slice(-8).map((l) => `[${l.stage || "GENERAL"}] ${l.message || ""}`).filter(Boolean)
     : [];
@@ -128,15 +210,19 @@ function buildStructuredError({
     diagnosticCode: code,
     legacyErrorCode: effectiveLegacy || code,
     stage: stage || "GENERAL",
+    retryable,
     explanation: String(message || meta.likelyCause),
     recentLogs,
     likelyCause: meta.likelyCause,
     recommendedNextAction: meta.recommendedNextAction,
+    ...(internalContext ? { internalContext } : {}),
   };
 }
 
 module.exports = {
   ERROR_TAXONOMY,
+  EXTENDED_ERROR_TAXONOMY,
+  DIAGNOSTIC_ERROR_CATALOG,
   mapLegacyToDiagnosticCode,
   buildStructuredError,
 };

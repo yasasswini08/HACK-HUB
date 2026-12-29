@@ -652,6 +652,19 @@ async function startServer({ connect = connectDB, listen = true } = {}) {
         console.warn("⚠️  Python AI service check failed:", err.message);
       }
 
+      // Check isolated execution worker connectivity & Docker verification
+      try {
+        const { getExecutionWorkerHealthStatus } = require("./services/executionService");
+        const workerHealth = await getExecutionWorkerHealthStatus();
+        if (workerHealth.ok) {
+          console.log(`✅ Execution Worker is healthy (${workerHealth.url}, mode=${workerHealth.mode}, ${workerHealth.latencyMs}ms)`);
+        } else {
+          console.warn(`⚠️  Execution Worker status (${workerHealth.mode}): ${workerHealth.error || "unavailable"}`);
+        }
+      } catch (err) {
+        console.warn("⚠️  Execution Worker health check failed:", err.message);
+      }
+
       resolve(server);
     });
   });

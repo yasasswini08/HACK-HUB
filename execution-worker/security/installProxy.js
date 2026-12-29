@@ -7,7 +7,7 @@
 // zero private-CIDR route, and zero cloud metadata (`169.254.169.254`) reachability.
 
 const { execFile } = require("child_process");
-const { getDockerCommand, getDockerCliEnv } = require("./isolationRuntime");
+const { getDockerCommand, getDockerCliEnv, buildWorkerOwnerLabels } = require("./isolationRuntime");
 const { getAllowedRegistryHosts } = require("./packageManifestValidator");
 const {
   registerJobProcess,
@@ -157,7 +157,8 @@ async function startInstallProxySession({
     registerNetworkName(jobId, networkName);
     registerContainerName(jobId, proxyContainerName);
 
-    await execDockerAsync(["network", "create", "--driver", "bridge", "--internal", networkName], { jobId, _execFile });
+    const ownerLabels = buildWorkerOwnerLabels();
+    await execDockerAsync(["network", "create", "--driver", "bridge", "--internal", ...ownerLabels, networkName], { jobId, _execFile });
     if (shouldAbort && shouldAbort()) throw new Error("Job aborted during install network creation.");
 
     await execDockerAsync(
@@ -168,6 +169,7 @@ async function startInstallProxySession({
         "--init",
         "--name",
         proxyContainerName,
+        ...ownerLabels,
         "--read-only",
         "--network=bridge",
         "--cap-drop=ALL",

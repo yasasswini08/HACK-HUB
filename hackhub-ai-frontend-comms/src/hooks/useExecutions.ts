@@ -20,6 +20,7 @@ import {
   retryStudentExecution,
   createStudentPreviewSession,
   stopStudentPreviewSession,
+  getWorkerPoolsStatus,
   type StartExecutionPayload,
 } from "@/api/executions";
 import type { ExecutionStatus } from "@/types";
@@ -232,5 +233,16 @@ export function useStopStudentPreviewSession() {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["executions", "student"] });
     },
+  });
+}
+
+export function useWorkerPoolsStatus(enabled: boolean = true) {
+  return useQuery({
+    queryKey: ["executions", "pools"],
+    queryFn: () => getWorkerPoolsStatus(),
+    enabled,
+    staleTime: 20000,
+    refetchInterval: 30000,
+    refetchIntervalInBackground: false,
   });
 }

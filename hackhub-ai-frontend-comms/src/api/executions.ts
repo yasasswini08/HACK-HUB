@@ -218,6 +218,63 @@ export async function createStudentPreviewSession(
   return data;
 }
 
+export interface ExecutionWorkerHealthResponse {
+  success: boolean;
+  worker: {
+    ok: boolean;
+    configured: boolean;
+    reachable: boolean;
+    isolated: boolean;
+    canExecuteUntrustedCode: boolean;
+    mode: string;
+    version?: string;
+    url?: string;
+    latencyMs: number;
+    capacity?: {
+      runningJobs: number;
+      maxConcurrentJobs: number;
+      activePreviews: number;
+      reservedContainerMemoryMb: number;
+      maxContainerMemoryMb: number;
+    };
+    errorCode?: string;
+    error?: string;
+  };
+}
+
+/**
+ * Checks isolated execution worker connectivity and sandbox verification status.
+ */
+export async function getExecutionWorkerHealth(): Promise<ExecutionWorkerHealthResponse> {
+  const { data } = await apiClient.get(`/judge/executions/worker/health`);
+  return data;
+}
+
+export interface WorkerPoolsSummaryResponse {
+  success: boolean;
+  pools: Record<
+    string,
+    {
+      poolType: string;
+      totalWorkers: number;
+      healthyWorkers: number;
+      availableSlots: number;
+      maxFreeMemoryMb: number;
+      maxAvailableDiskMb: number;
+      systemLibraries: string[];
+      gpuAvailable: boolean;
+    }
+  >;
+  totalRegisteredWorkers: number;
+  totalHealthyWorkers: number;
+  activeReservations: number;
+}
+
+export async function getWorkerPoolsStatus(): Promise<WorkerPoolsSummaryResponse> {
+  const { data } = await apiClient.get(`/judge/executions/pools`);
+  return data;
+}
+
 export async function stopStudentPreviewSession(
   executionId: string
 ): Promise<{ success: boolean; stopped: boolean; active: boolean }> {

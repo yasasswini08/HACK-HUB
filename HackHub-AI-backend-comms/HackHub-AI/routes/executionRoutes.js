@@ -14,6 +14,8 @@ const {
   getExecutionPreviewSession,
   stopExecutionPreview,
   proxyExecutionPreview,
+  getWorkerHealth,
+  getWorkerPools,
 } = require("../controllers/executionController");
 const { protect } = require("../middleware/authMiddleware");
 const { authorize } = require("../middleware/roleMiddleware");
@@ -27,6 +29,12 @@ router.post("/submissions/:submissionId/executions", ...judgeAuth, executionRate
 
 // GET /api/judge/submissions/:submissionId/executions — Execution history
 router.get("/submissions/:submissionId/executions", ...judgeAuth, listSubmissionExecutions);
+
+// GET /api/judge/executions/worker/health — Remote isolated execution worker health & isolation status
+router.get("/executions/worker/health", ...judgeAuth, getWorkerHealth);
+
+// GET /api/judge/executions/pools — Registered execution worker pools and capabilities
+router.get("/executions/pools", ...judgeAuth, getWorkerPools);
 
 // GET /api/judge/executions/:executionId — Get execution status and safe summary
 router.get("/executions/:executionId", ...judgeAuth, getExecutionStatus);

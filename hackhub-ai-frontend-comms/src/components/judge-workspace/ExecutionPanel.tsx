@@ -56,6 +56,7 @@ import {
   useRetryExecution,
   useStartPreviewSession,
   useStopPreviewSession,
+  useWorkerPoolsStatus,
 } from "@/hooks/useExecutions";
 import type {
   ExecutionJob,
@@ -160,6 +161,7 @@ export function ExecutionPanel({
 
   // Real-time logs query for active job
   const { data: logsData } = useExecutionLogs(activeJobId, 0, !!isExecuting);
+  const { data: workerPoolsData } = useWorkerPoolsStatus();
 
   // Mutations
   const startExecutionMut = useStartExecution();
@@ -386,6 +388,32 @@ export function ExecutionPanel({
                 </>
               )}
             </div>
+
+            {workerPoolsData?.pools && (
+              <div className="flex items-center gap-2 pt-1 flex-wrap text-[11px] text-slate-600">
+                <span className="font-semibold text-slate-700">Worker Pools:</span>
+                {(["standard", "scientific", "gpu"] as const).map((poolName) => {
+                  const p = workerPoolsData.pools?.[poolName];
+                  if (!p) return null;
+                  const online = p.healthyWorkers > 0;
+                  return (
+                    <span
+                      key={poolName}
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border font-mono text-[10px] ${
+                        online
+                          ? "bg-emerald-50 border-emerald-200 text-emerald-800"
+                          : "bg-slate-50 border-slate-200 text-slate-500"
+                      }`}
+                    >
+                      <span>{poolName}</span>
+                      <span>
+                        ({p.healthyWorkers} up{online ? `, ${p.availableSlots} free` : ""})
+                      </span>
+                    </span>
+                  );
+                })}
+              </div>
+            )}
           </div>
 
           {/* Action Buttons */}
@@ -514,7 +542,11 @@ export function ExecutionPanel({
                 <span>
                   {currentExecution.errorCode === "RESOURCE_LIMIT_EXCEEDED"
                     ? "Resource Limit Exceeded (Workspace / Memory Cap)"
-                    : currentExecution.errorCode === "UNSUPPORTED_STACK"
+                    : currentExecution.errorCode === "GPU_UNAVAILABLE"
+                    ? "GPU Runtime Required / Unavailable"
+                    : currentExecution.errorCode === "MISSING_WORKER_CAPABILITY"
+                    ? "Missing Required Execution Pool Capability"
+                    : currentExecution.errorCode === "UNSUPPORTED_STACK" || currentExecution.errorCode === "UNSUPPORTED_FRAMEWORK"
                     ? "Unsupported Repository Stack"
                     : currentExecution.errorCode === "ENVIRONMENT_UNAVAILABLE" || currentExecution.status === "UNSUPPORTED"
                     ? "Isolated Sandbox Runtime Unavailable / Unsupported Stack"
@@ -523,11 +555,18 @@ export function ExecutionPanel({
                     : `Execution ${currentExecution.status.replace(/_/g, " ")}`}
                 </span>
               </div>
-              {currentExecution.errorCode && (
-                <span className="font-mono text-[10px] font-bold px-2 py-0.5 rounded bg-white border border-current/25">
-                  {currentExecution.errorCode}
-                </span>
-              )}
+              <div className="flex items-center gap-1.5">
+                {(currentExecution.retryable || currentExecution.structuredError?.retryable) && (
+                  <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-white border border-current/25">
+                    RETRYABLE
+                  </span>
+                )}
+                {currentExecution.errorCode && (
+                  <span className="font-mono text-[10px] font-bold px-2 py-0.5 rounded bg-white border border-current/25">
+                    {currentExecution.errorCode}
+                  </span>
+                )}
+              </div>
             </div>
             {currentExecution.failureReason && (
               <p className="leading-relaxed font-medium">{currentExecution.failureReason}</p>
@@ -571,9 +610,35 @@ export function ExecutionPanel({
                 {currentExecution.detectedRuntime?.language || (isTerminal ? "—" : "Language")} •{" "}
                 {currentExecution.detectedRuntime?.framework || (isTerminal ? "Stopped" : "Framework")}
               </div>
+              {(currentExecution.detectedRuntime?.buildSystem || currentExecution.detectedRuntime?.runtimeVersion) && (
+                <div className="text-[11px] text-slate-600 truncate">
+                  {[
+                    currentExecution.detectedRuntime.buildSystem,
+                    currentExecution.detectedRuntime.runtimeVersion,
+                  ]
+                    .filter(Boolean)
+                    .join(" • ")}
+                </div>
+              )}
               {currentExecution.detectedRuntime?.entryPoint && (
                 <div className="text-[11px] font-mono text-slate-600 truncate">
                   Entry: {currentExecution.detectedRuntime.entryPoint}
+                </div>
+              )}
+              {(currentExecution.selectedWorkerPool || currentExecution.routingDecision?.selectedPool || currentExecution.projectProfile?.projectType) && (
+                <div className="text-[11px] text-slate-700 pt-0.5">
+                  Pool: <strong>{currentExecution.selectedWorkerPool || currentExecution.routingDecision?.selectedPool || currentExecution.projectProfile?.recommendedWorkerPool || "standard"}</strong>
+                  {currentExecution.projectProfile?.projectType ? ` · ${currentExecution.projectProfile.projectType}` : ""}
+                </div>
+              )}
+              {Array.isArray(currentExecution.projectProfile?.systemLibraries) && currentExecution.projectProfile.systemLibraries.length > 0 && (
+                <div className="text-[10px] font-mono text-slate-600 truncate">
+                  Libs: {currentExecution.projectProfile.systemLibraries.join(", ")}
+                </div>
+              )}
+              {currentExecution.routingDecision?.reason && (
+                <div className="text-[10px] text-slate-500 line-clamp-2">
+                  {currentExecution.routingDecision.reason}
                 </div>
               )}
             </div>

@@ -14,6 +14,10 @@ class GoAdapter extends BaseAdapter {
     this.binaryRelPath = ".hh_go_bin";
   }
 
+  async _validateManifests(projectDir, options = {}) {
+    return await validateGoConfigs(projectDir, options);
+  }
+
   async detect(projectDir) {
     try {
       const files = await fs.readdir(projectDir);

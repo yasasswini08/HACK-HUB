@@ -14,6 +14,7 @@ const {
   parseNodeTestMetrics,
   resolveAvailableNodeCommand,
   buildNodeScriptCommand,
+  validateNodeManifests,
 } = require("./nodePackageHelper");
 
 const IN_CONTAINER_SPA_SERVER_SCRIPT = [
@@ -107,10 +108,22 @@ class FrontendSpaAdapter extends BaseAdapter {
         this.framework = "Vue CLI";
         return true;
       }
+      const hasBackendFramework = Boolean(
+        allDeps.express || allDeps.fastify || allDeps.koa || allDeps["@nestjs/core"] || allDeps["@hapi/hapi"] || allDeps.restify
+      );
+      if (!hasBackendFramework && allDeps.react && allDeps["react-dom"] && buildScript) {
+        this.detectedSpa = "React";
+        this.framework = allDeps.webpack ? "React (Webpack)" : "React";
+        return true;
+      }
       return false;
     } catch {
       return false;
     }
+  }
+
+  async _validateManifests(projectDir, options = {}) {
+    return await validateNodeManifests(projectDir, options);
   }
 
   async install(projectDir, options = {}) {

@@ -11,6 +11,11 @@ const { getAvailablePort } = require("../services/portManager");
 const { probeHealth } = require("../services/healthChecker");
 const { runNodeInstall } = require("./nodePackageHelper");
 const { resolveWorkspaceSubdirs } = require("../security/packageManifestValidator");
+const {
+  inspectServiceDependencies,
+  startEphemeralRedisIfAvailable,
+  startBackgroundWorkerProcess,
+} = require("../services/serviceOrchestrator");
 
 const BACKEND_ADAPTER_NAMES = new Set([
   "NodeJsExpressAdapter",
@@ -66,8 +71,39 @@ class MultiServiceAdapter extends BaseAdapter {
     this.workspaceSubdirs = new Set();
   }
 
+  _getSingleAdapters() {
+    if (Array.isArray(this.singleAdapters) && this.singleAdapters.length > 0) {
+      return this.singleAdapters;
+    }
+    const NextJsAdapter = require("./NextJsAdapter");
+    const NodeJsViteAdapter = require("./NodeJsViteAdapter");
+    const FrontendSpaAdapter = require("./FrontendSpaAdapter");
+    const NodeJsExpressAdapter = require("./NodeJsExpressAdapter");
+    const PythonAdapter = require("./PythonAdapter");
+    const JavaAdapter = require("./JavaAdapter");
+    const GoAdapter = require("./GoAdapter");
+    const RustAdapter = require("./RustAdapter");
+    const RubyAdapter = require("./RubyAdapter");
+    const PhpAdapter = require("./PhpAdapter");
+    const StaticHtmlAdapter = require("./StaticHtmlAdapter");
+    this.singleAdapters = [
+      new NextJsAdapter(),
+      new NodeJsViteAdapter(),
+      new FrontendSpaAdapter(),
+      new NodeJsExpressAdapter(),
+      new PythonAdapter(),
+      new JavaAdapter(),
+      new GoAdapter(),
+      new RustAdapter(),
+      new RubyAdapter(),
+      new PhpAdapter(),
+      new StaticHtmlAdapter(),
+    ];
+    return this.singleAdapters;
+  }
+
   async _matchDir(dirPath) {
-    for (const adapter of this.singleAdapters) {
+    for (const adapter of this._getSingleAdapters()) {
       try {
         if (await adapter.detect(dirPath)) {
           if (adapter.name === "DockerAdapter") {
@@ -466,19 +502,40 @@ class MultiServiceAdapter extends BaseAdapter {
   }
 
   async start(projectDir, primaryPort, options = {}) {
-    // Dependency order: backend first, then frontend pointing to backend URL
+    // Dependency order: backing ephemeral services -> backends -> background workers -> frontends
     const ordered = [
       ...this.services.filter((s) => s.role === "backend"),
       ...this.services.filter((s) => s.role !== "backend"),
     ];
+    const depGraph = await inspectServiceDependencies(projectDir, this.services).catch(() => ({
+      requiresRedis: false,
+      backgroundWorkers: [],
+      dependencyOrder: ordered.map((s) => `${s.role}:${s.name}`),
+    }));
 
     const startedHandles = [];
     const allocatedPorts = [];
     const claimedPorts = [];
     const serviceHealth = [];
+    const serviceUrlsEnv = {};
+    let redisUrl = "";
     let backendUrl = "";
     let backendPort = null;
     let mainHandle = null;
+
+    if (depGraph.requiresRedis && !options._spawn && !options._execFile) {
+      const redisRes = await startEphemeralRedisIfAvailable(projectDir, options).catch(() => ({ started: false }));
+      if (redisRes.started && redisRes.handle) {
+        startedHandles.push(redisRes.handle);
+        allocatedPorts.push(redisRes.port);
+        claimedPorts.push(redisRes.port);
+        redisUrl = redisRes.redisUrl;
+        serviceUrlsEnv.REDIS_URL = redisUrl;
+        serviceHealth.push({ name: "redis", role: "cache", port: redisRes.port, healthy: true, ephemeral: true });
+      } else if (redisRes.limitation && options.onLog) {
+        options.onLog({ level: "warn", stage: "STARTING_APPLICATION", message: redisRes.limitation });
+      }
+    }
 
     for (let i = 0; i < ordered.length; i++) {
       const svc = ordered[i];
@@ -489,7 +546,8 @@ class MultiServiceAdapter extends BaseAdapter {
       }
       const childSandboxEnv = {
         ...(options.sandboxEnv || {}),
-        ...(backendUrl ? { API_URL: backendUrl, VITE_API_URL: backendUrl, NEXT_PUBLIC_API_URL: backendUrl } : {}),
+        ...serviceUrlsEnv,
+        ...(backendUrl ? { API_URL: backendUrl, VITE_API_URL: backendUrl, NEXT_PUBLIC_API_URL: backendUrl, BACKEND_URL: backendUrl } : {}),
       };
 
       const handle = await svc.adapter.start(svc.dir, port, { ...options, sandboxEnv: childSandboxEnv });
@@ -523,10 +581,29 @@ class MultiServiceAdapter extends BaseAdapter {
           });
         }
         if (svc.role === "backend") {
-          backendUrl = handle.reachabilityUrl;
-          backendPort = port;
+          const svcEnvKey = `SERVICE_${String(svc.name || "backend").toUpperCase().replace(/[^A-Z0-9]+/g, "_")}_URL`;
+          serviceUrlsEnv[svcEnvKey] = handle.reachabilityUrl;
+          if (!backendUrl) {
+            backendUrl = handle.reachabilityUrl;
+            backendPort = port;
+          } else {
+            // Retain primary backendUrl while still passing secondary service URLs to sibling services
+            serviceUrlsEnv.SECONDARY_BACKEND_URL = handle.reachabilityUrl;
+          }
         }
         if (!mainHandle) mainHandle = handle;
+      }
+    }
+
+    // Launch safe declared background workers cleanly inside the isolated container if present
+    if (Array.isArray(depGraph.backgroundWorkers) && depGraph.backgroundWorkers.length > 0 && !options._spawn && !options._execFile) {
+      for (const workerSpec of depGraph.backgroundWorkers.slice(0, 2)) {
+        const wHandle = startBackgroundWorkerProcess(
+          workerSpec,
+          { ...(options.sandboxEnv || {}), ...serviceUrlsEnv, ...(backendUrl ? { API_URL: backendUrl, BACKEND_URL: backendUrl } : {}) },
+          options
+        );
+        startedHandles.push(wHandle);
       }
     }
 
@@ -560,7 +637,51 @@ class MultiServiceAdapter extends BaseAdapter {
       containerName: mainHandle.containerName || options.sandboxEnv?.__DOCKER_CONFIG__?.containerName || "",
       networkIsolatedInContainer: startedHandles.some((h) => Boolean(h.networkIsolatedInContainer)),
       serviceHealth,
+      dependencyOrder: depGraph.dependencyOrder || [],
+      detectedDatabases: depGraph.detectedDatabases || [],
     };
+  }
+
+  async _validateManifests(projectDir, options = {}) {
+    if (this.services.length === 0) {
+      await this.detect(projectDir);
+    }
+    if (this.services.length === 0) {
+      return { valid: false, error: "No supported services detected in multi-service repository." };
+    }
+    for (const svc of this.services) {
+      if (typeof svc.adapter?.validate === "function") {
+        const res = await svc.adapter.validate(svc.dir, { ...options, workspaceRoot: projectDir });
+        if (!res.valid) {
+          return {
+            valid: false,
+            error: `[${svc.name}] ${(res.errors && res.errors[0]) || "Manifest validation failed"}`,
+            malformedManifest: res.malformedManifest,
+          };
+        }
+      }
+    }
+    return { valid: true };
+  }
+
+  async preview(projectDir, appHandle, options = {}) {
+    const base = await super.preview(projectDir, appHandle, options);
+    return {
+      ...base,
+      serviceHealth: Array.isArray(appHandle?.serviceHealth) ? appHandle.serviceHealth : [],
+    };
+  }
+
+  async cleanup(projectDir, options = {}) {
+    const baseRes = await super.cleanup(projectDir, options);
+    const errors = [...baseRes.errors];
+    for (const svc of this.services) {
+      if (typeof svc.adapter?.cleanup === "function") {
+        const res = await svc.adapter.cleanup(svc.dir, { ...options, appHandle: null });
+        if (res && Array.isArray(res.errors)) errors.push(...res.errors);
+      }
+    }
+    return { cleaned: errors.length === 0, errors };
   }
 }
 

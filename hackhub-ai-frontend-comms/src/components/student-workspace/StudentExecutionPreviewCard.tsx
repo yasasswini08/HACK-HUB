@@ -325,6 +325,23 @@ export function StudentExecutionPreviewCard({
           )}
 
           <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-700">
+            {(currentJob.selectedWorkerPool || currentJob.routingDecision?.selectedPool || currentJob.projectProfile?.recommendedWorkerPool) && (
+              <span>
+                Environment:{" "}
+                <strong>
+                  {(currentJob.selectedWorkerPool || currentJob.routingDecision?.selectedPool || currentJob.projectProfile?.recommendedWorkerPool) === "gpu"
+                    ? "GPU Runtime"
+                    : (currentJob.selectedWorkerPool || currentJob.routingDecision?.selectedPool || currentJob.projectProfile?.recommendedWorkerPool) === "scientific"
+                    ? "Scientific / Geospatial Python"
+                    : "Standard Sandbox"}
+                </strong>
+              </span>
+            )}
+            {Array.isArray(currentJob.projectProfile?.systemLibraries) && currentJob.projectProfile.systemLibraries.length > 0 && (
+              <span>
+                Native Libs: <strong>{currentJob.projectProfile.systemLibraries.join(", ")}</strong>
+              </span>
+            )}
             {currentJob.installResult?.status && (
               <span>
                 Install: <strong>{currentJob.installResult.status}</strong>
@@ -352,11 +369,24 @@ export function StudentExecutionPreviewCard({
             )}
           </div>
 
+          {currentJob.routingDecision?.reason && (
+            <div className="text-[11px] text-slate-600">
+              <span>{currentJob.routingDecision.reason}</span>
+            </div>
+          )}
+
           {currentJob.failureReason && (
             <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-[11px] text-rose-900 space-y-1">
-              <div className="flex items-start gap-2">
-                <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5 text-rose-600" />
-                <span>{currentJob.failureReason}</span>
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex items-start gap-2">
+                  <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5 text-rose-600" />
+                  <span>{currentJob.failureReason}</span>
+                </div>
+                {(currentJob.retryable || currentJob.structuredError?.retryable) && (
+                  <span className="shrink-0 text-[10px] font-semibold px-1.5 py-0.5 rounded bg-white border border-rose-200 text-rose-800">
+                    Retryable
+                  </span>
+                )}
               </div>
               {currentJob.structuredError?.likelyCause && (
                 <p className="pl-5 text-[10px] text-rose-800">

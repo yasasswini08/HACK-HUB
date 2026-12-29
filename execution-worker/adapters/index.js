@@ -1,6 +1,9 @@
 // =============================================
 //   HackHub AI Execution Worker — Adapters Registry
 // =============================================
+const BaseAdapter = require("./BaseAdapter");
+const NodeAdapter = require("./NodeAdapter");
+const FrontendAdapter = require("./FrontendAdapter");
 const NodeJsViteAdapter = require("./NodeJsViteAdapter");
 const NodeJsExpressAdapter = require("./NodeJsExpressAdapter");
 const NextJsAdapter = require("./NextJsAdapter");
@@ -77,4 +80,20 @@ module.exports = {
   registeredAdapters,
   singleAdapters,
   detectAdapter,
+  BaseAdapter,
+  JavaAdapter,
+  NodeAdapter,
+  FrontendAdapter,
+  PythonAdapter,
+  StaticHtmlAdapter,
+  MultiServiceAdapter,
+  NodeJsExpressAdapter,
+  NodeJsViteAdapter,
+  NextJsAdapter,
+  FrontendSpaAdapter,
+  DockerAdapter,
+  GoAdapter,
+  RustAdapter,
+  RubyAdapter,
+  PhpAdapter,
 };

@@ -19,11 +19,116 @@ const {
   planExecutionResources,
   readRequirementFileText,
 } = require("../services/resourcePlanner");
+const { resolveWorkerPoolType } = require("../services/workerCapabilities");
+
+const SCIENTIFIC_VENV_PROBE_SCRIPT = [
+  "import importlib.metadata as m, json, os, site, sys",
+  "venv='/opt/hackhub-sci-venv'",
+  "exists=os.path.isdir(venv)",
+  "sp=[p for p in (site.getsitepackages() if hasattr(site,'getsitepackages') else []) if venv in p]",
+  "pyver=f'{sys.version_info.major}.{sys.version_info.minor}'",
+  "pkgs={}",
+  "if exists:",
+  "  for d in m.distributions():",
+  "    n=d.metadata.get('Name')",
+  "    if n: pkgs[n.lower().replace('_','-')]=d.version",
+  "print(json.dumps({'available': bool(exists and pkgs), 'venvDir': venv, 'sitePackages': sp[0] if sp else f'{venv}/lib/python{pyver}/site-packages', 'pyVer': pyver, 'packages': pkgs}))",
+].join("\n");
+
+function parsePep440Parts(ver) {
+  const m = String(ver || "").trim().match(/^(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:\.(\d+))?/);
+  if (!m) return null;
+  return [Number(m[1] || 0), Number(m[2] || 0), Number(m[3] || 0), Number(m[4] || 0)];
+}
+
+function comparePep440Base(a, b) {
+  const pa = parsePep440Parts(a);
+  const pb = parsePep440Parts(b);
+  if (!pa || !pb) return null;
+  for (let i = 0; i < 4; i++) {
+    if (pa[i] !== pb[i]) return pa[i] < pb[i] ? -1 : 1;
+  }
+  return 0;
+}
+
+function evaluatePep440Clause(installedVer, op, reqVer) {
+  const iv = String(installedVer || "").trim();
+  const rv = String(reqVer || "").trim();
+  if (!iv || !rv) return false;
+  if (op === "===" || op === "==") {
+    if (rv.endsWith(".*")) return iv.startsWith(rv.slice(0, -1));
+    return iv === rv || comparePep440Base(iv, rv) === 0;
+  }
+  if (op === "!=") {
+    if (rv.endsWith(".*")) return !iv.startsWith(rv.slice(0, -1));
+    return iv !== rv && comparePep440Base(iv, rv) !== 0;
+  }
+  const cmp = comparePep440Base(iv, rv);
+  if (cmp === null) return false;
+  if (op === ">=") return cmp >= 0;
+  if (op === "<=") return cmp <= 0;
+  if (op === ">") return cmp > 0;
+  if (op === "<") return cmp < 0;
+  if (op === "~=") {
+    const reqParts = rv.split(".").map((x) => Number(x));
+    if (reqParts.some((n) => !Number.isFinite(n))) return false;
+    const upper = reqParts.length >= 2
+      ? [...reqParts.slice(0, -2), reqParts[reqParts.length - 2] + 1, 0, 0].slice(0, 4)
+      : [reqParts[0] + 1, 0, 0, 0];
+    const instParts = parsePep440Parts(iv);
+    if (!instParts) return false;
+    const lowerCmp = comparePep440Base(iv, rv);
+    let upperCmp = 0;
+    for (let i = 0; i < 4; i++) {
+      const uv = upper[i] || 0;
+      if (instParts[i] !== uv) {
+        upperCmp = instParts[i] < uv ? -1 : 1;
+        break;
+      }
+    }
+    return lowerCmp >= 0 && upperCmp < 0;
+  }
+  return false;
+}
+
+function isSimpleReqSatisfiedByPreinstalled(rawLine, preinstalledMap) {
+  const noComment = String(rawLine || "").split(/\s+#/)[0].trim();
+  if (!noComment || noComment.startsWith("-")) return { status: "ignore" };
+  if (noComment.includes(";") || noComment.includes("[") || noComment.includes("@") || noComment.includes("--hash")) {
+    return { status: "missing", reason: "complex specifier/marker requires pip check" };
+  }
+  const m = noComment.match(/^([A-Za-z0-9][A-Za-z0-9._-]*)(.*)$/);
+  if (!m) return { status: "missing", reason: "unparsed requirement" };
+  const normName = m[1].toLowerCase().replace(/_/g, "-");
+  const installedVer = preinstalledMap?.[normName];
+  if (!installedVer) {
+    return { status: "missing", pkgName: normName };
+  }
+  const rest = (m[2] || "").trim();
+  if (!rest) {
+    return { status: "satisfied", pkgName: normName, preinstalledVersion: installedVer };
+  }
+  const clauses = rest.split(",").map((c) => c.trim()).filter(Boolean);
+  for (const clause of clauses) {
+    const cm = clause.match(/^(===|==|~=|!=|>=|<=|>|<)\s*([A-Za-z0-9.*+_!-]+)$/);
+    if (!cm) {
+      return { status: "missing", pkgName: normName, reason: `unrecognized constraint '${clause}'` };
+    }
+    if (!evaluatePep440Clause(installedVer, cm[1], cm[2])) {
+      return { status: "incompatible", pkgName: normName, spec: noComment, preinstalledVersion: installedVer };
+    }
+  }
+  return { status: "satisfied", pkgName: normName, preinstalledVersion: installedVer };
+}
 
 class PythonAdapter extends BaseAdapter {
   constructor() {
     super("PythonAdapter", "Python", "Python/FastAPI/Flask/Django");
     this.venvPython = null;
+  }
+
+  async _validateManifests(projectDir, options = {}) {
+    return await validatePythonConfigs(projectDir, options);
   }
 
   _getPythonBin() {
@@ -125,6 +230,17 @@ class PythonAdapter extends BaseAdapter {
       const parsed = extractDeclarativePyprojectDeps(tomlRaw);
       if (parsed.ok) {
         declarativeDeps = parsed.deps;
+      } else if (parsed.unsafe) {
+        return {
+          exitCode: 1,
+          durationMs: 0,
+          packageManager: "pip",
+          detectedManifest: "pyproject.toml",
+          output: "",
+          environmentLimitation: parsed.error,
+          failureClassification: "malformed_manifest",
+          errors: [parsed.error],
+        };
       }
     }
 
@@ -142,9 +258,89 @@ class PythonAdapter extends BaseAdapter {
       };
     }
 
+    // Detect verified scientific image environment ONLY from verified worker config (never student env)
+    const workerPool = String(
+      sandboxEnv?.__DOCKER_CONFIG__?.workerPool ||
+      options.workerPool ||
+      resolveWorkerPoolType()
+    ).trim().toLowerCase();
+    const isDockerRun = Boolean(sandboxEnv?.__DOCKER_CONFIG__?.enabled);
+    const isVerifiedScientificPool = workerPool === "scientific";
+
+    let sciVenvInfo = { available: false, venvDir: "", sitePackages: "", pyVer: "", packages: {} };
+    if (isVerifiedScientificPool && options._verifiedSciEnv && typeof options._verifiedSciEnv === "object") {
+      sciVenvInfo = {
+        available: Boolean(options._verifiedSciEnv.available),
+        venvDir: String(options._verifiedSciEnv.venvDir || "/opt/hackhub-sci-venv"),
+        sitePackages: String(options._verifiedSciEnv.sitePackages || ""),
+        pyVer: String(options._verifiedSciEnv.pyVer || ""),
+        packages: options._verifiedSciEnv.packages && typeof options._verifiedSciEnv.packages === "object"
+          ? options._verifiedSciEnv.packages
+          : {},
+      };
+    } else if (isVerifiedScientificPool && (isDockerRun || process.env.HACKHUB_SCI_VENV)) {
+      const probeBin = isDockerRun
+        ? "/opt/hackhub-sci-venv/bin/python3"
+        : path.join(String(process.env.HACKHUB_SCI_VENV || "/opt/hackhub-sci-venv"), "bin", "python3");
+      const probeRes = await runCommand(probeBin, ["-c", SCIENTIFIC_VENV_PROBE_SCRIPT], {
+        cwd: projectDir,
+        timeoutMs: 8000,
+        jobId,
+        stage: "INSTALLING_DEPENDENCIES",
+        env: sandboxEnv,
+        _spawn: options._spawn,
+        _execFile: options._execFile,
+      }).catch(() => ({ exitCode: 1, stdout: "" }));
+      if (probeRes.exitCode === 0 && probeRes.stdout) {
+        try {
+          const parsedProbe = JSON.parse(String(probeRes.stdout).trim().split(/\r?\n/).pop() || "{}");
+          if (parsedProbe && parsedProbe.available && parsedProbe.packages) {
+            sciVenvInfo = parsedProbe;
+          }
+        } catch (_) {}
+      }
+    }
+
+    let reqLinesForSciCheck = [];
+    if (sciVenvInfo.available) {
+      if (hasReqs) {
+        const rawReqText = await readRequirementFileText(path.join(projectDir, "requirements.txt"));
+        reqLinesForSciCheck = rawReqText
+          .replace(/\\\r?\n/g, " ")
+          .split("\n")
+          .map((l) => l.trim())
+          .filter((l) => l && !l.startsWith("#"));
+      } else if (Array.isArray(declarativeDeps)) {
+        reqLinesForSciCheck = declarativeDeps.map((d) => String(d || "").trim()).filter(Boolean);
+      }
+    }
+
+    const satisfiedPreinstalled = new Set();
+    const missingOrMismatchLines = [];
+    const incompatibleItems = [];
+    if (sciVenvInfo.available && reqLinesForSciCheck.length > 0) {
+      for (const reqLine of reqLinesForSciCheck) {
+        const check = isSimpleReqSatisfiedByPreinstalled(reqLine, sciVenvInfo.packages);
+        if (check.status === "satisfied" && check.pkgName) {
+          satisfiedPreinstalled.add(check.pkgName);
+        } else if (check.status === "incompatible") {
+          incompatibleItems.push(check);
+          missingOrMismatchLines.push(reqLine);
+        } else if (check.status === "missing") {
+          missingOrMismatchLines.push(reqLine);
+        }
+      }
+      for (const bad of incompatibleItems) {
+        satisfiedPreinstalled.delete(bad.pkgName);
+      }
+    }
+
     // Defense-in-depth resource preflight before venv creation or pip downloads
     const repoIntel = options.repoIntel && typeof options.repoIntel === "object" ? options.repoIntel : {};
-    const resourcePlan = await planExecutionResources(projectDir, repoIntel);
+    const resourcePlan = await planExecutionResources(projectDir, repoIntel, {
+      poolType: workerPool,
+      satisfiedPreinstalled: sciVenvInfo.available ? satisfiedPreinstalled : undefined,
+    });
     if (!resourcePlan.feasible) {
       const limitMsg =
         resourcePlan.reason ||
@@ -165,9 +361,16 @@ class PythonAdapter extends BaseAdapter {
       };
     }
 
-    // Create an isolated sandbox virtualenv so student deps never mutate host Python
+    if (!hasReqs && Array.isArray(declarativeDeps) && declarativeDeps.length === 0) {
+      return { exitCode: 0, durationMs: 0, output: "pyproject.toml declares no dependencies.", errors: [] };
+    }
+
+    // Create an isolated sandbox virtualenv so student deps never mutate host Python or base image venv
     const venvDir = path.join(projectDir, ".venv_sandbox");
-    const venvRes = await runCommand("python3", ["-m", "venv", venvDir], {
+    const venvArgs = sciVenvInfo.available
+      ? ["-m", "venv", "--system-site-packages", venvDir]
+      : ["-m", "venv", venvDir];
+    const venvRes = await runCommand("python3", venvArgs, {
       cwd: projectDir,
       timeoutMs: 30000,
       jobId,
@@ -188,10 +391,91 @@ class PythonAdapter extends BaseAdapter {
       };
     }
     this.venvPython = path.join(venvDir, process.platform === "win32" ? "Scripts" : "bin", "python");
-    if (onLog) onLog({ level: "info", stage: "INSTALLING_DEPENDENCIES", message: "Created isolated Python virtualenv (.venv_sandbox)" });
+    const isMockedRunEarly = Boolean(options._spawn || options._execFile || sandboxEnv?.__DOCKER_CONFIG__?._spawn || sandboxEnv?.__DOCKER_CONFIG__?._execFile);
+    if (sciVenvInfo.available && sciVenvInfo.sitePackages) {
+      let linkedViaContainer = false;
+      if (isDockerRun && !isMockedRunEarly) {
+        const pyLinkScript = [
+          "import os, site",
+          `sp=${JSON.stringify(sciVenvInfo.sitePackages)}`,
+          "targets=site.getsitepackages() if hasattr(site,'getsitepackages') else []",
+          "dest=next((p for p in targets if '.venv_sandbox' in p), targets[0] if targets else '')",
+          "assert dest, 'no venv site-packages'",
+          "os.makedirs(dest, exist_ok=True)",
+          "open(os.path.join(dest, '_hackhub_sci_base.pth'), 'w').write(sp + '\\n')",
+        ].join("\n");
+        const linkRes = await runCommand(this.venvPython, ["-c", pyLinkScript], {
+          cwd: projectDir,
+          timeoutMs: 8000,
+          jobId,
+          stage: "INSTALLING_DEPENDENCIES",
+          env: sandboxEnv,
+          _spawn: options._spawn,
+          _execFile: options._execFile,
+        }).catch(() => ({ exitCode: 1 }));
+        linkedViaContainer = linkRes.exitCode === 0;
+      }
+      if (!linkedViaContainer) {
+        try {
+          const libBase = path.join(venvDir, "lib");
+          const libEntries = await fs.readdir(libBase).catch(() => []);
+          const pySubdir = libEntries.find((e) => /^python\d+\.\d+$/.test(e)) || (sciVenvInfo.pyVer ? `python${sciVenvInfo.pyVer}` : "");
+          if (pySubdir) {
+            const siteDir = path.join(libBase, pySubdir, "site-packages");
+            const siteStat = await fs.lstat(siteDir).catch(() => null);
+            if (siteStat && !siteStat.isSymbolicLink() && siteStat.isDirectory()) {
+              const pthPath = path.join(siteDir, "_hackhub_sci_base.pth");
+              await fs.writeFile(pthPath, `${sciVenvInfo.sitePackages}\n`, { mode: 0o660 });
+              await fs.chmod(pthPath, 0o660).catch(() => {});
+            }
+          }
+        } catch (_) {}
+      }
+      if (onLog) {
+        onLog({
+          level: "info",
+          stage: "INSTALLING_DEPENDENCIES",
+          message: `Linked verified read-only scientific environment (${sciVenvInfo.venvDir}) into isolated .venv_sandbox (--system-site-packages; ${satisfiedPreinstalled.size} compatible preinstalled package(s)).`,
+        });
+      }
+    } else if (onLog) {
+      onLog({ level: "info", stage: "INSTALLING_DEPENDENCIES", message: "Created isolated Python virtualenv (.venv_sandbox)" });
+    }
 
     const scratchTmp = sandboxEnv?.__DOCKER_CONFIG__?.scratchTmpDir || "";
     const isInstallNet = Boolean(sandboxEnv?.__DOCKER_CONFIG__?.installNetwork);
+
+    if (sciVenvInfo.available && (hasReqs || declarativeDeps)) {
+      if (incompatibleItems.length > 0 && !isInstallNet) {
+        const mismatchDetails = incompatibleItems
+          .map((item) => `${item.pkgName} (required '${item.spec}', preinstalled '${item.preinstalledVersion}')`)
+          .join("; ");
+        const mismatchMsg = `Preinstalled scientific environment version mismatch and offline sandbox forbids silent downgrade/replacement: ${mismatchDetails}.`;
+        if (onLog) onLog({ level: "error", stage: "INSTALLING_DEPENDENCIES", message: mismatchMsg });
+        return {
+          exitCode: 1,
+          durationMs: 0,
+          packageManager: "pip",
+          detectedManifest: hasReqs ? "requirements.txt" : "pyproject.toml",
+          output: mismatchMsg,
+          failureClassification: "dependency_install_failed",
+          errors: [mismatchMsg],
+        };
+      }
+      if (missingOrMismatchLines.length === 0 && incompatibleItems.length === 0) {
+        return {
+          exitCode: 0,
+          durationMs: 0,
+          packageManager: "pip",
+          detectedManifest: hasReqs ? "requirements.txt" : "pyproject.toml",
+          installCommand: "verified read-only /opt/hackhub-sci-venv (offline prebuilt)",
+          cacheHit: true,
+          preinstalledSatisfied: true,
+          output: `All ${satisfiedPreinstalled.size} declared Python dependency specs satisfied cleanly by verified ${sciVenvInfo.venvDir}.`,
+          errors: [],
+        };
+      }
+    }
 
     const pyBin = this._getPythonBin();
     let installArgs = [];
@@ -202,7 +486,36 @@ class PythonAdapter extends BaseAdapter {
 
     if (hasReqs || declarativeDeps) {
       shouldEvaluateCache = true;
-      if (hasReqs) {
+      if (sciVenvInfo.available && missingOrMismatchLines.length > 0) {
+        detectedManifest = hasReqs ? "requirements.txt" : "pyproject.toml";
+        manifestContentForKey = `${missingOrMismatchLines.join("\n")}\n`;
+        const deltaReqPath = path.join(venvDir, "hh_sci_delta_requirements.txt");
+        let wroteDelta = false;
+        try {
+          await fs.writeFile(deltaReqPath, manifestContentForKey, { mode: 0o660 });
+          await fs.chmod(deltaReqPath, 0o660).catch(() => {});
+          wroteDelta = true;
+        } catch (_) {}
+        if (!wroteDelta && isDockerRun && !isMockedRunEarly) {
+          await runCommand(this.venvPython, ["-c", `open('.venv_sandbox/hh_sci_delta_requirements.txt','w').write(${JSON.stringify(manifestContentForKey)})`], {
+            cwd: projectDir,
+            timeoutMs: 5000,
+            jobId,
+            stage: "INSTALLING_DEPENDENCIES",
+            env: sandboxEnv,
+            _spawn: options._spawn,
+            _execFile: options._execFile,
+          });
+        }
+        targetReqRel = ".venv_sandbox/hh_sci_delta_requirements.txt";
+        if (onLog) {
+          onLog({
+            level: "info",
+            stage: "INSTALLING_DEPENDENCIES",
+            message: `Installing ${missingOrMismatchLines.length} un-preinstalled/version-specific Python dependency spec(s) into isolated .venv_sandbox.`,
+          });
+        }
+      } else if (hasReqs) {
         manifestContentForKey = await readRequirementFileText(path.join(projectDir, "requirements.txt"));
         const logicalLines = manifestContentForKey.replace(/\\\r?\n/g, " ").split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#"));
         if (logicalLines.length === 0) {
@@ -240,6 +553,9 @@ class PythonAdapter extends BaseAdapter {
     if (shouldEvaluateCache && manifestContentForKey) {
       const footprint = await inspectManifestFootprint(projectDir, {
         manifests: [detectedManifest === "pyproject.toml" ? "pyproject.toml" : "requirements.txt"],
+      }, {
+        poolType: workerPool,
+        satisfiedPreinstalled: sciVenvInfo.available ? satisfiedPreinstalled : undefined,
       }).catch(() => null);
       estimatedArchiveBytes = Number(footprint?.estimatedArchiveMb || 0) * 1024 * 1024;
     }
@@ -258,7 +574,9 @@ class PythonAdapter extends BaseAdapter {
     }
 
     if (hasReqs || declarativeDeps) {
-      installArgs = ["-m", "pip", "install", "-r", targetReqRel, ...pipCacheArgs, "--only-binary=:all:", "--index-url=https://pypi.org/simple"];
+      const ignoreInstalledFlag =
+        sciVenvInfo.available && incompatibleItems.length > 0 ? ["--ignore-installed"] : [];
+      installArgs = ["-m", "pip", "install", "-r", targetReqRel, ...ignoreInstalledFlag, ...pipCacheArgs, "--only-binary=:all:", "--index-url=https://pypi.org/simple"];
     } else {
       installArgs = ["-m", "pip", "install", "-e", ".", ...pipCacheArgs];
     }
@@ -268,7 +586,9 @@ class PythonAdapter extends BaseAdapter {
     let pipCacheHit = false;
     if (!isMockedRun && usePipCache && manifestContentForKey && (isInstallNet || process.env.EXECUTION_DEPENDENCY_CACHE_OFFLINE_HYDRATION === "true")) {
       pipCacheKey = buildCacheKey({ ecosystem: "pip", lockfileContent: manifestContentForKey });
-      const hydrated = await hydrateFromCache(pipCacheKey, path.join(scratchTmp, "pip")).catch(() => ({ hit: false }));
+      const hydrated = await hydrateFromCache(pipCacheKey, path.join(scratchTmp, "pip"), {
+        expectedNamespace: "pip",
+      }).catch(() => ({ hit: false }));
       if (hydrated.hit) {
         pipCacheHit = true;
         if (onLog) {
@@ -278,6 +598,12 @@ class PythonAdapter extends BaseAdapter {
             message: `Hydrated content-addressed Python wheel cache (${Math.round(hydrated.bytes / 1024)} KB) for key ${pipCacheKey.slice(0, 16)}...`,
           });
         }
+      } else if (hydrated.corrupted && onLog) {
+        onLog({
+          level: "warn",
+          stage: "INSTALLING_DEPENDENCIES",
+          message: `Evicted corrupted Python wheel cache entry (${pipCacheKey.slice(0, 16)}...); reinstalling cleanly.`,
+        });
       }
     }
 

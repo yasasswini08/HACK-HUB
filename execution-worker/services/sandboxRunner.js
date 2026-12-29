@@ -22,10 +22,18 @@ const {
 const { startInstallProxySession } = require("../security/installProxy");
 const { redactSecretValues } = require("../security/envSanitizer");
 const { resolveIsolationProvider } = require("../security/isolationProvider");
+const { getWorkerInstanceIdentity } = require("../security/isolationRuntime");
 const { registerPreviewSession, stopPreviewSession } = require("./previewSessionManager");
 const { planExecutionResources, readRequirementFileText } = require("./resourcePlanner");
 const { buildStructuredError } = require("./errorTaxonomy");
 const { extractDeclarativePyprojectDeps, classifyInstallFailure } = require("./dependencyResolver");
+const { inspectRuntimeMetadata } = require("./runtimeMetadata");
+const {
+  resolveWorkerId,
+  resolveWorkerPoolType,
+  probeGpuCapabilities,
+  validateSandboxImageSelection,
+} = require("./workerCapabilities");
 
 /**
  * Executes a full code execution job in an isolated disposable sandbox.
@@ -46,6 +54,10 @@ async function executeSandboxJob(jobData, onProgress = null) {
     teamId = "",
     hackathonId = "",
     keepPreviewAliveMs = 0,
+    selectedWorkerPool = "",
+    workerId = "",
+    approvedSandboxImage = "",
+    routingDecision = null,
     _abortState = null,
     _isolation = null,
     _dockerSpawn = undefined,
@@ -57,9 +69,36 @@ async function executeSandboxJob(jobData, onProgress = null) {
 
   const startTime = Date.now();
   const MAX_REPORT_LOGS = Math.max(50, Number(process.env.MAX_REPORT_LOGS) || 500);
+  const MAX_EXECUTION_EVENTS = 100;
+  const effectiveWorkerPool = selectedWorkerPool || resolveWorkerPoolType();
+  const effectiveWorkerId = workerId || resolveWorkerId();
   const logs = [];
+  const executionEvents = [];
   const limitations = [];
   const secretList = [ephemeralAuthToken, process.env.EXECUTION_WORKER_SECRET].filter(Boolean);
+
+  const emitEvent = (eventType, details = {}) => {
+    const evt = {
+      eventType,
+      timestamp: new Date().toISOString(),
+      jobId: String(jobId || ""),
+      selectedPool: details.selectedPool || effectiveWorkerPool,
+      workerId: effectiveWorkerId,
+      runtime: details.runtime || report?.detectedRuntime?.language || "",
+      framework: details.framework || report?.detectedRuntime?.framework || "",
+      stage: details.stage || eventType,
+      durationMs: Date.now() - startTime,
+      ...(details.errorCode ? { errorCode: details.errorCode } : {}),
+      ...(details.retryStatus ? { retryStatus: details.retryStatus } : {}),
+      ...(details.detail ? { detail: redactSecretValues(String(details.detail), secretList).slice(0, 300) } : {}),
+    };
+    if (executionEvents.length < MAX_EXECUTION_EVENTS) {
+      executionEvents.push(evt);
+    }
+    if (onProgress) {
+      onProgress({ type: "event", event: evt });
+    }
+  };
 
   const addLog = (entry) => {
     const logItem = {
@@ -198,6 +237,10 @@ async function executeSandboxJob(jobData, onProgress = null) {
     },
     isolation: _isolation || null,
     repoIntelligence: null,
+    projectProfile: null,
+    selectedWorkerPool: effectiveWorkerPool,
+    routingDecision: routingDecision || null,
+    executionEvents,
     resourcePlan: null,
     structuredError: null,
     evidence: {
@@ -232,12 +275,38 @@ async function executeSandboxJob(jobData, onProgress = null) {
     sandboxHome = prepared.sandboxHome;
     sandboxTmp = prepared.sandboxTmp;
     envFilePath = prepared.envFilePath || "";
+    const ownerMetaPath = path.join(jobRoot, ".worker_owner.json");
+    await fs
+      .writeFile(
+        ownerMetaPath,
+        JSON.stringify({ ...getWorkerInstanceIdentity(), jobId: String(jobId || ""), createdAt: Date.now() }),
+        { mode: 0o600 }
+      )
+      .catch(() => {});
     sandboxEnv.__SANDBOX_HOME__ = sandboxHome;
     sandboxEnv.__SANDBOX_TMP__ = sandboxTmp;
     if (prepared.provider === "docker_container") {
+      const targetImage = approvedSandboxImage || prepared.image || process.env.SANDBOX_CONTAINER_IMAGE || "hackhub-sandbox:latest";
+      const imageCheck = approvedSandboxImage
+        ? { allowed: true, image: approvedSandboxImage }
+        : validateSandboxImageSelection(targetImage, {
+            ..._isolation,
+            mode: prepared.mode,
+            sandboxImage: targetImage,
+            _dockerExecFile,
+            _dockerSpawn,
+          });
+      if (!imageCheck.allowed) {
+        status = "FAILED";
+        errorCode = "SANDBOX_INITIALIZATION_FAILED";
+        failureReason = imageCheck.error || "Sandbox container image failed allowlist/digest validation.";
+        addLog({ stage: "PREPARING", level: "error", message: failureReason });
+        return finalizeReport(status, failureReason);
+      }
       sandboxEnv.__DOCKER_CONFIG__ = {
         enabled: true,
-        image: prepared.image || process.env.SANDBOX_CONTAINER_IMAGE || "hackhub-sandbox:latest",
+        image: imageCheck.image,
+        workerPool: effectiveWorkerPool,
         workspaceDir: sandboxDir,
         scratchTmpDir: prepared.scratchTmpDir || sandboxTmp,
         envFilePath,
@@ -290,10 +359,14 @@ async function executeSandboxJob(jobData, onProgress = null) {
     if (typeof deadlineTimer.unref === "function") deadlineTimer.unref();
 
     const defaultQuotaMb = Number(prepared.limits?.diskQuotaMb) || 250;
+    const defaultScratchQuotaMb = Number(prepared.limits?.scratchQuotaMb) || defaultQuotaMb;
     const requestedQuotaMb = Number(process.env.SANDBOX_DISK_QUOTA_MB);
-    let effectiveQuotaMb =
+    let effectiveWorkspaceQuotaMb =
       requestedQuotaMb > 0 ? Math.min(requestedQuotaMb, defaultQuotaMb) : defaultQuotaMb;
-    let maxWorkspaceBytes = Math.max(1024, Math.floor(effectiveQuotaMb * 1024 * 1024));
+    let effectiveScratchQuotaMb =
+      requestedQuotaMb > 0 ? Math.min(requestedQuotaMb, defaultScratchQuotaMb) : defaultScratchQuotaMb;
+    let maxWorkspaceBytes = Math.max(1024, Math.floor(effectiveWorkspaceQuotaMb * 1024 * 1024));
+    let maxScratchBytes = Math.max(1024, Math.floor(effectiveScratchQuotaMb * 1024 * 1024));
 
     const stopInstallProxy = async () => {
       if (!activeInstallProxy) return;
@@ -305,17 +378,16 @@ async function executeSandboxJob(jobData, onProgress = null) {
     const enforceDiskQuota = async () => {
       if (diskQuotaExceeded || !sandboxDir) return true;
       const workspaceBytes = await computeDirectorySize(sandboxDir, maxWorkspaceBytes);
-      const remainingBytes = Math.max(0, maxWorkspaceBytes - workspaceBytes);
-      const scratchBytes =
-        sandboxTmp && workspaceBytes <= maxWorkspaceBytes
-          ? await computeDirectorySize(sandboxTmp, remainingBytes)
-          : 0;
-      const usedBytes = workspaceBytes + scratchBytes;
-      if (usedBytes > maxWorkspaceBytes) {
+      const scratchBytes = sandboxTmp ? await computeDirectorySize(sandboxTmp, maxScratchBytes) : 0;
+      const workspaceExceeded = workspaceBytes > maxWorkspaceBytes;
+      const scratchExceeded = scratchBytes > maxScratchBytes;
+      if (workspaceExceeded || scratchExceeded) {
         diskQuotaExceeded = true;
         status = "FAILED";
         errorCode = "DISK_QUOTA_EXCEEDED";
-        failureReason = `Workspace disk quota exceeded (${effectiveQuotaMb} MB limit); terminating execution sandbox.`;
+        failureReason = workspaceExceeded
+          ? `Workspace disk quota exceeded (${effectiveWorkspaceQuotaMb} MB workspace limit); terminating execution sandbox.`
+          : `Scratch disk quota exceeded (${effectiveScratchQuotaMb} MB scratch limit); terminating execution sandbox.`;
         addLog({ stage: "GENERAL", level: "error", message: failureReason });
         limitations.push(failureReason);
         if (appHandle) {
@@ -347,7 +419,9 @@ async function executeSandboxJob(jobData, onProgress = null) {
     // ----------------------------------------------------
     // STAGE 1: PREPARING & CLONING SOURCE (PINNED COMMIT)
     // ----------------------------------------------------
+    emitEvent("PROJECT_RECEIVED", { stage: "QUEUED" });
     updateStage("PREPARING", 8);
+    emitEvent("PREPARING", { stage: "PREPARING" });
     addLog({ stage: "PREPARING", message: "Initializing isolated disposable sandbox workspace..." });
 
     if (timedOut) return finalizeReport("TIMED_OUT", failureReason);
@@ -387,16 +461,44 @@ async function executeSandboxJob(jobData, onProgress = null) {
     // STAGE 2: STAGE A — REPOSITORY INTELLIGENCE & VALIDATION
     // ----------------------------------------------------
     updateStage("VALIDATING_SOURCE", 26);
+    emitEvent("PROJECT_ANALYZING", { stage: "VALIDATING_SOURCE" });
     addLog({ stage: "VALIDATING_SOURCE", message: "Scanning repository structure, manifests, components, and security hygiene..." });
 
     const repoIntel = await inspectRepositoryWorkspace(sandboxDir);
     report.repoIntelligence = repoIntel;
+    report.projectProfile = repoIntel.projectProfile || null;
     if (repoIntel.committedSecretFiles && repoIntel.committedSecretFiles.length > 0) {
       limitations.push(`Committed secret file(s) detected and skipped: ${repoIntel.committedSecretFiles.join(", ")}`);
     }
 
-    const resourcePlan = await planExecutionResources(sandboxDir, repoIntel);
+    const gpuCap = probeGpuCapabilities();
+    const isGpuVerifiedWorker =
+      effectiveWorkerPool === "gpu" &&
+      (gpuCap.available || Boolean(_isolation && _isolation.gpu?.available && _isolation.gpu?.verified !== false));
+    if (repoIntel.projectProfile?.requiresGPU && !isGpuVerifiedWorker) {
+      const resourcePlanGpu = await planExecutionResources(sandboxDir, repoIntel, { poolType: effectiveWorkerPool }).catch(() => null);
+      if (resourcePlanGpu) report.resourcePlan = resourcePlanGpu;
+      status = "UNSUPPORTED";
+      errorCode = "GPU_UNAVAILABLE";
+      failureReason = `Project requires NVIDIA/CUDA GPU acceleration (${(repoIntel.projectProfile.gpuReasons || []).join("; ") || "CUDA runtime detected"}), but GPU hardware is unavailable on this '${effectiveWorkerPool}' worker.`;
+      addLog({ stage: "VALIDATING_SOURCE", level: "error", message: failureReason });
+      limitations.push(failureReason);
+      report.runtimeResult.status = "unsupported";
+      report.runtimeResult.healthCheckStatus = "skipped";
+      return finalizeReport(status, failureReason);
+    }
+
+    emitEvent("PROJECT_VALIDATED", {
+      stage: "VALIDATING_SOURCE",
+      detail: repoIntel.projectProfile ? `type=${repoIntel.projectProfile.projectType}, pool=${repoIntel.projectProfile.recommendedWorkerPool}` : "validated",
+    });
+
+    const resourcePlan = await planExecutionResources(sandboxDir, repoIntel, { poolType: effectiveWorkerPool });
     report.resourcePlan = resourcePlan;
+    emitEvent("RESOURCE_ESTIMATED", {
+      stage: "VALIDATING_SOURCE",
+      detail: `profile=${resourcePlan.profile}, mem=${resourcePlan.limits?.memoryMb}MB, disk=${resourcePlan.limits?.workspaceQuotaMb}MB`,
+    });
     if (!resourcePlan.feasible) {
       status = "UNSUPPORTED";
       errorCode = resourcePlan.errorCode || "RESOURCE_LIMIT_EXCEEDED";
@@ -408,12 +510,17 @@ async function executeSandboxJob(jobData, onProgress = null) {
       return finalizeReport(status, failureReason);
     }
 
-    const plannedCombinedQuotaMb =
-      (Number(resourcePlan.limits?.workspaceQuotaMb) || 0) +
-      (Number(resourcePlan.limits?.scratchQuotaMb) || 0);
-    if (!(requestedQuotaMb > 0) && plannedCombinedQuotaMb > 0) {
-      effectiveQuotaMb = Math.max(effectiveQuotaMb, plannedCombinedQuotaMb);
-      maxWorkspaceBytes = Math.max(1024, Math.floor(effectiveQuotaMb * 1024 * 1024));
+    const plannedWorkspaceMb = Number(resourcePlan.limits?.workspaceQuotaMb);
+    const plannedScratchMb = Number(resourcePlan.limits?.scratchQuotaMb);
+    if (plannedWorkspaceMb > 0) {
+      effectiveWorkspaceQuotaMb =
+        requestedQuotaMb > 0 ? Math.min(requestedQuotaMb, plannedWorkspaceMb) : plannedWorkspaceMb;
+      maxWorkspaceBytes = Math.max(1024, Math.floor(effectiveWorkspaceQuotaMb * 1024 * 1024));
+    }
+    if (plannedScratchMb > 0) {
+      effectiveScratchQuotaMb =
+        requestedQuotaMb > 0 ? Math.min(requestedQuotaMb, plannedScratchMb) : plannedScratchMb;
+      maxScratchBytes = Math.max(1024, Math.floor(effectiveScratchQuotaMb * 1024 * 1024));
     }
     if (!(Number(_executionTimeoutMs) > 0) && resourcePlan.limits?.executionTimeoutMs > effectiveTimeoutMs) {
       effectiveTimeoutMs = Number(resourcePlan.limits.executionTimeoutMs);
@@ -431,10 +538,15 @@ async function executeSandboxJob(jobData, onProgress = null) {
     report.isolation.limits = {
       ...(report.isolation.limits || {}),
       ...(resourcePlan.limits || {}),
-      diskQuotaMb: effectiveQuotaMb,
+      diskQuotaMb: effectiveWorkspaceQuotaMb,
+      workspaceQuotaMb: effectiveWorkspaceQuotaMb,
+      scratchQuotaMb: effectiveScratchQuotaMb,
       executionTimeoutMs: effectiveTimeoutMs,
       resourceProfile: resourcePlan.profile,
     };
+    if (onProgress) {
+      onProgress({ type: "limits", limits: report.isolation.limits });
+    }
     addLog({
       stage: "VALIDATING_SOURCE",
       message: `Resource plan '${resourcePlan.profile}' allocated (${resourcePlan.limits.cpus} vCPU, ${resourcePlan.limits.memoryMb}MB RAM, pids=${resourcePlan.limits.pidsLimit}, tmpfs=${resourcePlan.limits.tmpfsMb}MB, scratch=/var/cache/hh-job).`,
@@ -453,6 +565,7 @@ async function executeSandboxJob(jobData, onProgress = null) {
         }
       }
       try {
+        const enableGpuPassthrough = Boolean(repoIntel.projectProfile?.requiresGPU && isGpuVerifiedWorker);
         dockerSession = await startContainerSession({
           image: sandboxEnv.__DOCKER_CONFIG__.image,
           workspaceDir: sandboxDir,
@@ -463,6 +576,9 @@ async function executeSandboxJob(jobData, onProgress = null) {
           memoryMb: sandboxEnv.__DOCKER_CONFIG__.memoryMb,
           pidsLimit: sandboxEnv.__DOCKER_CONFIG__.pidsLimit,
           tmpfsMb: sandboxEnv.__DOCKER_CONFIG__.tmpfsMb,
+          poolType: effectiveWorkerPool,
+          enableGpu: enableGpuPassthrough,
+          gpuDevices: enableGpuPassthrough ? String(process.env.WORKER_GPU_DEVICES || "all") : "",
           _spawn: _dockerSpawn,
           _execFile: _dockerExecFile,
         });
@@ -505,13 +621,22 @@ async function executeSandboxJob(jobData, onProgress = null) {
       return finalizeReport(status, failureReason);
     }
 
+    const runtimeMeta = await inspectRuntimeMetadata(sandboxDir, adapter).catch(() => ({}));
     report.detectedRuntime.language = adapter.language;
-    report.detectedRuntime.framework = adapter.framework;
+    report.detectedRuntime.framework = runtimeMeta.framework || adapter.framework;
     report.detectedRuntime.runtimeAdapter = adapter.name;
     report.detectedRuntime.packageManager = (repoIntel.packageManagers || [])[0] || "";
+    report.detectedRuntime.runtimeVersion = runtimeMeta.runtimeVersion || "";
+    report.detectedRuntime.buildSystem = runtimeMeta.buildSystem || "";
     addLog({
       stage: "DETECTING_RUNTIME",
-      message: `Detected runtime ecosystem: ${adapter.name} (${adapter.language} / ${adapter.framework})`,
+      message: `Detected runtime ecosystem: ${adapter.name} (${adapter.language} / ${report.detectedRuntime.framework}${report.detectedRuntime.buildSystem ? `, build: ${report.detectedRuntime.buildSystem}` : ""}${report.detectedRuntime.runtimeVersion ? `, ${report.detectedRuntime.runtimeVersion}` : ""})`,
+    });
+    emitEvent("WORKER_SELECTED", {
+      stage: "DETECTING_RUNTIME",
+      selectedPool: report.routingDecision?.selectedPool || effectiveWorkerPool,
+      runtime: report.detectedRuntime.language,
+      framework: report.detectedRuntime.framework,
     });
 
     // ----------------------------------------------------
@@ -520,10 +645,16 @@ async function executeSandboxJob(jobData, onProgress = null) {
     if (timedOut) return finalizeReport("TIMED_OUT", failureReason);
     if (isAborted()) return finalizeReport("CANCELLED", "Job cancelled before dependency installation.");
     updateStage("INSTALLING_DEPENDENCIES", 48);
+    emitEvent("DEPENDENCIES_INSTALLING", {
+      stage: "INSTALLING_DEPENDENCIES",
+      runtime: report.detectedRuntime.language,
+      framework: report.detectedRuntime.framework,
+    });
     const adapterOpts = {
       onLog: addLog,
       jobId,
       sandboxEnv,
+      workerPool: effectiveWorkerPool,
       timeoutMs: effectiveTimeoutMs,
       _spawn: _dockerSpawn,
       _execFile: _dockerExecFile,
@@ -716,6 +847,11 @@ async function executeSandboxJob(jobData, onProgress = null) {
     if (timedOut) return finalizeReport("TIMED_OUT", failureReason);
     if (isAborted()) return finalizeReport("CANCELLED", "Job cancelled before build.");
     updateStage("BUILDING", 62);
+    emitEvent("BUILDING", {
+      stage: "BUILDING",
+      runtime: report.detectedRuntime.language,
+      framework: report.detectedRuntime.framework,
+    });
     const buildRes = await adapter.build(sandboxDir, adapterOpts);
     report.buildResult = {
       ...buildRes,
@@ -740,6 +876,11 @@ async function executeSandboxJob(jobData, onProgress = null) {
     if (timedOut) return finalizeReport("TIMED_OUT", failureReason);
     if (isAborted()) return finalizeReport("CANCELLED", "Job cancelled before tests.");
     updateStage("RUNNING_TESTS", 74);
+    emitEvent("TESTING", {
+      stage: "RUNNING_TESTS",
+      runtime: report.detectedRuntime.language,
+      framework: report.detectedRuntime.framework,
+    });
     const testRes = await adapter.test(sandboxDir, adapterOpts);
     report.testResult = testRes;
     if (testRes.framework && testRes.framework !== "none") {
@@ -766,6 +907,11 @@ async function executeSandboxJob(jobData, onProgress = null) {
     if (timedOut) return finalizeReport("TIMED_OUT", failureReason);
     if (isAborted()) return finalizeReport("CANCELLED", "Job cancelled before application startup.");
     updateStage("STARTING_APPLICATION", 84);
+    emitEvent("STARTING", {
+      stage: "STARTING_APPLICATION",
+      runtime: report.detectedRuntime.language,
+      framework: report.detectedRuntime.framework,
+    });
     const port = await getAvailablePort(4200);
     allocatedPort = port;
     report.runtimeResult.port = port;
@@ -826,6 +972,12 @@ async function executeSandboxJob(jobData, onProgress = null) {
           const health = await probeHealth(runtimePort, 12000, ["/health", "/api/health", "/"], probeOpts, {
             excludePorts: appHandle.backendPort && appHandle.backendPort !== runtimePort ? [appHandle.backendPort] : [],
             shouldAbort: (failedOnce) => timedOut || diskQuotaExceeded || isAborted() || (failedOnce && appExitState.exited),
+          });
+          emitEvent("HEALTH_CHECKING", {
+            stage: "STARTING_APPLICATION",
+            runtime: report.detectedRuntime.language,
+            framework: report.detectedRuntime.framework,
+            detail: health.healthy ? `healthy:${runtimePort}` : (health.error || "failed"),
           });
           if (health.actualPort && health.actualPort !== runtimePort) {
             runtimePort = health.actualPort;
@@ -913,6 +1065,10 @@ async function executeSandboxJob(jobData, onProgress = null) {
             report.runtimeResult.healthCheckStatus = "partial";
             report.runtimeResult.startupDurationMs = health.durationMs;
             if (status === "COMPLETED") status = "PARTIAL_SUCCESS";
+            errorCode = errorCode || "MULTI_SERVICE_STARTUP_FAILURE";
+            if (!failureReason) {
+              failureReason = `Multi-service startup partially failed: unhealthy service(s) (${multiSvcUnhealthy.map((s) => s.name).join(", ")}).`;
+            }
             addLog({ stage: "STARTING_APPLICATION", level: "warn", message: "Primary service healthy, but one or more dependent services failed health checks." });
           } else {
             report.runtimeResult.status = health.sandboxBlocked ? "sandbox_restricted" : "failed";
@@ -932,7 +1088,7 @@ async function executeSandboxJob(jobData, onProgress = null) {
               limitations.push(health.error);
             }
             if (status === "COMPLETED") status = "PARTIAL_SUCCESS";
-            errorCode = errorCode || "RUNTIME_UNHEALTHY";
+            errorCode = errorCode || (multiSvcUnhealthy.length > 0 ? "MULTI_SERVICE_STARTUP_FAILURE" : "RUNTIME_UNHEALTHY");
           }
         } else {
           report.runtimeResult.status = "not_applicable";
@@ -972,6 +1128,13 @@ async function executeSandboxJob(jobData, onProgress = null) {
         containerName: appHandle.containerName || dockerSession?.containerName || "",
         provider: prepared.provider,
         ttlMs: requestedPreviewMs,
+        resourceLimits: {
+          memoryMb: sandboxEnv.__DOCKER_CONFIG__?.memoryMb || resourcePlan?.limits?.memoryMb || prepared.limits?.memoryMb || 1024,
+          tmpfsMb: sandboxEnv.__DOCKER_CONFIG__?.tmpfsMb || resourcePlan?.limits?.tmpfsMb || prepared.limits?.tmpfsMb || 256,
+          cpus: sandboxEnv.__DOCKER_CONFIG__?.cpus || resourcePlan?.limits?.cpus || prepared.limits?.cpus || "1.0",
+          workspaceQuotaMb: effectiveWorkspaceQuotaMb,
+          profile: resourcePlan?.profile || "small_web",
+        },
         _spawn: _dockerSpawn,
         cleanup: cleanupAllResources,
       });
@@ -982,9 +1145,21 @@ async function executeSandboxJob(jobData, onProgress = null) {
         if (lease.previewRouting) {
           report.runtimeResult.previewRouting = lease.previewRouting;
         }
+        emitEvent("PREVIEW_READY", {
+          stage: "CAPTURING_EVIDENCE",
+          runtime: report.detectedRuntime.language,
+          framework: report.detectedRuntime.framework,
+        });
         addLog({
           stage: "CAPTURING_EVIDENCE",
           message: `Live interactive preview lease active until ${lease.expiresAt} (isolated on 127.0.0.1:${appHandle.port}).`,
+        });
+      } else if (lease && lease.reason) {
+        limitations.push(lease.reason);
+        addLog({
+          stage: "CAPTURING_EVIDENCE",
+          level: "warn",
+          message: lease.reason,
         });
       }
     }
@@ -1019,6 +1194,7 @@ async function executeSandboxJob(jobData, onProgress = null) {
   async function cleanupAllResources() {
     if (cleanupDone) return;
     cleanupDone = true;
+    emitEvent("CLEANING_UP", { stage: "GENERAL" });
     // Graceful teardown of running student processes (including multi-service child handles)
     if (appHandle) {
       try {
@@ -1110,10 +1286,20 @@ async function executeSandboxJob(jobData, onProgress = null) {
         stage: logs[logs.length - 1]?.stage || "GENERAL",
         message: report.failureReason || report.buildResult?.outputSummary || report.installResult?.outputSummary || "",
         logs,
+        internalContext: {
+          workerId: effectiveWorkerId,
+          workerPool: effectiveWorkerPool,
+          sandboxProvider: report.isolation?.provider || "",
+          sandboxImage: sandboxEnv?.__DOCKER_CONFIG__?.image || "",
+        },
       });
     } else {
       report.structuredError = null;
     }
+    emitEvent(enforcedStatus === "COMPLETED" || enforcedStatus === "PARTIAL_SUCCESS" ? "COMPLETED" : "FAILED", {
+      stage: enforcedStatus,
+      errorCode: report.errorCode || "",
+    });
     updateStage(enforcedStatus, 100);
     return report;
   }

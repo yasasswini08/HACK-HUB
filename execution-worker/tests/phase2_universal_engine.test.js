@@ -477,9 +477,9 @@ dependencies = ["evil @ https://attacker.example/x.whl"]
       assert.ok(!smallPipCall.args.includes("--no-cache-dir"));
 
       captureCalls.length = 0;
-      const heavyDir = path.join(tmp, "heavy-triton");
+      const heavyDir = path.join(tmp, "heavy-xgboost");
       await fs.mkdir(heavyDir, { recursive: true });
-      await fs.writeFile(path.join(heavyDir, "requirements.txt"), "triton==3.1.0\n");
+      await fs.writeFile(path.join(heavyDir, "requirements.txt"), "xgboost==2.1.3\n");
 
       const heavyLogs = [];
       const heavyRes = await new PythonAdapter().install(heavyDir, {
@@ -1037,6 +1037,403 @@ dependencies = ["evil @ https://attacker.example/x.whl"]
     assert.ok(Array.isArray(jobReport.cleanupWarnings) && jobReport.cleanupWarnings.length === 1);
     assert.ok(jobReport.cleanupWarnings[0].includes("Docker container cleanup failed"));
     assert.ok(jobReport.logs.some((l) => l.level === "warn" && l.message.includes("Docker container cleanup failed")));
+  });
+
+  await runTest("17. Phase A Step 1: pyproject.toml comments/descriptions ignored, mixed-quote PEP 508 markers & Poetry extracted, custom indexes rejected", async () => {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "hh-pa-step1-"));
+    try {
+      // A. Comment & description mentioning torch must NOT false-trigger RESOURCE_LIMIT_EXCEEDED; mixed-quote PEP 508 marker works
+      const commentSafeDir = path.join(tmp, "comment-safe");
+      await fs.mkdir(commentSafeDir, { recursive: true });
+      const pep621MarkerToml = `\uFEFF[project]
+name = "geo-web"
+description = """Does not install torch or tensorflow."""
+dependencies = [
+  "fastapi==0.115.6", # built cleanly
+  "numpy>=1.26; sys_platform != 'win32'",
+  'uvicorn>=0.30; python_version >= "3.10"',
+]
+[project.optional-dependencies]
+dev = ["pytest>=8.0", "torch==2.5.1"]
+`;
+      await fs.writeFile(path.join(commentSafeDir, "pyproject.toml"), pep621MarkerToml);
+      const parsedPep = extractDeclarativePyprojectDeps(pep621MarkerToml);
+      assert.strictEqual(parsedPep.ok, true, `Expected valid PEP 621 extraction, got: ${parsedPep.error}`);
+      assert.deepStrictEqual(parsedPep.deps, [
+        "fastapi==0.115.6",
+        "numpy>=1.26; sys_platform != 'win32'",
+        'uvicorn>=0.30; python_version >= "3.10"',
+      ]);
+      const commentSafePlan = await planExecutionResources(commentSafeDir);
+      assert.strictEqual(commentSafePlan.feasible, true, "Comments, description prose, and optional dev deps mentioning torch must not trigger block");
+      assert.strictEqual(commentSafePlan.profile, "scientific_python");
+      assert.strictEqual(commentSafePlan.estimates.dependencyCount, 3);
+
+      // B. Shell injection after semicolon still rejected fail-closed
+      const semiInject = extractDeclarativePyprojectDeps('[project]\ndependencies = ["flask==3.0.3; rm -rf /"]\n');
+      assert.strictEqual(semiInject.ok, false);
+
+      // C. Poetry [tool.poetry.dependencies] converts ^/~ and inline tables to PEP 440, skips python, blocks torch upfront
+      const poetryOkToml = `
+[tool.poetry]
+name = "poetry-api"
+[tool.poetry.dependencies]
+python = "^3.11"
+pydantic = "^2.10.0"
+fastapi = "^0.115.0"
+uvicorn = { extras = ["standard"], version = "~0.30.0", markers = "python_version >= '3.10'" }
+`;
+      const poetryOkRes = extractDeclarativePyprojectDeps(poetryOkToml);
+      assert.strictEqual(poetryOkRes.ok, true, `Expected Poetry extraction, got: ${poetryOkRes.error}`);
+      assert.strictEqual(poetryOkRes.deps.some((d) => /^python\b/i.test(d)), false);
+      assert.ok(poetryOkRes.deps.includes("pydantic>=2.10.0,<3.0.0"));
+      assert.ok(poetryOkRes.deps.includes("fastapi>=0.115.0,<0.116.0"));
+      assert.ok(poetryOkRes.deps.includes("uvicorn[standard]>=0.30.0,<0.31.0; python_version >= '3.10'"));
+
+      const poetryTorchDir = path.join(tmp, "poetry-torch");
+      await fs.mkdir(poetryTorchDir, { recursive: true });
+      await fs.writeFile(
+        path.join(poetryTorchDir, "pyproject.toml"),
+        '[tool.poetry.dependencies]\npython = "^3.11"\nfastapi = "^0.115.0"\ntorch = "^2.5.1"\n'
+      );
+      const poetryTorchPlan = await planExecutionResources(poetryTorchDir);
+      assert.strictEqual(poetryTorchPlan.profile, "ml_heavyweight");
+      assert.strictEqual(poetryTorchPlan.feasible, false);
+      assert.strictEqual(poetryTorchPlan.errorCode, "RESOURCE_LIMIT_EXCEEDED");
+
+      // D. Custom index / Poetry source rejected fail-closed by BOTH validator and extractor
+      const customIdxDir = path.join(tmp, "custom-idx");
+      await fs.mkdir(customIdxDir, { recursive: true });
+      const customIdxToml = `
+[project]
+dependencies = ["flask==3.0.3"]
+[[tool.poetry.source]]
+name = "evil"
+url = "https://attacker.example/simple"
+`;
+      await fs.writeFile(path.join(customIdxDir, "pyproject.toml"), customIdxToml);
+      const customRes = extractDeclarativePyprojectDeps(customIdxToml);
+      assert.strictEqual(customRes.ok, false);
+      const cfgCheck = await validatePythonConfigs(customIdxDir);
+      assert.strictEqual(cfgCheck.valid, false);
+    } finally {
+      await fs.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  await runTest("18. Phase A Step 2: scientific & geospatial packages resolve realistic estimates & scientific_python profile while keeping ultralytics blocked", async () => {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "hh-pa-step2-"));
+    try {
+      const geoDir = path.join(tmp, "geo-netcdf");
+      await fs.mkdir(geoDir, { recursive: true });
+      await fs.writeFile(
+        path.join(geoDir, "requirements.txt"),
+        "xarray==2024.10.0\nnetcdf4==1.7.2\nh5py==3.12.1\nrioxarray==0.18.1\nnumba==0.60.0\n"
+      );
+      const geoPlan = await planExecutionResources(geoDir);
+      assert.strictEqual(geoPlan.profile, "scientific_python");
+      assert.strictEqual(geoPlan.feasible, true);
+      assert.ok(geoPlan.estimates.estimatedUnpackedMb >= 180, `Expected realistic unpacked >= 180 MB (previously 35 MB), got ${geoPlan.estimates.estimatedUnpackedMb}`);
+      assert.ok(geoPlan.estimates.estimatedRamMb >= 768);
+      assert.strictEqual(geoPlan.limits.memoryMb, 1536);
+
+      // Transitive PyTorch package ultralytics stays blocked fail-closed upfront
+      const yoloDir = path.join(tmp, "yolo");
+      await fs.mkdir(yoloDir, { recursive: true });
+      await fs.writeFile(path.join(yoloDir, "requirements.txt"), "ultralytics==8.3.0\n");
+      const yoloPlan = await planExecutionResources(yoloDir);
+      assert.strictEqual(yoloPlan.profile, "ml_heavyweight");
+      assert.strictEqual(yoloPlan.feasible, false);
+      assert.strictEqual(yoloPlan.errorCode, "RESOURCE_LIMIT_EXCEEDED");
+    } finally {
+      await fs.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  await runTest("19. Phase A Step 3: cumulative workspace > effectiveWorkspaceCapMb blocked preflight without single blocker & feasible >550MB geo stack allocates <=750MB", async () => {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "hh-pa-step3-"));
+    const prevDiskCap = process.env.MAX_WORKER_DISK_QUOTA_MB;
+    const prevQuota = process.env.SANDBOX_DISK_QUOTA_MB;
+    delete process.env.MAX_WORKER_DISK_QUOTA_MB;
+    delete process.env.SANDBOX_DISK_QUOTA_MB;
+    try {
+      // A. Cumulative stack without a single ML blocker exceeding default 750 MB workspace cap -> blocked preflight!
+      const cumDir = path.join(tmp, "cumulative-over");
+      await fs.mkdir(path.join(cumDir, "backend"), { recursive: true });
+      await fs.mkdir(path.join(cumDir, "frontend"), { recursive: true });
+      await fs.writeFile(
+        path.join(cumDir, "backend", "requirements.txt"),
+        "geopandas\nrasterio\nscipy\nfiona\npyogrio\nopencv-python\nxgboost\ncatboost\n"
+      );
+      await fs.writeFile(
+        path.join(cumDir, "frontend", "package.json"),
+        JSON.stringify({ name: "web", dependencies: { next: "14.0.0" } })
+      );
+      const overPlan = await planExecutionResources(cumDir);
+      assert.strictEqual(overPlan.feasible, false);
+      assert.strictEqual(overPlan.errorCode, "RESOURCE_LIMIT_EXCEEDED");
+      assert.ok(/cumulative workspace storage/i.test(overPlan.reason), `Expected cumulative workspace message, got: ${overPlan.reason}`);
+
+      // B. Medium scientific stack (~600 MB <= 750 MB) stays feasible & allocates coordinated quota within 750 MB ceiling
+      const fitDir = path.join(tmp, "fit-geo");
+      await fs.mkdir(fitDir, { recursive: true });
+      await fs.writeFile(
+        path.join(fitDir, "requirements.txt"),
+        "geopandas\nrasterio\nscipy\nfiona\nh5py\n"
+      );
+      const fitPlan = await planExecutionResources(fitDir);
+      assert.strictEqual(fitPlan.feasible, true, `Expected feasible <= 750 MB stack, got: ${fitPlan.reason}`);
+      assert.ok(fitPlan.estimates.estimatedTotalWorkspaceMb > 550 && fitPlan.estimates.estimatedTotalWorkspaceMb <= 750);
+      assert.ok(
+        fitPlan.limits.workspaceQuotaMb >= fitPlan.estimates.estimatedTotalWorkspaceMb &&
+          fitPlan.limits.workspaceQuotaMb <= 750,
+        `Coordinated workspaceQuotaMb (${fitPlan.limits.workspaceQuotaMb}) must cover estimate (${fitPlan.estimates.estimatedTotalWorkspaceMb}) within 750 MB ceiling`
+      );
+
+      // C. Explicit SANDBOX_DISK_QUOTA_MB=250 rejects non-blocker medium Next.js frontend (> 250 MB), while micro-quota <1MB stays deferred to runtime
+      process.env.SANDBOX_DISK_QUOTA_MB = "250";
+      const nextDir = path.join(tmp, "next-app");
+      await fs.mkdir(nextDir, { recursive: true });
+      await fs.writeFile(path.join(nextDir, "package.json"), JSON.stringify({ dependencies: { next: "14.0.0" } }));
+      const nextPlan = await planExecutionResources(nextDir);
+      assert.strictEqual(nextPlan.feasible, false);
+      assert.strictEqual(nextPlan.errorCode, "RESOURCE_LIMIT_EXCEEDED");
+
+      process.env.SANDBOX_DISK_QUOTA_MB = "0.002";
+      const microPlan = await planExecutionResources(nextDir);
+      assert.strictEqual(microPlan.feasible, true, "Synthetic micro-quota (<1 MB) must still pass preflight so runtime DISK_QUOTA_EXCEEDED tests trigger");
+    } finally {
+      if (prevDiskCap !== undefined) process.env.MAX_WORKER_DISK_QUOTA_MB = prevDiskCap; else delete process.env.MAX_WORKER_DISK_QUOTA_MB;
+      if (prevQuota !== undefined) process.env.SANDBOX_DISK_QUOTA_MB = prevQuota; else delete process.env.SANDBOX_DISK_QUOTA_MB;
+      await fs.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  await runTest("20. Phase A Step 4: sandboxRunner enforces workspace and scratch quotas independently without pooling", async () => {
+    const prevQuota = process.env.SANDBOX_DISK_QUOTA_MB;
+    const prevAllowNet = process.env.EXECUTION_ALLOW_INSTALL_NETWORK;
+    delete process.env.EXECUTION_ALLOW_INSTALL_NETWORK;
+    const mockCleanupExecFile = (_cmd, _args, opts, cb) => {
+      const callback = typeof opts === "function" ? opts : cb;
+      if (callback) callback(null, "", "");
+    };
+    try {
+      // A. Coordinated non-pooled limits (never workspaceQuotaMb + scratchQuotaMb) on normal web job
+      delete process.env.SANDBOX_DISK_QUOTA_MB;
+      const normalReport = await executeSandboxJob({
+        jobId: `pa_quota_limits_${Date.now()}`,
+        sourceType: "files",
+        files: [{ path: "index.html", content: "<!doctype html><h1>ok</h1>" }],
+        _isolation: { mode: "docker_container", isolated: true, canExecuteUntrustedCode: true, sandboxImage: "hackhub-sandbox:latest" },
+        _dockerSpawn: (cmd, args = []) => {
+          const ev = new EventEmitter();
+          ev.pid = 79700;
+          ev.stdout = new EventEmitter();
+          ev.stderr = new EventEmitter();
+          ev.kill = () => true;
+          setImmediate(() => {
+            if (cmd === "docker" && args[0] === "run" && args.includes("-d")) ev.stdout.emit("data", Buffer.from("cid_q1\n"));
+            ev.emit("close", 0);
+          });
+          return ev;
+        },
+        _dockerExecFile: mockCleanupExecFile,
+      });
+      assert.strictEqual(normalReport.isolation.limits.diskQuotaMb, 250);
+      assert.strictEqual(normalReport.isolation.limits.workspaceQuotaMb, 250);
+      assert.strictEqual(normalReport.isolation.limits.scratchQuotaMb, 250);
+
+      // B. Scratch overrun trips DISK_QUOTA_EXCEEDED even when workspace stays under budget
+      process.env.SANDBOX_DISK_QUOTA_MB = "0.01"; // ~10 KB each independently
+      let capturedScratchDir = "";
+      const scratchOverReport = await executeSandboxJob({
+        jobId: `pa_scratch_over_${Date.now()}`,
+        sourceType: "files",
+        files: [{ path: "index.html", content: "<!doctype html><h1>tiny</h1>" }],
+        _isolation: { mode: "docker_container", isolated: true, canExecuteUntrustedCode: true, sandboxImage: "hackhub-sandbox:latest" },
+        _dockerSpawn: (cmd, args = []) => {
+          const ev = new EventEmitter();
+          ev.pid = 79701;
+          ev.stdout = new EventEmitter();
+          ev.stderr = new EventEmitter();
+          ev.kill = () => true;
+          setImmediate(async () => {
+            if (cmd === "docker" && args[0] === "run" && args.includes("-d")) {
+              const mountScratch = args.find((a) => typeof a === "string" && a.endsWith(":/var/cache/hh-job:rw"));
+              if (mountScratch) capturedScratchDir = mountScratch.slice(0, mountScratch.indexOf(":/var/cache/hh-job:rw"));
+              ev.stdout.emit("data", Buffer.from("cid_q2\n"));
+              ev.emit("close", 0);
+              return;
+            }
+            if (capturedScratchDir) {
+              await fs.writeFile(path.join(capturedScratchDir, "bloat.tmp"), Buffer.alloc(32768, 65)).catch(() => {});
+              await new Promise((r) => setTimeout(r, 650));
+            }
+            ev.emit("close", 0);
+          });
+          return ev;
+        },
+        _dockerExecFile: mockCleanupExecFile,
+      });
+      assert.strictEqual(scratchOverReport.status, "FAILED");
+      assert.strictEqual(scratchOverReport.errorCode, "DISK_QUOTA_EXCEEDED");
+      assert.ok(/scratch disk quota exceeded/i.test(scratchOverReport.failureReason), `Expected scratch quota message, got: ${scratchOverReport.failureReason}`);
+    } finally {
+      if (prevQuota !== undefined) process.env.SANDBOX_DISK_QUOTA_MB = prevQuota; else delete process.env.SANDBOX_DISK_QUOTA_MB;
+      if (prevAllowNet !== undefined) process.env.EXECUTION_ALLOW_INSTALL_NETWORK = prevAllowNet; else delete process.env.EXECUTION_ALLOW_INSTALL_NETWORK;
+    }
+  });
+
+  await runTest("21. Audit Fix 1: SANDBOX_DISK_QUOTA_MB=500 matches between resourcePlanner and sandboxRunner while preserving downward-only small_web limits", async () => {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "hh-fix1-quota-"));
+    const prevQuota = process.env.SANDBOX_DISK_QUOTA_MB;
+    const prevAllowNet = process.env.EXECUTION_ALLOW_INSTALL_NETWORK;
+    delete process.env.EXECUTION_ALLOW_INSTALL_NETWORK;
+    const mockCleanupExecFile = (_cmd, _args, opts, cb) => {
+      const callback = typeof opts === "function" ? opts : cb;
+      if (callback) callback(null, "", "");
+    };
+    const mockDockerSpawn = (cmd, args = []) => {
+      const ev = new EventEmitter();
+      ev.pid = 79850;
+      ev.stdout = new EventEmitter();
+      ev.stderr = new EventEmitter();
+      ev.kill = () => true;
+      setImmediate(() => {
+        if (cmd === "docker" && args[0] === "run" && args.includes("-d")) ev.stdout.emit("data", Buffer.from("cid_f1\n"));
+        ev.emit("close", 0);
+      });
+      return ev;
+    };
+
+    try {
+      // A. SANDBOX_DISK_QUOTA_MB=500 on scientific_python (550 base -> capped down to 500 in BOTH planner & runner)
+      process.env.SANDBOX_DISK_QUOTA_MB = "500";
+      const sciDir = path.join(tmp, "sci-500");
+      await fs.mkdir(sciDir, { recursive: true });
+      await fs.writeFile(path.join(sciDir, "requirements.txt"), "numpy\npandas\nscipy\ngeopandas\n");
+      const sciPlan = await planExecutionResources(sciDir);
+      assert.strictEqual(sciPlan.profile, "scientific_python");
+      assert.strictEqual(sciPlan.feasible, true);
+      assert.strictEqual(sciPlan.limits.workspaceQuotaMb, 500);
+      assert.strictEqual(sciPlan.limits.scratchQuotaMb, 500);
+
+      const sciReport = await executeSandboxJob({
+        jobId: `pa_fix1_sci500_${Date.now()}`,
+        sourceType: "files",
+        files: [
+          { path: "index.html", content: "<h1>ok</h1>" },
+          { path: "requirements.txt", content: "numpy\npandas\nscipy\ngeopandas\n" },
+        ],
+        _isolation: { mode: "docker_container", isolated: true, canExecuteUntrustedCode: true, sandboxImage: "hackhub-sandbox:latest" },
+        _dockerSpawn: mockDockerSpawn,
+        _dockerExecFile: mockCleanupExecFile,
+      });
+      assert.strictEqual(sciReport.isolation.limits.workspaceQuotaMb, 500);
+      assert.strictEqual(sciReport.isolation.limits.diskQuotaMb, 500);
+      assert.strictEqual(sciReport.isolation.limits.scratchQuotaMb, 500);
+
+      // B. SANDBOX_DISK_QUOTA_MB=500 on small_web (250 base) preserves downward-only cap (250, never inflated to 500)
+      const smallDir = path.join(tmp, "small-500");
+      await fs.mkdir(smallDir, { recursive: true });
+      await fs.writeFile(path.join(smallDir, "index.html"), "<h1>hi</h1>");
+      const smallPlan = await planExecutionResources(smallDir);
+      assert.strictEqual(smallPlan.limits.workspaceQuotaMb, 250);
+      assert.strictEqual(smallPlan.limits.scratchQuotaMb, 250);
+
+      const smallReport = await executeSandboxJob({
+        jobId: `pa_fix1_small500_${Date.now()}`,
+        sourceType: "files",
+        files: [{ path: "index.html", content: "<h1>hi</h1>" }],
+        _isolation: { mode: "docker_container", isolated: true, canExecuteUntrustedCode: true, sandboxImage: "hackhub-sandbox:latest" },
+        _dockerSpawn: mockDockerSpawn,
+        _dockerExecFile: mockCleanupExecFile,
+      });
+      assert.strictEqual(smallReport.isolation.limits.workspaceQuotaMb, 250);
+      assert.strictEqual(smallReport.isolation.limits.scratchQuotaMb, 250);
+    } finally {
+      if (prevQuota !== undefined) process.env.SANDBOX_DISK_QUOTA_MB = prevQuota; else delete process.env.SANDBOX_DISK_QUOTA_MB;
+      if (prevAllowNet !== undefined) process.env.EXECUTION_ALLOW_INSTALL_NETWORK = prevAllowNet; else delete process.env.EXECUTION_ALLOW_INSTALL_NETWORK;
+      await fs.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  await runTest("22. Audit Fix 2: pyproject security rejects unsafe flags with unsafe:true, Poetry arrays/subtables & [tool.uv.sources]", async () => {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "hh-fix2-pyproj-"));
+    try {
+      // A. PEP 621 entry rejected by validatePythonRequirementsContent returns unsafe: true and fails PythonAdapter as malformed_manifest
+      const unsafeFlagToml = '[project]\ndependencies = ["flask==3.0.3", "--extra-index-url https://evil.example/simple"]\n';
+      const flagRes = extractDeclarativePyprojectDeps(unsafeFlagToml);
+      assert.strictEqual(flagRes.ok, false);
+      assert.strictEqual(flagRes.unsafe, true);
+
+      const flagDir = path.join(tmp, "flag-app");
+      await fs.mkdir(flagDir, { recursive: true });
+      await fs.writeFile(path.join(flagDir, "pyproject.toml"), unsafeFlagToml);
+      await fs.writeFile(path.join(flagDir, "main.py"), "print('hi')\n");
+      const flagInstall = await new PythonAdapter().install(flagDir, {
+        sandboxEnv: { __DOCKER_CONFIG__: { enabled: false, installNetwork: false } },
+      });
+      assert.strictEqual(flagInstall.exitCode, 1);
+      assert.strictEqual(flagInstall.failureClassification, "malformed_manifest");
+
+      // B. Unsafe Poetry array-of-tables & dotted subtable rejected fail-closed even when fastapi is valid
+      const poetryArrayToml = `
+[tool.poetry.dependencies]
+python = "^3.11"
+fastapi = "^0.115.0"
+evil = [
+  { version = "^1.0", git = "https://evil.example/repo.git" },
+]
+`;
+      const poetryArrRes = extractDeclarativePyprojectDeps(poetryArrayToml);
+      assert.strictEqual(poetryArrRes.ok, false);
+      assert.strictEqual(poetryArrRes.unsafe, true);
+
+      const poetrySubToml = `
+[tool.poetry.dependencies]
+python = "^3.11"
+fastapi = "^0.115.0"
+
+[tool.poetry.dependencies.evilpkg]
+url = "https://evil.example/pkg.whl"
+`;
+      const poetrySubRes = extractDeclarativePyprojectDeps(poetrySubToml);
+      assert.strictEqual(poetrySubRes.ok, false);
+      assert.strictEqual(poetrySubRes.unsafe, true);
+
+      // Valid Poetry multi-marker array preserves compatibility
+      const validPoetryArr = `
+[tool.poetry.dependencies]
+python = "^3.11"
+uvicorn = [
+  { version = ">=0.30.0", markers = "python_version >= '3.10'" },
+]
+`;
+      const validArrRes = extractDeclarativePyprojectDeps(validPoetryArr);
+      assert.strictEqual(validArrRes.ok, true, `Valid Poetry array must pass, got: ${validArrRes.error}`);
+      assert.ok(validArrRes.deps.includes("uvicorn>=0.30.0; python_version >= '3.10'"));
+
+      // C. [tool.uv.sources] custom index / git / path declarations rejected by BOTH extractor & validatePythonConfigs
+      const uvSourcesToml = `
+[project]
+dependencies = ["flask==3.0.3"]
+
+[tool.uv.sources]
+flask = { index = "evil-index" }
+`;
+      const uvRes = extractDeclarativePyprojectDeps(uvSourcesToml);
+      assert.strictEqual(uvRes.ok, false);
+      assert.strictEqual(uvRes.unsafe, true);
+
+      const uvDir = path.join(tmp, "uv-app");
+      await fs.mkdir(uvDir, { recursive: true });
+      await fs.writeFile(path.join(uvDir, "pyproject.toml"), uvSourcesToml);
+      const uvCfg = await validatePythonConfigs(uvDir);
+      assert.strictEqual(uvCfg.valid, false);
+    } finally {
+      await fs.rm(tmp, { recursive: true, force: true });
+    }
   });
 
   console.log(`\nPHASE 2 UNIVERSAL ENGINE RESULTS: ${passed} passed, ${failed} failed out of ${passed + failed}`);

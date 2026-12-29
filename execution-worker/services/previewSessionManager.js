@@ -9,16 +9,33 @@
 // =============================================
 
 const http = require("http");
+const os = require("os");
 const zlib = require("zlib");
 const { spawn } = require("child_process");
 const { getDockerCommand, getDockerCliEnv } = require("../security/isolationRuntime");
 
-const MAX_ACTIVE_PREVIEWS = Math.max(1, Number(process.env.MAX_ACTIVE_PREVIEWS) || 4);
 const DEFAULT_PREVIEW_TTL_MS = Math.min(
   300000,
   Math.max(15000, Number(process.env.MAX_PREVIEW_TTL_MS) || 180000)
 );
 const MAX_PROXY_RESPONSE_BYTES = 4 * 1024 * 1024;
+
+function getPreviewCapacityLimits() {
+  const hostTotalMemoryMb = Math.floor(os.totalmem() / (1024 * 1024));
+  const envMaxPreviews = Number(process.env.MAX_ACTIVE_PREVIEWS);
+  const maxActivePreviews =
+    envMaxPreviews > 0
+      ? Math.max(1, Math.floor(envMaxPreviews))
+      : hostTotalMemoryMb <= 4608
+      ? 2
+      : 4;
+  const envMaxPreviewMem = Number(process.env.MAX_PREVIEW_MEMORY_MB);
+  const maxPreviewMemoryMb =
+    envMaxPreviewMem > 0
+      ? Math.max(256, Math.floor(envMaxPreviewMem))
+      : Math.max(1024, Math.floor(hostTotalMemoryMb * 0.48));
+  return { maxActivePreviews, maxPreviewMemoryMb, hostTotalMemoryMb };
+}
 
 // Single-request in-container HTTP client run inside `docker exec -i <container> node -e ...`
 // Reads JSON `{ port, method, path, headers, bodyBase64 }` on stdin and writes JSON result on stdout.
@@ -115,6 +132,47 @@ async function stopAllPreviewSessions() {
   await Promise.allSettled(ids.map((id) => stopPreviewSession(id)));
 }
 
+async function pruneExpiredPreviewSessions() {
+  const now = Date.now();
+  const expiredIds = [];
+  for (const [jid, entry] of activePreviews.entries()) {
+    if (!entry || now >= entry.expiresAt.getTime()) {
+      expiredIds.push(jid);
+    }
+  }
+  for (const jid of expiredIds) {
+    await stopPreviewSession(jid).catch(() => {});
+  }
+}
+
+function getPreviewResourceSummary() {
+  const now = Date.now();
+  const { maxActivePreviews, maxPreviewMemoryMb } = getPreviewCapacityLimits();
+  let activePreviewCount = 0;
+  let reservedPreviewMemoryMb = 0;
+  let reservedPreviewTmpfsMb = 0;
+  const expiredIds = [];
+  for (const [jid, entry] of activePreviews.entries()) {
+    if (!entry || now >= entry.expiresAt.getTime()) {
+      expiredIds.push(jid);
+      continue;
+    }
+    activePreviewCount += 1;
+    reservedPreviewMemoryMb += Math.max(0, Number(entry.resourceLimits?.memoryMb) || 1024);
+    reservedPreviewTmpfsMb += Math.max(0, Number(entry.resourceLimits?.tmpfsMb) || 256);
+  }
+  for (const jid of expiredIds) {
+    stopPreviewSession(jid).catch(() => {});
+  }
+  return {
+    activePreviewCount,
+    reservedPreviewMemoryMb,
+    reservedPreviewTmpfsMb,
+    maxActivePreviews,
+    maxPreviewMemoryMb,
+  };
+}
+
 async function registerPreviewSession({
   jobId,
   port,
@@ -122,6 +180,7 @@ async function registerPreviewSession({
   containerName = "",
   provider = "",
   ttlMs = DEFAULT_PREVIEW_TTL_MS,
+  resourceLimits = {},
   _spawn = spawn,
   cleanup,
 }) {
@@ -130,11 +189,31 @@ async function registerPreviewSession({
     await stopPreviewSession(jobId);
   }
 
-  // Enforce bounded preview lease count (evict oldest active preview first)
-  while (activePreviews.size >= MAX_ACTIVE_PREVIEWS) {
-    const oldestKey = activePreviews.keys().next().value;
-    if (!oldestKey) break;
-    await stopPreviewSession(oldestKey);
+  // Only prune naturally expired leases; NEVER evict active unexpired preview leases unexpectedly
+  await pruneExpiredPreviewSessions();
+
+  const normalizedLimits = {
+    memoryMb: Math.max(256, Math.round(Number(resourceLimits?.memoryMb) || 1024)),
+    tmpfsMb: Math.max(128, Math.round(Number(resourceLimits?.tmpfsMb) || 256)),
+    cpus: String(resourceLimits?.cpus || "1.0"),
+    workspaceQuotaMb: Math.max(0, Number(resourceLimits?.workspaceQuotaMb) || 250),
+    profile: String(resourceLimits?.profile || "small_web"),
+  };
+
+  const summary = getPreviewResourceSummary();
+  if (summary.activePreviewCount >= summary.maxActivePreviews) {
+    return {
+      active: false,
+      jobId,
+      reason: `Preview session capacity reached (${summary.activePreviewCount}/${summary.maxActivePreviews} active previews); stop an existing preview or wait for lease expiry.`,
+    };
+  }
+  if (summary.reservedPreviewMemoryMb + normalizedLimits.memoryMb > summary.maxPreviewMemoryMb) {
+    return {
+      active: false,
+      jobId,
+      reason: `Reserved preview memory budget exceeded (${summary.reservedPreviewMemoryMb + normalizedLimits.memoryMb} MB > ${summary.maxPreviewMemoryMb} MB cap); preserving active preview leases.`,
+    };
   }
 
   const effectiveTtl = Math.min(300000, Math.max(15000, Number(ttlMs) || DEFAULT_PREVIEW_TTL_MS));
@@ -152,6 +231,7 @@ async function registerPreviewSession({
     backendPort: backendPort ? Number(backendPort) : null,
     containerName: containerName || "",
     provider: provider || "",
+    resourceLimits: normalizedLimits,
     createdAt: new Date(now),
     expiresAt,
     _spawn,
@@ -164,6 +244,7 @@ async function registerPreviewSession({
     jobId,
     frontendPort: session.port,
     backendPort: session.backendPort,
+    resourceLimits: normalizedLimits,
     previewRouting: {
       primaryPort: session.port,
       backendPort: session.backendPort,
@@ -402,6 +483,8 @@ async function forwardHttpToPreviewSession(jobId, { method = "GET", forwardPath 
 module.exports = {
   registerPreviewSession,
   getPreviewSessionStatus,
+  getPreviewResourceSummary,
+  getPreviewCapacityLimits,
   stopPreviewSession,
   stopAllPreviewSessions,
   forwardHttpToPreviewSession,

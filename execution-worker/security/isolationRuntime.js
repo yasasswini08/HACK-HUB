@@ -5,8 +5,42 @@
 // any untrusted repository code is allowed to execute.
 
 const fs = require("fs");
+const os = require("os");
 const path = require("path");
+const crypto = require("crypto");
 const { execFileSync } = require("child_process");
+
+const WORKER_INSTANCE_ID = `${process.pid}_${crypto.randomBytes(6).toString("hex")}`;
+
+function getWorkerInstanceIdentity() {
+  return {
+    workerPid: process.pid,
+    workerInstanceId: WORKER_INSTANCE_ID,
+    workerHost: os.hostname(),
+  };
+}
+
+function isPidAlive(pid) {
+  const numericPid = Number(pid);
+  if (!Number.isInteger(numericPid) || numericPid <= 0) return true;
+  try {
+    process.kill(numericPid, 0);
+    return true;
+  } catch (err) {
+    if (err && err.code === "ESRCH") return false;
+    // EPERM or any ambiguous OS error fails closed as potentially alive
+    return true;
+  }
+}
+
+function buildWorkerOwnerLabels() {
+  const id = getWorkerInstanceIdentity();
+  return [
+    "--label", `hackhub.worker_pid=${id.workerPid}`,
+    "--label", `hackhub.worker_instance=${id.workerInstanceId}`,
+    "--label", `hackhub.worker_host=${id.workerHost}`,
+  ];
+}
 
 function isExecutableFile(candidate) {
   try {
@@ -256,6 +290,84 @@ const DOCKER_EXEC_SENSITIVE_KEY_RE =
  * Secrets/environment variables must be passed via `envFilePath` (0600 file),
  * NEVER inline via `-e KEY=VALUE` on argv (visible in /proc/<pid>/cmdline).
  */
+const SAFE_GPU_DEVICE_RE = /^(?:all|[0-9]+(?:,[0-9]+)*|device=[0-9]+(?:,[0-9]+)*)$/;
+
+function resolveDockerContainerLimits({
+  cpus = "1.0",
+  memoryMb = 1024,
+  pidsLimit = 128,
+  tmpfsMb = 512,
+  poolType = "",
+  env = process.env,
+} = {}) {
+  const rawPool = String(poolType || env.WORKER_POOL_TYPE || "standard").trim().toLowerCase();
+  const effectivePool = ["standard", "scientific", "gpu"].includes(rawPool) ? rawPool : "standard";
+  const hostMemMb = Math.max(512, Math.floor(os.totalmem() / (1024 * 1024)));
+  const hostCpus = Math.max(1, os.cpus()?.length || 1);
+
+  const parsePositive = (val) => {
+    const n = Number(val);
+    return Number.isFinite(n) && n > 0 ? n : 0;
+  };
+
+  let maxAllowedMemMb = Math.min(2048, Math.max(256, Math.floor(hostMemMb * 0.75)));
+  let maxAllowedTmpfsMb = 512;
+  let maxAllowedCpus = 2.0;
+  let maxAllowedPids = 192;
+
+  if (effectivePool === "scientific") {
+    const envMem = parsePositive(env.MAX_SCIENTIFIC_MEMORY_MB) || parsePositive(env.MAX_WORKER_MEMORY_MB);
+    const envTmpfs = parsePositive(env.MAX_SCIENTIFIC_TMPFS_MB) || parsePositive(env.MAX_WORKER_TMPFS_MB);
+    const hostSafeMem = Math.min(4096, Math.max(512, Math.floor(hostMemMb * 0.75)));
+    maxAllowedMemMb = envMem > 0 ? Math.min(hostSafeMem, envMem) : hostSafeMem;
+    maxAllowedTmpfsMb = envTmpfs > 0 ? Math.min(1024, envTmpfs, Math.floor(hostMemMb * 0.25)) : Math.min(768, Math.floor(hostMemMb * 0.25));
+    maxAllowedCpus = Math.min(4.0, Math.max(2.0, hostCpus));
+    maxAllowedPids = 192;
+  } else if (effectivePool === "gpu") {
+    const envMem = parsePositive(env.MAX_GPU_MEMORY_MB) || parsePositive(env.MAX_WORKER_MEMORY_MB);
+    const envTmpfs = parsePositive(env.MAX_GPU_TMPFS_MB) || parsePositive(env.MAX_WORKER_TMPFS_MB);
+    const hostSafeMem = Math.min(8192, Math.max(1024, Math.floor(hostMemMb * 0.85)));
+    maxAllowedMemMb = envMem > 0 ? Math.min(hostSafeMem, envMem) : hostSafeMem;
+    maxAllowedTmpfsMb = envTmpfs > 0 ? Math.min(1024, envTmpfs, Math.floor(hostMemMb * 0.25)) : Math.min(1024, Math.floor(hostMemMb * 0.25));
+    maxAllowedCpus = Math.min(4.0, Math.max(2.0, hostCpus));
+    maxAllowedPids = 256;
+  } else {
+    const envMem = parsePositive(env.MAX_WORKER_MEMORY_MB);
+    const envTmpfs = parsePositive(env.MAX_WORKER_TMPFS_MB);
+    const hostSafeMem = Math.min(4096, Math.max(256, Math.floor(hostMemMb * 0.75)));
+    maxAllowedMemMb = envMem > 0 ? Math.min(hostSafeMem, envMem) : Math.min(2048, hostSafeMem);
+    maxAllowedTmpfsMb = envTmpfs > 0 ? Math.min(1024, envTmpfs, Math.floor(hostMemMb * 0.25)) : 512;
+  }
+
+  const envPids = parsePositive(env.MAX_WORKER_PIDS_LIMIT);
+  if (envPids > 0) {
+    maxAllowedPids = Math.min(maxAllowedPids, Math.max(64, Math.floor(envPids)));
+  }
+
+  const envCpus = parsePositive(env.MAX_WORKER_CPUS);
+  if (envCpus > 0) {
+    maxAllowedCpus = Math.min(maxAllowedCpus, Math.max(0.5, envCpus));
+  }
+
+  const safeMemMb = Math.min(maxAllowedMemMb, Math.max(256, Math.round(Number(memoryMb) || 1024)));
+  const safeTmpfsMb = Math.min(maxAllowedTmpfsMb, Math.max(128, Math.round(Number(tmpfsMb) || 512)));
+  const safePids = Math.min(maxAllowedPids, Math.max(64, Math.round(Number(pidsLimit) || 128)));
+  const safeCpusNum = Math.min(maxAllowedCpus, Math.max(0.5, Number(cpus) || 1.0));
+  const safeCpus = Number.isInteger(safeCpusNum) ? `${safeCpusNum}.0` : String(safeCpusNum);
+
+  return {
+    poolType: effectivePool,
+    safeMemMb,
+    safeTmpfsMb,
+    safePids,
+    safeCpus,
+    maxAllowedMemMb,
+    maxAllowedTmpfsMb,
+    maxAllowedCpus,
+    maxAllowedPids,
+  };
+}
+
 function buildHardenedDockerArgs({
   image,
   workspaceDir,
@@ -269,6 +381,9 @@ function buildHardenedDockerArgs({
   memoryMb = 1024,
   pidsLimit = 128,
   tmpfsMb = 512,
+  poolType = "",
+  enableGpu = false,
+  gpuDevices = "",
 }) {
   if (!image || typeof image !== "string") {
     throw new Error("Container image is required for buildHardenedDockerArgs.");
@@ -276,11 +391,13 @@ function buildHardenedDockerArgs({
   if (!workspaceDir || typeof workspaceDir !== "string") {
     throw new Error("workspaceDir is required for buildHardenedDockerArgs.");
   }
-  const safeMemMb = Math.min(2048, Math.max(256, Math.round(Number(memoryMb) || 1024)));
-  const safeTmpfsMb = Math.min(512, Math.max(128, Math.round(Number(tmpfsMb) || 512)));
-  const safePids = Math.min(192, Math.max(64, Math.round(Number(pidsLimit) || 128)));
-  const safeCpusNum = Math.min(2.0, Math.max(0.5, Number(cpus) || 1.0));
-  const safeCpus = Number.isInteger(safeCpusNum) ? `${safeCpusNum}.0` : String(safeCpusNum);
+  const { safeMemMb, safeTmpfsMb, safePids, safeCpus } = resolveDockerContainerLimits({
+    cpus,
+    memoryMb,
+    pidsLimit,
+    tmpfsMb,
+    poolType,
+  });
   const useDiskScratch = Boolean(scratchTmpDir && typeof scratchTmpDir === "string");
 
   const args = ["run"];
@@ -319,8 +436,22 @@ function buildHardenedDockerArgs({
     "-e", `COMPOSER_CACHE_DIR=${useDiskScratch ? "/var/cache/hh-job/composer" : "/workspace/.hh_composer_cache"}`,
     "-e", "CI=true",
     "-e", "GIT_TERMINAL_PROMPT=0",
-    "-e", "PIP_NO_INPUT=1"
+    "-e", "PIP_NO_INPUT=1",
+    ...buildWorkerOwnerLabels()
   );
+
+  if (enableGpu === true) {
+    const workerPool = String(process.env.WORKER_POOL_TYPE || "").trim().toLowerCase();
+    if (workerPool !== "gpu" || process.env.ENABLE_GPU_WORKER !== "true") {
+      throw new Error("GPU container passthrough rejected: worker pool is not verified with ENABLE_GPU_WORKER=true.");
+    }
+    const cleanGpu = String(gpuDevices || process.env.WORKER_GPU_DEVICES || "all").trim();
+    if (!SAFE_GPU_DEVICE_RE.test(cleanGpu)) {
+      throw new Error("Invalid WORKER_GPU_DEVICES specification for container GPU passthrough.");
+    }
+    args.push(`--gpus=${cleanGpu}`);
+  }
+
   if (containerName && typeof containerName === "string") {
     args.push("--name", containerName);
   }
@@ -351,6 +482,7 @@ function buildInstallContainerArgs({
   memoryMb = 1024,
   pidsLimit = 128,
   tmpfsMb = 512,
+  poolType = "",
 }) {
   if (!image || !workspaceDir) {
     throw new Error("Container image and workspaceDir are required.");
@@ -360,11 +492,13 @@ function buildInstallContainerArgs({
   if (!cleanNet || cleanNet === "bridge" || cleanNet === "host" || cleanNet.startsWith("container:") || !/^https?:\/\/[^/\s]+:\d+$/i.test(cleanProxy)) {
     throw new Error("Isolated --internal Docker network and SSRF proxyUrl are required for install containers (failing closed; bridge/host networks forbidden).");
   }
-  const safeMemMb = Math.min(2048, Math.max(256, Math.round(Number(memoryMb) || 1024)));
-  const safeTmpfsMb = Math.min(512, Math.max(128, Math.round(Number(tmpfsMb) || 512)));
-  const safePids = Math.min(192, Math.max(64, Math.round(Number(pidsLimit) || 128)));
-  const safeCpusNum = Math.min(2.0, Math.max(0.5, Number(cpus) || 1.0));
-  const safeCpus = Number.isInteger(safeCpusNum) ? `${safeCpusNum}.0` : String(safeCpusNum);
+  const { safeMemMb, safeTmpfsMb, safePids, safeCpus } = resolveDockerContainerLimits({
+    cpus,
+    memoryMb,
+    pidsLimit,
+    tmpfsMb,
+    poolType,
+  });
   const useDiskScratch = Boolean(scratchTmpDir && typeof scratchTmpDir === "string");
 
   const args = ["run"];
@@ -418,7 +552,8 @@ function buildInstallContainerArgs({
     "-e", `PIP_PROXY=${cleanProxy}`,
     "-e", "PIP_CONFIG_FILE=/dev/null",
     "-e", "PIP_INDEX_URL=https://pypi.org/simple",
-    "-e", "PIP_NO_INPUT=1"
+    "-e", "PIP_NO_INPUT=1",
+    ...buildWorkerOwnerLabels()
   );
   if (containerName) args.push("--name", containerName);
   args.push(image, ...cmd);
@@ -455,9 +590,13 @@ function buildDockerExecArgs({
 module.exports = {
   getIsolationCapabilities,
   clearCapabilityCache,
+  getWorkerInstanceIdentity,
+  isPidAlive,
+  buildWorkerOwnerLabels,
   buildHardenedDockerArgs,
   buildInstallContainerArgs,
   buildDockerExecArgs,
+  resolveDockerContainerLimits,
   getDockerCommand,
   resolveDockerBinDir,
   getDockerCliEnv,

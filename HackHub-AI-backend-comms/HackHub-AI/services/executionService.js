@@ -26,6 +26,10 @@ require("../models/ProblemStatement");
 const githubOAuthService = require("./githubOAuthService");
 const { hasMentorOrCOIConflict } = require("./roundRoleService");
 const pythonAiClient = require("./pythonAiClient");
+const githubService = require("./githubService");
+const projectClassifierService = require("./projectClassifierService");
+const workerRegistry = require("./workerRegistryService");
+const executionScheduler = require("./executionSchedulerService");
 const { isHardenedEnv } = require("../config/env");
 const { normalizeServiceUrl } = require("../utils/serviceUrl");
 const { getFrontendUrl, CANONICAL_PRODUCTION_FRONTEND } = require("../utils/frontendUrl");
@@ -201,33 +205,251 @@ async function verifyStudentExecutionAccess(hackathonId, teamId, userId) {
   return { team, authorizedRole: "student" };
 }
 
+const MAX_WORKER_URL_LENGTH = 512;
+
+function isPrivateOrMetadataIp(hostname) {
+  const clean = String(hostname || "").trim().toLowerCase().replace(/^\[|\]$/g, "");
+  if (!clean) return true;
+  if (clean === "0.0.0.0" || clean === "::" || clean === "localhost" || clean === "::1") return true;
+  if (/^127\./.test(clean)) return true;
+  if (/^169\.254\./.test(clean)) return true;
+  if (/^10\./.test(clean)) return true;
+  if (/^192\.168\./.test(clean)) return true;
+  const m172 = clean.match(/^172\.(\d{1,3})\./);
+  if (m172 && Number(m172[1]) >= 16 && Number(m172[1]) <= 31) return true;
+  if (/^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(clean)) return true;
+  if (/^fe80:/i.test(clean) || /^f[cd][0-9a-f]{2}:/i.test(clean)) return true;
+  if (clean.startsWith("::ffff:")) {
+    return isPrivateOrMetadataIp(clean.slice(7));
+  }
+  return false;
+}
+
+/**
+ * Validates and normalizes an internal worker URL before issuing outbound requests.
+ * Always rejects embedded credentials, non-HTTP(S) schemes, and metadata IPs.
+ * In hardened environments, requires HTTPS and rejects private/loopback/internal hosts.
+ */
+function validateAssignedWorkerUrl(rawUrl) {
+  const normalized = normalizeServiceUrl(rawUrl);
+  if (!normalized || normalized.length > MAX_WORKER_URL_LENGTH) {
+    return { valid: false, url: "", reason: "Worker URL is missing or exceeds allowed length." };
+  }
+  try {
+    const parsed = new URL(normalized);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return { valid: false, url: "", reason: "Unsupported worker URL protocol." };
+    }
+    if (parsed.username || parsed.password) {
+      return { valid: false, url: "", reason: "Worker URL must not contain embedded credentials." };
+    }
+    const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+    if (!host) {
+      return { valid: false, url: "", reason: "Worker URL hostname is empty." };
+    }
+    if (/^169\.254\./.test(host) || host === "0.0.0.0" || host === "::" || /^fe80:/i.test(host)) {
+      return { valid: false, url: "", reason: "Worker URL targets forbidden metadata or unspecified address." };
+    }
+    if (isHardenedEnv()) {
+      if (parsed.protocol !== "https:") {
+        return { valid: false, url: "", reason: "Production worker URL must use https://." };
+      }
+      if (
+        isPrivateOrMetadataIp(host) ||
+        host.endsWith(".local") ||
+        host.endsWith(".internal") ||
+        !host.includes(".")
+      ) {
+        return { valid: false, url: "", reason: "Production worker URL cannot target private or loopback host." };
+      }
+    }
+    return { valid: true, url: normalized, reason: "" };
+  } catch (_) {
+    return { valid: false, url: "", reason: "Worker URL is malformed." };
+  }
+}
+
+/**
+ * Resolves the exact worker URL assigned to an ExecutionJob using selectedWorkerId
+ * and the live worker registry (with persisted selectedWorkerUrl backup).
+ * Never silently reroutes an explicitly assigned job to a different worker.
+ */
+function resolveAssignedWorkerForJob(job, { allowEnvFallback = true } = {}) {
+  const assignedWorkerId = String(job?.selectedWorkerId || "").trim();
+  const persistedUrl = String(job?.selectedWorkerUrl || "").trim();
+
+  if (assignedWorkerId && assignedWorkerId !== "env_default_worker") {
+    const regRecord =
+      typeof workerRegistry._getInternalWorkerRecord === "function"
+        ? workerRegistry._getInternalWorkerRecord(assignedWorkerId)
+        : null;
+    if (regRecord && regRecord.internalUrl) {
+      const check = validateAssignedWorkerUrl(regRecord.internalUrl);
+      if (check.valid) {
+        return {
+          ok: true,
+          workerId: assignedWorkerId,
+          workerUrl: check.url,
+          source: "registry",
+        };
+      }
+      return {
+        ok: false,
+        workerId: assignedWorkerId,
+        workerUrl: "",
+        errorCode: "WORKER_UNAVAILABLE",
+        reason: `Assigned execution worker '${assignedWorkerId}' has an invalid URL: ${check.reason}`,
+      };
+    }
+
+    if (persistedUrl) {
+      const persistedCheck = validateAssignedWorkerUrl(persistedUrl);
+      if (persistedCheck.valid) {
+        return {
+          ok: true,
+          workerId: assignedWorkerId,
+          workerUrl: persistedCheck.url,
+          source: "persisted",
+        };
+      }
+      return {
+        ok: false,
+        workerId: assignedWorkerId,
+        workerUrl: "",
+        errorCode: "WORKER_UNAVAILABLE",
+        reason: `Persisted URL for assigned worker '${assignedWorkerId}' failed security validation.`,
+      };
+    }
+
+    return {
+      ok: false,
+      workerId: assignedWorkerId,
+      workerUrl: "",
+      errorCode: "WORKER_UNAVAILABLE",
+      reason: `Assigned execution worker '${assignedWorkerId}' is no longer registered or reachable.`,
+    };
+  }
+
+  if (persistedUrl) {
+    const persistedCheck = validateAssignedWorkerUrl(persistedUrl);
+    if (persistedCheck.valid) {
+      return {
+        ok: true,
+        workerId: assignedWorkerId || "env_default_worker",
+        workerUrl: persistedCheck.url,
+        source: "persisted",
+      };
+    }
+    return {
+      ok: false,
+      workerId: assignedWorkerId,
+      workerUrl: "",
+      errorCode: "WORKER_UNAVAILABLE",
+      reason: "Stored execution worker URL failed security validation.",
+    };
+  }
+
+  if (allowEnvFallback) {
+    const envRaw = String(process.env.EXECUTION_WORKER_URL || "").trim();
+    if (!envRaw) {
+      return {
+        ok: false,
+        workerId: "",
+        workerUrl: "",
+        errorCode: "ENVIRONMENT_UNAVAILABLE",
+        reason: "Execution worker URL is not configured.",
+      };
+    }
+    const envCheck = validateAssignedWorkerUrl(envRaw);
+    if (!envCheck.valid) {
+      return {
+        ok: false,
+        workerId: "",
+        workerUrl: "",
+        errorCode: "WORKER_UNAVAILABLE",
+        reason: `Configured EXECUTION_WORKER_URL failed validation: ${envCheck.reason}`,
+      };
+    }
+    return {
+      ok: true,
+      workerId: assignedWorkerId || "env_default_worker",
+      workerUrl: envCheck.url,
+      source: "env_fallback",
+    };
+  }
+
+  return {
+    ok: false,
+    workerId: assignedWorkerId,
+    workerUrl: "",
+    errorCode: "WORKER_UNAVAILABLE",
+    reason: "No execution worker URL available for job.",
+  };
+}
+
 function stripUnpublishedAiFromExecution(jobDoc) {
   if (!jobDoc || typeof jobDoc !== "object") return jobDoc;
   const plain = typeof jobDoc.toObject === "function" ? jobDoc.toObject() : { ...jobDoc };
   delete plain.aiAnalysis;
+  delete plain.selectedWorkerId;
+  delete plain.selectedWorkerUrl;
+  if (plain.structuredError && typeof plain.structuredError === "object") {
+    plain.structuredError = { ...plain.structuredError };
+    delete plain.structuredError.internalContext;
+  }
+  if (Array.isArray(plain.executionEvents)) {
+    plain.executionEvents = plain.executionEvents.map((e) => {
+      if (!e || typeof e !== "object") return e;
+      const copy = { ...e };
+      delete copy.workerId;
+      return copy;
+    });
+  }
   return plain;
 }
 
 async function reapStaleExecutionJobs(submissionId, roundNumber = null) {
   if (typeof ExecutionJob.updateMany !== "function") return;
   const cutoff = new Date(Date.now() - 10 * 60 * 1000);
+  const staleFilter = {
+    submission: submissionId,
+    ...(roundNumber != null ? { roundNumber } : {}),
+    status: { $in: ACTIVE_STATUSES },
+    updatedAt: { $lt: cutoff },
+  };
   try {
+    let staleJobIds = [];
+    const canFindStale =
+      typeof ExecutionJob.find === "function" &&
+      (ExecutionJob.find !== mongoose.Model.find || mongoose.connection?.readyState === 1);
+    if (canFindStale) {
+      try {
+        const q = ExecutionJob.find(staleFilter);
+        const docs = typeof q?.select === "function"
+          ? await q.select("jobId").lean()
+          : await q;
+        if (Array.isArray(docs)) {
+          staleJobIds = docs.map((d) => String(d?.jobId || "").trim()).filter(Boolean);
+        }
+      } catch (_) {}
+    }
+
     await ExecutionJob.updateMany(
-      {
-        submission: submissionId,
-        ...(roundNumber != null ? { roundNumber } : {}),
-        status: { $in: ACTIVE_STATUSES },
-        updatedAt: { $lt: cutoff },
-      },
+      staleFilter,
       {
         $set: {
           status: "TIMED_OUT",
           progressStage: "TIMED_OUT",
+          errorCode: "EXECUTION_TIMEOUT",
           failureReason: "Execution timed out waiting for worker response.",
           completedAt: new Date(),
         },
       }
     );
+
+    for (const jid of staleJobIds) {
+      workerRegistry.releaseWorkerReservation(jid);
+    }
   } catch (_) {}
 }
 
@@ -577,7 +799,8 @@ async function startExecution(submissionId, requestingUser, options = {}, intern
 
   if (isTrustedInternal && options.waitForCompletion) {
     await dispatchJobToWorker(executionJob, dispatchMeta, { waitForCompletion: true });
-    return await ExecutionJob.findOne({ jobId });
+    const doneDoc = await ExecutionJob.findOne({ jobId });
+    return userRole === "student" ? stripUnpublishedAiFromExecution(doneDoc) : doneDoc;
   }
 
   // Asynchronously dispatch job to remote isolated execution worker
@@ -585,15 +808,62 @@ async function startExecution(submissionId, requestingUser, options = {}, intern
     console.error(`[ExecutionService] Failed to dispatch job ${jobId}:`, err.message);
   });
 
-  return executionJob;
+  return userRole === "student" ? stripUnpublishedAiFromExecution(executionJob) : executionJob;
 }
 
 async function startInternalExecution(submissionId, requestingUser, options = {}) {
   return startExecution(submissionId, requestingUser, options, INTERNAL_EXECUTION_SYMBOL);
 }
 
-async function pollWorkerUntilComplete(workerUrl, workerSecret, jobId, timeoutMs = 180000) {
-  const deadline = Date.now() + timeoutMs;
+const DEFAULT_EXECUTION_WAIT_TIMEOUT_MS = 330000;
+const EXECUTION_WAIT_BUFFER_MS = 30000;
+const KNOWN_PROFILE_EXECUTION_TIMEOUTS_MS = Object.freeze({
+  small_web: 180000,
+  standard_web: 180000,
+  large_frontend: 240000,
+  scientific_python: 240000,
+  computer_vision: 240000,
+  multi_service: 240000,
+  java_build: 240000,
+  systems_compiled: 240000,
+  ml_heavyweight: 300000,
+});
+
+function validateWorkerExecutionTimeoutMs(reportedTimeoutMs, reportedProfile = "") {
+  const profileName = String(reportedProfile || "").trim();
+  const profileMaxMs = Object.prototype.hasOwnProperty.call(KNOWN_PROFILE_EXECUTION_TIMEOUTS_MS, profileName)
+    ? KNOWN_PROFILE_EXECUTION_TIMEOUTS_MS[profileName]
+    : null;
+  const raw = Number(reportedTimeoutMs);
+  if (!Number.isFinite(raw) || raw <= 0) {
+    return profileMaxMs;
+  }
+  const ceilingMs = profileMaxMs || 300000;
+  return Math.min(ceilingMs, Math.max(15000, Math.floor(raw)));
+}
+
+function resolveExecutionWaitTimeoutMs(envValue = process.env.EXECUTION_WAIT_TIMEOUT_MS) {
+  const hasExplicit =
+    envValue !== undefined && envValue !== null && String(envValue).trim() !== "";
+  if (hasExplicit) {
+    const rawEnv = Number(envValue);
+    if (Number.isFinite(rawEnv) && rawEnv > 0) {
+      return Math.min(600000, Math.max(50, Math.floor(rawEnv)));
+    }
+  }
+  return DEFAULT_EXECUTION_WAIT_TIMEOUT_MS;
+}
+
+async function pollWorkerUntilComplete(
+  workerUrl,
+  workerSecret,
+  jobId,
+  timeoutMs = resolveExecutionWaitTimeoutMs(),
+  { allowWorkerProfileAlignment = false, pollIntervalMs = 1500 } = {}
+) {
+  const startTime = Date.now();
+  let effectiveTimeoutMs = Math.max(1, Number(timeoutMs) || DEFAULT_EXECUTION_WAIT_TIMEOUT_MS);
+  let deadline = startTime + effectiveTimeoutMs;
   while (Date.now() < deadline) {
     // Wait for BOTH terminal execution status AND persisted advisory AI outcome
     const dbJob = await ExecutionJob.findOne({ jobId })
@@ -610,7 +880,7 @@ async function pollWorkerUntilComplete(workerUrl, workerSecret, jobId, timeoutMs
 
     // If webhook already marked terminal status and AI analysis is still in-flight, wait briefly before polling worker
     if (dbJob && TERMINAL_STATUSES.includes(dbJob.status) && dbJob.completedAt) {
-      await new Promise((r) => setTimeout(r, 800));
+      await new Promise((r) => setTimeout(r, Math.min(800, pollIntervalMs)));
       continue;
     }
 
@@ -624,7 +894,25 @@ async function pollWorkerUntilComplete(workerUrl, workerSecret, jobId, timeoutMs
 
       if (res.ok) {
         const data = await res.json();
-        const normalizedReport = normalizeWorkerReport(data.report || data);
+        const rawReport = data.report || data;
+        if (allowWorkerProfileAlignment && rawReport && typeof rawReport === "object") {
+          const reportedProfile =
+            rawReport.resourcePlan?.profile || rawReport.isolation?.limits?.resourceProfile || "";
+          const reportedExecTimeoutMs =
+            rawReport.resourcePlan?.limits?.executionTimeoutMs ||
+            rawReport.isolation?.limits?.executionTimeoutMs ||
+            null;
+          const validatedWorkerTimeoutMs = validateWorkerExecutionTimeoutMs(
+            reportedExecTimeoutMs,
+            reportedProfile
+          );
+          if (validatedWorkerTimeoutMs !== null) {
+            const alignedWaitMs = validatedWorkerTimeoutMs + EXECUTION_WAIT_BUFFER_MS;
+            effectiveTimeoutMs = Math.min(DEFAULT_EXECUTION_WAIT_TIMEOUT_MS, alignedWaitMs);
+            deadline = Math.min(deadline, startTime + effectiveTimeoutMs);
+          }
+        }
+        const normalizedReport = normalizeWorkerReport(rawReport);
         const remoteStatus = normalizedReport?.status;
         if (remoteStatus && TERMINAL_STATUSES.includes(remoteStatus)) {
           const completedJob = await handleJobCompletion(jobId, normalizedReport);
@@ -632,7 +920,7 @@ async function pollWorkerUntilComplete(workerUrl, workerSecret, jobId, timeoutMs
             return;
           }
           // Webhook claim may still be finalizing AI analysis — re-check loop cleanly
-          await new Promise((r) => setTimeout(r, 800));
+          await new Promise((r) => setTimeout(r, Math.min(800, pollIntervalMs)));
           continue;
         }
       }
@@ -640,17 +928,19 @@ async function pollWorkerUntilComplete(workerUrl, workerSecret, jobId, timeoutMs
       console.warn(`[ExecutionService] Poll check for ${jobId} failed: ${pollErr.message}`);
     }
 
-    await new Promise((r) => setTimeout(r, 1500));
+    await new Promise((r) => setTimeout(r, pollIntervalMs));
   }
 
   // Timeout reached while waiting for remote worker
+  workerRegistry.releaseWorkerReservation(jobId);
   await ExecutionJob.updateOne(
     { jobId, status: { $in: ACTIVE_STATUSES } },
     {
       $set: {
         status: "TIMED_OUT",
         progressStage: "TIMED_OUT",
-        failureReason: `Timed out after ${Math.round(timeoutMs / 1000)}s waiting for isolated execution worker completion.`,
+        errorCode: "EXECUTION_TIMEOUT",
+        failureReason: `Timed out after ${Math.round(effectiveTimeoutMs / 1000)}s waiting for isolated execution worker completion.`,
         completedAt: new Date(),
       },
       $push: {
@@ -658,11 +948,111 @@ async function pollWorkerUntilComplete(workerUrl, workerSecret, jobId, timeoutMs
           timestamp: new Date(),
           stage: "TIMED_OUT",
           level: "error",
-          message: `Timed out after ${Math.round(timeoutMs / 1000)}s waiting for worker completion.`,
+          message: `Timed out after ${Math.round(effectiveTimeoutMs / 1000)}s waiting for worker completion.`,
         },
       },
     }
   );
+}
+
+async function resolvePreDispatchProjectProfile(job, metadata = {}) {
+  if (metadata.projectProfile && typeof metadata.projectProfile === "object") {
+    return { ok: true, projectProfile: metadata.projectProfile };
+  }
+  if (job.projectProfile && typeof job.projectProfile === "object") {
+    return { ok: true, projectProfile: job.projectProfile };
+  }
+
+  if (Array.isArray(metadata.files) && metadata.files.length > 0) {
+    const profile = projectClassifierService.classifyProjectFromInlineFiles(metadata.files);
+    if (profile.rejectedPaths?.length > 0 && profile.classificationStatus === "no_manifests" && profile.dependencies.length === 0) {
+      return {
+        ok: false,
+        fatal: true,
+        errorCode: "SECURITY_BLOCKED",
+        retryable: false,
+        failureReason: `Rejected unsafe or symlink manifest path(s): ${profile.rejectedPaths.slice(0, 5).join(", ")}.`,
+      };
+    }
+    if (profile.malformedManifests?.length > 0) {
+      return {
+        ok: false,
+        fatal: true,
+        errorCode: "MANIFEST_INVALID",
+        retryable: false,
+        failureReason: `Malformed project manifest(s) detected during pre-dispatch inspection: ${profile.malformedManifests.join(", ")}.`,
+      };
+    }
+    return { ok: true, projectProfile: profile };
+  }
+
+  if (job.sourceType === "github" && job.sourceUrl) {
+    const inspectRes = await githubService.inspectRepositoryManifests(job.sourceUrl, {
+      branch: metadata.branch || job.sourceBranch || "",
+      commitSha: metadata.targetCommitSha || job.targetCommitSha || "",
+      authToken: metadata.ephemeralAuthToken || "",
+      timeoutMs: Number(process.env.PRE_DISPATCH_CLASSIFICATION_TIMEOUT_MS) || 6000,
+    });
+
+    if (inspectRes?.securityViolation && (!Array.isArray(inspectRes.files) || inspectRes.files.length === 0)) {
+      return {
+        ok: false,
+        fatal: true,
+        errorCode: "SECURITY_BLOCKED",
+        retryable: false,
+        failureReason: inspectRes.error || "Pre-dispatch manifest inspection blocked unsafe path or symlink.",
+      };
+    }
+
+    if (inspectRes?.ok) {
+      const profile = projectClassifierService.classifyProjectFromInlineFiles(inspectRes.files || []);
+      if (profile.malformedManifests?.length > 0) {
+        return {
+          ok: false,
+          fatal: true,
+          errorCode: "MANIFEST_INVALID",
+          retryable: false,
+          failureReason: `Malformed project manifest(s) detected during pre-dispatch inspection: ${profile.malformedManifests.join(", ")}.`,
+        };
+      }
+      return { ok: true, projectProfile: profile };
+    }
+
+    const registeredWorkers = workerRegistry.listWorkers({ includeStale: true });
+    const hasMultiPoolCluster =
+      registeredWorkers.length > 0 ||
+      process.env.PRE_DISPATCH_CLASSIFICATION_FAIL_CLOSED === "true";
+
+    if (hasMultiPoolCluster) {
+      const code = inspectRes?.timedOut ? "QUEUE_TIMEOUT" : (inspectRes?.errorCode || "REPOSITORY_ACCESS_FAILED");
+      return {
+        ok: false,
+        fatal: true,
+        errorCode: code,
+        retryable: true,
+        failureReason: `Pre-dispatch repository classification failed (${inspectRes?.error || "GitHub manifest inspection unavailable"}); refusing to silently route an unclassified repository to the standard worker pool.`,
+      };
+    }
+
+    // Explicit fallback ONLY when no pool cluster is registered (single env worker mode),
+    // where worker Stage A enforces on-disk classification and GPU/resource gates before any install.
+    return {
+      ok: true,
+      projectProfile: {
+        projectType: "unclassified_fallback",
+        classificationStatus: inspectRes?.timedOut ? "timeout_fallback_single_worker" : "fallback_single_worker",
+        classificationFallback: true,
+        classificationFailureReason: inspectRes?.error || "GitHub manifest inspection unavailable.",
+        recommendedWorkerPool: "standard",
+        allowStandardFallback: true,
+        requiresGPU: false,
+        systemLibraries: [],
+        estimatedResources: { profile: "standard_web", memoryMb: 1024, workspaceMb: 250, scratchMb: 250 },
+      },
+    };
+  }
+
+  return { ok: true, projectProfile: null };
 }
 
 /**
@@ -670,7 +1060,7 @@ async function pollWorkerUntilComplete(workerUrl, workerSecret, jobId, timeoutMs
  * FAIL-CLOSED: Never executes untrusted repository code in-process inside the backend server.
  */
 async function dispatchJobToWorker(job, metadata = {}, dispatchOpts = {}) {
-  const workerUrl = normalizeServiceUrl(process.env.EXECUTION_WORKER_URL || "");
+  const envWorkerUrl = normalizeServiceUrl(process.env.EXECUTION_WORKER_URL || "");
   const workerSecret = (process.env.EXECUTION_WORKER_SECRET || "").trim();
   const backendPort = process.env.PORT || 5000;
   const backendCallbackUrl = normalizeServiceUrl(
@@ -678,23 +1068,111 @@ async function dispatchJobToWorker(job, metadata = {}, dispatchOpts = {}) {
     isHardenedEnv() ? "" : `http://127.0.0.1:${backendPort}/api/internal/executions`
   );
 
-  if (!workerUrl) {
-    const msg =
-      "ENVIRONMENT_UNAVAILABLE: EXECUTION_WORKER_URL is not configured. Untrusted repository execution is disabled in-process for security.";
+  // Pre-dispatch static manifest classification BEFORE worker selection
+  const classificationRes = await resolvePreDispatchProjectProfile(job, metadata);
+  if (!classificationRes.ok) {
+    const errCode = classificationRes.errorCode || "REPOSITORY_ACCESS_FAILED";
+    const termStatus = errCode === "TIMED_OUT" ? "TIMED_OUT" : "FAILED";
     await ExecutionJob.updateOne(
       { jobId: job.jobId, status: { $in: ACTIVE_STATUSES } },
       {
         $set: {
-          status: "UNSUPPORTED",
-          progressStage: "UNSUPPORTED",
+          status: termStatus,
+          progressStage: termStatus,
+          errorCode: errCode,
+          retryable: Boolean(classificationRes.retryable),
+          failureReason: classificationRes.failureReason,
+          structuredError: {
+            code: errCode,
+            diagnosticCode: errCode,
+            retryable: Boolean(classificationRes.retryable),
+            likelyCause: classificationRes.failureReason,
+            recommendedNextAction:
+              errCode === "MANIFEST_INVALID" || errCode === "SECURITY_BLOCKED"
+                ? "Fix malformed or unsafe repository manifest files and resubmit."
+                : "Verify GitHub repository accessibility and retry execution.",
+          },
+          completedAt: new Date(),
+          "evidence.limitations": [classificationRes.failureReason],
+        },
+        $push: {
+          logs: {
+            timestamp: new Date(),
+            stage: termStatus,
+            level: "error",
+            message: classificationRes.failureReason,
+          },
+        },
+      }
+    );
+    return;
+  }
+
+  const resolvedProfile = classificationRes.projectProfile || null;
+  if (resolvedProfile && !job.projectProfile) {
+    job.projectProfile = resolvedProfile;
+  }
+
+  // Schedule against capability-aware worker pools using resolved projectProfile
+  const scheduleResult = executionScheduler.selectAndReserveWorker({
+    jobId: job.jobId,
+    projectProfile: resolvedProfile,
+    allowUnregisteredEnvWorker: envWorkerUrl
+      ? {
+          internalUrl: envWorkerUrl,
+          workerId: "env_default_worker",
+          poolType: String(process.env.WORKER_POOL_TYPE || "standard").toLowerCase(),
+          systemLibraries: String(process.env.WORKER_VERIFIED_SYSTEM_LIBRARIES || "")
+            .split(",")
+            .map((s) => s.trim())
+            .filter(Boolean),
+          gpu: { available: process.env.ENABLE_GPU_WORKER === "true" },
+        }
+      : null,
+  });
+
+  if (!scheduleResult.scheduled) {
+    const isUnavail =
+      !envWorkerUrl &&
+      workerRegistry.listWorkers({ includeStale: true }).length === 0;
+    const msg = isUnavail
+      ? "ENVIRONMENT_UNAVAILABLE: EXECUTION_WORKER_URL is not configured. Untrusted repository execution is disabled in-process for security."
+      : scheduleResult.failureReason;
+    const errCode = isUnavail ? "ENVIRONMENT_UNAVAILABLE" : (scheduleResult.errorCode || "WORKER_UNAVAILABLE");
+    const termStatus = ["INSUFFICIENT_RAM", "INSUFFICIENT_DISK", "RESOURCE_RESERVATION_FAILURE", "ISOLATION_FAILURE", "WORKER_HEARTBEAT_TIMEOUT"].includes(errCode)
+      ? "FAILED"
+      : "UNSUPPORTED";
+    await ExecutionJob.updateOne(
+      { jobId: job.jobId, status: { $in: ACTIVE_STATUSES } },
+      {
+        $set: {
+          status: termStatus,
+          progressStage: termStatus,
+          errorCode: errCode,
+          retryable: Boolean(scheduleResult.retryable),
+          ...(resolvedProfile ? { projectProfile: resolvedProfile } : {}),
+          selectedWorkerPool: scheduleResult.routingDecision?.selectedPool || "",
+          routingDecision: scheduleResult.routingDecision || null,
           failureReason: msg,
+          structuredError: {
+            code: errCode,
+            diagnosticCode: errCode,
+            retryable: Boolean(scheduleResult.retryable),
+            likelyCause: msg,
+            recommendedNextAction:
+              errCode === "GPU_UNAVAILABLE"
+                ? "Route this project to a GPU-enabled worker pool or remove CUDA-only dependencies."
+                : errCode === "MISSING_WORKER_CAPABILITY"
+                ? "Register or route to a scientific worker pool providing the required native libraries."
+                : "Retry once a healthy compatible worker pool becomes available.",
+          },
           completedAt: new Date(),
           "evidence.limitations": [msg],
         },
         $push: {
           logs: {
             timestamp: new Date(),
-            stage: "UNSUPPORTED",
+            stage: termStatus,
             level: "error",
             message: msg,
           },
@@ -703,6 +1181,55 @@ async function dispatchJobToWorker(job, metadata = {}, dispatchOpts = {}) {
     );
     return;
   }
+
+  const rawSelectedWorkerUrl = scheduleResult.workerUrl || envWorkerUrl;
+  const workerUrlCheck = validateAssignedWorkerUrl(rawSelectedWorkerUrl);
+  const reservationHeld = Boolean(scheduleResult.usedRegistry);
+  if (!workerUrlCheck.valid) {
+    if (reservationHeld) workerRegistry.releaseWorkerReservation(job.jobId);
+    const urlReason = `Assigned execution worker URL failed security validation: ${workerUrlCheck.reason}`;
+    await ExecutionJob.updateOne(
+      { jobId: job.jobId, status: { $in: ACTIVE_STATUSES } },
+      {
+        $set: {
+          status: "FAILED",
+          progressStage: "FAILED",
+          errorCode: "WORKER_UNAVAILABLE",
+          retryable: false,
+          selectedWorkerPool: scheduleResult.poolType || "",
+          selectedWorkerId: scheduleResult.workerId || "",
+          routingDecision: scheduleResult.routingDecision || null,
+          failureReason: urlReason,
+          completedAt: new Date(),
+        },
+        $push: {
+          logs: {
+            timestamp: new Date(),
+            stage: "FAILED",
+            level: "error",
+            message: urlReason,
+          },
+        },
+      }
+    );
+    return;
+  }
+  const workerUrl = workerUrlCheck.url;
+
+  // Record assigned worker identity & URL on ExecutionJob BEFORE dispatching fetch so concurrent
+  // cancelExecution or syncExecutionJobFromWorker always addresses the exact assigned worker.
+  await ExecutionJob.updateOne(
+    { jobId: job.jobId, status: { $in: ACTIVE_STATUSES } },
+    {
+      $set: {
+        selectedWorkerPool: scheduleResult.poolType || "standard",
+        selectedWorkerId: scheduleResult.workerId || "",
+        selectedWorkerUrl: workerUrl,
+        ...(resolvedProfile ? { projectProfile: resolvedProfile } : {}),
+        routingDecision: scheduleResult.routingDecision || null,
+      },
+    }
+  ).catch(() => {});
 
   const payload = {
     jobId: job.jobId,
@@ -716,6 +1243,9 @@ async function dispatchJobToWorker(job, metadata = {}, dispatchOpts = {}) {
     ephemeralAuthToken: metadata.ephemeralAuthToken || "",
     files: metadata.files || [],
     keepPreviewAliveMs: Number(metadata.keepPreviewAliveMs || 0),
+    projectProfile: resolvedProfile,
+    routingDecision: scheduleResult.routingDecision || null,
+    selectedWorkerPool: scheduleResult.poolType || "standard",
     callbackUrl: backendCallbackUrl,
   };
 
@@ -743,6 +1273,7 @@ async function dispatchJobToWorker(job, metadata = {}, dispatchOpts = {}) {
     }
 
     if (!res.ok) {
+      if (reservationHeld) workerRegistry.releaseWorkerReservation(job.jobId);
       let errBody = {};
       try {
         errBody = await res.json();
@@ -797,23 +1328,44 @@ async function dispatchJobToWorker(job, metadata = {}, dispatchOpts = {}) {
           status: "PREPARING",
           progressStage: "PREPARING",
           progressPercent: 10,
+          selectedWorkerPool: scheduleResult.poolType || "standard",
+          selectedWorkerId: scheduleResult.workerId || "",
+          selectedWorkerUrl: workerUrl,
+          ...(resolvedProfile ? { projectProfile: resolvedProfile } : {}),
+          routingDecision: scheduleResult.routingDecision || null,
         },
         $push: {
           logs: {
             timestamp: new Date(),
             stage: "PREPARING",
             level: "info",
-            message: "Job dispatched to isolated execution worker.",
+            message: scheduleResult.routingDecision?.reason
+              ? `Job dispatched: ${scheduleResult.routingDecision.reason}`
+              : "Job dispatched to isolated execution worker.",
+          },
+          executionEvents: {
+            eventType: "WORKER_SELECTED",
+            timestamp: new Date().toISOString(),
+            jobId: job.jobId,
+            selectedPool: scheduleResult.poolType || "standard",
+            stage: "PREPARING",
+            detail: scheduleResult.routingDecision?.reason || "",
           },
         },
       }
     );
 
     if (dispatchOpts.waitForCompletion) {
-      const waitMs = Number(process.env.EXECUTION_WAIT_TIMEOUT_MS || 180000);
-      await pollWorkerUntilComplete(workerUrl, workerSecret, job.jobId, waitMs);
+      const explicitEnvWait =
+        process.env.EXECUTION_WAIT_TIMEOUT_MS !== undefined &&
+        String(process.env.EXECUTION_WAIT_TIMEOUT_MS).trim() !== "";
+      const waitMs = resolveExecutionWaitTimeoutMs(process.env.EXECUTION_WAIT_TIMEOUT_MS);
+      await pollWorkerUntilComplete(workerUrl, workerSecret, job.jobId, waitMs, {
+        allowWorkerProfileAlignment: !explicitEnvWait,
+      });
     }
   } catch (netErr) {
+    if (reservationHeld) workerRegistry.releaseWorkerReservation(job.jobId);
     const reason = `ENVIRONMENT_UNAVAILABLE: Isolated execution worker at ${workerUrl} is unreachable (${netErr.message}). In-process execution is disabled for security.`;
     await ExecutionJob.updateOne(
       { jobId: job.jobId, status: { $in: ACTIVE_STATUSES } },
@@ -852,6 +1404,11 @@ async function handleProgressUpdate(jobId, event) {
       { jobId, status: { $in: ACTIVE_STATUSES } },
       { $set }
     );
+  } else if (event.type === "event" && event.event) {
+    await ExecutionJob.updateOne(
+      { jobId, status: { $in: ACTIVE_STATUSES } },
+      { $push: { executionEvents: { $each: [event.event], $slice: -100 } } }
+    );
   } else if (event.type === "log" && event.log) {
     await ExecutionJob.updateOne(
       { jobId, status: { $in: ACTIVE_STATUSES } },
@@ -865,6 +1422,7 @@ async function handleProgressUpdate(jobId, event) {
  * Gathers evidence and calls Python AI Evaluation Engine for advisory analysis.
  */
 async function handleJobCompletion(jobId, report) {
+  workerRegistry.releaseWorkerReservation(jobId);
   const finalStatus = TERMINAL_STATUSES.includes(report?.status)
     ? report.status
     : "COMPLETED";
@@ -885,9 +1443,22 @@ async function handleJobCompletion(jobId, report) {
     "REPOSITORY_ACCESS_FAILED",
     "COMMIT_VERIFICATION_FAILED",
     "UNSUPPORTED_STACK",
+    "UNSUPPORTED_FRAMEWORK",
+    "MISSING_WORKER_CAPABILITY",
+    "GPU_UNAVAILABLE",
+    "INSUFFICIENT_RAM",
+    "INSUFFICIENT_DISK",
     "RESOURCE_LIMIT_EXCEEDED",
     "DISK_QUOTA_EXCEEDED",
     "INSTALLATION_FAILED",
+    "NATIVE_LIBRARY_FAILURE",
+    "CACHE_FAILURE",
+    "WORKER_UNAVAILABLE",
+    "QUEUE_TIMEOUT",
+    "RESOURCE_RESERVATION_FAILURE",
+    "ISOLATION_FAILURE",
+    "WORKER_HEARTBEAT_TIMEOUT",
+    "MULTI_SERVICE_STARTUP_FAILURE",
     "BUILD_FAILED",
     "STARTUP_FAILED",
     "RUNTIME_UNHEALTHY",
@@ -904,7 +1475,18 @@ async function handleJobCompletion(jobId, report) {
   } else if (finalStatus === "CANCELLED") {
     updateFields.errorCode = "JOB_CANCELLED";
   }
-  if (report?.structuredError) updateFields.structuredError = report.structuredError;
+  if (report?.structuredError) {
+    updateFields.structuredError = report.structuredError;
+    if (typeof report.structuredError.retryable === "boolean") {
+      updateFields.retryable = report.structuredError.retryable;
+    }
+  }
+  if (report?.projectProfile) updateFields.projectProfile = report.projectProfile;
+  if (report?.selectedWorkerPool) updateFields.selectedWorkerPool = report.selectedWorkerPool;
+  if (report?.routingDecision) updateFields.routingDecision = report.routingDecision;
+  if (Array.isArray(report?.executionEvents) && report.executionEvents.length > 0) {
+    updateFields.executionEvents = report.executionEvents.slice(-100);
+  }
   if (report?.resourcePlan) updateFields.resourcePlan = report.resourcePlan;
   if (report?.sourceRevision) updateFields.sourceRevision = report.sourceRevision;
   if (report?.gitProvenance) updateFields.gitProvenance = report.gitProvenance;
@@ -1058,8 +1640,9 @@ async function reloadPopulatedExecutionJob(jobKey) {
  */
 async function syncExecutionJobFromWorker(job) {
   if (!job || !ACTIVE_STATUSES.includes(job.status)) return job;
-  const workerUrl = normalizeServiceUrl(process.env.EXECUTION_WORKER_URL || "");
-  if (!workerUrl) return job;
+  const resolvedWorker = resolveAssignedWorkerForJob(job, { allowEnvFallback: true });
+  if (!resolvedWorker.ok) return job;
+  const workerUrl = resolvedWorker.workerUrl;
 
   const jobKey = String(job.jobId || "").trim();
   if (!jobKey) return job;
@@ -1090,6 +1673,7 @@ async function syncExecutionJobFromWorker(job) {
       const ageMs = Number.isFinite(refMs) ? Date.now() - refMs : 0;
       const stale404ThresholdMs = job.status === "QUEUED" ? 30000 : 15000;
       if (ageMs >= stale404ThresholdMs) {
+        workerRegistry.releaseWorkerReservation(jobKey);
         const lostMsg =
           "Execution worker no longer holds active state for this job (worker restarted or cache expired before completion webhook arrived).";
         const lostUpdate = {
@@ -1183,7 +1767,7 @@ async function syncExecutionJobFromWorker(job) {
 /**
  * Retrieves execution job status by ID.
  */
-async function getExecutionStatus(jobIdOrId, requestingUser) {
+async function getAuthorizedExecutionJob(jobIdOrId, requestingUser) {
   const filters = [{ jobId: String(jobIdOrId || "") }];
   if (jobIdOrId && mongoose.Types.ObjectId.isValid(String(jobIdOrId)) && String(jobIdOrId).length === 24) {
     filters.push({ _id: jobIdOrId });
@@ -1200,13 +1784,22 @@ async function getExecutionStatus(jobIdOrId, requestingUser) {
 
   if (requestingUser.role === "student") {
     await verifyStudentExecutionAccess(job.hackathon, job.team._id || job.team, requestingUser._id);
-    const synced = await syncExecutionJobFromWorker(job);
-    return stripUnpublishedAiFromExecution(synced);
+  } else {
+    await verifyJudgeExecutionAccess(job.hackathon, job.team._id || job.team, requestingUser._id, requestingUser.role, job.round || null);
   }
 
-  await verifyJudgeExecutionAccess(job.hackathon, job.team._id || job.team, requestingUser._id, requestingUser.role, job.round || null);
-
   return await syncExecutionJobFromWorker(job);
+}
+
+/**
+ * Retrieves execution job status by ID.
+ */
+async function getExecutionStatus(jobIdOrId, requestingUser) {
+  const synced = await getAuthorizedExecutionJob(jobIdOrId, requestingUser);
+  if (requestingUser.role === "student") {
+    return stripUnpublishedAiFromExecution(synced);
+  }
+  return synced;
 }
 
 /**
@@ -1260,6 +1853,11 @@ async function getExecutionReport(jobIdOrId, requestingUser) {
     runtimeResult: job.runtimeResult,
     smokeTestResult: job.smokeTestResult || null,
     repoIntelligence: job.repoIntelligence || null,
+    projectProfile: job.projectProfile || null,
+    selectedWorkerPool: job.selectedWorkerPool || "",
+    routingDecision: job.routingDecision || null,
+    executionEvents: job.executionEvents || [],
+    retryable: Boolean(job.retryable || job.structuredError?.retryable),
     resourcePlan: job.resourcePlan || null,
     structuredError: job.structuredError || null,
     errorCode: job.errorCode || "",
@@ -1277,21 +1875,22 @@ async function getExecutionReport(jobIdOrId, requestingUser) {
  * Cancels an active execution job.
  */
 async function cancelExecution(jobIdOrId, requestingUser) {
-  const job = await getExecutionStatus(jobIdOrId, requestingUser);
+  const job = await getAuthorizedExecutionJob(jobIdOrId, requestingUser);
 
   if (!ACTIVE_STATUSES.includes(job.status)) {
     const err = new Error(`Job cannot be cancelled in terminal status '${job.status}'.`);
     err.statusCode = 400;
     throw err;
   }
+  workerRegistry.releaseWorkerReservation(job.jobId);
 
-  // Request worker cancellation (never fall back to unconfigured URLs)
-  const workerUrl = normalizeServiceUrl(process.env.EXECUTION_WORKER_URL || "");
+  // Request worker cancellation from the exact assigned worker (never silently reroute to a different worker)
+  const resolvedWorker = resolveAssignedWorkerForJob(job, { allowEnvFallback: true });
   const workerSecret = (process.env.EXECUTION_WORKER_SECRET || "").trim();
 
-  if (workerUrl) {
+  if (resolvedWorker.ok) {
     try {
-      const cancelRes = await fetch(`${workerUrl}/cancel/${encodeURIComponent(job.jobId)}`, {
+      const cancelRes = await fetch(`${resolvedWorker.workerUrl}/cancel/${encodeURIComponent(job.jobId)}`, {
         method: "POST",
         headers: {
           ...(workerSecret ? { "X-Execution-Secret": workerSecret } : {}),
@@ -1303,6 +1902,8 @@ async function cancelExecution(jobIdOrId, requestingUser) {
     } catch (e) {
       console.warn(`[ExecutionService] Failed to contact worker to cancel job ${job.jobId}: ${e.message}`);
     }
+  } else if (resolvedWorker.reason) {
+    console.warn(`[ExecutionService] Skipping remote cancel for job ${job.jobId}: ${resolvedWorker.reason}`);
   }
 
   const cancelNote = {
@@ -1332,7 +1933,7 @@ async function cancelExecution(jobIdOrId, requestingUser) {
       err.statusCode = 409;
       throw err;
     }
-    return updated;
+    return requestingUser.role === "student" ? stripUnpublishedAiFromExecution(updated) : updated;
   }
 
   job.status = "CANCELLED";
@@ -1342,7 +1943,7 @@ async function cancelExecution(jobIdOrId, requestingUser) {
   job.logs.push(cancelNote);
 
   await job.save();
-  return job;
+  return requestingUser.role === "student" ? stripUnpublishedAiFromExecution(job) : job;
 }
 
 /**
@@ -1365,7 +1966,7 @@ async function listSubmissionExecutions(submissionId, requestingUser) {
 
   const executions = await ExecutionJob.find({ submission: submissionId })
     .sort({ createdAt: -1 })
-    .select("jobId attemptNumber roundNumber status progressStage progressPercent sourceUrl sourceBranch targetCommitSha sourceRevision errorCode structuredError resourcePlan failureReason detectedRuntime installResult buildResult.status buildResult.outputSummary testResult.status testResult.totalTests testResult.passedTests testResult.failedTests runtimeResult previewSession evidence.limitations durationMs startedAt completedAt updatedAt createdAt");
+    .select("jobId attemptNumber roundNumber status progressStage progressPercent sourceUrl sourceBranch targetCommitSha sourceRevision errorCode structuredError retryable projectProfile selectedWorkerPool routingDecision executionEvents resourcePlan failureReason detectedRuntime installResult buildResult.status buildResult.outputSummary testResult.status testResult.totalTests testResult.passedTests testResult.failedTests runtimeResult previewSession evidence.limitations durationMs startedAt completedAt updatedAt createdAt");
 
   if (Array.isArray(executions) && executions.some((ex) => ACTIVE_STATUSES.includes(ex?.status))) {
     const synced = await Promise.all(
@@ -1444,16 +2045,19 @@ function getAllowedPreviewFrameAncestors() {
 }
 
 async function issuePreviewSession(jobIdOrId, requestingUser) {
-  const job = await getExecutionStatus(jobIdOrId, requestingUser);
-  const workerUrl = normalizeServiceUrl(process.env.EXECUTION_WORKER_URL || "");
+  const job = await getAuthorizedExecutionJob(jobIdOrId, requestingUser);
+  const resolvedWorker = resolveAssignedWorkerForJob(job, { allowEnvFallback: true });
   const workerSecret = (process.env.EXECUTION_WORKER_SECRET || "").trim();
-  if (!workerUrl) {
+  if (!resolvedWorker.ok) {
     return {
       active: false,
       previewUrl: "",
-      reason: "Execution worker URL is not configured; live preview is unavailable.",
+      reason: requestingUser.role === "student"
+        ? "Assigned execution sandbox is unavailable; please retry execution."
+        : (resolvedWorker.reason || "Execution worker URL is unavailable; live preview cannot be reached."),
     };
   }
+  const workerUrl = resolvedWorker.workerUrl;
 
   let workerStatus = { active: false };
   try {
@@ -1519,15 +2123,15 @@ async function issuePreviewSession(jobIdOrId, requestingUser) {
 }
 
 async function stopPreviewSessionForJob(jobIdOrId, requestingUser) {
-  const job = await getExecutionStatus(jobIdOrId, requestingUser);
-  const workerUrl = normalizeServiceUrl(process.env.EXECUTION_WORKER_URL || "");
+  const job = await getAuthorizedExecutionJob(jobIdOrId, requestingUser);
+  const resolvedWorker = resolveAssignedWorkerForJob(job, { allowEnvFallback: true });
   const workerSecret = (process.env.EXECUTION_WORKER_SECRET || "").trim();
   let stopped = false;
-  if (workerUrl) {
+  if (resolvedWorker.ok) {
     try {
       const ctrl = new AbortController();
       const timer = setTimeout(() => ctrl.abort(), 5000);
-      const res = await fetch(`${workerUrl}/preview/${encodeURIComponent(job.jobId)}/stop`, {
+      const res = await fetch(`${resolvedWorker.workerUrl}/preview/${encodeURIComponent(job.jobId)}/stop`, {
         method: "POST",
         headers: workerSecret ? { "X-Execution-Secret": workerSecret } : {},
         signal: ctrl.signal,
@@ -1598,13 +2202,18 @@ async function proxyPreviewRequest(jobIdOrId, authContext = {}, reqDetails = {})
     throw err;
   }
 
-  const workerUrl = normalizeServiceUrl(process.env.EXECUTION_WORKER_URL || "");
+  const resolvedWorker = resolveAssignedWorkerForJob(job, { allowEnvFallback: true });
   const workerSecret = (process.env.EXECUTION_WORKER_SECRET || "").trim();
-  if (!workerUrl) {
-    const err = new Error("Execution worker unavailable.");
+  if (!resolvedWorker.ok) {
+    const err = new Error(
+      actorUser.role === "student"
+        ? "Assigned execution sandbox is temporarily unavailable."
+        : (resolvedWorker.reason || "Execution worker unavailable.")
+    );
     err.statusCode = 503;
     throw err;
   }
+  const workerUrl = resolvedWorker.workerUrl;
 
   const forwardPath = String(reqDetails.forwardPath || "/").startsWith("/")
     ? String(reqDetails.forwardPath || "/")
@@ -1775,7 +2384,146 @@ async function proxyPreviewRequest(jobIdOrId, authContext = {}, reqDetails = {})
   };
 }
 
+/**
+ * Checks reachability, Docker isolation readiness, and capacity of the remote execution worker.
+ * Never exposes worker secrets or sensitive URL credentials.
+ */
+async function getExecutionWorkerHealthStatus(options = {}) {
+  const workerUrl = normalizeServiceUrl(process.env.EXECUTION_WORKER_URL || "");
+  if (!workerUrl) {
+    return {
+      ok: false,
+      configured: false,
+      reachable: false,
+      isolated: false,
+      canExecuteUntrustedCode: false,
+      mode: "unconfigured",
+      url: "",
+      latencyMs: 0,
+      errorCode: "ENVIRONMENT_UNAVAILABLE",
+      error: "EXECUTION_WORKER_URL is not configured.",
+    };
+  }
+
+  let safeOrigin = "";
+  try {
+    safeOrigin = new URL(workerUrl).origin;
+  } catch (_) {
+    safeOrigin = workerUrl;
+  }
+
+  const timeoutMs = Math.min(15000, Math.max(1000, Number(options.timeoutMs) || 5000));
+  const t0 = Date.now();
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+
+  try {
+    const res = await fetch(`${workerUrl}/health`, {
+      method: "GET",
+      headers: { Accept: "application/json" },
+      signal: ctrl.signal,
+    });
+    clearTimeout(timer);
+    const latencyMs = Date.now() - t0;
+
+    let data = null;
+    try {
+      data = await res.json();
+    } catch (_) {}
+
+    if (!res.ok) {
+      return {
+        ok: false,
+        configured: true,
+        reachable: false,
+        isolated: false,
+        canExecuteUntrustedCode: false,
+        mode: "unreachable",
+        httpStatus: res.status,
+        url: safeOrigin,
+        latencyMs,
+        errorCode: "ENVIRONMENT_UNAVAILABLE",
+        error:
+          res.status === 530
+            ? "Execution worker Cloudflare tunnel returned HTTP 530 (stale or unreachable)."
+            : `Execution worker health check returned HTTP ${res.status}.`,
+      };
+    }
+
+    const iso = data?.isolation && typeof data.isolation === "object" ? data.isolation : {};
+    const isolated = Boolean(iso.isolated);
+    const canExecute = Boolean(iso.canExecuteUntrustedCode);
+
+    return {
+      ok: canExecute,
+      configured: true,
+      reachable: true,
+      isolated,
+      canExecuteUntrustedCode: canExecute,
+      mode: String(iso.mode || "unknown"),
+      version: String(data?.version || ""),
+      url: safeOrigin,
+      latencyMs,
+      capacity: {
+        runningJobs: Number(data?.runningJobs || 0),
+        maxConcurrentJobs: Number(data?.maxConcurrentJobs || 0),
+        activePreviews: Number(data?.activePreviews || 0),
+        reservedContainerMemoryMb: Number(data?.reservedContainerMemoryMb || 0),
+        maxContainerMemoryMb: Number(data?.maxContainerMemoryMb || 0),
+      },
+      errorCode: canExecute ? "" : "ENVIRONMENT_UNAVAILABLE",
+      error: canExecute ? "" : String(data?.status || "Execution worker lacks verified container isolation."),
+    };
+  } catch (err) {
+    clearTimeout(timer);
+    return {
+      ok: false,
+      configured: true,
+      reachable: false,
+      isolated: false,
+      canExecuteUntrustedCode: false,
+      mode: "unreachable",
+      url: safeOrigin,
+      latencyMs: Date.now() - t0,
+      errorCode: "ENVIRONMENT_UNAVAILABLE",
+      error: err?.name === "AbortError" ? `Execution worker health check timed out after ${timeoutMs}ms.` : String(err?.message || "Execution worker unreachable."),
+    };
+  }
+}
+
+async function listWorkerPoolsStatus() {
+  const registrySummary = workerRegistry.getPoolAvailabilitySummary();
+  const workers = workerRegistry.listWorkers({ includeStale: true, includeInternal: false });
+  if (workers.length === 0 && normalizeServiceUrl(process.env.EXECUTION_WORKER_URL || "")) {
+    const defaultHealth = await getExecutionWorkerHealthStatus();
+    return {
+      ...registrySummary,
+      defaultWorkerHealth: defaultHealth,
+      workers: defaultHealth.reachable
+        ? [
+            {
+              workerId: "default_configured_worker",
+              poolType: String(process.env.WORKER_POOL_TYPE || "standard").toLowerCase(),
+              healthy: defaultHealth.ok,
+              isolated: defaultHealth.isolated,
+              canExecuteUntrustedCode: defaultHealth.canExecuteUntrustedCode,
+              isolationMode: defaultHealth.mode,
+              capacity: defaultHealth.capacity || null,
+            },
+          ]
+        : [],
+    };
+  }
+  return {
+    ...registrySummary,
+    workers,
+  };
+}
+
 module.exports = {
+  validateAssignedWorkerUrl,
+  resolveAssignedWorkerForJob,
+  resolvePreDispatchProjectProfile,
   verifyJudgeExecutionAccess,
   verifyStudentExecutionAccess,
   startExecution,
@@ -1790,6 +2538,15 @@ module.exports = {
   issuePreviewSession,
   stopPreviewSessionForJob,
   proxyPreviewRequest,
+  getExecutionWorkerHealthStatus,
+  registerExecutionWorker: workerRegistry.registerWorker,
+  recordExecutionWorkerHeartbeat: workerRegistry.recordWorkerHeartbeat,
+  listWorkerPoolsStatus,
   signPreviewToken,
   verifyPreviewToken,
+  KNOWN_PROFILE_EXECUTION_TIMEOUTS_MS,
+  validateWorkerExecutionTimeoutMs,
+  resolveExecutionWaitTimeoutMs,
+  pollWorkerUntilComplete,
+  reapStaleExecutionJobs,
 };

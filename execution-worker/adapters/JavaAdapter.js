@@ -31,6 +31,10 @@ class JavaAdapter extends BaseAdapter {
     super("JavaAdapter", "Java", "Maven/Gradle");
   }
 
+  async _validateManifests(projectDir, options = {}) {
+    return await validateJavaManifests(projectDir, options);
+  }
+
   _mavenRepoArg(projectDir, sandboxEnv) {
     const repoDir = sandboxEnv?.__DOCKER_CONFIG__?.enabled
       ? "/workspace/.m2/repository"

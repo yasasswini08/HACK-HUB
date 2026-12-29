@@ -6,12 +6,15 @@
 // explicit non-production dev fixture, or unavailable).
 
 const fs = require("fs").promises;
+const os = require("os");
 const path = require("path");
 const { execFile } = require("child_process");
 const { promisify } = require("util");
 const execFileAsync = promisify(execFile);
 const {
   getIsolationCapabilities,
+  getWorkerInstanceIdentity,
+  isPidAlive,
   buildHardenedDockerArgs,
   getDockerCommand,
   getDockerCliEnv,
@@ -341,6 +344,343 @@ function resolveIsolationProvider(explicitCapabilities = null) {
   });
 }
 
+const HACKHUB_ORPHAN_CONTAINER_RE = /^hh_(?:job|px)_[a-zA-Z0-9_-]+$/;
+const HACKHUB_ORPHAN_NETWORK_RE = /^hh_int_[a-zA-Z0-9_-]+$/;
+const HACKHUB_ORPHAN_JOB_DIR_RE = /^job_[a-zA-Z0-9_-]+$/;
+
+function parseOwnerLabelsOutput(stdout) {
+  const parts = String(stdout || "").trim().split("\t");
+  if (parts.length < 3) return null;
+  const pidNum = Number(parts[0]);
+  const instanceId = String(parts[1] || "").trim();
+  const workerHost = String(parts[2] || "").trim();
+  if (
+    !Number.isInteger(pidNum) ||
+    pidNum <= 0 ||
+    !instanceId ||
+    instanceId === "<no value>" ||
+    !workerHost ||
+    workerHost === "<no value>"
+  ) {
+    return null;
+  }
+  return { workerPid: pidNum, workerInstanceId: instanceId, workerHost };
+}
+
+async function readSafeJsonNoSymlink(filePath, _fs = fs) {
+  try {
+    const lst = await _fs.lstat(filePath);
+    if (!lst || lst.isSymbolicLink() || !lst.isFile()) return null;
+    const raw = await _fs.readFile(filePath, "utf8");
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? parsed : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+async function registerWorkerInstanceRecord({
+  tempBase = path.join(os.tmpdir(), "hackhub-sandboxes"),
+  workerIdentity = getWorkerInstanceIdentity(),
+  _fs = fs,
+} = {}) {
+  try {
+    const workersDir = path.join(tempBase, ".workers");
+    await _fs.mkdir(workersDir, { recursive: true, mode: 0o700 });
+    const recordPath = path.join(workersDir, `${workerIdentity.workerInstanceId}.json`);
+    await _fs.writeFile(
+      recordPath,
+      JSON.stringify({ ...workerIdentity, startedAt: Date.now() }),
+      { mode: 0o600 }
+    );
+    return recordPath;
+  } catch (_) {
+    return "";
+  }
+}
+
+async function unregisterWorkerInstanceRecord({
+  tempBase = path.join(os.tmpdir(), "hackhub-sandboxes"),
+  workerIdentity = getWorkerInstanceIdentity(),
+  _fs = fs,
+} = {}) {
+  try {
+    const recordPath = path.join(tempBase, ".workers", `${workerIdentity.workerInstanceId}.json`);
+    await _fs.rm(recordPath, { force: true });
+  } catch (_) {}
+}
+
+function evaluateResourceOwnership(ownerMeta, resourceLabel, currentWorker, isPidAliveFn, activeWorkerRecords) {
+  if (!ownerMeta || typeof ownerMeta !== "object") {
+    return {
+      safeToRemove: false,
+      reason: `Skipped cleanup for '${resourceLabel}': worker ownership metadata missing.`,
+    };
+  }
+  const ownerPid = Number(ownerMeta.workerPid);
+  const ownerInstance = String(ownerMeta.workerInstanceId || "").trim();
+  const ownerHost = String(ownerMeta.workerHost || "").trim();
+  if (!Number.isInteger(ownerPid) || ownerPid <= 0 || !ownerInstance || !ownerHost) {
+    return {
+      safeToRemove: false,
+      reason: `Skipped cleanup for '${resourceLabel}': incomplete worker ownership metadata.`,
+    };
+  }
+  if (ownerHost !== currentWorker.workerHost) {
+    return {
+      safeToRemove: false,
+      reason: `Skipped cleanup for '${resourceLabel}': owner host '${ownerHost}' does not match local host '${currentWorker.workerHost}'.`,
+    };
+  }
+  if (ownerInstance === currentWorker.workerInstanceId) {
+    return {
+      safeToRemove: false,
+      reason: `Skipped cleanup for '${resourceLabel}': owned by active current worker instance.`,
+    };
+  }
+  const peerRecord = activeWorkerRecords.get(ownerInstance);
+  if (peerRecord && isPidAliveFn(peerRecord.workerPid)) {
+    return {
+      safeToRemove: false,
+      reason: `Skipped cleanup for '${resourceLabel}': peer worker instance '${ownerInstance}' (pid=${peerRecord.workerPid}) is active.`,
+    };
+  }
+  if (isPidAliveFn(ownerPid)) {
+    return {
+      safeToRemove: false,
+      reason: `Skipped cleanup for '${resourceLabel}': owner worker process (pid=${ownerPid}, instance=${ownerInstance}) is still alive or state unverified.`,
+    };
+  }
+  return { safeToRemove: true, deadInstanceId: ownerInstance };
+}
+
+/**
+ * Safely removes orphaned HackHub-only containers (`hh_job_*`, `hh_px_*`),
+ * internal networks (`hh_int_*`), and per-job host scratch folders (`job_*`)
+ * ONLY when verified dead same-host worker ownership is established (fail-closed otherwise).
+ * Intended ONLY for standalone worker startup.
+ */
+async function cleanupOrphanedSandboxResources({
+  isolation = null,
+  tempBase = path.join(os.tmpdir(), "hackhub-sandboxes"),
+  currentWorker = getWorkerInstanceIdentity(),
+  _isPidAlive = isPidAlive,
+  _execFile = null,
+  _fs = fs,
+  logger = console,
+} = {}) {
+  const cap = isolation || getIsolationCapabilities();
+  const execRunner =
+    typeof _execFile === "function"
+      ? (cmd, args, opts) =>
+          new Promise((resolve, reject) => {
+            _execFile(cmd, args, opts, (err, stdout, stderr) =>
+              err ? reject(err) : resolve({ stdout, stderr })
+            );
+          })
+      : execFileAsync;
+
+  const removedContainers = [];
+  const skippedContainers = [];
+  const removedNetworks = [];
+  const skippedNetworks = [];
+  const removedTempDirs = [];
+  const skippedTempDirs = [];
+  const deadWorkerInstances = new Set();
+  const warnings = [];
+  const dockerModeActive = Boolean(cap && cap.mode === "docker_container" && cap.canExecuteUntrustedCode);
+
+  const activeWorkerRecords = new Map();
+  const workersDir = path.join(tempBase, ".workers");
+  try {
+    const workerFiles = await _fs.readdir(workersDir, { withFileTypes: true }).catch(() => []);
+    for (const wf of workerFiles) {
+      if (!wf || wf.isSymbolicLink() || !wf.isFile() || !wf.name.endsWith(".json")) continue;
+      const rec = await readSafeJsonNoSymlink(path.join(workersDir, wf.name), _fs);
+      if (rec && rec.workerInstanceId) {
+        activeWorkerRecords.set(String(rec.workerInstanceId), rec);
+      }
+    }
+  } catch (_) {}
+
+  if (dockerModeActive) {
+    const dockerCmd = getDockerCommand();
+    const dockerEnv = getDockerCliEnv();
+
+    try {
+      const { stdout: psOut } = await execRunner(
+        dockerCmd,
+        ["ps", "-a", "--format", "{{.Names}}"],
+        { env: dockerEnv, timeout: 10000, maxBuffer: 1024 * 1024 }
+      );
+      const containerNames = String(psOut || "")
+        .split(/\r?\n/)
+        .map((s) => s.trim())
+        .filter((name) => HACKHUB_ORPHAN_CONTAINER_RE.test(name));
+
+      for (const containerName of containerNames) {
+        let ownerMeta = null;
+        try {
+          const { stdout: inspectOut } = await execRunner(
+            dockerCmd,
+            [
+              "inspect",
+              "--format",
+              '{{index .Config.Labels "hackhub.worker_pid"}}\t{{index .Config.Labels "hackhub.worker_instance"}}\t{{index .Config.Labels "hackhub.worker_host"}}',
+              containerName,
+            ],
+            { env: dockerEnv, timeout: 10000, maxBuffer: 256 * 1024 }
+          );
+          ownerMeta = parseOwnerLabelsOutput(inspectOut);
+        } catch (inspErr) {
+          skippedContainers.push(containerName);
+          warnings.push(formatCleanupWarning(`Skipped cleanup for container '${containerName}' (inspect failed)`, inspErr, [tempBase]));
+          continue;
+        }
+        const decision = evaluateResourceOwnership(ownerMeta, `container:${containerName}`, currentWorker, _isPidAlive, activeWorkerRecords);
+        if (!decision.safeToRemove) {
+          skippedContainers.push(containerName);
+          warnings.push(decision.reason);
+          continue;
+        }
+        try {
+          await execRunner(dockerCmd, ["rm", "-f", containerName], {
+            env: dockerEnv,
+            timeout: 15000,
+            maxBuffer: 512 * 1024,
+          });
+          removedContainers.push(containerName);
+          if (decision.deadInstanceId) deadWorkerInstances.add(decision.deadInstanceId);
+        } catch (rmErr) {
+          warnings.push(formatCleanupWarning(`Orphan container cleanup failed (${containerName})`, rmErr, [tempBase]));
+        }
+      }
+    } catch (psErr) {
+      warnings.push(formatCleanupWarning("Orphan container scan failed", psErr, [tempBase]));
+    }
+
+    try {
+      const { stdout: netOut } = await execRunner(
+        dockerCmd,
+        ["network", "ls", "--format", "{{.Name}}"],
+        { env: dockerEnv, timeout: 10000, maxBuffer: 1024 * 1024 }
+      );
+      const networkNames = String(netOut || "")
+        .split(/\r?\n/)
+        .map((s) => s.trim())
+        .filter((name) => HACKHUB_ORPHAN_NETWORK_RE.test(name));
+
+      for (const networkName of networkNames) {
+        let ownerMeta = null;
+        try {
+          const { stdout: inspectOut } = await execRunner(
+            dockerCmd,
+            [
+              "network",
+              "inspect",
+              "--format",
+              '{{index .Labels "hackhub.worker_pid"}}\t{{index .Labels "hackhub.worker_instance"}}\t{{index .Labels "hackhub.worker_host"}}',
+              networkName,
+            ],
+            { env: dockerEnv, timeout: 10000, maxBuffer: 256 * 1024 }
+          );
+          ownerMeta = parseOwnerLabelsOutput(inspectOut);
+        } catch (inspErr) {
+          skippedNetworks.push(networkName);
+          warnings.push(formatCleanupWarning(`Skipped cleanup for network '${networkName}' (inspect failed)`, inspErr, [tempBase]));
+          continue;
+        }
+        const decision = evaluateResourceOwnership(ownerMeta, `network:${networkName}`, currentWorker, _isPidAlive, activeWorkerRecords);
+        if (!decision.safeToRemove) {
+          skippedNetworks.push(networkName);
+          warnings.push(decision.reason);
+          continue;
+        }
+        try {
+          await execRunner(dockerCmd, ["network", "rm", networkName], {
+            env: dockerEnv,
+            timeout: 10000,
+            maxBuffer: 512 * 1024,
+          });
+          removedNetworks.push(networkName);
+          if (decision.deadInstanceId) deadWorkerInstances.add(decision.deadInstanceId);
+        } catch (netRmErr) {
+          warnings.push(formatCleanupWarning(`Orphan network cleanup failed (${networkName})`, netRmErr, [tempBase]));
+        }
+      }
+    } catch (netErr) {
+      warnings.push(formatCleanupWarning("Orphan network scan failed", netErr, [tempBase]));
+    }
+  }
+
+  try {
+    const entries = await _fs.readdir(tempBase, { withFileTypes: true }).catch(() => []);
+    for (const entry of entries) {
+      if (!entry || entry.isSymbolicLink() || !entry.isDirectory()) continue;
+      if (!HACKHUB_ORPHAN_JOB_DIR_RE.test(entry.name)) continue;
+      const jobDirPath = path.join(tempBase, entry.name);
+      const ownerMeta = await readSafeJsonNoSymlink(path.join(jobDirPath, ".worker_owner.json"), _fs);
+      const decision = evaluateResourceOwnership(ownerMeta, `tempDir:${entry.name}`, currentWorker, _isPidAlive, activeWorkerRecords);
+      if (!decision.safeToRemove) {
+        skippedTempDirs.push(entry.name);
+        warnings.push(decision.reason);
+        continue;
+      }
+      try {
+        await _fs.rm(jobDirPath, { recursive: true, force: true });
+        removedTempDirs.push(entry.name);
+        if (decision.deadInstanceId) deadWorkerInstances.add(decision.deadInstanceId);
+      } catch (dirErr) {
+        if (dockerModeActive) {
+          const dockerProvider = new DockerContainerProvider(cap);
+          const teardownRes = await dockerProvider.teardownJob({
+            jobRoot: jobDirPath,
+            sandboxDir: path.join(jobDirPath, "repo"),
+            scratchTmpDir: path.join(jobDirPath, "tmp"),
+            envFilePath: path.join(jobDirPath, "container.env"),
+            _execFile,
+            _fsRm: _fs.rm,
+          });
+          if (teardownRes.ok) {
+            removedTempDirs.push(entry.name);
+            if (decision.deadInstanceId) deadWorkerInstances.add(decision.deadInstanceId);
+            continue;
+          }
+          warnings.push(...(teardownRes.errors || []));
+        } else {
+          warnings.push(formatCleanupWarning(`Orphan sandbox dir cleanup failed (${entry.name})`, dirErr, [jobDirPath, tempBase]));
+        }
+      }
+    }
+  } catch (scanErr) {
+    warnings.push(formatCleanupWarning("Orphan sandbox temp scan failed", scanErr, [tempBase]));
+  }
+
+  for (const deadId of deadWorkerInstances) {
+    if (!/^[a-zA-Z0-9_-]+$/.test(deadId)) continue;
+    await _fs.rm(path.join(workersDir, `${deadId}.json`), { force: true }).catch(() => {});
+  }
+
+  if (removedContainers.length > 0 || removedNetworks.length > 0 || removedTempDirs.length > 0) {
+    logger.log(
+      `[ExecutionWorker] Startup orphan cleanup removed ${removedContainers.length} container(s), ${removedNetworks.length} network(s), ${removedTempDirs.length} temp dir(s).`
+    );
+  }
+  for (const w of warnings) {
+    logger.warn(`[ExecutionWorker] ${w}`);
+  }
+
+  return {
+    removedContainers,
+    skippedContainers,
+    removedNetworks,
+    skippedNetworks,
+    removedTempDirs,
+    skippedTempDirs,
+    warnings,
+  };
+}
+
 module.exports = {
   DEFAULT_LIMITS,
   BaseIsolationProvider,
@@ -350,4 +690,7 @@ module.exports = {
   LocalDevUnisolatedProvider,
   resolveIsolationProvider,
   syncWorkspacePermissions,
+  registerWorkerInstanceRecord,
+  unregisterWorkerInstanceRecord,
+  cleanupOrphanedSandboxResources,
 };

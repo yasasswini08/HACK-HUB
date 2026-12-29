@@ -13,6 +13,10 @@ class PhpAdapter extends BaseAdapter {
     super("PhpAdapter", "PHP", "PHP");
   }
 
+  async _validateManifests(projectDir, options = {}) {
+    return await validateComposerConfigs(projectDir, options);
+  }
+
   async detect(projectDir) {
     try {
       const files = await fs.readdir(projectDir);

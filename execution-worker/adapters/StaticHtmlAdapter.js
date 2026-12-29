@@ -40,6 +40,24 @@ class StaticHtmlAdapter extends BaseAdapter {
     this.server = null;
   }
 
+  async _validateManifests(projectDir) {
+    try {
+      const rootReal = await fs.realpath(projectDir);
+      const idxPath = path.join(projectDir, "index.html");
+      const st = await fs.lstat(idxPath);
+      if (st.isSymbolicLink() || !st.isFile()) {
+        return { valid: false, error: "Blocked unsafe or non-regular index.html in static project." };
+      }
+      const realIdx = await fs.realpath(idxPath);
+      if (!realIdx.startsWith(rootReal + path.sep)) {
+        return { valid: false, error: "Blocked escaping index.html symlink in static project." };
+      }
+      return { valid: true };
+    } catch (err) {
+      return { valid: false, error: `Missing or unreadable index.html: ${err.message}` };
+    }
+  }
+
   async detect(projectDir) {
     try {
       const files = await fs.readdir(projectDir);

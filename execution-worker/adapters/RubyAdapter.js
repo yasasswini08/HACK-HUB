@@ -14,6 +14,10 @@ class RubyAdapter extends BaseAdapter {
     this.useBundler = false;
   }
 
+  async _validateManifests(projectDir, options = {}) {
+    return await validateRubyConfigs(projectDir, options);
+  }
+
   _containerProjectDir(projectDir, sandboxEnv = {}) {
     const wsRoot = sandboxEnv?.__DOCKER_CONFIG__?.workspaceDir;
     if (wsRoot) {

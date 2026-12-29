@@ -7,6 +7,7 @@
 
 const fs = require("fs").promises;
 const path = require("path");
+const { classifyProjectFromWorkspace } = require("./projectClassifier");
 
 const SKIP_DIRS = new Set([
   ".git",
@@ -95,6 +96,8 @@ const MANIFEST_NAMES = new Set([
   "pipfile",
   "pipfile.lock",
   "poetry.lock",
+  "environment.yml",
+  "environment.yaml",
   "pdm.lock",
   "uv.lock",
   "pom.xml",
@@ -116,6 +119,8 @@ const MANIFEST_NAMES = new Set([
   "dockerfile",
   "docker-compose.yml",
   "docker-compose.yaml",
+  "compose.yml",
+  "compose.yaml",
   ".env.example",
   ".env.template",
   "readme.md",
@@ -216,7 +221,21 @@ function priorityScore(relPath) {
 }
 
 async function inspectRepositoryWorkspace(projectDir, options = {}) {
-  const { maxWalkFiles = 1500, maxSnippetFiles = 40, maxTotalSnippetBytes = 120 * 1024 } = options;
+  const {
+    maxWalkFiles = 1500,
+    maxSnippetFiles = 40,
+    maxTotalSnippetBytes = 120 * 1024,
+    maxDurationMs = 8000,
+  } = options;
+
+  let rootReal = "";
+  try {
+    rootReal = await fs.realpath(projectDir);
+  } catch (_) {
+    rootReal = path.resolve(projectDir);
+  }
+  const deadlineMs = Date.now() + Math.max(500, Number(maxDurationMs) || 8000);
+  let inspectionTimedOut = false;
 
   const tree = [];
   const languages = {};
@@ -236,6 +255,10 @@ async function inspectRepositoryWorkspace(projectDir, options = {}) {
 
   async function walk(dir, depth) {
     if (tree.length >= maxWalkFiles || depth > 10) return;
+    if (Date.now() > deadlineMs) {
+      inspectionTimedOut = true;
+      return;
+    }
     let entries = [];
     try {
       entries = await fs.readdir(dir, { withFileTypes: true });
@@ -244,11 +267,18 @@ async function inspectRepositoryWorkspace(projectDir, options = {}) {
     }
 
     for (const entry of entries) {
-      if (tree.length >= maxWalkFiles) break;
+      if (tree.length >= maxWalkFiles || Date.now() > deadlineMs) {
+        if (Date.now() > deadlineMs) inspectionTimedOut = true;
+        break;
+      }
       if (entry.isSymbolicLink()) continue;
       if (SKIP_DIRS.has(entry.name)) continue;
 
       const fullPath = path.join(dir, entry.name);
+      const realEntry = await fs.realpath(fullPath).catch(() => null);
+      if (!realEntry || (realEntry !== rootReal && !realEntry.startsWith(rootReal + path.sep))) {
+        continue;
+      }
       const relPath = path.relative(projectDir, fullPath).replace(/\\/g, "/");
 
       if (entry.isDirectory()) {
@@ -430,7 +460,7 @@ async function inspectRepositoryWorkspace(projectDir, options = {}) {
       if (/laravel\/framework/i.test(compRaw)) recordFramework("Laravel", 0.92, mPath);
       else recordFramework("PHP", 0.85, mPath);
     }
-    if (base === "docker-compose.yml" || base === "docker-compose.yaml") {
+    if (base === "docker-compose.yml" || base === "docker-compose.yaml" || base === "compose.yml" || base === "compose.yaml") {
       const dcRaw = await fs.readFile(path.join(projectDir, mPath), "utf-8").catch(() => "");
       const svcMatches = dcRaw.matchAll(/^ {2}([A-Za-z0-9_-]+):\s*$/gm);
       for (const sm of svcMatches) {
@@ -499,9 +529,10 @@ async function inspectRepositoryWorkspace(projectDir, options = {}) {
     dockerComposeServices,
   };
 
-  return {
+  const partialReport = {
     totalFiles: tree.length,
     totalLinesOfCode,
+    inspectionTimedOut,
     directoryTree: tree.slice(0, 250),
     languages,
     frameworks: Array.from(frameworks),
@@ -524,6 +555,9 @@ async function inspectRepositoryWorkspace(projectDir, options = {}) {
     readmeSummary: readmeContent.slice(0, 3000),
     selectedFiles,
   };
+
+  partialReport.projectProfile = await classifyProjectFromWorkspace(projectDir, partialReport).catch(() => null);
+  return partialReport;
 }
 
 module.exports = {

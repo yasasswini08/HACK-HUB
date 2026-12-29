@@ -160,7 +160,7 @@ async function runNodeInstall(projectDir, options = {}) {
     : ["--frozen-lockfile", "--ignore-scripts", "--non-interactive", "--registry=https://registry.yarnpkg.com"];
   const npmRegistryFlags = ["--registry=https://registry.npmjs.org", "--userconfig=/dev/null"];
 
-  // Optional content-addressed host cache hydration into this job's isolated scratch/npm dir
+  // Optional content-addressed host cache hydration into this job's isolated scratch/<pm> dir
   const scratchTmp = sandboxEnv?.__DOCKER_CONFIG__?.scratchTmpDir || "";
   const isMockedRun = Boolean(
     options._spawn ||
@@ -168,33 +168,61 @@ async function runNodeInstall(projectDir, options = {}) {
     sandboxEnv?.__DOCKER_CONFIG__?._spawn ||
     sandboxEnv?.__DOCKER_CONFIG__?._execFile
   );
+  const supportedLockByManager = {
+    npm: "package-lock.json",
+    pnpm: "pnpm-lock.yaml",
+    yarn: "yarn.lock",
+  };
+  const targetCacheSubdir = manager === "pnpm" ? "pnpm" : manager === "yarn" ? "yarn" : "npm";
   let lockCacheKey = "";
-  let npmCacheHit = false;
-  if (!isMockedRun && manager === "npm" && lockfile === "package-lock.json" && scratchTmp && (isInstallNetwork || process.env.EXECUTION_DEPENDENCY_CACHE_OFFLINE_HYDRATION === "true")) {
+  let depCacheHit = false;
+  if (
+    !isMockedRun &&
+    supportedLockByManager[manager] &&
+    lockfile === supportedLockByManager[manager] &&
+    scratchTmp &&
+    (isInstallNetwork || process.env.EXECUTION_DEPENDENCY_CACHE_OFFLINE_HYDRATION === "true")
+  ) {
     const lockRaw = await fs.readFile(path.join(projectDir, lockfile), "utf-8").catch(() => "");
     if (lockRaw) {
-      lockCacheKey = buildCacheKey({ ecosystem: "npm", lockfileContent: lockRaw });
-      const hydrated = await hydrateFromCache(lockCacheKey, path.join(scratchTmp, "npm")).catch(() => ({ hit: false }));
+      lockCacheKey = buildCacheKey({ ecosystem: manager, packageManager: manager, lockfileContent: lockRaw });
+      const hydrated = await hydrateFromCache(lockCacheKey, path.join(scratchTmp, targetCacheSubdir), {
+        expectedNamespace: manager,
+      }).catch(() => ({ hit: false }));
       if (hydrated.hit) {
-        npmCacheHit = true;
+        depCacheHit = true;
         if (onLog) {
           onLog({
             level: "info",
             stage: "INSTALLING_DEPENDENCIES",
-            message: `Hydrated content-addressed npm tarball cache (${Math.round(hydrated.bytes / 1024)} KB) for lockfile key ${lockCacheKey.slice(0, 16)}...`,
+            message: `Hydrated content-addressed ${manager} cache (${Math.round(hydrated.bytes / 1024)} KB) for lockfile key ${lockCacheKey.slice(0, 16)}...`,
           });
         }
+      } else if (hydrated.corrupted && onLog) {
+        onLog({
+          level: "warn",
+          stage: "INSTALLING_DEPENDENCIES",
+          message: `Evicted corrupted ${manager} dependency cache entry (${lockCacheKey.slice(0, 16)}...); reinstalling cleanly.`,
+        });
       }
     }
   }
 
+  const containerCacheDir = sandboxEnv?.__DOCKER_CONFIG__?.enabled && scratchTmp
+    ? `/var/cache/hh-job/${targetCacheSubdir}`
+    : scratchTmp
+    ? path.join(scratchTmp, targetCacheSubdir)
+    : "";
+  const pnpmStoreArgs = manager === "pnpm" && containerCacheDir ? ["--store-dir", containerCacheDir] : [];
+  const yarnCacheArgs = manager === "yarn" && containerCacheDir ? ["--cache-folder", containerCacheDir] : [];
+
   const args =
     manager === "pnpm"
-      ? ["install", "--frozen-lockfile", "--ignore-scripts", ...pnpmNetFlags]
+      ? ["install", "--frozen-lockfile", "--ignore-scripts", ...pnpmStoreArgs, ...(depCacheHit ? ["--offline"] : []), ...pnpmNetFlags]
       : manager === "yarn"
-        ? ["install", ...yarnFlags]
+        ? ["install", ...yarnCacheArgs, ...yarnFlags]
         : lockfile === "package-lock.json"
-          ? ["ci", "--ignore-scripts", "--no-audit", "--no-fund", ...(npmCacheHit ? ["--prefer-offline"] : []), ...npmRegistryFlags, ...netFlags]
+          ? ["ci", "--ignore-scripts", "--no-audit", "--no-fund", ...(depCacheHit ? ["--prefer-offline"] : []), ...npmRegistryFlags, ...netFlags]
           : ["install", "--ignore-scripts", "--no-audit", "--no-fund", ...npmRegistryFlags, ...netFlags];
 
   if (onLog) {
@@ -332,8 +360,8 @@ async function verifyDeclaredDepsInstalled(projectDir, pkg, workspaceRoot = "") 
               : "";
   const rawErr = missingPkgVerificationMsg || res.stderr || res.stdout || `${cmd} install failed`;
 
-  if (!isMockedRun && effectiveExitCode === 0 && lockCacheKey && isInstallNetwork && !npmCacheHit && scratchTmp) {
-    await storeInCache(lockCacheKey, path.join(scratchTmp, "npm")).catch(() => {});
+  if (!isMockedRun && effectiveExitCode === 0 && lockCacheKey && isInstallNetwork && !depCacheHit && scratchTmp) {
+    await storeInCache(lockCacheKey, path.join(scratchTmp, targetCacheSubdir)).catch(() => {});
   }
 
   const normalizedEnvLimitation = offlineRegistryErr
@@ -348,8 +376,8 @@ async function verifyDeclaredDepsInstalled(projectDir, pkg, workspaceRoot = "") 
     durationMs: res.durationMs,
     packageManager: cmd,
     detectedManifest: lockfile || "package.json",
+    cacheHit: depCacheHit,
     installCommand: `${cmd} ${args.join(" ")}`,
-    cacheHit: npmCacheHit,
     output: combinedOutText,
     failureClassification: classifyInstallFailure({
       exitCode: effectiveExitCode,
@@ -449,4 +477,5 @@ module.exports = {
   buildNodeScriptCommand,
   runNodeInstall,
   parseNodeTestMetrics,
+  validateNodeManifests: validateNodeManifestAndConfigs,
 };

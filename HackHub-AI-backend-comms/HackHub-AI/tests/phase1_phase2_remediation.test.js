@@ -864,6 +864,78 @@ async function runAll() {
     }
   });
 
+  await test("Phase A Step 7: Execution timeout aligns with validated worker profile limits & clamps untrusted values", async () => {
+    assert.strictEqual(executionService.resolveExecutionWaitTimeoutMs(undefined), 330000);
+    assert.strictEqual(executionService.resolveExecutionWaitTimeoutMs("270000"), 270000);
+
+    // Validate worker-reported timeouts strictly against known profile limits
+    assert.strictEqual(executionService.validateWorkerExecutionTimeoutMs(240000, "scientific_python"), 240000);
+    assert.strictEqual(executionService.validateWorkerExecutionTimeoutMs(999999999, "small_web"), 180000);
+    assert.strictEqual(executionService.validateWorkerExecutionTimeoutMs(999999999, "ml_heavyweight"), 300000);
+    assert.strictEqual(executionService.validateWorkerExecutionTimeoutMs(999999999, "unknown_profile"), 300000);
+    assert.strictEqual(executionService.validateWorkerExecutionTimeoutMs(-50, "multi_service"), 240000);
+
+    const origFetch = global.fetch;
+    const staleUpdates = [];
+    const pollTimeoutUpdates = [];
+    const restore = saveAndPatch([
+      [
+        ExecutionJob,
+        "updateMany",
+        async (_filter, updateOp) => {
+          staleUpdates.push(updateOp.$set);
+          return { modifiedCount: 1 };
+        },
+      ],
+      [
+        ExecutionJob,
+        "findOne",
+        () => ({
+          select: () => ({
+            lean: async () => ({ status: "BUILDING", completedAt: null, aiAnalysis: null }),
+          }),
+        }),
+      ],
+      [
+        ExecutionJob,
+        "updateOne",
+        async (_filter, updateOp) => {
+          pollTimeoutUpdates.push(updateOp.$set);
+          return { modifiedCount: 1 };
+        },
+      ],
+    ]);
+
+    try {
+      await executionService.reapStaleExecutionJobs(new mongoose.Types.ObjectId(), 2);
+      assert.strictEqual(staleUpdates.length, 1);
+      assert.strictEqual(staleUpdates[0].status, "TIMED_OUT");
+      assert.strictEqual(staleUpdates[0].errorCode, "EXECUTION_TIMEOUT");
+
+      // Spoofed 999999999ms worker report must still be clamped cleanly to caller timeout (no runaway wait)
+      global.fetch = async () => ({
+        ok: true,
+        json: async () => ({
+          status: "BUILDING",
+          resourcePlan: {
+            profile: "small_web",
+            limits: { executionTimeoutMs: 999999999 },
+          },
+        }),
+      });
+      await executionService.pollWorkerUntilComplete("http://127.0.0.1:5050", "sec", "job_timeout_clamp", 60, {
+        allowWorkerProfileAlignment: true,
+        pollIntervalMs: 15,
+      });
+      assert.strictEqual(pollTimeoutUpdates.length, 1);
+      assert.strictEqual(pollTimeoutUpdates[0].status, "TIMED_OUT");
+      assert.strictEqual(pollTimeoutUpdates[0].errorCode, "EXECUTION_TIMEOUT");
+    } finally {
+      global.fetch = origFetch;
+      restore();
+    }
+  });
+
   console.log(`\nRESULTS: ${passed} passed, ${failed} failed out of ${passed + failed}`);
   if (failed > 0) process.exit(1);
 }

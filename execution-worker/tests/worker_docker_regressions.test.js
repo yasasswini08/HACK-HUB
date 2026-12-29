@@ -1055,6 +1055,274 @@ async function main() {
     assert.strictEqual(activeNetworksByJob.has(jobId), false);
   });
 
+  await runTest("16. Phase A Step 5: preview resource accounting respects active leases & rejects excess capacity with 429 + reserved/host split", async () => {
+    const prevEnv = {
+      NODE_ENV: process.env.NODE_ENV,
+      EXECUTION_WORKER_SECRET: process.env.EXECUTION_WORKER_SECRET,
+      EXECUTION_ISOLATION_MODE: process.env.EXECUTION_ISOLATION_MODE,
+      ALLOW_UNISOLATED_LOCAL_EXECUTION: process.env.ALLOW_UNISOLATED_LOCAL_EXECUTION,
+      MAX_CONCURRENT_JOBS: process.env.MAX_CONCURRENT_JOBS,
+      MAX_ACTIVE_PREVIEWS: process.env.MAX_ACTIVE_PREVIEWS,
+      MAX_PREVIEW_MEMORY_MB: process.env.MAX_PREVIEW_MEMORY_MB,
+      MAX_WORKER_TOTAL_CONTAINER_MEMORY_MB: process.env.MAX_WORKER_TOTAL_CONTAINER_MEMORY_MB,
+      DEFAULT_JOB_MEMORY_RESERVE_MB: process.env.DEFAULT_JOB_MEMORY_RESERVE_MB,
+      DISABLE_RATE_LIMIT: process.env.DISABLE_RATE_LIMIT,
+      DOCKER_BIN: process.env.DOCKER_BIN,
+    };
+
+    const previewMgr = require("../services/previewSessionManager");
+    const serverPath = require.resolve("../server");
+    process.env.NODE_ENV = "test";
+    process.env.EXECUTION_WORKER_SECRET = "preview-budget-secret";
+    delete process.env.EXECUTION_ISOLATION_MODE;
+    process.env.ALLOW_UNISOLATED_LOCAL_EXECUTION = "true";
+    process.env.MAX_CONCURRENT_JOBS = "2";
+    process.env.MAX_ACTIVE_PREVIEWS = "2";
+    process.env.MAX_PREVIEW_MEMORY_MB = "1800";
+    process.env.MAX_WORKER_TOTAL_CONTAINER_MEMORY_MB = "2500";
+    process.env.DEFAULT_JOB_MEMORY_RESERVE_MB = "1024";
+    process.env.DISABLE_RATE_LIMIT = "true";
+    process.env.DOCKER_BIN = path.join(os.tmpdir(), `hh-nonexistent-docker-bin-${process.pid}-s5`);
+    clearCapabilityCache();
+
+    delete require.cache[serverPath];
+    const app = require("../server");
+    app._resetWorkerStateForTests();
+
+    try {
+      // A. Active preview session tracks reserved container memory & is NOT unexpectedly evicted by excess registration
+      const l1 = await previewMgr.registerPreviewSession({
+        jobId: "prev_keep_1",
+        port: 4301,
+        containerName: "hh_job_prev1",
+        provider: "docker_container",
+        ttlMs: 60000,
+        resourceLimits: { memoryMb: 1536, tmpfsMb: 512, cpus: "1.5", profile: "scientific_python" },
+        cleanup: async () => {},
+      });
+      assert.strictEqual(l1.active, true);
+      assert.strictEqual(l1.resourceLimits.memoryMb, 1536);
+
+      const l2Blocked = await previewMgr.registerPreviewSession({
+        jobId: "prev_overflow_2",
+        port: 4302,
+        containerName: "hh_job_prev2",
+        provider: "docker_container",
+        ttlMs: 60000,
+        resourceLimits: { memoryMb: 1024, tmpfsMb: 256, cpus: "1.0" },
+        cleanup: async () => {},
+      });
+      assert.strictEqual(l2Blocked.active, false, "Second preview exceeding memory cap must fail closed without evicting active lease");
+      assert.strictEqual(previewMgr.getPreviewSessionStatus("prev_keep_1").active, true, "Active preview lease must remain intact");
+
+      // B. /health distinguishes reserved container memory from host memory telemetry
+      const healthRes = await dispatchReq(app, "GET", "/health");
+      assert.strictEqual(healthRes.status, 200);
+      assert.strictEqual(healthRes.json.activePreviews, 1);
+      assert.strictEqual(healthRes.json.previewMemoryMb, 1536);
+      assert.strictEqual(healthRes.json.reservedContainerMemoryMb, 1536);
+      assert.strictEqual(healthRes.json.maxContainerMemoryMb, 2500);
+      assert.strictEqual(healthRes.json.resources.reserved.previewMemoryMb, 1536);
+      assert.ok(healthRes.json.resources.host.totalMemoryMb > 0);
+      assert.ok(healthRes.json.resources.host.freeMemoryMb > 0);
+
+      // C. POST /execute returns 429 WORKER_AT_CAPACITY when preview (1536) + incoming reserve (1024) > 2500 MB budget
+      const blockedExec = await dispatchReq(
+        app,
+        "POST",
+        "/execute",
+        { "content-type": "application/json", "x-execution-secret": "preview-budget-secret" },
+        { jobId: "exec_blocked_by_preview", sourceType: "files", files: [{ path: "index.html", content: "ok" }] }
+      );
+      assert.strictEqual(blockedExec.status, 429);
+      assert.strictEqual(blockedExec.headers["retry-after"], "15");
+      assert.strictEqual(blockedExec.json.code, "WORKER_AT_CAPACITY");
+      assert.strictEqual(blockedExec.json.capacity.activePreviews, 1);
+      assert.strictEqual(blockedExec.json.capacity.reserved.previewMemoryMb, 1536);
+
+      // D. Stopping preview releases reserved capacity immediately (202 Accepted)
+      const stopRes = await dispatchReq(
+        app,
+        "POST",
+        "/preview/prev_keep_1/stop",
+        { "content-type": "application/json", "x-execution-secret": "preview-budget-secret" },
+        {}
+      );
+      assert.strictEqual(stopRes.status, 200);
+      assert.strictEqual(stopRes.json.stopped, true);
+      assert.strictEqual(previewMgr.getPreviewResourceSummary().activePreviewCount, 0);
+
+      // Mock fast completion on execute after stop frees capacity
+      const runnerMod = require("../services/sandboxRunner");
+      const origExec = runnerMod.executeSandboxJob;
+      runnerMod.executeSandboxJob = async (j) => ({
+        jobId: j.jobId,
+        status: "COMPLETED",
+        logs: [],
+        evidence: { screenshots: [], artifacts: [], limitations: [] },
+      });
+      try {
+        const admittedAfterStop = await dispatchReq(
+          app,
+          "POST",
+          "/execute",
+          { "content-type": "application/json", "x-execution-secret": "preview-budget-secret" },
+          { jobId: "exec_after_preview_stop", sourceType: "files", files: [{ path: "index.html", content: "ok" }] }
+        );
+        assert.strictEqual(admittedAfterStop.status, 202);
+        await new Promise((r) => setTimeout(r, 40));
+      } finally {
+        runnerMod.executeSandboxJob = origExec;
+      }
+    } finally {
+      await previewMgr.stopAllPreviewSessions().catch(() => {});
+      app._resetWorkerStateForTests();
+      delete require.cache[serverPath];
+      for (const [k, v] of Object.entries(prevEnv)) {
+        if (v !== undefined) process.env[k] = v; else delete process.env[k];
+      }
+      clearCapabilityCache();
+    }
+  });
+
+  await runTest("17. Phase A Step 6 & Fix 3: startup orphan cleanup removes only verified dead same-host resources and skips unowned/live-peer resources", async () => {
+    const { cleanupOrphanedSandboxResources } = require("../security/isolationProvider");
+    const { getWorkerInstanceIdentity } = require("../security/isolationRuntime");
+    const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), "hh-pa-orphan-"));
+    const tempBase = path.join(tmpRoot, "hackhub-sandboxes");
+    const currentIdentity = getWorkerInstanceIdentity();
+    const deadPid = 999991;
+    const livePeerPid = 888881;
+
+    await fs.mkdir(path.join(tempBase, ".workers"), { recursive: true });
+    await fs.writeFile(
+      path.join(tempBase, ".workers", `${livePeerPid}_peerinst.json`),
+      JSON.stringify({ workerPid: livePeerPid, workerInstanceId: `${livePeerPid}_peerinst`, workerHost: currentIdentity.workerHost })
+    );
+    await fs.writeFile(
+      path.join(tempBase, ".workers", `${deadPid}_deadinst.json`),
+      JSON.stringify({ workerPid: deadPid, workerInstanceId: `${deadPid}_deadinst`, workerHost: currentIdentity.workerHost })
+    );
+
+    // 1. Dead same-host worker dir -> eligible for cleanup
+    await fs.mkdir(path.join(tempBase, "job_dead_1"), { recursive: true });
+    await fs.writeFile(path.join(tempBase, "job_dead_1", "marker.txt"), "stale");
+    await fs.writeFile(
+      path.join(tempBase, "job_dead_1", ".worker_owner.json"),
+      JSON.stringify({ workerPid: deadPid, workerInstanceId: `${deadPid}_deadinst`, workerHost: currentIdentity.workerHost })
+    );
+
+    // 2. Live peer worker dir -> MUST be skipped cleanly
+    await fs.mkdir(path.join(tempBase, "job_live_peer_1"), { recursive: true });
+    await fs.writeFile(path.join(tempBase, "job_live_peer_1", "active.txt"), "active");
+    await fs.writeFile(
+      path.join(tempBase, "job_live_peer_1", ".worker_owner.json"),
+      JSON.stringify({ workerPid: livePeerPid, workerInstanceId: `${livePeerPid}_peerinst`, workerHost: currentIdentity.workerHost })
+    );
+
+    // 3. Missing ownership dir -> MUST be skipped cleanly with warning
+    await fs.mkdir(path.join(tempBase, "job_unowned_1"), { recursive: true });
+    await fs.writeFile(path.join(tempBase, "job_unowned_1", "keep.txt"), "unowned");
+
+    // 4. Unrelated dir & file
+    await fs.mkdir(path.join(tempBase, "unrelated_dir"), { recursive: true });
+    await fs.writeFile(path.join(tempBase, "unrelated_dir", "keep.txt"), "keep");
+    await fs.writeFile(path.join(tempBase, "job_file_not_dir"), "keepfile");
+
+    const calls = [];
+    const warningsLogged = [];
+    const mockExecFile = (_cmd, args, _opts, cb) => {
+      calls.push(args.join(" "));
+      if (args[0] === "ps") {
+        return cb(
+          null,
+          [
+            "hh_job_dead1",
+            "hh_px_dead1",
+            "hh_job_livepeer1",
+            "hh_job_unlabeled1",
+            "hh_job_otherhost1",
+            "postgres_prod",
+            "user_redis",
+            "hh_other_container",
+          ].join("\n"),
+          ""
+        );
+      }
+      if (args[0] === "inspect") {
+        const target = args[args.length - 1];
+        if (target === "hh_job_dead1" || target === "hh_px_dead1") {
+          return cb(null, `${deadPid}\t${deadPid}_deadinst\t${currentIdentity.workerHost}\n`, "");
+        }
+        if (target === "hh_job_livepeer1") {
+          return cb(null, `${livePeerPid}\t${livePeerPid}_peerinst\t${currentIdentity.workerHost}\n`, "");
+        }
+        if (target === "hh_job_unlabeled1") {
+          return cb(null, "<no value>\t<no value>\t<no value>\n", "");
+        }
+        if (target === "hh_job_otherhost1") {
+          return cb(null, `${deadPid}\t${deadPid}_other\tother-ec2-host.internal\n`, "");
+        }
+      }
+      if (args[0] === "network" && args[1] === "ls") {
+        return cb(null, ["bridge", "hh_int_dead1", "hh_int_livepeer1", "hh_int_unlabeled1", "host", "custom_app_net"].join("\n"), "");
+      }
+      if (args[0] === "network" && args[1] === "inspect") {
+        const target = args[args.length - 1];
+        if (target === "hh_int_dead1") return cb(null, `${deadPid}\t${deadPid}_deadinst\t${currentIdentity.workerHost}\n`, "");
+        if (target === "hh_int_livepeer1") return cb(null, `${livePeerPid}\t${livePeerPid}_peerinst\t${currentIdentity.workerHost}\n`, "");
+        return cb(null, "\t\t\n", "");
+      }
+      return cb(null, "", "");
+    };
+
+    try {
+      const res = await cleanupOrphanedSandboxResources({
+        isolation: { mode: "docker_container", canExecuteUntrustedCode: true },
+        tempBase,
+        currentWorker: currentIdentity,
+        _isPidAlive: (pid) => Number(pid) !== deadPid,
+        _execFile: mockExecFile,
+        logger: { log: () => {}, warn: (m) => warningsLogged.push(m) },
+      });
+
+      assert.deepStrictEqual(res.removedContainers, ["hh_job_dead1", "hh_px_dead1"]);
+      assert.deepStrictEqual(res.skippedContainers, ["hh_job_livepeer1", "hh_job_unlabeled1", "hh_job_otherhost1"]);
+      assert.deepStrictEqual(res.removedNetworks, ["hh_int_dead1"]);
+      assert.deepStrictEqual(res.skippedNetworks, ["hh_int_livepeer1", "hh_int_unlabeled1"]);
+      assert.deepStrictEqual(res.removedTempDirs, ["job_dead_1"]);
+      assert.deepStrictEqual(res.skippedTempDirs, ["job_live_peer_1", "job_unowned_1"]);
+      assert.ok(warningsLogged.length >= 6, "Expected explicit warnings for every skipped unowned/live-peer/other-host resource");
+
+      // Containers removed BEFORE networks; never deletes live peer or unrelated resources
+      const rmContainerIdx = calls.findIndex((c) => c === "rm -f hh_px_dead1");
+      const rmNetworkIdx = calls.findIndex((c) => c === "network rm hh_int_dead1");
+      assert.ok(rmContainerIdx >= 0 && rmNetworkIdx > rmContainerIdx);
+      assert.strictEqual(
+        calls.some((c) => /^(?:rm|network rm)\b.*(?:livepeer1|unlabeled1|otherhost1|postgres_prod|user_redis|hh_other_container|bridge|custom_app_net)/.test(c)),
+        false
+      );
+
+      // Verify dead dir & dead worker record removed while live peer, unowned, and unrelated dirs remain intact
+      assert.strictEqual(await fs.lstat(path.join(tempBase, "job_dead_1")).then(() => true).catch(() => false), false);
+      assert.strictEqual(await fs.lstat(path.join(tempBase, ".workers", `${deadPid}_deadinst.json`)).then(() => true).catch(() => false), false);
+      assert.strictEqual(await fs.lstat(path.join(tempBase, "job_live_peer_1", "active.txt")).then(() => true).catch(() => false), true);
+      assert.strictEqual(await fs.lstat(path.join(tempBase, ".workers", `${livePeerPid}_peerinst.json`)).then(() => true).catch(() => false), true);
+      assert.strictEqual(await fs.lstat(path.join(tempBase, "job_unowned_1", "keep.txt")).then(() => true).catch(() => false), true);
+      assert.strictEqual(await fs.lstat(path.join(tempBase, "unrelated_dir", "keep.txt")).then(() => true).catch(() => false), true);
+      assert.strictEqual(await fs.lstat(path.join(tempBase, "job_file_not_dir")).then(() => true).catch(() => false), true);
+
+      // Verify hardened Docker args carry worker ownership labels for runtime tracking
+      const { buildHardenedDockerArgs } = require("../security/isolationRuntime");
+      const labeledArgs = buildHardenedDockerArgs({ image: "hackhub-sandbox:latest", workspaceDir: "/tmp/ws" });
+      assert.ok(labeledArgs.includes(`hackhub.worker_pid=${currentIdentity.workerPid}`));
+      assert.ok(labeledArgs.includes(`hackhub.worker_instance=${currentIdentity.workerInstanceId}`));
+      assert.ok(labeledArgs.includes(`hackhub.worker_host=${currentIdentity.workerHost}`));
+    } finally {
+      await fs.rm(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
   console.log(`\nWorker Docker Regressions: ${passed} passed, ${failed} failed out of ${passed + failed}`);
   if (failed > 0) process.exit(1);
 }

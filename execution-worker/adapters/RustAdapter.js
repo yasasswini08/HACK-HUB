@@ -14,6 +14,10 @@ class RustAdapter extends BaseAdapter {
     this.packageName = "app";
   }
 
+  async _validateManifests(projectDir, options = {}) {
+    return await validateCargoConfigs(projectDir, options);
+  }
+
   _containerProjectDir(projectDir, sandboxEnv = {}) {
     const wsRoot = sandboxEnv?.__DOCKER_CONFIG__?.workspaceDir;
     if (wsRoot) {

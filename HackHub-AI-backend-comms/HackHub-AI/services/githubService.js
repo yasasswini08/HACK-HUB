@@ -46,6 +46,12 @@ const PROJECT_MANIFEST_FILES = new Set([
   "dockerfile",
   "docker-compose.yml",
   "docker-compose.yaml",
+  "compose.yml",
+  "compose.yaml",
+  "environment.yml",
+  "environment.yaml",
+  "pipfile",
+  "poetry.lock",
   "readme.md",
   "index.html",
   "main.py",
@@ -952,6 +958,293 @@ const analyzeRepository = async (githubUrl, options = {}) => {
   return runPromise;
 };
 
+const PRE_DISPATCH_ALLOWED_MANIFESTS = new Set([
+  "package.json",
+  "requirements.txt",
+  "requirements-dev.txt",
+  "pyproject.toml",
+  "poetry.lock",
+  "pipfile",
+  "environment.yml",
+  "environment.yaml",
+  "pom.xml",
+  "build.gradle",
+  "build.gradle.kts",
+  "go.mod",
+  "cargo.toml",
+  "gemfile",
+  "composer.json",
+  "docker-compose.yml",
+  "docker-compose.yaml",
+  "compose.yml",
+  "compose.yaml",
+  "index.html",
+]);
+
+const PRE_DISPATCH_SNIPPET_CANDIDATES = new Set([
+  "main.py",
+  "app.py",
+  "server.py",
+  "infer.py",
+  "train.py",
+  "index.js",
+  "server.js",
+  "index.ts",
+]);
+
+const PRE_DISPATCH_SKIP_DIRS = new Set([
+  ".git",
+  "node_modules",
+  ".next",
+  "dist",
+  "build",
+  "target",
+  ".venv",
+  ".venv_sandbox",
+  "venv",
+  "__pycache__",
+  ".pytest_cache",
+]);
+
+function isSafeRepoManifestPath(relPath) {
+  const raw = String(relPath || "").trim();
+  if (!raw || raw.length > 260 || raw.includes("\0") || raw.includes("\\") || raw.startsWith("/")) {
+    return false;
+  }
+  const segs = raw.split("/").filter(Boolean);
+  if (segs.length === 0) return false;
+  for (const s of segs) {
+    if (s === "." || s === "..") return false;
+  }
+  return true;
+}
+
+function isWithinInspectDepthAndDirs(relPath, maxDepth = 2) {
+  const segs = String(relPath || "").trim().split("/").filter(Boolean);
+  if (segs.length === 0 || segs.length > maxDepth + 1) return false;
+  for (let i = 0; i < segs.length - 1; i++) {
+    if (PRE_DISPATCH_SKIP_DIRS.has(segs[i].toLowerCase())) return false;
+  }
+  return true;
+}
+
+/**
+ * Performs bounded, read-only GitHub REST API inspection of repository manifests
+ * and minimal entry snippets strictly BEFORE worker scheduling.
+ * Never clones full history, executes scripts, or exposes OAuth credentials.
+ */
+async function inspectRepositoryManifests(githubUrl, options = {}) {
+  const {
+    branch = "",
+    commitSha = "",
+    authToken = "",
+    timeoutMs = 6000,
+    maxDepth = 2,
+    maxFiles = 15,
+    maxFileBytes = 256 * 1024,
+    maxTotalBytes = 1024 * 1024,
+  } = options;
+
+  const parsed = parseGithubUrl(githubUrl);
+  if (!parsed) {
+    return {
+      ok: false,
+      securityViolation: true,
+      errorCode: "INVALID_GITHUB_URL",
+      error: "Invalid GitHub repository URL for pre-dispatch inspection.",
+      files: [],
+    };
+  }
+
+  const deadlineMs = Date.now() + Math.max(500, Math.min(20000, Number(timeoutMs) || 6000));
+  const checkDeadline = () => {
+    if (Date.now() > deadlineMs) {
+      const err = new Error(`Pre-dispatch manifest inspection timed out after ${timeoutMs}ms.`);
+      err.isTimeout = true;
+      err.errorCode = "PRE_DISPATCH_TIMEOUT";
+      throw err;
+    }
+  };
+
+  const { owner, repo } = parsed;
+  const repoPath = `/repos/${owner}/${repo}`;
+  const reqTimeout = Math.max(400, Math.min(5000, deadlineMs - Date.now()));
+  const baseOpts = {
+    authToken: typeof authToken === "string" ? authToken.trim() : "",
+    allowPublicServerToken: true,
+    timeoutMs: reqTimeout,
+    maxRetries: 0,
+  };
+
+  try {
+    checkDeadline();
+    const repoRes = await githubApiClient.request(repoPath, baseOpts);
+    const repoData = repoRes.data || {};
+    const authCtx = githubApiClient.resolveAuthContext(baseOpts);
+    if (repoData.private === true && !authCtx.hasUserToken && authCtx.authMode !== "server_privileged") {
+      return {
+        ok: false,
+        errorCode: "REPOSITORY_ACCESS_FAILED",
+        error: "Private repository requires authorized team member GitHub OAuth for pre-dispatch classification.",
+        files: [],
+      };
+    }
+
+    const resolvedBranch = String(branch || repoData.default_branch || "main").trim();
+    const targetRef = String(commitSha || resolvedBranch).trim();
+
+    checkDeadline();
+    let candidateEntries = [];
+    const unsafeManifestPaths = [];
+    try {
+      const treeRes = await githubApiClient.request(
+        `${repoPath}/git/trees/${encodeURIComponent(targetRef)}?recursive=1`,
+        { ...baseOpts, timeoutMs: Math.max(400, deadlineMs - Date.now()) }
+      );
+      const tree = Array.isArray(treeRes.data?.tree) ? treeRes.data.tree : [];
+      for (const entry of tree) {
+        const p = String(entry?.path || "");
+        const base = p.split("/").pop()?.toLowerCase() || "";
+        const isManifestName =
+          PRE_DISPATCH_ALLOWED_MANIFESTS.has(base) || /^requirements.*\.txt$/.test(base);
+        const isSnippetName = PRE_DISPATCH_SNIPPET_CANDIDATES.has(base);
+        if (!isManifestName && !isSnippetName) continue;
+
+        // Block symlinks (git mode 120000) and traversal/escaped manifest paths cleanly; skip deeper paths non-fatally
+        if (entry?.mode === "120000" || !isSafeRepoManifestPath(p)) {
+          if (isManifestName) unsafeManifestPaths.push(p || "<invalid>");
+          continue;
+        }
+        if (!isWithinInspectDepthAndDirs(p, maxDepth)) continue;
+        if (entry?.type !== "blob") continue;
+        candidateEntries.push({
+          path: p,
+          size: Number(entry?.size || 0),
+          isManifest: isManifestName,
+        });
+      }
+    } catch (treeErr) {
+      if (treeErr?.isTimeout || treeErr?.statusCode === 401 || treeErr?.statusCode === 429) throw treeErr;
+      // Fallback to root directory listing when recursive tree API is unavailable
+      checkDeadline();
+      const contentsRes = await githubApiClient.request(
+        `${repoPath}/contents?ref=${encodeURIComponent(targetRef)}`,
+        { ...baseOpts, timeoutMs: Math.max(400, deadlineMs - Date.now()) }
+      );
+      const list = Array.isArray(contentsRes.data) ? contentsRes.data : [];
+      for (const item of list) {
+        const p = String(item?.path || item?.name || "");
+        const base = p.split("/").pop()?.toLowerCase() || "";
+        const isManifestName =
+          PRE_DISPATCH_ALLOWED_MANIFESTS.has(base) || /^requirements.*\.txt$/.test(base);
+        const isSnippetName = PRE_DISPATCH_SNIPPET_CANDIDATES.has(base);
+        if (!isManifestName && !isSnippetName) continue;
+        if (item?.type === "symlink" || !isSafeRepoManifestPath(p)) {
+          if (isManifestName) unsafeManifestPaths.push(p || "<invalid>");
+          continue;
+        }
+        if (!isWithinInspectDepthAndDirs(p, maxDepth)) continue;
+        if (item?.type !== "file") continue;
+        candidateEntries.push({
+          path: p,
+          size: Number(item?.size || 0),
+          isManifest: isManifestName,
+        });
+      }
+    }
+
+    if (unsafeManifestPaths.length > 0 && candidateEntries.filter((c) => c.isManifest).length === 0) {
+      return {
+        ok: false,
+        securityViolation: true,
+        errorCode: "SECURITY_BLOCKED",
+        error: `Rejected unsafe or symlink manifest path(s): ${unsafeManifestPaths.slice(0, 5).join(", ")}.`,
+        files: [],
+      };
+    }
+
+    // Prioritize manifests (shallowest first) followed by up to 3 shallow entry code snippets
+    const manifestsToFetch = candidateEntries
+      .filter((c) => c.isManifest)
+      .sort((a, b) => a.path.split("/").length - b.path.split("/").length || a.path.localeCompare(b.path))
+      .slice(0, maxFiles);
+    const remainingSlots = Math.max(0, maxFiles - manifestsToFetch.length);
+    const snippetsToFetch = candidateEntries
+      .filter((c) => !c.isManifest)
+      .sort((a, b) => a.path.split("/").length - b.path.split("/").length || a.path.localeCompare(b.path))
+      .slice(0, Math.min(3, remainingSlots));
+
+    const toFetch = [...manifestsToFetch, ...snippetsToFetch];
+    const fetchedFiles = [];
+    let totalBytes = 0;
+
+    for (const item of toFetch) {
+      checkDeadline();
+      if (item.size > maxFileBytes || totalBytes + item.size > maxTotalBytes) {
+        continue;
+      }
+      const encPath = item.path.split("/").map((seg) => encodeURIComponent(seg)).join("/");
+      const fileRes = await githubApiClient.request(
+        `${repoPath}/contents/${encPath}?ref=${encodeURIComponent(targetRef)}`,
+        { ...baseOpts, timeoutMs: Math.max(300, deadlineMs - Date.now()) }
+      );
+      const data = fileRes.data || {};
+      if (data.type === "symlink") {
+        if (item.isManifest) {
+          unsafeManifestPaths.push(item.path);
+          continue;
+        }
+        continue;
+      }
+      if (!data.content || data.encoding !== "base64") continue;
+      const buf = Buffer.from(data.content, "base64");
+      if (buf.length > maxFileBytes || totalBytes + buf.length > maxTotalBytes) continue;
+      totalBytes += buf.length;
+      fetchedFiles.push({
+        path: item.path,
+        content: buf,
+      });
+    }
+
+    if (unsafeManifestPaths.length > 0 && fetchedFiles.length === 0) {
+      return {
+        ok: false,
+        securityViolation: true,
+        errorCode: "SECURITY_BLOCKED",
+        error: `Rejected unsafe or symlink manifest path(s): ${unsafeManifestPaths.slice(0, 5).join(", ")}.`,
+        files: [],
+      };
+    }
+
+    const hasFetchedManifest = fetchedFiles.some((f) => {
+      const b = f.path.split("/").pop()?.toLowerCase() || "";
+      return PRE_DISPATCH_ALLOWED_MANIFESTS.has(b) || /^requirements.*\.txt$/.test(b);
+    });
+
+    return {
+      ok: true,
+      timedOut: false,
+      securityViolation: unsafeManifestPaths.length > 0,
+      unsafeManifestPaths,
+      missingManifests: !hasFetchedManifest,
+      resolvedBranch,
+      commitSha: commitSha || "",
+      files: fetchedFiles,
+      totalBytes,
+    };
+  } catch (err) {
+    const isTimeout = Boolean(err?.isTimeout || err?.name === "AbortError" || /timed out/i.test(err?.message || ""));
+    return {
+      ok: false,
+      timedOut: isTimeout,
+      securityViolation: false,
+      errorCode: isTimeout ? "PRE_DISPATCH_TIMEOUT" : err?.errorCode || "REPOSITORY_ACCESS_FAILED",
+      error: String(err?.message || "Pre-dispatch GitHub inspection failed.").slice(0, 300),
+      files: [],
+    };
+  }
+}
+
 const verifyRepository = async (githubUrl, options = {}) =>
   analyzeRepository(githubUrl, { ...options, mode: "verify" });
 
@@ -959,6 +1252,7 @@ module.exports = {
   parseGithubUrl,
   analyzeRepository,
   verifyRepository,
+  inspectRepositoryManifests,
   buildStaticInspectionPlan,
   invalidateRepositoryCache,
   clearGithubCaches,

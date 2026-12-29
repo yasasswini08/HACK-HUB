@@ -12,6 +12,7 @@ const {
   validatePythonRequirementsContent,
   validateRegistryUrl,
 } = require("../security/packageManifestValidator");
+const { parsePyprojectManifest } = require("./resourcePlanner");
 const { validateUrl, createPinnedLookup } = require("../security/ssrfValidator");
 const {
   buildCacheKey,
@@ -20,78 +21,47 @@ const {
 } = require("./dependencyCache");
 
 /**
- * Pure-JS safe parser for PEP 621 `[project].dependencies` in `pyproject.toml`.
+ * Pure-JS safe parser for PEP 621 `[project].dependencies` and Poetry
+ * `[tool.poetry.dependencies]` in `pyproject.toml`.
  * Never executes setup.py or PEP 517 build backends.
  */
 function extractDeclarativePyprojectDeps(tomlContent) {
-  const text = String(tomlContent || "");
-  const lines = text.split(/\r?\n/);
-  let currentSection = "";
-  let inDepsArray = false;
-  let bracketDepth = 0;
-  let arrayBuf = "";
-
-  for (const rawLine of lines) {
-    const lineNoComment = rawLine.replace(/#.*$/, "").trim();
-    if (!lineNoComment) continue;
-
-    const secMatch = lineNoComment.match(/^\[([^\]]+)\]$/);
-    if (secMatch && !inDepsArray) {
-      currentSection = secMatch[1].trim().toLowerCase();
-      continue;
-    }
-
-    if (currentSection === "project" && !inDepsArray) {
-      const depStart = lineNoComment.match(/^dependencies\s*=\s*(.+)$/);
-      if (depStart) {
-        inDepsArray = true;
-        arrayBuf += " " + depStart[1];
-        for (const ch of depStart[1]) {
-          if (ch === "[") bracketDepth++;
-          else if (ch === "]") bracketDepth--;
-        }
-        if (bracketDepth <= 0 && depStart[1].includes("[")) {
-          inDepsArray = false;
-          break;
-        }
-      }
-      continue;
-    }
-
-    if (inDepsArray) {
-      arrayBuf += " " + lineNoComment;
-      for (const ch of lineNoComment) {
-        if (ch === "[") bracketDepth++;
-        else if (ch === "]") bracketDepth--;
-      }
-      if (bracketDepth <= 0) {
-        inDepsArray = false;
-        break;
-      }
-    }
+  const parsed = parsePyprojectManifest(tomlContent);
+  if (parsed.unsafeCustomIndexReason) {
+    return {
+      ok: false,
+      unsafe: true,
+      deps: [],
+      error: parsed.unsafeCustomIndexReason,
+    };
   }
-
-  const rawStrings = [];
-  for (const m of arrayBuf.matchAll(/["']([^"']+)["']/g)) {
-    const s = m[1].trim();
-    if (s) rawStrings.push(s);
+  if (parsed.unsafeEntries.length > 0) {
+    return {
+      ok: false,
+      unsafe: true,
+      deps: [],
+      error: `Blocked custom source/VCS/path specifier in pyproject.toml for: ${parsed.unsafeEntries.join(", ")}.`,
+    };
   }
-
-  if (rawStrings.length === 0) {
+  if (!parsed.found) {
     return {
       ok: false,
       deps: [],
-      error: "No declarative [project].dependencies array found in pyproject.toml.",
+      error: "No declarative [project].dependencies or [tool.poetry.dependencies] found in pyproject.toml.",
     };
   }
 
-  const joined = rawStrings.join("\n");
-  const check = validatePythonRequirementsContent(joined);
-  if (!check.valid) {
-    return { ok: false, deps: [], error: check.error };
+  if (parsed.deps.length === 0) {
+    return { ok: true, format: parsed.format, deps: [], optionalDeps: parsed.optionalDeps };
   }
 
-  return { ok: true, deps: rawStrings };
+  const joined = parsed.deps.join("\n");
+  const check = validatePythonRequirementsContent(joined);
+  if (!check.valid) {
+    return { ok: false, unsafe: true, deps: [], error: check.error };
+  }
+
+  return { ok: true, format: parsed.format, deps: parsed.deps, optionalDeps: parsed.optionalDeps };
 }
 
 function pinnedHttpsGetBuffer(rawUrl, options = {}) {
@@ -199,7 +169,18 @@ async function resolveMavenDependencies(projectDir, options = {}) {
 
   const m2Base = path.join(projectDir, ".m2", "repository");
   const lockKey = buildCacheKey({ ecosystem: "maven", lockfileContent: pomXml, manifestContent: pomXml });
-  const cacheHit = await hydrateFromCache(lockKey, m2Base, { dirMode: 0o2770, fileMode: 0o660 });
+  const cacheHit = await hydrateFromCache(lockKey, m2Base, {
+    expectedNamespace: "maven",
+    dirMode: 0o2770,
+    fileMode: 0o660,
+  });
+  if (cacheHit.corrupted && onLog) {
+    onLog({
+      stage: "INSTALLING_DEPENDENCIES",
+      level: "warn",
+      message: `Evicted corrupted Maven dependency cache entry (${lockKey.slice(0, 16)}...); re-downloading artifacts cleanly.`,
+    });
+  }
   if (cacheHit.hit) {
     if (onLog) onLog({ stage: "INSTALLING_DEPENDENCIES", level: "info", message: `Hydrated verified Maven dependencies from host cache (${cacheHit.bytes} bytes).` });
     return {

@@ -29,6 +29,7 @@ const ReviewRound = require("../models/ReviewRound");
 const Team = require("../models/Team");
 const User = require("../models/User");
 const JudgeAssignment = require("../models/JudgeAssignment");
+const executionService = require("../services/executionService");
 const githubService = require("../services/githubService");
 const githubOAuthService = require("../services/githubOAuthService");
 const pythonAiClient = require("../services/pythonAiClient");
@@ -554,6 +555,56 @@ async function main() {
       assert.strictEqual(resLimitJson.execution.errorCode, "RESOURCE_LIMIT_EXCEEDED");
       assert.strictEqual(resLimitJson.execution.structuredError?.code, "RESOURCE_LIMIT_EXCEEDED");
       assert.strictEqual(resLimitJson.execution.resourcePlan?.profile, "ml_heavyweight");
+
+      // Part G: Worker Health Check Endpoint + Failure Modes (judge allowed, student rejected 403, stale tunnel 530, unconfigured)
+      const jHealthRes = await fetch(`http://127.0.0.1:${backendPort}/api/judge/executions/worker/health`, {
+        headers: { Authorization: `Bearer ${judgeTok}` },
+      });
+      assert.strictEqual(jHealthRes.status, 200);
+      const jHealthJson = await jHealthRes.json();
+      assert.strictEqual(jHealthJson.success, true);
+      assert.strictEqual(jHealthJson.worker.ok, true);
+      assert.strictEqual(jHealthJson.worker.configured, true);
+      assert.strictEqual(jHealthJson.worker.reachable, true);
+      assert.strictEqual(jHealthJson.worker.isolated, true);
+      assert.strictEqual(jHealthJson.worker.mode, "docker_container");
+      assert.strictEqual(JSON.stringify(jHealthJson).includes(process.env.EXECUTION_WORKER_SECRET), false);
+
+      const sHealthRes = await fetch(`http://127.0.0.1:${backendPort}/api/judge/executions/worker/health`, {
+        headers: { Authorization: `Bearer ${studentATok}` },
+      });
+      assert.strictEqual(sHealthRes.status, 403);
+
+      const prevWorkerUrl = process.env.EXECUTION_WORKER_URL;
+      const prevFetch = global.fetch;
+      try {
+        delete process.env.EXECUTION_WORKER_URL;
+        const uncfg = await executionService.getExecutionWorkerHealthStatus();
+        assert.strictEqual(uncfg.ok, false);
+        assert.strictEqual(uncfg.configured, false);
+        assert.strictEqual(uncfg.errorCode, "ENVIRONMENT_UNAVAILABLE");
+
+        process.env.EXECUTION_WORKER_URL = "https://stale-tunnel.example.com";
+        global.fetch = async () => ({ status: 530, ok: false, json: async () => ({}) });
+        const stale530 = await executionService.getExecutionWorkerHealthStatus();
+        assert.strictEqual(stale530.ok, false);
+        assert.strictEqual(stale530.reachable, false);
+        assert.ok(stale530.error.includes("530"));
+
+        global.fetch = async () => ({
+          status: 200,
+          ok: true,
+          json: async () => ({ status: "degraded_no_isolation", isolation: { isolated: false, canExecuteUntrustedCode: false, mode: "unavailable" } }),
+        });
+        const uniso = await executionService.getExecutionWorkerHealthStatus();
+        assert.strictEqual(uniso.ok, false);
+        assert.strictEqual(uniso.reachable, true);
+        assert.strictEqual(uniso.isolated, false);
+        assert.strictEqual(uniso.errorCode, "ENVIRONMENT_UNAVAILABLE");
+      } finally {
+        global.fetch = prevFetch;
+        process.env.EXECUTION_WORKER_URL = prevWorkerUrl;
+      }
 
       const leaked = execFileSync("docker", ["ps", "-a", "-q", "--filter", "name=hh_"], { encoding: "utf8" }).trim();
       assert.strictEqual(leaked, "", `Leaked containers found: ${leaked}`);

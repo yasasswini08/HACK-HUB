@@ -5,11 +5,15 @@ const fs = require("fs").promises;
 const path = require("path");
 const BaseAdapter = require("./BaseAdapter");
 const { runCommand, spawnLongRunning } = require("../security/processManager");
-const { runNodeInstall, parseNodeTestMetrics, resolveAvailableNodeCommand, buildNodeScriptCommand } = require("./nodePackageHelper");
+const { runNodeInstall, parseNodeTestMetrics, resolveAvailableNodeCommand, buildNodeScriptCommand, validateNodeManifests } = require("./nodePackageHelper");
 
 class NextJsAdapter extends BaseAdapter {
   constructor() {
     super("NextJsAdapter", "JavaScript/TypeScript", "Next.js");
+  }
+
+  async _validateManifests(projectDir, options = {}) {
+    return await validateNodeManifests(projectDir, options);
   }
 
   async detect(projectDir) {
